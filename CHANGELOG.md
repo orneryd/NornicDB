@@ -249,6 +249,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the journal cannot be shortened after a snapshot, the next check repeats only that step,
   after it has read the snapshot to its end and synced it. It used to write another copy of the
   whole store each time, without a limit on their number (N152-1259).
+- **The search service keeps nothing for nodes and relationships that no search
+  can find (N152-1171).** It kept the labels and a record of sizes for every node
+  and a record of sizes for every relationship of a database, also for those
+  without a text and without a vector: 248 bytes for each such node and 121 for
+  each such relationship in our measurements. Labels are now kept only for nodes
+  in the word index or with a vector, and equal lists of labels are kept once.
+  Sizes are kept only while one of the limits `db.nornic.memory.index.*.max` is
+  set, or for vectors in memory, whose bytes the search status shows. Of a node that
+  a limit refused or that could not be read, only the ID is noted. The answers of the
+  server and what a limit refuses are as before. The first start with index files of an earlier
+  version takes over what is needed of them. Before you go back to an earlier
+  version, remove the saved index files if some clients have limited rights: until
+  that version has indexed afresh, the number of reads in their profile can tell
+  whether a hidden node has an indexed text or a vector.
+- **The reads of a limited client no longer show that a hidden vector exists
+  (N152-1171).** When one of the limits `db.nornic.memory.index.*.max` had refused
+  the vectors of a node, an exact vector search of a client that may not read the
+  whole graph no longer read that node. The number of reads in its profile then fell,
+  also for a vector the client may not see. The store alone now decides which nodes
+  such a search reads. Its hits and scores are the same. (A program that uses the
+  search package by itself can find a new node before the search was told of it.)
+- **The error of a search names no node that the client may not see (N152-1171).**
+  When a search could not read a node, the message for a client with fine-grained
+  rights had its ID, also of a hidden node. It now says only that a hit could not be
+  read.
+- An exact vector search of a client that may read the vector of a version under a
+  temporal constraint, but not its period, no longer finds a version that is not
+  valid while its write still waits for the search index (N152-1171).
+- A search build that failed and is tried again no longer counts vectors of nodes
+  deleted meanwhile against the index memory limits (N152-1171).
 
 ### Performance
 

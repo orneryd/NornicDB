@@ -231,9 +231,9 @@ func TestSol1482R3RelationshipStartupCannotOverwriteRefresh(t *testing.T) {
 			if remove {
 				rs := svc.relationshipSearch()
 				rs.mu.RLock()
-				entry := rs.entries["r"]
+				_, found := rs.fulltext.GetDocument("r")
 				rs.mu.RUnlock()
-				require.Nil(t, entry, "startup resurrected the deleted relationship entry")
+				require.False(t, found, "startup resurrected the deleted relationship")
 			} else {
 				response, err := svc.SearchRelationships(context.Background(), "newword", nil, &SearchOptions{Limit: 10, Relationships: true})
 				require.NoError(t, err)

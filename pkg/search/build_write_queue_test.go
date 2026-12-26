@@ -547,7 +547,7 @@ func TestBuildRelationshipRemovalIsOrderedWithQueuedEdgeWrites(t *testing.T) {
 	rs := svc.relationshipSearch()
 	require.NotNil(t, rs)
 	rs.mu.Lock()
-	_, present := rs.entries[string(edge.ID)]
+	_, present := rs.fulltext.GetDocument(string(edge.ID))
 	hits := rs.fulltext.Search("relterm", 10)
 	rs.mu.Unlock()
 	require.False(t, present, "an acknowledged edge write restored a relationship removed after it")

@@ -65,6 +65,13 @@ func (f *FulltextIndexV2) holdsSlotLocked(slot uint32, id storage.NodeID) bool {
 	return int(slot) < len(f.docNumToID) && f.docNumToID[slot] == string(id)
 }
 
+// reset gives up the memory, for a word index that is emptied.
+func (p *hitPresence) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.index, p.presence = nil, nil
+}
+
 // of returns the memory for index's present slots. The caller holds index
 // read-locked.
 func (p *hitPresence) of(engine storage.Engine, index *FulltextIndexV2) *storage.NodePresence {

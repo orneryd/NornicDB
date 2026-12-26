@@ -89,6 +89,13 @@ func (c *visibleCorpusCache) put(key visibleCorpusKey, entry *visibleFieldCorpus
 	c.bytes += bytes
 }
 
+// reset gives up every entry, for a word index that is emptied.
+func (c *visibleCorpusCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries, c.order, c.bytes = nil, nil, 0
+}
+
 func (v *visibleFieldCorpus) retainedBytes() int64 {
 	// Reserve the cache's fixed byte budget so the corpus cache never retains
 	// more visible statistics than the shared budget allows.

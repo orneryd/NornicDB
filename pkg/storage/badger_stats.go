@@ -918,6 +918,11 @@ type StreamNodesOptions struct {
 	// only their names, labels and node identity are observed. Engines may
 	// still deliver the complete image.
 	PropertyKeysOnly bool
+	// IDsOnly allows a scan to deliver nodes that have nothing but their ID, for a
+	// caller that asks which nodes are stored. No body is read for it then, so one
+	// that cannot be decoded does not end the scan. Engines may still deliver the
+	// complete image, and do when another option needs the body.
+	IDsOnly bool
 	// Prefix limits the scan to IDs starting with this string ("" scans all).
 	Prefix string
 	// Projection, when non-nil, decodes only these properties.
@@ -946,6 +951,11 @@ type StreamNodesOptions struct {
 	// equals a Cypher string exactly when its bytes do, and a value of any
 	// other type never equals a string. Like PropertyFilter it is a hint.
 	PropertyStringEquals map[string]string
+}
+
+// idsOnly reports whether the scan can go without the bodies.
+func (opts StreamNodesOptions) idsOnly() bool {
+	return opts.IDsOnly && !opts.ApplyDecayFilter && !opts.scanDecodesFilter()
 }
 
 func (opts StreamNodesOptions) unorderedProjection() bool {
@@ -1202,6 +1212,9 @@ func (b *BadgerEngine) readStreamNodeItem(ctx context.Context, txn *badger.Txn, 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
+	}
+	if opts.idsOnly() {
+		return &Node{ID: NodeID(item.Key()[1:])}, nil
 	}
 	var node *Node
 	var err error

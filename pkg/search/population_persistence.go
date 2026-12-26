@@ -423,19 +423,8 @@ func (s *Service) resetIncompletePopulation() {
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 	s.mu.Lock()
-	s.closeVectorFileStoreLocked()
-	if s.vectorIndex != nil {
-		s.vectorIndex.Clear()
-	}
-	clear(s.nodeLabels)
-	clear(s.nodeTypes)
-	s.documentKinds.reset()
-	clear(s.nodeNamedVector)
-	clear(s.nodePropVector)
-	clear(s.nodeChunkVectors)
-	clear(s.nodeChunkSpans)
-	s.mu.Unlock()
-	s.fulltext().Clear()
+	defer s.mu.Unlock()
+	s.emptyIndexesLocked(true)
 }
 
 // preparePopulationArtifacts runs after saved-source admission and before any
