@@ -84,6 +84,7 @@ func (p *PreparedEntityCommit) Operations() []Operation {
 		op.OldEdge = copyEdge(op.OldEdge)
 		op.DeletedEdgeIDs = slices.Clone(op.DeletedEdgeIDs)
 		op.DeletedEdgeFacts = slices.Clone(op.DeletedEdgeFacts)
+		op.cascadeEdges = nil // internal index publication state
 	}
 	return ops
 }

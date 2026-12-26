@@ -278,7 +278,17 @@ func (f *relationshipEqualityQualificationFixture) requireRetainedIndex(t testin
 	t.Helper()
 	retained := f.engine.relationshipUniqueIndexes.entries[definition.indexKey()]
 	require.NotNil(t, retained, "definition %q is retained", definition.relationshipType)
-	require.Len(t, retained.keys, definition.relationships, "the retained index holds every stored relationship of its definition once")
+	postings := 0
+	if len(definition.properties) == 1 {
+		for _, ids := range retained.index.values {
+			postings += len(ids)
+		}
+	} else {
+		for _, ids := range retained.index.fullIndex {
+			postings += len(ids)
+		}
+	}
+	require.Equal(t, definition.relationships, postings, "the retained index holds every stored relationship of its definition once")
 }
 
 // requireAnswer asserts the definition's declared index answers exactly the one

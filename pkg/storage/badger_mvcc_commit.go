@@ -327,8 +327,8 @@ func (b *BadgerEngine) archiveEdgeUpdateAtCommittedHeadInTxn(txn kvWriter, id Ed
 }
 
 // commitEntityState keeps one entity's committed predecessor and final image
-// together. A nil predecessor is creation (or an implicit cascade's bodyless
-// deletion); a nil final image is deletion.
+// together. A nil predecessor is creation (or a historical deletion
+// without a captured body); a nil final image is deletion.
 type commitEntityState[T any] struct {
 	before, after T
 }
@@ -381,11 +381,15 @@ func visitCommitEntityImages(
 			err = node(op.Node.ID, op.OldNode, op.Node)
 		case op.Type == OpDeleteNode:
 			err = node(op.NodeID, op.OldNode, nil)
-			for _, id := range op.DeletedEdgeIDs {
+			for i, id := range op.DeletedEdgeIDs {
 				if err != nil {
 					break
 				}
-				err = edge(id, nil, nil)
+				var previous *Edge
+				if i < len(op.cascadeEdges) {
+					previous = op.cascadeEdges[i]
+				}
+				err = edge(id, previous, nil)
 			}
 		case (op.Type == OpCreateEdge || op.Type == OpUpdateEdge) && op.Edge != nil:
 			err = edge(op.Edge.ID, op.OldEdge, op.Edge)

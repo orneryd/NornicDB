@@ -71,7 +71,16 @@ func (idx *CompositeIndex) prepareNodeKeys(ctx context.Context, properties map[s
 	if err != nil {
 		return err
 	}
+	return idx.prepareCanonicalKeys(ctx, values, keys)
+}
+
+// prepareCanonicalKeys files equality keys already projected by a caller.
+func (idx *CompositeIndex) prepareCanonicalKeys(ctx context.Context, values []interface{}, keys *preparedCompositeNodeKeys) error {
 	if len(values) == 0 {
+		return ctx.Err()
+	}
+	if len(idx.Properties) == 1 {
+		keys.value, keys.hasValue = values[0], true
 		return ctx.Err()
 	}
 	complete := len(values) == len(idx.Properties)

@@ -47,7 +47,7 @@ func (b *BadgerEngine) restoreBufferedOperationBodies(txn *badger.Txn, commit *b
 	}
 	for id, pair := range states.edges {
 		old := pair.before
-		if old == nil {
+		if old == nil && pair.after != nil {
 			continue
 		}
 		data, err := read(edgeKey(id))
@@ -135,6 +135,13 @@ func (b *BadgerEngine) restoreBufferedOperationBodies(txn *badger.Txn, commit *b
 		if op.Type == OpDeleteNode {
 			op.OldNode = currentNodes[op.NodeID]
 			delete(currentNodes, op.NodeID)
+			if len(op.DeletedEdgeIDs) != 0 {
+				op.cascadeEdges = make([]*Edge, len(op.DeletedEdgeIDs))
+				for i, id := range op.DeletedEdgeIDs {
+					op.cascadeEdges[i] = currentEdges[id]
+					delete(currentEdges, id)
+				}
+			}
 		}
 		if op.OldEdge != nil {
 			op.OldEdge = currentEdges[op.OldEdge.ID]
