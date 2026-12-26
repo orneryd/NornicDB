@@ -78,20 +78,24 @@ type fulltextDocumentView struct {
 	// frequencies holds only the most recent requested term set's body
 	// document counts, so its size is one query's unique terms. Any document
 	// replacement or reset drops it.
-	frequencies   []fulltextFrequency
-	literals      *fulltextLiteralIndex
-	tokens        int64
-	bodyBytes     int64
-	retiredWeight int64
-	retainedBytes int64
-	graph         uint64
-	events        uint64
-	initialized   bool
-	covered       bool
-	order         []string
-	orderDirty    bool
-	images        map[*FulltextDocument]fulltextDocumentChange
-	captureImages bool
+	frequencies          []fulltextFrequency
+	literals             *fulltextLiteralIndex
+	tokens               int64
+	bodyBytes            int64
+	retiredWeight        int64
+	retainedBytes        int64
+	graph                uint64
+	publication          storage.PublishedEntityCut
+	publicationOnly      bool
+	changeHistory        *storage.PublishedEntityChanges
+	changeHistoryChecked bool
+	events               uint64
+	initialized          bool
+	covered              bool
+	order                []string
+	orderDirty           bool
+	images               map[*FulltextDocument]fulltextDocumentChange
+	captureImages        bool
 }
 
 // FulltextDocuments presents either leased complete statistics or an ordered
@@ -349,6 +353,7 @@ type fulltextDocumentOwner struct {
 	edges            map[storage.EdgeID]uint64
 	events           uint64
 	reset            uint64
+	namespaceReset   uint64
 	dirtyLimit       int
 	subscribed       bool
 	subscriptionOnce sync.Once
@@ -409,7 +414,8 @@ func (o *fulltextDocumentOwner) beginEvent() uint64 {
 // observeReset counts a namespace reset as an event that invalidates every
 // view.
 func (o *fulltextDocumentOwner) observeReset() {
-	o.invalidateBefore(o.beginEvent())
+	o.namespaceReset = o.beginEvent()
+	o.invalidateBefore(o.namespaceReset)
 	o.changes.Unlock()
 }
 
@@ -537,6 +543,21 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 		view.engine = engine
 		projection.view = view
 	}
+	// A live population seeds snapshot repair only when its acquisition
+	// fits one published timestamp.
+	if !view.changeHistoryChecked {
+		history, err := storage.NewPublishedEntityChanges(engine, scope.Relationships)
+		if err != nil {
+			o.forgetProjection(scope.Name, projection)
+			return err
+		}
+		view.changeHistory, view.changeHistoryChecked = history, true
+	}
+	history := view.changeHistory
+	var startCut storage.PublishedEntityCut
+	if history != nil {
+		startCut = history.Cut()
+	}
 	settled := storage.EventNotificationsSettled(engine)
 	graph, graphOK := provider.GraphMutationVersion()
 
@@ -545,7 +566,7 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	view.captureImages = scope.EntityRows
 	defer func() { view.images = nil }()
 	o.changes.Lock()
-	events, reset := o.events, o.reset
+	events, reset, namespaceReset := o.events, o.reset, o.namespaceReset
 	nodes, edges := changedSince(o.nodes, view.events), changedSince(o.edges, view.events)
 	o.changes.Unlock()
 	atGraph := func() bool {
@@ -556,10 +577,10 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	// Event coverage is certified only across this short sampling boundary, never
 	// by waiting for a scan-length quiet interval.
 	certified := settled && stable
-	unchanged := stable && storage.ReadPublicationSettled(engine) && view.initialized && reset <= view.events && graph == view.graph
+	unchanged := !view.publicationOnly && stable && storage.ReadPublicationSettled(engine) && view.initialized && reset <= view.events && graph == view.graph
 	// Every event since the baseline is journaled and every graph mutation moves
 	// the revision, so equal movement says the journal names all that changed.
-	incremental := certified && view.initialized && view.covered && reset <= view.events && events > view.events && graph > view.graph && graph-view.graph == events-view.events
+	incremental := !view.publicationOnly && certified && view.initialized && view.covered && reset <= view.events && events > view.events && graph > view.graph && graph-view.graph == events-view.events
 	// The canonical capture is request-local. A short revision certificate
 	// admits retained scoring inputs for it; no timestamp or entity survives
 	// this read. Full populations still use the original native/fallback reader.
@@ -589,7 +610,7 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	var resident fulltextResidency
 	if !unchanged && incremental {
 		var err error
-		changes, err = view.acquireChanges(ctx, engine, nodes, edges)
+		changes, err = view.acquireChanges(ctx, &acquisition, nodes, edges)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -604,11 +625,66 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 			resident.changed = changes
 		}
 	}
+	// Notification callbacks can be pending even while the committed
+	// snapshot and its affected identities are already complete. Use that
+	// bounded proof when the event counter cannot certify a refresh.
+	var repair storage.PublishedEntitySnapshot
+	if !unchanged && !refreshed && history != nil && view.initialized && view.publication.Valid() && namespaceReset <= view.events {
+		if known, ok := snapshot.(storage.PublishedEntitySnapshot); ok && known.PublishedCut().Valid() {
+			repair = known
+		} else {
+			repair, err = storage.OpenPublishedEntitySnapshot(ctx, engine, scope.Relationships)
+			if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+				view.changeHistory, history = nil, nil
+			} else if err != nil {
+				o.forgetProjection(scope.Name, projection)
+				return err
+			}
+			if repair != nil {
+				defer repair.Close()
+			}
+		}
+		if repair != nil {
+			changedNodes, changedEdges, complete := history.Between(view.publication, repair.PublishedCut())
+			if complete {
+				acquisition.snapshot = repair
+				changes, err = view.acquireChanges(ctx, &acquisition, changedNodes, changedEdges)
+				if err != nil {
+					return err
+				}
+				if scope.Candidate != nil {
+					changes = slices.DeleteFunc(changes, func(change fulltextDocumentChange) bool {
+						return view.documents[change.id] == nil && !scope.Candidate(change.node, change.edge)
+					})
+				}
+				resident.changed, refreshed, snapshot = changes, true, repair
+			} else {
+				repair = nil
+			}
+		}
+	}
+
 	resident.full = !unchanged && !refreshed
 	err = view.bringUp(ctx, &acquisition, fulltextBringUp{populate: resident.full, changes: resident.changed}, func() error {
 		view.graph, view.events, view.initialized = graph, events, stable
-		if !unchanged {
-			view.covered = certified
+		if repair != nil {
+			view.publication = repair.PublishedCut()
+			history.Advance(view.publication)
+			// Rejoin the cheaper event path when both records can
+			// independently certify exactly this same cut.
+			settledCut := certified && startCut.SameCut(view.publication) &&
+				startCut.SameCut(history.Cut()) && atGraph() && storage.EventNotificationsSettled(engine)
+			view.publicationOnly, view.initialized, view.covered = !settledCut, true, settledCut
+		} else if !unchanged {
+			view.covered, view.publicationOnly = certified, false
+			view.publication = storage.PublishedEntityCut{}
+			if history != nil && startCut.SameCut(history.Cut()) {
+				view.publication = startCut
+				history.Advance(startCut)
+				// Event delivery by itself does not decide whether a
+				// population bracketed by equal physical cuts is reusable.
+				view.publicationOnly, view.initialized = !stable, true
+			}
 		}
 		o.pruneChanges(projection, resident)
 		if err := ctx.Err(); err != nil {

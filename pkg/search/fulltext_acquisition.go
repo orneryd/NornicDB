@@ -16,6 +16,7 @@ import (
 // engine without native streaming belongs to storage.
 type fulltextAcquisition struct {
 	engine        storage.Engine
+	snapshot      storage.PublishedEntitySnapshot
 	relationships bool
 	queryNodes    bool
 	nodeLabels    []string
@@ -99,24 +100,33 @@ type fulltextDocumentChange struct {
 
 // Read every changed value before constructing any replacement. The caller
 // certifies this bounded read interval before running the query/construction gate.
-func (v *fulltextDocumentView) acquireChanges(ctx context.Context, engine storage.Engine, nodes []storage.NodeID, edges []storage.EdgeID) ([]fulltextDocumentChange, error) {
+func (v *fulltextDocumentView) acquireChanges(ctx context.Context, acquisition *fulltextAcquisition, nodes []storage.NodeID, edges []storage.EdgeID) ([]fulltextDocumentChange, error) {
 	if v.relationships {
-		return acquireByID(ctx, engine, edges, queryprofile.KindRelationshipByIDSeek,
-			func(ctx context.Context, engine storage.Engine, id storage.EdgeID) (*storage.Edge, error) {
-				return engine.GetEdge(ctx, id)
+		return acquireByID(ctx, edges, queryprofile.KindRelationshipByIDSeek,
+			func(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
+				if acquisition.snapshot != nil {
+					return acquisition.snapshot.ReadEdge(ctx, id)
+				}
+				return acquisition.engine.GetEdge(ctx, id)
 			},
 			func(id storage.EdgeID, edge *storage.Edge) fulltextDocumentChange {
 				return fulltextDocumentChange{id: string(id), edge: edge}
 			})
 	}
-	return acquireByID(ctx, engine, nodes, queryprofile.KindNodeByIDSeek,
-		func(ctx context.Context, engine storage.Engine, id storage.NodeID) (*storage.Node, error) {
+	return acquireByID(ctx, nodes, queryprofile.KindNodeByIDSeek,
+		func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+			if acquisition.snapshot != nil {
+				if v.queryNodes {
+					return acquisition.snapshot.GetQueryNode(ctx, id)
+				}
+				return acquisition.snapshot.ReadNode(ctx, id)
+			}
 			if v.queryNodes {
-				if reader, ok := engine.(storage.QueryNodeReader); ok {
+				if reader, ok := acquisition.engine.(storage.QueryNodeReader); ok {
 					return reader.GetQueryNode(ctx, id)
 				}
 			}
-			return engine.GetNode(ctx, id)
+			return acquisition.engine.GetNode(ctx, id)
 		},
 		func(id storage.NodeID, node *storage.Node) fulltextDocumentChange {
 			return fulltextDocumentChange{id: string(id), node: node}
@@ -128,14 +138,14 @@ func (v *fulltextDocumentView) acquireChanges(ctx context.Context, engine storag
 // entity that no longer exists becomes a nil image (entityGone), and any other
 // read error ends the acquisition without a partial change list. get reads one
 // entity on the statement's context; change constructs the change for it.
-func acquireByID[ID any, T any](ctx context.Context, engine storage.Engine, ids []ID, kind string, get func(context.Context, storage.Engine, ID) (*T, error), change func(ID, *T) fulltextDocumentChange) ([]fulltextDocumentChange, error) {
+func acquireByID[ID any, T any](ctx context.Context, ids []ID, kind string, get func(context.Context, ID) (*T, error), change func(ID, *T) fulltextDocumentChange) ([]fulltextDocumentChange, error) {
 	changes := make([]fulltextDocumentChange, 0, len(ids))
 	var counter *queryprofile.ReadCounter
 	if len(ids) > 0 {
 		counter = queryprofile.Access(ctx, kind, "")
 	}
 	err := untilCancelled(ctx, slices.All(ids), func(_ int, id ID) error {
-		entity, err := get(ctx, engine, id)
+		entity, err := get(ctx, id)
 		queryprofile.EntityReadResult(counter, entity, err)
 		if entityGone(err) {
 			var gone *T

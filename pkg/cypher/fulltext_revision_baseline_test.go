@@ -44,10 +44,10 @@ func fulltextWaitSettled(t *testing.T, engine storage.Engine) {
 	}
 }
 
-// A population that begins with a commit's events undelivered includes that commit
-// and is reused at its revision, but cannot refresh by ID: its event count may not
-// cover the commit. The next write repopulates; the one after it refreshes.
-func TestFulltextPopulationDuringDeliveryIsReusedNotRefreshed(t *testing.T) {
+// A population that begins during delivery can include the committed write
+// and still refresh later writes by ID, when its physical publication cut was
+// stable across the population. Both answers must match the release scorer.
+func TestFulltextPopulationDuringDeliveryRefreshesAtPublishedCut(t *testing.T) {
 	exec, store := fulltextRevisionFixture(t, 80)
 	ctx := context.Background()
 	publisher := storage.UnwrapEngine(store).(*storage.BadgerEngine)
@@ -91,10 +91,10 @@ func TestFulltextPopulationDuringDeliveryIsReusedNotRefreshed(t *testing.T) {
 	}
 	update("firstafterdelivery")
 	require.Equal(t, fulltextReleaseOracle(t, store.NamespacedEngine, "firstafterdelivery", []string{"Source"}, []string{"text", "title"}), fulltextBaselineRun(t, exec, "firstafterdelivery"))
-	require.Equal(t, before+2, store.scans.Load(), "an uncovered baseline must not refresh by ID")
+	require.Equal(t, before+1, store.scans.Load(), "a stable physical population does not need a delivered event baseline")
 	update("secondafterdelivery")
 	require.Equal(t, fulltextReleaseOracle(t, store.NamespacedEngine, "secondafterdelivery", []string{"Source"}, []string{"text", "title"}), fulltextBaselineRun(t, exec, "secondafterdelivery"))
-	require.Equal(t, before+2, store.scans.Load(), "a covered baseline must refresh by ID")
+	require.Equal(t, before+1, store.scans.Load(), "the next covered write still refreshes by ID")
 }
 
 // A write that lands during a certified population is not in its rows, or is; the

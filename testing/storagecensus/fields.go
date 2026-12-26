@@ -93,6 +93,19 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
+	// The projection cursor and history certify which published snapshot can
+	// reuse indexed documents. Writers and readers hold the registry lock.
+	"pkg/storage.PublishedEntityChanges.through": {class: "publication-order", owners: []string{"pkg/storage.PublishedEntityChanges.Advance"}, readers: []string{"pkg/storage.publishedEntityLog.record"}},
+	"pkg/storage.publishedEntityLog.bytes": {class: "publication-order", owners: []string{
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"}},
+	"pkg/storage.publishedEntityLog.changed": {class: "publication-order", owners: []string{
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"},
+		readers: []string{"pkg/storage.PublishedEntityChanges.Between"}},
+	"pkg/storage.publishedEntityLog.floor": {class: "publication-order", owners: []string{
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"},
+		readers: []string{"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.record"}},
+	"pkg/storage.publishedEntityLog.newest": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.record"}, readers: []string{
+		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}},
 	// Counts bytes in one encrypted restore preflight stream before any live
 	// database replacement. It is owned by that request's temporary stage.
 	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
