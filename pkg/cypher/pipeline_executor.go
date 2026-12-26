@@ -1019,7 +1019,8 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
 				matchCtx = mutationRelationshipDecisionContext(ctx)
 			}
-			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"))
+			limit := e.pipelineMatchHint(ctx, clauses[idx+1:]).earlyLimit
+			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"), limit)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1552,7 +1553,7 @@ func normalizePipelineWhitespace(query string) string {
 
 // ---- clause appliers ----
 
-func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, error) {
+func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string, limit int) ([]pipelineRow, error) {
 	shape := optionalMatchShapeFor(ctx, clause)
 	if shape.repeatable {
 		ctx = withRepeatableElements(ctx)
@@ -1609,7 +1610,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 		traversalRows = append(traversalRows, traversalRow)
 	}
 
-	expanded, err := e.applyTraversalOptionalClause(ctx, traversalRows, optionalClause[0])
+	expanded, err := e.applyGeneralOptionalClause(ctx, traversalRows, optionalClause[0], limit)
 	if err != nil {
 		return nil, err
 	}

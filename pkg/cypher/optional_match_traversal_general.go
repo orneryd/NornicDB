@@ -136,7 +136,7 @@ func (e *StorageExecutor) applySingleNodeOptionalClause(ctx context.Context, row
 	if firstParenGroup(clause.pattern) == "" {
 		return rows, nil
 	}
-	return e.applyGeneralOptionalClause(ctx, rows, clause)
+	return e.applyGeneralOptionalClause(ctx, rows, clause, -1)
 }
 func pipelineRowFromTraversalOptionalRow(row traversalOptRow) pipelineRow {
 	scope := make(pipelineRow, len(row.nodes)+len(row.rels)+len(row.values))
@@ -166,8 +166,9 @@ func pipelineRowFromTraversalOptionalRow(row traversalOptRow) pipelineRow {
 // as an independent MATCH; each left row joins with the candidates whose
 // shared-variable bindings agree by identity, and left rows with no agreeing
 // candidate are preserved with null bindings for the new variables — the
-// Apply + Optional contract.
-func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows []traversalOptRow, clause optionalMatchClause) ([]traversalOptRow, error) {
+// Apply + Optional contract. Each left row gives at least one row, so a positive
+// limit on the rows that are needed is also enough matches for one left row.
+func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows []traversalOptRow, clause optionalMatchClause, limit int) ([]traversalOptRow, error) {
 	reading := clause.reading(ctx)
 	allVars := reading.variables
 	if len(rows) == 0 || len(allVars) == 0 {
@@ -183,7 +184,7 @@ func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows [
 		if !patternVariableBoundToNull(scope, allVars) {
 			var handled bool
 			var err error
-			matched, handled, err = e.pipelineApplyMatch(withValueBindings(ctx, scope), []pipelineRow{scope}, reading.matchClause)
+			matched, handled, err = e.pipelineApplyMatchWithHint(withValueBindings(ctx, scope), []pipelineRow{scope}, reading.matchClause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: limit})
 			if err != nil {
 				return nil, err
 			}

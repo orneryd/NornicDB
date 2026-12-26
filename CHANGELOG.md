@@ -409,6 +409,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
   `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
   with the value written out it stopped after five.
+- `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
+  every path.
 
 ## [1.5.6]
 

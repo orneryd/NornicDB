@@ -59,8 +59,8 @@ func limitedReadStore(t *testing.T) *StorageExecutor {
 	return exec
 }
 
-// The LIMIT behind a MATCH ends its read, with a parameter in the condition as with the
-// value written out.
+// The LIMIT behind a MATCH ends its read, however the statement hands it on: with a
+// parameter in the condition, and behind OPTIONAL MATCH.
 func TestLimitEndsTheReadOfTheNodes(t *testing.T) {
 	params := map[string]interface{}{"x": int64(0), "y": int64(20), "w": "w", "l": int64(5), "k": int64(2), "id": int64(1), "ids": []interface{}{int64(1), int64(2)}}
 	for _, test := range []struct {
@@ -78,6 +78,13 @@ func TestLimitEndsTheReadOfTheNodes(t *testing.T) {
 		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 SET n.done = 1 RETURN n.key", 5, 5},
 		{"MERGE (a:A {id: $id}) WITH a MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 7},
 		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $x RETURN i, n.key LIMIT 5", 5, 10},
+		{"OPTIONAL MATCH (n:L) RETURN n.key LIMIT 5", 5, 5},
+		{"OPTIONAL MATCH (n:L) WHERE n.q > 0 RETURN n.key LIMIT 5", 5, 5},
+		{"OPTIONAL MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 5},
+		{"OPTIONAL MATCH (n:L) RETURN n.key SKIP $k LIMIT $l", 5, 7},
+		{"OPTIONAL MATCH (n:L) WITH n LIMIT 5 RETURN n.key", 5, 5},
+		{"OPTIONAL MATCH (n:L)-[:R]->(m:T) RETURN m.q LIMIT 5", 5, 5},
+		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > 0 RETURN a.id, n.key LIMIT 5", 5, 12},
 	} {
 		for name, parser := range map[string]func() func(){"ordinary": config.WithNornicParser, "ANTLR": config.WithANTLRParser} {
 			t.Run(name+"/"+test.statement, func(t *testing.T) {
@@ -107,9 +114,16 @@ func TestLimitReturnsEveryRowThereIs(t *testing.T) {
 		{"MATCH p = (n:L) WHERE n.q > $y AND length(p) = 0 RETURN n.key LIMIT 5", 5},
 		{"MATCH (n:L) WHERE rand() < 0.5 RETURN n.key LIMIT 5", 5},
 		{"MATCH (n:L) WHERE rand() < $p RETURN n.key LIMIT 5", 5},
+		{"OPTIONAL MATCH (n:L) WHERE rand() < $p RETURN n.key LIMIT 5", 5},
 		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $last RETURN i, n.key LIMIT 5", 4},
 		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $last + i RETURN i, n.key LIMIT 5", 1},
 		{"WITH $last AS y MATCH (n:L) WHERE n.q > y RETURN n.key LIMIT 5", 2},
+		{"OPTIONAL MATCH (n:L) WHERE n.q > $none RETURN n.key LIMIT 5", 1},
+		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > $none RETURN a.id, n.key LIMIT 5", 2},
+		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > $last RETURN a.id, n.key LIMIT 3", 3},
+		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > $last RETURN a.id, n.key SKIP 3 LIMIT 5", 1},
+		{"OPTIONAL MATCH (n:L) RETURN n.key LIMIT $zero", 0},
+		{"OPTIONAL MATCH (n:L) RETURN count(n) LIMIT 5", 1},
 		{"MATCH (n:L) WITH n WHERE n.q > $last RETURN n.key LIMIT 5", 2},
 	} {
 		t.Run(test.statement, func(t *testing.T) {
