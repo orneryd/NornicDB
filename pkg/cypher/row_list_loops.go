@@ -1,6 +1,10 @@
 package cypher
 
-import "context"
+import (
+	"context"
+	"iter"
+	"slices"
+)
 
 // The element loops of the row evaluator's list forms, one implementation
 // each for the text path (evaluateRowValueText) and the compiled programs
@@ -11,9 +15,9 @@ import "context"
 // rowQuantifierLoop is all / any / none / single(variable IN items WHERE
 // predicate), folded by quantifierFold. An unevaluated predicate leaves the
 // quantifier unresolved; an evaluated value uses the shared predicate contract.
-func rowQuantifierLoop(ctx context.Context, function string, items []interface{}, bind func(interface{}), predicate func() (interface{}, bool, error)) (interface{}, bool, error) {
+func rowQuantifierLoop(ctx context.Context, function string, list interface{}, bind func(interface{}), predicate func() (interface{}, bool, error)) (interface{}, bool, error) {
 	fold := quantifierFold{function: function}
-	for _, item := range items {
+	for item := range rowListItems(list) {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
@@ -40,12 +44,23 @@ func rowQuantifierLoop(ctx context.Context, function string, items []interface{}
 // holds (nil without a predicate) whether an element is kept, project (nil
 // without a projection) its value. An element either can't evaluate leaves
 // the comprehension unresolved.
-func rowComprehensionLoop(ctx context.Context, items []interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error)) (interface{}, bool, error) {
+func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error)) (interface{}, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	result := make([]interface{}, 0, len(items))
-	for _, item := range items {
+	var budget *rangeResultBudget
+	var items iter.Seq[interface{}]
+	var result []interface{}
+	if sequence, lazy := list.(cypherRange); lazy {
+		items = rowRangeItems(sequence)
+		budget = newRangeResultBudget(ctx)
+		result = []interface{}{}
+	} else {
+		ordinary := coerceToUnwindItems(list)
+		items = slices.Values(ordinary)
+		result = make([]interface{}, 0, len(ordinary))
+	}
+	for item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
@@ -74,7 +89,15 @@ func rowComprehensionLoop(ctx context.Context, items []interface{}, bind func(in
 				return nil, false, nil
 			}
 		}
+		if budget != nil {
+			if err := budget.grow(estimateValueBytes(value) + valueSlotBytes); err != nil {
+				return nil, false, err
+			}
+		}
 		result = append(result, value)
+	}
+	if budget != nil {
+		budget.noteList(result)
 	}
 	return result, true, nil
 }
@@ -123,7 +146,11 @@ func rowReduceLoop(ctx context.Context, form reduceForm, accumulator, listValue 
 			return bind(func() (interface{}, bool, error) { return term(index) })(accumulator, item)
 		}}
 	}
-	result, err := runReduceForm(form, accumulator, coerceToUnwindItems(listValue), bind(step), bind(predicate), appender)
+	var budget *rangeResultBudget
+	if _, lazy := listValue.(cypherRange); lazy {
+		budget = newRangeResultBudget(ctx)
+	}
+	result, err := runReduceItems(form, accumulator, rowListItems(listValue), bind(step), bind(predicate), appender, budget)
 	if err == errRowArgumentUnresolved {
 		return nil, false, nil
 	}

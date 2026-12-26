@@ -1122,7 +1122,9 @@ func (e *StorageExecutor) evaluateQuantifierWithContext(ctx context.Context, fun
 	if !parsed {
 		return nil
 	}
-	list := e.evaluateExpressionWithContextFull(ctx, listExpr, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	list := e.evaluateContextRangeOperand(ctx, listExpr, func(part string) interface{} {
+		return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	})
 	if list == nil {
 		return nil
 	}
@@ -1166,7 +1168,7 @@ func (e *StorageExecutor) evaluateQuantifierWithContext(ctx context.Context, fun
 	if needsRowStatementContext(ctx, predicate) {
 		bindAbsent(rowStatementContextKey, ctx)
 	}
-	value, _, err := rowQuantifierLoop(ctx, function, coerceToUnwindItems(list), func(item interface{}) { values[varName] = item }, func() (interface{}, bool, error) {
+	value, _, err := rowQuantifierLoop(ctx, function, list, func(item interface{}) { values[varName] = item }, func() (interface{}, bool, error) {
 		value, ok := e.evaluateQuantifierPredicate(ctx, predicate, values)
 		return value, ok, getExpressionFailure(ctx)
 	})
@@ -1186,7 +1188,9 @@ func (e *StorageExecutor) evaluateQuantifierPredicate(ctx context.Context, predi
 // predicate doesn't hold for is left out. A relationship item's type(x) /
 // id(x) projection reads a relationship map's type / _edgeId as well.
 func (e *StorageExecutor) evaluateListComprehension(ctx context.Context, varName, listExpr, condition, projection string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, paths map[string]*PathResult, allPathEdges []*storage.Edge, allPathNodes []*storage.Node, pathLength int) interface{} {
-	list := e.evaluateExpressionWithContextFull(ctx, listExpr, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	list := e.evaluateContextRangeOperand(ctx, listExpr, func(part string) interface{} {
+		return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	})
 	if list == nil {
 		return nil
 	}
@@ -1198,11 +1202,14 @@ func (e *StorageExecutor) evaluateListComprehension(ctx context.Context, varName
 			}
 			return items
 		}
-		return list
+		value, _, err := materializeRowList(ctx, list)
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+		}
+		return value
 	}
-	items, ok := toInterfaceSlice(list)
-	if !ok {
-		items = []interface{}{list}
+	if items, ok := toInterfaceSlice(list); ok {
+		list = items
 	}
 	boundNodes := make(map[string]*storage.Node, len(nodes)+1)
 	for name, node := range nodes {
@@ -1228,7 +1235,7 @@ func (e *StorageExecutor) evaluateListComprehension(ctx context.Context, varName
 			return value, true, getExpressionFailure(itemCtx)
 		}
 	}
-	result, _, err := rowComprehensionLoop(ctx, items, func(item interface{}) {
+	result, _, err := rowComprehensionLoop(ctx, list, func(item interface{}) {
 		bindEvaluationValue(varName, item, boundNodes, boundRels, values)
 	}, holds, project)
 	if err != nil {
@@ -1246,13 +1253,11 @@ func (e *StorageExecutor) evaluateReduceForm(ctx context.Context, function, inne
 		return nil
 	}
 	acc := e.evaluateExpressionWithContextFull(ctx, form.initial, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-	list := e.evaluateExpressionWithContextFull(ctx, form.list, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	list := e.evaluateContextRangeOperand(ctx, form.list, func(part string) interface{} {
+		return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	})
 	if list == nil {
 		return nil
-	}
-	items, isList := cypherListValue(list)
-	if !isList {
-		items = []interface{}{list}
 	}
 	// The accumulator and item are bound as variables (bindEvaluationValue):
 	// nodes / relationships as entities, anything else in the value scope.
@@ -1268,9 +1273,13 @@ func (e *StorageExecutor) evaluateReduceForm(ctx context.Context, function, inne
 	itemCtx := withValueBindings(ctx, values)
 	evaluate := func(expression string) func(accumulator, item interface{}) (interface{}, error) {
 		return func(accumulator, item interface{}) (interface{}, error) {
+			if err := itemCtx.Err(); err != nil {
+				return nil, err
+			}
 			bindEvaluationValue(form.accumulator, accumulator, tempNodes, tempRels, values)
 			bindEvaluationValue(form.variable, item, tempNodes, tempRels, values)
-			return e.evaluateExpressionWithContextFull(itemCtx, expression, tempNodes, tempRels, paths, allPathEdges, allPathNodes, pathLength), nil
+			value := e.evaluateExpressionWithContextFull(itemCtx, expression, tempNodes, tempRels, paths, allPathEdges, allPathNodes, pathLength)
+			return value, getExpressionFailure(itemCtx)
 		}
 	}
 	var appender *reduceAppender
@@ -1279,7 +1288,11 @@ func (e *StorageExecutor) evaluateReduceForm(ctx context.Context, function, inne
 			return evaluate(plan.terms[index])(accumulator, item)
 		}}
 	}
-	result, err := runReduceForm(form, acc, items, evaluate(form.step), evaluate(form.predicate), appender)
+	var budget *rangeResultBudget
+	if _, lazy := list.(cypherRange); lazy {
+		budget = newRangeResultBudget(ctx)
+	}
+	result, err := runReduceItems(form, acc, rowListItems(list), evaluate(form.step), evaluate(form.predicate), appender, budget)
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return nil

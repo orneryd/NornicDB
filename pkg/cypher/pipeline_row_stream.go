@@ -124,51 +124,30 @@ func pipelineUnwindUsesRange(ctx context.Context, clause string) bool {
 	if !found {
 		return false
 	}
-	var callFacts1 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(product.expression), qualifiedFunctionCall, "", &callFacts1)
-	function := callFacts1.name
-	return call && strings.EqualFold(function, "range")
+	_, _, rangeCall := rangeOperandCall(product.expression)
+	return rangeCall
 }
 
 func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (iter.Seq[interface{}], bool) {
-	var callFacts2 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(expression), qualifiedFunctionCall, "", &callFacts2)
-	function, arguments := callFacts2.name, callFacts2.inner
-	if call && strings.EqualFold(function, "range") {
-		origin := rowExpressionOrigin(row)
-		var parts rowValuePartList
-		if origin.had {
-			var buffer [8]expressionFragment
-			parts.spans = appendExpressionParts(buffer[:0], arguments, false)
-		} else {
-			parts.texts = e.splitFunctionArgs(arguments)
+	if call, offset, ok := rangeOperandCall(expression); ok {
+		if saved, advanced := advanceRowExpressionOrigin(row, offset+call.argumentStart, rowExpressionOrigin(row)); advanced {
+			defer restoreRowExpressionOrigin(row, saved)
 		}
-		values := make([]interface{}, parts.count())
-		for index := range values {
-			part, start := parts.at(index)
-			saved, bound := advanceRowExpressionOrigin(row, callFacts2.argumentStart+start, origin)
-			value, resolved := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(part), row)
-			if bound {
-				restoreRowExpressionOrigin(row, saved)
-			}
-			if !resolved {
-				pipelineItemUnevaluable(ctx, part)
-				return nil, false
-			}
-			values[index] = value
-		}
-		sequence, err := newCypherRange(values)
+		sequence, resolved, err := e.evaluateRowRange(ctx, call.inner, row,
+			func(ctx context.Context, part string, values map[string]interface{}) (interface{}, bool, error) {
+				value, ok := e.evaluateRowExpressionWithContext(ctx, part, values)
+				if !ok {
+					pipelineItemUnevaluable(ctx, part)
+				}
+				return value, ok, nil
+			})
 		if err != nil {
 			recordExpressionFailure(ctx, err)
+		}
+		if !resolved {
 			return nil, false
 		}
-		return func(yield func(interface{}) bool) {
-			for value := range sequence.values() {
-				if !yield(value) {
-					return
-				}
-			}
-		}, true
+		return rowRangeItems(sequence), true
 	}
 	items, ok := e.evaluateListForPipelineWithContext(ctx, expression, row)
 	if !ok {

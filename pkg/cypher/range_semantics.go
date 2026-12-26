@@ -3,37 +3,133 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"iter"
+	"math"
+	"slices"
+	"strings"
+	"unicode"
+
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
-	"iter"
-	"strings"
 )
 
-// evaluateCypherRange materializes range(start, end[, step]) for a row value.
-// A range can hold millions of values in one call, so the caller's
-// cancellation is observed every readProjectionCancellationInterval values,
-// the amortization the transaction wrapper's projection uses: a canceled
-// statement stops building the list instead of finishing it first.
+// Bound a single eager range result even when transaction budgeting is off.
+const maxMaterializedRangeBytes = 64 << 20
+
 func evaluateCypherRange(ctx context.Context, arguments []interface{}) ([]interface{}, error) {
 	sequence, err := newCypherRange(arguments)
 	if err != nil {
 		return nil, err
 	}
-	values := make([]interface{}, 0)
-	produced := 0
+	return sequence.materialize(ctx)
+}
+
+func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	length, overflow := sequence.cardinality()
+	const bytesPerValue = valueSlotBytes + 8 // interface slot and boxed integer
+	const listOverhead = valueSlotBytes + sliceHeaderBytes
+	if overflow || length > (math.MaxInt64-listOverhead)/bytesPerValue {
+		return nil, rangeMaterializationLimitError(math.MaxInt64)
+	}
+	bytes := int64(length)*bytesPerValue + listOverhead
+	scope := memoryScopeFromContext(ctx)
+	if err := scope.grow(bytes); err != nil {
+		return nil, err
+	}
+	if bytes > maxMaterializedRangeBytes {
+		return nil, rangeMaterializationLimitError(bytes)
+	}
+	values := make([]interface{}, int(length))
+	index := 0
 	for value := range sequence.values() {
-		if produced%readProjectionCancellationInterval == 0 {
+		if index%readProjectionCancellationInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		values = append(values, value)
-		produced++
+		values[index] = value
+		index++
+	}
+	if scope != nil && len(values) >= knownListMin {
+		scope.tracker.noteList(values, bytes)
 	}
 	return values, nil
 }
 
+func rangeMaterializationLimitError(bytes int64) error {
+	return memoryLimitExceededError(transactionMemoryLimitCode, bytes, maxMaterializedRangeBytes, 0, "range() materialization")
+}
+
 type cypherRange struct{ start, end, step int64 }
+
+// Unsigned subtraction preserves the distance between signed bounds. The only
+// overflowing cardinality is a progression spanning all 2^64 integer values.
+func (sequence cypherRange) cardinality() (count uint64, overflow bool) {
+	if sequence.step > 0 {
+		if sequence.start > sequence.end {
+			return 0, false
+		}
+		count = (uint64(sequence.end) - uint64(sequence.start)) / uint64(sequence.step)
+	} else {
+		if sequence.start < sequence.end {
+			return 0, false
+		}
+		count = (uint64(sequence.start) - uint64(sequence.end)) / (0 - uint64(sequence.step))
+	}
+	return count + 1, count == math.MaxUint64
+}
+
+func (sequence cypherRange) at(index int64) interface{} {
+	length, overflow := sequence.cardinality()
+	offset := uint64(index)
+	if index < 0 {
+		offset += length
+	}
+	if !overflow && offset >= length {
+		return nil
+	}
+	return int64(uint64(sequence.start) + offset*uint64(sequence.step))
+}
+
+func (sequence cypherRange) contains(value interface{}) interface{} {
+	length, overflow := sequence.cardinality()
+	if length == 0 && !overflow {
+		return false
+	}
+	integer, ok := rangeBound(value)
+	if !ok {
+		if cypherValueKindOf(value) == valueKindNull {
+			return nil
+		}
+		return false
+	}
+	if cypherEquality(value, integer) != true {
+		return false
+	}
+	if sequence.step > 0 {
+		return integer >= sequence.start && integer <= sequence.end &&
+			(uint64(integer)-uint64(sequence.start))%uint64(sequence.step) == 0
+	}
+	return integer <= sequence.start && integer >= sequence.end &&
+		(uint64(sequence.start)-uint64(integer))%(0-uint64(sequence.step)) == 0
+}
+
+func (sequence cypherRange) scalar(function string) (interface{}, error) {
+	switch function {
+	case "head":
+		return sequence.at(0), nil
+	case "last":
+		return sequence.at(-1), nil
+	}
+	length, overflow := sequence.cardinality()
+	if overflow || length > math.MaxInt64 {
+		return nil, newSemanticError("Neo.ClientError.Statement.ArgumentError", "NumberOutOfRange", "range() size exceeds the INTEGER limit")
+	}
+	return int64(length), nil
+}
 
 func newCypherRange(arguments []interface{}) (cypherRange, error) {
 	if len(arguments) != 2 && len(arguments) != 3 {
@@ -141,4 +237,153 @@ func namedFunctionArguments(expression, function string) []string {
 		index = close + 1
 	}
 	return arguments
+}
+
+// rangeOperandCall recognizes a standalone range whose consuming expression
+// can use the progression directly. The offset keeps diagnostics attached to
+// the original arguments when a caller records source positions.
+func rangeOperandCall(expression string) (functionCallFacts, int, bool) {
+	trimmed := strings.TrimLeftFunc(expression, unicode.IsSpace)
+	offset := len(expression) - len(trimmed)
+	expression = strings.TrimRightFunc(trimmed, unicode.IsSpace)
+	for inner, enclosed := stripEnclosingExpressionParentheses(expression); enclosed; inner, enclosed = stripEnclosingExpressionParentheses(expression) {
+		offset += len(expression) - len(strings.TrimLeftFunc(expression[1:], unicode.IsSpace))
+		expression = inner
+	}
+	if len(expression) < len("range()") || !equalFoldASCII(expression[:len("range")], "range") {
+		return functionCallFacts{}, 0, false
+	}
+	var call functionCallFacts
+	if !inspectFunctionCall(expression, qualifiedFunctionCall, "", &call) || !equalFoldASCII(call.name, "range") {
+		return functionCallFacts{}, 0, false
+	}
+	return call, offset, true
+}
+
+// The lazy representation stays inside a consumer. Returned or stored
+// Cypher lists use materialize and retain their existing representation.
+func (e *StorageExecutor) evaluateRowRangeOperand(ctx context.Context, expression string, values map[string]interface{}, evaluate rowValueEvaluator) (interface{}, bool, error) {
+	if _, bound := values[strings.TrimSpace(expression)]; !bound {
+		if call, offset, ok := rangeOperandCall(expression); ok {
+			if saved, advanced := advanceRowExpressionOrigin(values, offset+call.argumentStart, rowExpressionOrigin(values)); advanced {
+				defer restoreRowExpressionOrigin(values, saved)
+			}
+			sequence, resolved, err := e.evaluateRowRange(ctx, call.inner, values, evaluate)
+			if err != nil || !resolved {
+				return nil, resolved, err
+			}
+			return sequence, true, nil
+		}
+	}
+	return evaluate(ctx, expression, values)
+}
+
+func (e *StorageExecutor) evaluateRowRange(ctx context.Context, argument string, values map[string]interface{}, evaluate rowValueEvaluator) (cypherRange, bool, error) {
+	origin := rowExpressionOrigin(values)
+	var parts rowValuePartList
+	if origin.had {
+		var buffer [8]expressionFragment
+		parts.spans = appendExpressionParts(buffer[:0], argument, false)
+	} else {
+		parts.texts = e.splitFunctionArgs(argument)
+	}
+	var local [3]interface{}
+	arguments := local[:0]
+	for index := 0; index < parts.count(); index++ {
+		part, start := parts.at(index)
+		saved, bound := advanceRowExpressionOrigin(values, start, origin)
+		value, resolved, err := evaluate(ctx, strings.TrimSpace(part), values)
+		if bound {
+			restoreRowExpressionOrigin(values, saved)
+		}
+		if err != nil || !resolved {
+			return cypherRange{}, resolved, err
+		}
+		arguments = append(arguments, value)
+	}
+	sequence, err := newCypherRange(arguments)
+	return sequence, err == nil, err
+}
+
+func (c *rowValueCompiler) compileRangeOperand(ctx context.Context, part expressionFragment) (rowValueNode, rowValueInfo) {
+	if _, _, ok := rangeOperandCall(part.text); ok {
+		text := strings.TrimSpace(part.text)
+		start := part.start + len(part.text) - len(strings.TrimLeftFunc(part.text, unicode.IsSpace))
+		return bound(text, c.sourceValue(start, &rowRangeOperandNode{text: text}), impureRowValue())
+	}
+	return c.compile(ctx, part)
+}
+
+type rowRangeOperandNode struct{ text string }
+
+func (n *rowRangeOperandNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	return e.evaluateRowRangeOperand(ctx, n.text, values, e.evaluateRowValue)
+}
+
+func rowRangeItems(sequence cypherRange) iter.Seq[interface{}] {
+	return func(yield func(interface{}) bool) {
+		for value := range sequence.values() {
+			if !yield(value) {
+				return
+			}
+		}
+	}
+}
+
+func rowListItems(list interface{}) iter.Seq[interface{}] {
+	if sequence, lazy := list.(cypherRange); lazy {
+		return rowRangeItems(sequence)
+	}
+	return slices.Values(coerceToUnwindItems(list))
+}
+
+func materializeRowList(ctx context.Context, list interface{}) (interface{}, bool, error) {
+	if sequence, lazy := list.(cypherRange); lazy {
+		items, err := sequence.materialize(ctx)
+		return items, err == nil, err
+	}
+	return list, true, nil
+}
+
+// A streaming consumer never charges for an input list it didn't build.
+// Charge output values as comprehensions and list-producing reductions keep them.
+type rangeResultBudget struct {
+	scope *memoryScope
+	bytes int64
+}
+
+func newRangeResultBudget(ctx context.Context) *rangeResultBudget {
+	return &rangeResultBudget{scope: memoryScopeFromContext(ctx)}
+}
+
+func (b *rangeResultBudget) grow(bytes int64) error {
+	if bytes > maxMaterializedRangeBytes-b.bytes {
+		return rangeMaterializationLimitError(bytes)
+	}
+	if err := b.scope.grow(bytes); err != nil {
+		return err
+	}
+	b.bytes += bytes
+	return nil
+}
+
+func (b *rangeResultBudget) noteList(values []interface{}) {
+	if b.scope != nil && len(values) >= knownListMin {
+		b.scope.tracker.noteList(values, b.bytes)
+	}
+}
+
+// The context evaluator keeps its entity and path bindings in its callback;
+// only the direct operand is allowed to return a private range value.
+func (e *StorageExecutor) evaluateContextRangeOperand(ctx context.Context, operand string, evaluate func(string) interface{}) interface{} {
+	value, _, err := e.evaluateRowRangeOperand(ctx, operand, valueBindingsFromContext(ctx),
+		func(_ context.Context, part string, _ map[string]interface{}) (interface{}, bool, error) {
+			value := evaluate(part)
+			return value, true, getExpressionFailure(ctx)
+		})
+	if err != nil {
+		recordExpressionFailure(ctx, err)
+		return nil
+	}
+	return value
 }

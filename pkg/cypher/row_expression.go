@@ -901,7 +901,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 	if positions != nil {
 		saved, bound = advanceRowExpressionOrigin(values, insideStart+positions.list, origin)
 	}
-	listValue, ok, err := e.evaluateRowValue(operationCtx, listExpression, values)
+	listValue, ok, err := e.evaluateRowRangeOperand(operationCtx, listExpression, values, e.evaluateRowValue)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -916,7 +916,8 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 	}
 	if predicate == "" && projection == "" {
 		// [x IN v] is v itself, list or not, as in Neo4j.
-		return listValue, true, true, nil
+		value, resolved, err := materializeRowList(operationCtx, listValue)
+		return value, true, resolved, err
 	}
 	// One scope for every element, as in evaluateRowQuantifier.
 	scope := make(map[string]interface{}, len(values)+1)
@@ -953,7 +954,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 			return e.evaluateRowValue(operationCtx, projection, scope)
 		}
 	}
-	value, resolved, err := rowComprehensionLoop(operationCtx, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, holds, project)
+	value, resolved, err := rowComprehensionLoop(operationCtx, listValue, func(item interface{}) { scope[variable] = item }, holds, project)
 	return value, true, resolved, err
 }
 
@@ -1071,7 +1072,7 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 	}
 	origin := rowExpressionOrigin(values)
 	saved, bound := bindBorrowedExpressionOrigin(values, expr, listExpression, origin)
-	listValue, ok, err := evaluate(ctx, listExpression, values)
+	listValue, ok, err := e.evaluateRowRangeOperand(ctx, listExpression, values, evaluate)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -1094,7 +1095,7 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 	for name, value := range values {
 		scope[name] = value
 	}
-	value, resolved, err := rowQuantifierLoop(ctx, function, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
+	value, resolved, err := rowQuantifierLoop(ctx, function, listValue, func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
 		if saved, bound := bindBorrowedExpressionOrigin(scope, expr, predicate, origin); bound {
 			defer restoreRowExpressionOrigin(scope, saved)
 		}
@@ -1992,7 +1993,7 @@ func (e *StorageExecutor) evaluateRowMembershipValue(ctx context.Context, expr, 
 	// The haystack is the predicate's trimmed tail: the predicate's end less
 	// its length is exactly where it starts.
 	saved, bound := advanceRowExpressionOrigin(values, len(expr)-len(right), rowExpressionOrigin(values))
-	haystack, rightOK, err := e.evaluateRowValue(ctx, right, values)
+	haystack, rightOK, err := e.evaluateRowRangeOperand(ctx, right, values, e.evaluateRowValue)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -2012,6 +2013,9 @@ func (e *StorageExecutor) evaluateRowMembershipValue(ctx context.Context, expr, 
 func rowMembershipOfValues(needle, haystack interface{}, identity bool) (interface{}, bool) {
 	if haystack == nil {
 		return nil, true
+	}
+	if sequence, ok := haystack.(cypherRange); ok {
+		return sequence.contains(needle), true
 	}
 	items := coerceToUnwindItems(haystack)
 	if len(items) == 0 {

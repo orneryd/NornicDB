@@ -167,6 +167,19 @@ func compileRowPredicateValue(ctx context.Context, expr string) rowValueNode {
 	return node
 }
 
+func compileRowPredicateRangeOperand(ctx context.Context, expr string) rowValueNode {
+	if _, _, ok := rangeOperandCall(expr); !ok {
+		return compileRowPredicateValue(ctx, expr)
+	}
+	compiler := rowValueCompiler{origins: profilePredicateSource(ctx) != ""}
+	part := expressionPart(expr)
+	if compiler.origins {
+		part = profilePredicateSourceFragment(profilePredicateSource(ctx), expr)
+	}
+	node, _ := compiler.compileRangeOperand(ctx, part)
+	return node
+}
+
 // compileRowPredicateParts compiles a predicate as evaluateRowPredicateParts
 // evaluates it.
 func compileRowPredicateParts(ctx context.Context, expr string) rowPredicateNode {
@@ -232,7 +245,7 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 		negated  bool
 	}{{" NOT IN ", true}, {" IN ", false}} {
 		if left, right, ok := splitByOperatorOutsideCase(expr, membership.operator, true, true); ok {
-			return &rowPredicateMembershipNode{text: expr, needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateValue(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
+			return &rowPredicateMembershipNode{text: expr, needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateRangeOperand(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
 		}
 	}
 	if _, _, _, isTypePredicate, _ := splitTypePredicate(expr); isTypePredicate {

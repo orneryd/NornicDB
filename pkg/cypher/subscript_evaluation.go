@@ -33,6 +33,22 @@ func (e *StorageExecutor) evaluateCypherSubscript(ctx context.Context, baseExpre
 	if base == nil || indexValue == nil {
 		return nil, true, nil
 	}
+	if sequence, lazy := base.(cypherRange); lazy {
+		if index, ok := rowSubscriptIndex(indexValue); ok {
+			return sequence.at(int64(index)), true, nil
+		}
+		// Preserve the ordinary error for a small list. Large sequences
+		// cannot be rendered in an error message without materializing it.
+		length, overflow := sequence.cardinality()
+		if !overflow && length <= 32 {
+			items, err := sequence.materialize(ctx)
+			if err != nil {
+				return nil, false, err
+			}
+			return nil, false, listSubscriptIndexError(items, indexValue)
+		}
+		return nil, false, invalidSubscriptTypeError("list index requires an INTEGER", indexValue)
+	}
 	_, isNode := base.(*storage.Node)
 	_, isRelationship := base.(*storage.Edge)
 	_, isRemote := base.(storage.RemoteEntityValue)
@@ -130,19 +146,30 @@ func evaluateCypherListSlice(base interface{}, lowerExpression, upperExpression 
 type rowSubscriptNode struct {
 	base, index     string
 	variable, chain string
+	rangeReceiver   bool
 }
 
 func prepareRowSubscript(base, index string) *rowSubscriptNode {
 	base = strings.TrimSpace(base)
 	variable, chain, _ := rowPropertyChainShape(base)
-	return &rowSubscriptNode{base: base, index: index, variable: variable, chain: chain}
+	_, _, rangeReceiver := rangeOperandCall(base)
+	if rangeReceiver {
+		_, _, slice := staticSliceBounds(index)
+		rangeReceiver = !slice
+	}
+	return &rowSubscriptNode{base: base, index: index, variable: variable, chain: chain, rangeReceiver: rangeReceiver}
 }
 
 func (n *rowSubscriptNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
 	source, bound := values[n.variable]
 	_, precomputed := values[n.base]
 	borrow := n.variable != "" && bound && !precomputed
+	rangeReceiver := n.rangeReceiver
 	return e.evaluateCypherSubscript(ctx, n.base, n.index, func(part string) (interface{}, bool, error) {
+		if rangeReceiver {
+			rangeReceiver = false
+			return e.evaluateRowRangeOperand(ctx, part, values, e.evaluateRowValue)
+		}
 		if !borrow {
 			return e.evaluateRowValue(ctx, part, values)
 		}
