@@ -21,6 +21,8 @@ const (
 	sagaConditionBank = sagaFilmLayers * 2 * (3*sagaDim + sagaFilmRank)
 	sagaResidual      = sagaStride
 	sagaSpanState     = 2 * sagaStride
+	ordinaryFilmDown  = 1 << 31
+	ordinaryFilmUp    = 1 << 30
 )
 
 // SAGAOrdinarySpan identifies consecutive non-hybrid layers using one set
@@ -82,18 +84,26 @@ func (t *Ternary) PrepareSAGAOrdinary(data []float32, spans []SAGAOrdinarySpan) 
 		var cmd VkCommandBuffer
 		err := d.recordExactLayer(&cmd, span.Start, func(r exactLayerRecording) {
 			phase := uint32(4 * (span.Bank + 1))
+			prepare := func(r exactLayerRecording, stage uint32) {
+				r.dispatch(p, set, stage, 1)
+				r.barrier()
+				if span.Bank >= 0 {
+					r.dispatch(p, set, stage|ordinaryFilmDown, sagaFilmRank)
+					r.barrier()
+					r.dispatch(p, set, stage|ordinaryFilmUp, sagaDim/128)
+					r.barrier()
+				}
+			}
 			r.upload(g.ordinaryIO, g.scratch, toDevice[:])
 			for layer := span.Start; layer < span.End; layer++ {
 				r.layer = uint32(layer)
-				r.dispatch(p, set, phase, 1)
-				r.barrier()
+				prepare(r, phase)
 				r.dispatch(g.exactQuant, g.exactNorms, exactPrepareRecurrentInput, 3)
 				r.barrier()
 				const advanceSpanState = 9
 				t.recordExactRecurrent(r, advanceSpanState, exactQuantizeRecurrentFromRaw)
 				r.barrier()
-				r.dispatch(p, set, phase+1, 1)
-				r.barrier()
+				prepare(r, phase+1)
 				r.dispatch(g.exactQuant, g.exactNorms, exactPrepareMLPInput, 1)
 				r.barrier()
 				t.recordExactMLP(r, exactQuantizeMLPFromRaw)

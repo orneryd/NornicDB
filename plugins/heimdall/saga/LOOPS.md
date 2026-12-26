@@ -284,6 +284,36 @@ sidecars and the same single-stream workload, against `9ccf1be51`.
 Individual decode timings varied more than the difference between
 precision modes. The FP16 mode did not show an end-to-end speedup.
 
+The Radeon VII also supports packed signed INT8 dot products. A prototype
+unpacked the original two-bit ternary codes inside the shader and matched
+the bit-plane projections exactly. For the `13824 × 2560` MLP gate, median
+dispatch-and-wait time dropped from 106 to 77 μs on the isolated synthetic
+matrix. In the real decoder, replacing the gate projections matched the
+256-step trained trace, but five interleaved runs measured 29.58 tokens/s
+with bit planes and 29.40 with packed dot products. This prototype also
+needed a second gate weight layout to serve the existing projection paths,
+so the published runtime retains bit planes.
+
+### Parallel FiLM rows on Radeon VII
+
+GPU timestamps put the two FiLM stages at roughly 5 ms of a 9 ms,
+14-layer conditioned span in a diagnostic run. Giving each FiLM down
+projection row its own workgroup lets neighboring lanes load the row
+together. One lane still accumulates it in the original FP32 order. A
+separate dispatch distributes the up projection over the output channels.
+These dispatches stay in the same span command buffer, and the next
+quantization checks nonfinite results before the span can commit.
+
+On the trained two-loop pilot, five interleaved 32-step runs measured
+**29.00 → 35.12 tokens/s** (21%) against `717b75619` on the physical Radeon VII.
+The 256-step trace matched bit for bit, and all four ambiguous spans left
+their original residuals and recurrent state untouched before fallback.
+Decode excludes model loading and prefill.
+
+A four-row Metal projection tile also matched the trained trace on Louise.
+The timing ran alongside other builds, tests, and high swap use. It
+does not establish a speedup, so the published Metal tile remains unchanged.
+
 ### Earlier decode and memory-bandwidth measurements
 
 A two-loop token applies 48 backbone layers and the vocabulary head. They

@@ -20,11 +20,13 @@ layout(push_constant) uniform Params { uint layer; uint stage; };
 const uint D=2560, H=6912, Rank=16, Raw=30000;
 const uint Residual=33540, Status=Residual+D, ConditionSize=3*D+Rank;
 const uint FilmLayers=24, FilmSize=FilmLayers*4*D*Rank;
+// Leave the raw input and its three quantizer status words intact.
+const uint Low=32564;
+const uint FilmDown=0x80000000u, FilmUp=0x40000000u;
 shared double sums[128];
 shared float rms;
 shared float projectedScale;
-shared float affineInput[D];
-shared float low[Rank];
+shared float rowWeights[D];
 shared uint ambiguous;
 
 float finiteActivation(float value) {
@@ -35,13 +37,47 @@ float finiteActivation(float value) {
     return value;
 }
 
+void filmDown(uint t,uint film,uint affine) {
+    uint row=gl_WorkGroupID.x;
+    for(uint j=t;j<D;j+=128) rowWeights[j]=weights[film+row*D+j];
+    barrier();
+    if(t==0) {
+        // Stage a row cooperatively, then accumulate it in reference order.
+        precise float value=0.0;
+        for(uint j=0;j<D;j+=8) {
+            [[unroll]] for(uint k=0;k<8;k++) value+=rowWeights[j+k]*s[Raw+j+k];
+        }
+        s[Low+row]=value*weights[affine+3*D+row];
+    }
+}
+
+void filmUp(uint t,uint film) {
+    uint j=128*gl_WorkGroupID.x+t;
+    precise float value=0.0;
+    [[unroll]] for(uint k=0;k<Rank;k++) value+=weights[film+D*Rank+j*Rank+k]*s[Low+k];
+    // The next quantizer checks this input for nonfinite results before
+    // the span can commit any state.
+    precise float result=s[Raw+j]+value;
+    s[Raw+j]=result;
+}
+
 void main() {
     uint t=gl_LocalInvocationID.x;
     uint phase=stage&3u;
-    uint bank=stage>>2;
+    uint bank=(stage&~(FilmDown|FilmUp))>>2;
     bool conditioned=bank!=0u;
     uint condition=FilmSize+((bank-1u)*FilmLayers+(layer-8u))*2u*ConditionSize;
     uint cond=condition+(phase==2?ConditionSize:0);
+    uint film=(((layer-8u)*2u)+(phase==1?1u:0u))*2u*D*Rank;
+    uint affine=condition+(phase==1?ConditionSize:0);
+    if((stage&FilmDown)!=0u) {
+        filmDown(t,film,affine);
+        return;
+    }
+    if((stage&FilmUp)!=0u) {
+        filmUp(t,film);
+        return;
+    }
     if(t==0) {
         ambiguous=uint(s[Status])|(phase==0?0u:uint(s[D]));
         if(phase!=0) projectedScale=float(double(s[D+1])/127.0lf);
@@ -79,32 +115,11 @@ void main() {
     barrier();
     precise double inv=1.0lf/double(rms);
     uint norm=layer*(9*D+H)+(phase==1?6*D:0);
-    uint film=(((layer-8u)*2u)+(phase==1?1u:0u))*2u*D*Rank;
-    uint affine=condition+(phase==1?ConditionSize:0);
     for(uint j=t;j<D;j+=128) {
         precise float weighted=s[Residual+j]*norms[norm+j];
         precise float z=float(double(weighted)*inv);
         if(conditioned) z=z*weights[affine+j]+weights[affine+D+j];
-        affineInput[j]=finiteActivation(z);
-    }
-    barrier();
-    if(conditioned) {
-        if(t<Rank) {
-            // A lane owns an entire row: never reassociate its accumulation.
-            precise float value=0.0;
-            for(uint j=0;j<D;j+=8) {
-                [[unroll]] for(uint k=0;k<8;k++) value+=weights[film+(j+k)*Rank+t]*affineInput[j+k];
-            }
-            low[t]=finiteActivation(value*weights[affine+3*D+t]);
-        }
-        barrier();
-        for(uint j=t;j<D;j+=128) {
-            precise float value=0.0;
-            [[unroll]] for(uint k=0;k<Rank;k++) value+=weights[film+D*Rank+j*Rank+k]*low[k];
-            s[Raw+j]=finiteActivation(affineInput[j]+value);
-        }
-    }else{
-        for(uint j=t;j<D;j+=128) s[Raw+j]=affineInput[j];
+        s[Raw+j]=finiteActivation(z);
     }
     barrier();
     if(t==0) s[Status]=float(ambiguous);

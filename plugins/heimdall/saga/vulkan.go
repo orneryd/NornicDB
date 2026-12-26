@@ -133,11 +133,7 @@ func (g *gpu) prepareOrdinary(m *model) error {
 	weights := make([]float32, 0, elrLayers*4*width*elrRank)
 	for _, layer := range m.elr.passes[0][0].layers {
 		for _, film := range layer {
-			for col := range width {
-				for row := range elrRank {
-					weights = append(weights, film.down[row*width+col])
-				}
-			}
+			weights = append(weights, film.down...)
 			weights = append(weights, film.up...)
 		}
 	}
