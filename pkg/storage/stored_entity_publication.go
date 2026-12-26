@@ -169,10 +169,25 @@ type storedEntityCapture struct {
 	// staged is read while the caller holds the transaction mutex and entity
 	// authority. It supplies both cuts and reuses an already prepared delta.
 	staged *BadgerTransaction
-	// A preparer may retain the detached predecessor in its private operation
-	// snapshot. Other captures leave the transaction's operation slice untouched.
-	preparedOperations []Operation
-	countsOnly         bool
+	// operations are the entity operations of a commit that has no staged
+	// transaction here.
+	operations []Operation
+	// countsOnly serves an observer that reads only the presence of each entity.
+	// Its pairs name the images the commit's operations already hold
+	// (newCommitStates). Only an entity whose image no operation holds, such as a
+	// relationship removed with its node, is read for its own.
+	countsOnly bool
+}
+
+// countedAfter is the final image an operation holds, for a count-only pair.
+// The write-behind buffer gives the buffered image its embedding revision when
+// it takes the commit over, so the pair then keeps its own header of it.
+func (b *BadgerEngine) countedAfter(node *Node) *Node {
+	if node == nil || b.writeBehind == nil {
+		return node
+	}
+	header := *node
+	return &header
 }
 
 func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request storedEntityCapture) ([]StoredEntityChange, error) {
@@ -180,24 +195,12 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		return nil, err
 	}
 	keys, before, after := request.keys, request.before, request.after
-	// Only borrow immutable strings from final images already decoded for this commit.
-	var decodedFinalNodes map[NodeID]*Node
-	var pinnedBeforeNodes map[NodeID]*Operation
-	var reusePinnedChunks bool
+	operations, pinned := request.operations, false
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
 		}
-		for i := range tx.operations {
-			op := &tx.operations[i]
-			if op.decodedFinalProps && op.Node != nil {
-				if decodedFinalNodes == nil {
-					decodedFinalNodes = make(map[NodeID]*Node)
-				}
-				decodedFinalNodes[op.Node.ID] = op.Node
-			}
-		}
-		operations := tx.physicalOperationsLocked()
+		operations = tx.physicalOperationsLocked()
 		var err error
 		keys, err = appendOperationKeys(ctx, make([]any, 0, len(operations)), nil, operations, true)
 		if err != nil {
@@ -210,34 +213,19 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		decodes := &tx.chunkDecodes
 		before = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, decodes: decodes}, acknowledged: b.writeBehind, boundaries: b.storedEntityObservers.Load()}
 		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes, chunkMode: takeFinalChunk}}
-		// An anchored update already read its predecessor from this exact
-		// pinned Badger snapshot. Reuse that private image only while the
-		// logical and physical snapshots coincide; a rebase or write-behind
-		// overlay must still resolve its own prior cut below.
-		if tx.readsPinnedSnapshotBodyLocked() && tx.badgerTx.ReadTs() == tx.snapshotTx.ReadTs() {
-			source := tx.operations
-			if request.preparedOperations != nil {
-				source = request.preparedOperations
-			}
-			for i := range source {
-				op := &source[i]
-				if op.Type != OpUpdateNode || !op.nodeAnchorEligible || op.OldNode == nil {
-					continue
-				}
-				if pinnedBeforeNodes == nil {
-					pinnedBeforeNodes = make(map[NodeID]*Operation)
-				}
-				if _, exists := pinnedBeforeNodes[op.NodeID]; !exists {
-					pinnedBeforeNodes[op.NodeID] = op
-					if request.countsOnly && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == tx.badgerTx.ReadTs() {
-						reusePinnedChunks = true
-					}
-				}
-			}
-			if reusePinnedChunks {
-				reusePinnedChunks = tx.stagedChunkRecordsUntouched()
-			}
-		}
+		// An update or a delete already read its predecessor from this exact
+		// pinned Badger snapshot. A complete capture copies that private image
+		// only while the logical and physical snapshots coincide; a rebase or
+		// write-behind overlay must still resolve its own prior cut below.
+		pinned = tx.readsPinnedSnapshotBodyLocked() && tx.badgerTx.ReadTs() == tx.snapshotTx.ReadTs()
+	}
+	states, err := newCommitStates(ctx, operations)
+	if err != nil {
+		return nil, err
+	}
+	// A staged capture trusts an image only for a key the commit writes.
+	written := func(key []byte) bool {
+		return after.read.stagedWrites == nil || after.read.stagedWrites[string(key)] != nil
 	}
 	// Only entity keys reach the change list, so only they size it: the list also
 	// carries the far more numerous fact records the capture never reads. A
@@ -269,18 +257,11 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		switch id := key.(type) {
 		case NodeID:
 			read := func() error {
-				if op := pinnedBeforeNodes[id]; op != nil {
-					pinned := op.OldNode
-					if request.countsOnly && namespaceForNodeID(id) == request.staged.namespace {
-						// Only the scalar observer sees this private image. Public and
-						// subsequently promoted full observers receive detached copies.
-						change.BeforeNode = copyNodeWithChunks(pinned, pinned.ChunkEmbeddings)
-						if request.preparedOperations != nil && !op.nodePriorStaged {
-							op.OldNode = change.BeforeNode
-						}
-					} else {
-						change.BeforeNode = copyNode(pinned)
-					}
+				if held := states.nodes[id].before; held != nil && request.countsOnly {
+					change.BeforeNode = held
+					return nil
+				} else if held != nil && pinned {
+					change.BeforeNode = copyNode(held)
 					return nil
 				}
 				var err error
@@ -296,22 +277,28 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 				err = ctx.Err()
 			}
 			if err == nil {
-				view := after
-				if n := decodedFinalNodes[id]; n != nil {
-					view.knownStrings = n.Properties
-				}
-				if op := pinnedBeforeNodes[id]; reusePinnedChunks && op != nil && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
-					prior := op.OldNode.ChunkEmbeddings
-					pending := request.staged.pendingNodes[id]
-					// Reconciliation retains this outer slice only for carried vectors.
-					if pending != nil && len(prior) > 0 && len(prior) == len(pending.ChunkEmbeddings) && &prior[0] == &pending.ChunkEmbeddings[0] {
-						view.read.verifiedChunks = prior
+				held := states.nodes[id].after
+				if held != nil && request.countsOnly && written(nodeKey(id)) {
+					change.AfterNode = b.countedAfter(held)
+				} else {
+					view := after
+					if held != nil {
+						// Only its immutable strings are borrowed.
+						view.knownStrings = held.Properties
 					}
+					change.AfterNode, err = view.node(ctx, b, id)
 				}
-				change.AfterNode, err = view.node(ctx, b, id)
 			}
 		case EdgeID:
-			read := func() error { var err error; change.BeforeEdge, err = before.edge(ctx, b, id); return err }
+			read := func() error {
+				if held := states.edges[id].before; held != nil && request.countsOnly {
+					change.BeforeEdge = held
+					return nil
+				}
+				var err error
+				change.BeforeEdge, err = before.edge(ctx, b, id)
+				return err
+			}
 			if before.boundaries != nil && (*before.boundaries)[namespaceForEdgeID(id)].boundary != nil {
 				err = (*before.boundaries)[namespaceForEdgeID(id)].boundary.WithStoredEntityRead(StoredEntityEdgePriorRead, string(id), read)
 			} else {
@@ -321,7 +308,11 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 				err = ctx.Err()
 			}
 			if err == nil {
-				change.AfterEdge, err = after.edge(ctx, b, id)
+				if held := states.edges[id].after; held != nil && request.countsOnly && written(edgeKey(id)) {
+					change.AfterEdge = held
+				} else {
+					change.AfterEdge, err = after.edge(ctx, b, id)
+				}
 			}
 		}
 		if err != nil {
@@ -542,7 +533,7 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		prior := cw.db.newTxnAt(readTs, false)
 		defer prior.Discard()
 		var err error
-		changes, err = cw.engine.captureStoredEntityChanges(ctx, storedEntityCapture{keys: keys, before: storedEntityView{read: embeddingRecordReader{txn: prior, decodes: cw.chunkDecodes}, boundaries: registry}, after: storedEntityView{read: embeddingRecordReader{txn: cw.txn, decodes: cw.chunkDecodes}}})
+		changes, err = cw.engine.captureStoredEntityChanges(ctx, storedEntityCapture{keys: keys, operations: cw.entityOperations, countsOnly: countsOnly, before: storedEntityView{read: embeddingRecordReader{txn: prior, decodes: cw.chunkDecodes}, boundaries: registry}, after: storedEntityView{read: embeddingRecordReader{txn: cw.txn, decodes: cw.chunkDecodes}}})
 		if err != nil {
 			return err
 		}

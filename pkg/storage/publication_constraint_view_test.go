@@ -46,10 +46,9 @@ func TestPublicationConstraintViewPreservesNodeKeysAndNamespace(t *testing.T) {
 	require.Equal(t, want, publicationKeys1)
 	unchanged := append([]any(nil), want[:4]...)
 	unchanged[3] = AffectedFact{NodeID: old.ID, Label: "Person", Before: true}
-	unchanged = append(unchanged, want[4])
 	publicationKeys2, publicationErr := appendNodePublicationKeys(t.Context(), nil, &view, old.ID, old, old)
 	require.NoError(t, publicationErr)
-	require.Equal(t, unchanged, publicationKeys2, "unchanged values have one dependency")
+	require.Equal(t, unchanged, publicationKeys2, "an unchanged value is ordered by its node")
 	other := *written
 	other.ID = "beta:n"
 	publicationKeys3, publicationErr := appendNodePublicationKeys(t.Context(), nil, &view, other.ID, nil, &other)

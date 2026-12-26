@@ -178,7 +178,7 @@ func TestAdmittedUniqueValueWriteCompletesDuringCloseDrain(t *testing.T) {
 			require.NoError(t, b.BulkCreateNodes(t.Context(), []*Node{{ID: "test:a"}, {ID: "test:b"}}))
 			require.NoError(t, b.BulkCreateEdges(t.Context(), []*Edge{{ID: "test:r", StartNode: "test:a", EndNode: "test:b", Type: "LINK", Properties: map[string]any{"uid": "old"}}}))
 			// Another owner holds the unique value the write needs.
-			keys, err := schema.appendConstraintValueKeys(context.Background(), nil, []*Node{{ID: "test:holder", Labels: []string{"Doc"}, Properties: map[string]any{"uid": "v"}}}, nil)
+			keys, err := schema.appendConstraintValueKeys(context.Background(), nil, []nodeValueImage{{node: &Node{ID: "test:holder", Labels: []string{"Doc"}, Properties: map[string]any{"uid": "v"}}}}, nil)
 			require.NoError(t, err)
 			edgeKeys, err := schema.appendConstraintValueKeys(context.Background(), nil, nil, []*Edge{{ID: "test:holder", StartNode: "test:a", EndNode: "test:b", Type: "LINK", Properties: map[string]any{"uid": "v"}}})
 			require.NoError(t, err)

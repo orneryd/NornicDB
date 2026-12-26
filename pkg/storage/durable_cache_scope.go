@@ -302,9 +302,17 @@ func (state *durableCacheState) collectIndexChangesLocked(cut uint64, namespace 
 // commitDurableWrite is the retained managed writer's physical action. Cache
 // revocation belongs inside the action, after successful durability and before
 // oracle completion. Preparation/replay pass a context with no semantic owner.
-func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
+func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter, written func()) error {
 	txn.EnableOrderedWrites()
-	return m.durableAction(ts, scope, ctx, journal, func() error { return txn.CommitAt(ts, nil) })
+	return m.durableAction(ts, scope, ctx, journal, func() error {
+		if err := txn.CommitAt(ts, nil); err != nil {
+			return err
+		}
+		if written != nil {
+			written()
+		}
+		return nil
+	})
 }
 
 // durableAction also encloses Badger's raw restore/reset actions. Those APIs

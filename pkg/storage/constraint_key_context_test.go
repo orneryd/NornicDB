@@ -14,11 +14,11 @@ func TestConstraintKeyPreparationCancellationDoesNotAdmitPartialKeys(t *testing.
 	c := Constraint{Name: "tuple", Type: ConstraintUnique, Label: "P", Properties: []string{"a", "b"}}
 	require.NoError(t, schema.AddConstraint(c))
 	node := &Node{ID: "test:p", Labels: []string{"P"}, Properties: map[string]interface{}{"a": int64(1), "b": int64(2)}}
-	keys, err := schema.appendConstraintValueKeys(newIndexPollCancelContext(t, 4), nil, []*Node{node}, nil)
+	keys, err := schema.appendConstraintValueKeys(newIndexPollCancelContext(t, 4), nil, []nodeValueImage{{node: node}}, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, keys)
 	require.Empty(t, schema.uniqueConstraintCommitLocks)
-	healthy, err := schema.appendConstraintValueKeys(t.Context(), nil, []*Node{node}, nil)
+	healthy, err := schema.appendConstraintValueKeys(t.Context(), nil, []nodeValueImage{{node: node}}, nil)
 	require.NoError(t, err)
 	require.Len(t, healthy, 1)
 	merge, err := schema.uniqueMergeKeys(t.Context(), node.Labels, node.Properties)

@@ -166,8 +166,9 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 			require.NoError(t, err)
 			defer p.Abort()
 			require.Same(t, &tx.operations[0].OldNode.ChunkEmbeddings[0][0], &p.changes[0].BeforeNode.ChunkEmbeddings[0][0], "count-only preparation should retain the private predecessor chunks")
-			require.Same(t, p.changes[0].BeforeNode, p.operations[0].OldNode, "count-only diagnostics retain one detached predecessor")
-			require.NotSame(t, tx.operations[0].OldNode, p.operations[0].OldNode)
+			require.Same(t, tx.operations[0].OldNode, p.changes[0].BeforeNode, "count-only preparation makes no image of its own")
+			require.Same(t, tx.operations[0].OldNode, p.operations[0].OldNode)
+			require.Same(t, tx.operations[0].Node, p.changes[0].AfterNode)
 			p.Operations()[0].OldNode.Properties["history"].([]int64)[0] = 111
 			p.Changes()[0].BeforeNode.Properties["history"].([]int64)[0] = 222
 			require.Equal(t, []int64{42, 7}, p.Operations()[0].OldNode.Properties["history"])

@@ -67,6 +67,13 @@ type commitWriter struct {
 	beforeLarge func(context.Context) error
 	// onBatch, when set, is told about every batch the writer opens.
 	onBatch func(next *badger.Txn)
+
+	// published is set the moment the commit can no longer be taken back, before
+	// any code of its publication runs: an ordinary commit once it is written, a
+	// large one once it released the commit gate. From then on abort does
+	// nothing, and the owner completes the commit instead of giving it back.
+	published bool
+	completed bool // the owner has begun to complete the published commit
 }
 
 func (b *BadgerEngine) newCommitWriter(ctx context.Context, db *managedBadgerDB, txn *badger.Txn) *commitWriter {
@@ -123,9 +130,13 @@ func (cw *commitWriter) commitTokens(ctx context.Context, txn *badger.Txn) error
 
 // finish commits: an ordinary commit after persisting its property-key
 // tokens, or a large commit's last batch, publishing it. On error the
-// caller must abort.
+// caller must abort. The listeners are told nothing then, even if the commit
+// is written and stands: it is not visible (waitPublished).
 func (cw *commitWriter) finish() (err error) {
 	defer func() {
+		if err != nil {
+			cw.cancelNotification()
+		}
 		if err != nil && cw.entityJournalAccepted {
 			err = cw.acceptedNativeWALError(err)
 		}
@@ -153,15 +164,19 @@ func (cw *commitWriter) finish() (err error) {
 	}
 	err = cw.commitTokens(cw.ctx, cw.txn)
 	if err == nil {
-		err = cw.large.finish(&cw.batchWriter, cw.publication())
+		err = cw.large.finish(&cw.batchWriter, cw.publication(), cw.markPublished)
 	}
 	return err
 }
 
 // abort rolls back the batches a large commit already wrote. The open batch
 // belongs to the caller, which discards it. An error means the rollback
-// failed and the engine refuses writes until restart (commitOracle.fail).
+// failed and the engine refuses writes until restart (commitOracle.fail). A
+// published commit stands.
 func (cw *commitWriter) abort() error {
+	if cw.published {
+		return nil
+	}
 	cw.cancelNotification()
 	cw.engine.pendingEmbeddingAdds.Delete(cw.txn)
 	if cw.large == nil {
@@ -181,8 +196,10 @@ func (cw *commitWriter) abort() error {
 var errPersistingTokens = errors.New("persisting property key dictionary")
 
 func (cw *commitWriter) commitOutcomeBatch() (uint64, error) {
-	return cw.db.commitShared(cw.ctx, cw.txn, cw.publication())
+	return cw.db.commitShared(cw.ctx, cw.txn, cw.publication(), cw.markPublished)
 }
+
+func (cw *commitWriter) markPublished() { cw.published = true }
 
 // publication is the memory-only delta associated with this physical commit.
 func (cw *commitWriter) publication() *commitPublication {
@@ -218,10 +235,17 @@ func (facts writerCacheFacts) VisitAffectedFacts(visit func(AffectedFact)) {
 	}
 }
 
+// runPublication applies the published commit to the derived state in memory.
+// The accounting's callback is foreign code: if it panics, the engine's own
+// state still follows the commit, and the panic surfaces afterwards.
 func (cw *commitWriter) runPublication() {
+	defer cw.publishDerivedState()
 	if cw.stored != nil && cw.stored.publish != nil {
 		cw.stored.publish()
 	}
+}
+
+func (cw *commitWriter) publishDerivedState() {
 	cw.publishPendingEmbeddingAdds()
 	if cw.publish != nil {
 		cw.cacheImages.version = cw.durableVersion

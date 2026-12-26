@@ -1271,7 +1271,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 		return node, err
 	}
 	if node, ok := tx.snapshotPrefixNodeByID[nodeID]; ok {
-		return copyNode(node), nil
+		return tx.snapshotNodeCopyLocked(node), nil
 	}
 	if node, ok := tx.snapshotLabelNodeByID[nodeID]; ok {
 		// Like the prefix cache, a node with worker-sidecar embeddings is
@@ -1288,7 +1288,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 			return nil, sidecarErr
 		}
 		if !sidecar {
-			return copyNode(node), nil
+			return tx.snapshotNodeCopyLocked(node), nil
 		}
 	}
 	if tx.readTS.IsZero() {
@@ -1360,7 +1360,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 				return nil, cacheErr
 			}
 			if retained, ok := tx.snapshotPrefixNodeByID[nodeID]; ok {
-				return copyNode(retained), nil
+				return tx.snapshotNodeCopyLocked(retained), nil
 			}
 		}
 	}

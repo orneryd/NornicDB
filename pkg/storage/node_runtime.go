@@ -136,6 +136,17 @@ type nodeHandOut struct {
 	runtime nodeRuntime
 }
 
+// readsSameStoredBody reports that both images are whole reads of one stored
+// version of one node, whichever read decoded them.
+func (node *Node) readsSameStoredBody(other *Node) bool {
+	if node == nil || other == nil {
+		return false
+	}
+	a, b := node.runtimeState(), other.runtimeState()
+	return a.embeddingOwner != nil && a.embeddingOwner == b.embeddingOwner && a.embeddingOwnerID == b.embeddingOwnerID &&
+		!a.embeddingRevision.isZero() && a.embeddingRevision == b.embeddingRevision && !a.partial && !b.partial
+}
+
 // handOut is the hand-out of the image, nil without any.
 func (node *Node) handOut() *MutationRead {
 	if node.runtime == nil {
