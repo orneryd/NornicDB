@@ -246,15 +246,20 @@ func runReduceItems(form reduceForm, accumulator interface{}, items iter.Seq[int
 				return nil, err
 			}
 			if budget != nil {
-				switch accumulator.(type) {
-				case nil, bool, int64, float64:
-					// Scalar folds retain a constant amount of memory.
-				default:
-					bytes := estimateValueBytes(accumulator)
-					if bytes > budget.bytes {
-						if err := budget.grow(bytes - budget.bytes); err != nil {
-							return nil, err
-						}
+				// Check the realized accumulator without rescanning all its
+				// elements after every step. Each step owns its inner expressions.
+				var bytes int64
+				switch value := accumulator.(type) {
+				case string:
+					bytes = int64(len(value))
+				case []interface{}:
+					bytes = int64(cap(value)) * valueSlotBytes
+				case []byte:
+					bytes = int64(cap(value))
+				}
+				if bytes > budget.bytes {
+					if err := budget.grow(bytes - budget.bytes); err != nil {
+						return nil, err
 					}
 				}
 			}
@@ -300,7 +305,7 @@ func runReduceItems(form reduceForm, accumulator interface{}, items iter.Seq[int
 		}
 		accumulator = append(make([]interface{}, 0, len(owned)), owned...)
 	}
-	if list, ok := accumulator.([]interface{}); budget != nil && ok {
+	if list, ok := accumulator.([]interface{}); budget != nil && appender != nil && owned != nil && ok {
 		budget.noteList(list)
 	}
 	return accumulator, nil

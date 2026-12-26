@@ -34,8 +34,12 @@ func (e *StorageExecutor) evaluateCypherSubscript(ctx context.Context, baseExpre
 		return nil, true, nil
 	}
 	if sequence, lazy := base.(cypherRange); lazy {
-		if index, ok := rowSubscriptIndex(indexValue); ok {
-			return sequence.at(int64(index)), true, nil
+		const policy = valueconvert.IntegerFloat | valueconvert.IntegerWholeFloat
+		if index, ok := valueconvert.Int64(indexValue, policy); ok {
+			return sequence.at(index), true, nil
+		}
+		if _, overflow := valueconvert.Int64(indexValue, policy|valueconvert.IntegerClampBounds); overflow {
+			return nil, true, nil
 		}
 		// Preserve the ordinary error for a small list. Large sequences
 		// cannot be rendered in an error message without materializing it.

@@ -35,18 +35,21 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 		return nil, rangeMaterializationLimitError(math.MaxInt64)
 	}
 	bytes := int64(length)*bytesPerValue + listOverhead
+	if bytes > maxMaterializedRangeBytes {
+		return nil, rangeMaterializationLimitError(bytes)
+	}
 	scope := memoryScopeFromContext(ctx)
 	if err := scope.grow(bytes); err != nil {
 		return nil, err
-	}
-	if bytes > maxMaterializedRangeBytes {
-		return nil, rangeMaterializationLimitError(bytes)
 	}
 	values := make([]interface{}, int(length))
 	index := 0
 	for value := range sequence.values() {
 		if index%readProjectionCancellationInterval == 0 {
 			if err := ctx.Err(); err != nil {
+				if scope != nil {
+					scope.give(bytes)
+				}
 				return nil, err
 			}
 		}

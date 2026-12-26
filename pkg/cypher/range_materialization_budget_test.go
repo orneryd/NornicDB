@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,6 +69,22 @@ func TestRangeConsumersUseOnlyTheValuesTheyNeed(t *testing.T) {
 	}
 }
 
+func TestRangeContextMembershipUsesSequence(t *testing.T) {
+	resetTransactionMemory(t)
+	SetDatabaseTransactionMemoryLimits("nornic", DatabaseTransactionMemoryLimits{TransactionMax: new(int64(32 << 10))})
+	executor := newTransactionMemoryExecutor(t)
+	tracker := newTestMemoryTracker("nornic")
+	t.Cleanup(tracker.end)
+	ctx := context.WithValue(withExpressionFailureSlot(t.Context()), memoryScopeKey{}, &tracker.root)
+	nodes := map[string]*storage.Node{"doc": {Properties: map[string]interface{}{"rank": int64(2047)}}}
+
+	value, ok := executor.evaluateInOperator(ctx, "doc.rank", "range(1, 2048)", nodes, nil, nil, nil, nil, 0)
+	require.NoError(t, getExpressionFailure(ctx))
+	require.True(t, ok)
+	require.Equal(t, true, value)
+	require.Zero(t, tracker.used.Load(), "the context evaluator must not allocate a range list")
+}
+
 func TestRangeProgressionScalarBounds(t *testing.T) {
 	ctx := context.Background()
 	for _, sequence := range []cypherRange{
@@ -93,6 +110,18 @@ func TestRangeProgressionScalarBounds(t *testing.T) {
 	full := cypherRange{start: math.MinInt64, end: math.MaxInt64, step: 1}
 	require.Equal(t, int64(math.MinInt64), full.at(0))
 	require.Equal(t, int64(math.MaxInt64), full.at(-1))
+	executor := &StorageExecutor{}
+	for _, index := range []interface{}{uint64(math.MaxInt64) + 1, 0x1p63} {
+		value, resolved, err := executor.evaluateCypherSubscript(ctx, "receiver", "index", func(part string) (interface{}, bool, error) {
+			if part == "receiver" {
+				return full, true, nil
+			}
+			return index, true, nil
+		})
+		require.NoError(t, err)
+		require.True(t, resolved)
+		require.Nil(t, value)
+	}
 	_, err := full.scalar("size")
 	require.ErrorContains(t, err, "INTEGER limit")
 	sequence := cypherRange{start: 1, end: 8, step: 2}
