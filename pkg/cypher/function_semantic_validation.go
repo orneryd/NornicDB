@@ -218,7 +218,7 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 		// Clause and predicate keywords can legally be followed by a parenthesized
 		// pattern/expression (MATCH (n), STARTS WITH (...)). They are syntax, not
 		// function invocations.
-		if isNonFunctionSemanticKeyword(normalized) {
+		if isNonFunctionSemanticKeyword(normalized) || normalized == "edge" && edgePatternAt(expression, name.End-4, cursor) {
 			continue
 		}
 		if err := visit(name.Value, normalized, cursor); err != nil {

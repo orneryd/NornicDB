@@ -626,6 +626,7 @@ properties
 
 nodePattern
     : LPAREN symbol? nodeLabels? properties? where? RPAREN
+    | EDGE LPAREN symbol RPAREN
     ;
 
 atom
@@ -841,7 +842,7 @@ symbol
     | ROW
     | TRIM
     | FROM
-    | LOAD | CSV | HEADERS | FIELDTERMINATOR
+    | LOAD | CSV | HEADERS | FIELDTERMINATOR | EDGE
     | LEADING
     | TRAILING
     | BOTH

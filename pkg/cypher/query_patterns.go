@@ -50,7 +50,7 @@ func extractNodeVariables(matchClause string) []string {
 				continue
 			}
 		}
-		if matchClause[i] != '(' || functionCallParenAt(matchClause, i) {
+		if matchClause[i] != '(' || functionCallParenAt(matchClause, i) || endpointStart(matchClause, i) != i {
 			continue
 		}
 		j := i + 1

@@ -40,6 +40,7 @@ type PathResult struct {
 
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
+	edgeEndpoints map[storage.NodeID]*storage.Edge
 	// pathYield consumes complete paths and returns false to stop expansion.
 	pathYield        func(PathResult) bool
 	startNode        *storage.Node
@@ -1993,6 +1994,23 @@ func (e *StorageExecutor) newTraversalContext(traversalCtx context.Context, star
 // loadTraversalEndpointNode skips dangling or invisible endpoints and
 // reports unreadable endpoints through the statement's failure slot.
 func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextNodeID storage.NodeID) (*storage.Node, bool) {
+	if ctx.edgeEndpoints != nil {
+		if id, ok := storage.ParseEdgeEndpointID(nextNodeID); ok {
+			edge := ctx.edgeEndpoints[nextNodeID]
+			if edge == nil {
+				var err error
+				edge, err = e.getStorage(ctx.cancelCtx).GetEdge(ctx.cancelCtx, id)
+				if err != nil {
+					if !errors.Is(err, storage.ErrNotFound) {
+						recordExpressionFailure(ctx.cancelCtx, err)
+					}
+					return nil, false
+				}
+				ctx.edgeEndpoints[nextNodeID] = edge
+			}
+			return relationshipDescriptor(edge), true
+		}
+	}
 	nextNode := ctx.nodeCache[nextNodeID]
 	if nextNode == nil {
 		properties := ctx.nodeProperties

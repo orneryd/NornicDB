@@ -103,7 +103,7 @@ func equalStrings(a, b []string) bool {
 // search can't answer, which leaves the pair to the general search.
 func (s *pathSearch) uniformPair(source, target *storage.Node, groups bool, bind func(pathSearchPath) (pipelineRow, bool)) ([]pipelineRow, bool) {
 	a := s.a
-	if viewport, ok := TemporalViewportFromContext(s.ctx); a.uniform == nil || source.ID == target.ID || ok && viewport.Enabled() {
+	if viewport, ok := TemporalViewportFromContext(s.ctx); a.uniform == nil || isRelationshipDescriptor(source) || isRelationshipDescriptor(target) || source.ID == target.ID || ok && viewport.Enabled() {
 		return nil, false
 	}
 	if !s.chainHolds(a.chains[a.initial][a.uniformStart], source) || !s.slotHolds(a.final, target) {

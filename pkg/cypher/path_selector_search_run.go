@@ -147,7 +147,7 @@ func (s *pathSearch) slotHolds(slot int, node *storage.Node) bool {
 	}
 	if held.variable != "" && !held.list {
 		if bound, exists := s.row[held.variable]; exists {
-			if boundNode, ok := bound.(*storage.Node); !ok || boundNode == nil || boundNode.Identity() != s.nativeNode(node).Identity() {
+			if boundNode := pathEndpointDescriptor(bound); boundNode == nil || boundNode.Identity() != s.nativeNode(node).Identity() {
 				return false
 			}
 		}
@@ -325,6 +325,9 @@ func (s *pathSearch) begin(source *storage.Node) {
 	}
 	if s.index == nil {
 		s.traversal = s.e.newTraversalContext(s.ctx, s.from, &RelationshipPattern{})
+		if isRelationshipDescriptor(source) || isRelationshipDescriptor(s.target) {
+			s.traversal.edgeEndpoints = make(map[storage.NodeID]*storage.Edge)
+		}
 		s.edges = map[pathSearchEdgeKey][]*storage.Edge{}
 		s.index = map[pathSearchKey]int32{}
 		s.roots = map[int32]int{}
