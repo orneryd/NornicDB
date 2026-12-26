@@ -542,7 +542,7 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		properties = append(properties, property)
 	}
 	conservative := func(text string) {
-		forEachSemanticExpressionReference(text, func(base, property string, hasProperty bool, _ int) bool {
+		forEachSemanticReferenceBeside(text, variable, func(base, property string, hasProperty bool, _ int) bool {
 			if base != variable {
 				return true
 			}

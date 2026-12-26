@@ -112,6 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction with everything it had changed until the timeout was over. The timers
   of a Bolt transaction timeout, of an HTTP transaction and of a remote participant
   let go of what they refer to in the same way.
+- A subquery that tests a label of the node a search yields, such as
+  `EXISTS { MATCH (m) WHERE node:Article }` or `COUNT { ... }`, saw that node without
+  labels when the statement used nothing else of it, and answered false or 0. Behind
+  `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
+  happened to a yielded name that is also a word of the language (`YIELD node AS end`),
+  and `end {.*}` was an empty map.
 
 ### Performance
 
