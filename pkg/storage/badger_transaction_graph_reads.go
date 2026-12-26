@@ -661,20 +661,16 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
 	}
 
-	// Never retain an overlaid read, or a projection larger than the
-	// snapshot's label cache. The next read can walk the same pinned
-	// snapshot again. A full node can still become a later write's before
-	// image, so full-node retention keeps its existing contract.
-	collect := !engineOverlaid
-	completed := make([]*Node, 0)
+	// Never retain an overlaid read.
+	population := snapshotLabelPopulation{refused: engineOverlaid}
 	afterNodeID := NodeID("")
 	if prefix := tx.snapshotLabelPrefixNodes[cacheKey]; !engineOverlaid && tx.snapshotTx != nil && len(prefix) > 0 {
-		completed = append(completed, prefix...)
 		var cancel bulkReadCancellation
 		for _, node := range prefix {
 			if err := cancel.check(ctx); err != nil {
 				return err
 			}
+			population.add(tx, node)
 			if err := emitCommitted(node); err != nil {
 				return err
 			}
@@ -684,14 +680,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 
 	var err error
 	streamVisit := func(node *Node) error {
-		if collect {
-			if properties != nil && len(completed) >= maxSnapshotNodeLabelCacheNodes {
-				collect = false
-				completed = nil
-			} else {
-				completed = append(completed, node)
-			}
-		}
+		population.add(tx, node)
 		return emitCommitted(node)
 	}
 	if tx.snapshotTx != nil && tx.engine.writeBehind == nil {
@@ -708,36 +697,41 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	if err != nil {
 		// A retake the caller's context ended leaves no hold, and a stopped
 		// prefix is locked transaction state: store it only while still held.
-		if frame.held && err == ErrIterationStopped && collect && tx.snapshotTx != nil {
+		if frame.held && err == ErrIterationStopped && !population.refused && tx.snapshotTx != nil {
 			cacheEndpointNodes := properties == nil && !tx.engine.visibilityFiltered()
 			// The stopped stream is retained only while this transaction still
 			// holds the snapshot it read; a store the snapshot cannot answer
 			// (a canceled or failed sidecar probe) is a read failure.
-			if storeErr := tx.storeSnapshotLabelPrefixLocked(ctx, tx.snapshotTx, cacheKey, completed, cacheEndpointNodes); storeErr != nil {
+			if storeErr := tx.storeSnapshotLabelPrefixLocked(ctx, tx.snapshotTx, cacheKey, population.nodes, cacheEndpointNodes); storeErr != nil {
 				return storeErr
 			}
 		}
 		return err
 	}
-	if properties == nil && !engineOverlaid {
+	if population.refused || !population.fits(tx) {
+		return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
+	}
+	if properties == nil {
 		if tx.snapshotLabelNodes == nil {
 			tx.snapshotLabelNodes = make(map[snapshotLabelCacheKey][]*Node)
 		}
-		tx.snapshotLabelNodes[cacheKey] = completed
+		tx.snapshotLabelNodes[cacheKey] = population.nodes
+		tx.snapshotLabelPopulationBytes += population.bytes
 		tx.clearSnapshotLabelPrefixLocked(cacheKey)
 		if !queryNodes && !tx.engine.visibilityFiltered() {
 			if tx.snapshotLabelNodeByID == nil {
-				tx.snapshotLabelNodeByID = make(map[NodeID]*Node, len(completed))
+				tx.snapshotLabelNodeByID = make(map[NodeID]*Node, len(population.nodes))
 			}
-			for _, node := range completed {
+			for _, node := range population.nodes {
 				tx.snapshotLabelNodeByID[node.ID] = node
 			}
 		}
-	} else if collect && len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
+	} else if len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
 		if tx.snapshotProjectedLabelNodes == nil {
 			tx.snapshotProjectedLabelNodes = make(map[snapshotLabelCacheKey][]*Node)
 		}
-		tx.snapshotProjectedLabelNodes[cacheKey] = completed
+		tx.snapshotProjectedLabelNodes[cacheKey] = population.nodes
+		tx.snapshotLabelPopulationBytes += population.bytes
 		tx.clearSnapshotLabelPrefixLocked(cacheKey)
 	}
 

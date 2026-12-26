@@ -20,7 +20,6 @@ import (
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/resultstream"
 	"github.com/orneryd/nornicdb/pkg/storage"
-	"github.com/orneryd/nornicdb/pkg/util"
 	"golang.org/x/text/language"
 )
 
@@ -300,15 +299,30 @@ func (s *Session) handleRun(data []byte) error {
 		ctx = cypher.WithDatabasePermissionResolver(ctx, dbName, s.principalAccess(mode).Allows)
 	}
 
+	// A read asks the memory limit while its rows grow. RUN can return before
+	// PULL: the answer keeps what it was granted until the client has the last row or gives the answer up.
+	// A write is not held to it: a completed auto-commit write may already be
+	// durable, so memory pressure must never make it appear rolled back.
+	var resultMemoryLease *memory.Lease
+	if s.server != nil && !isWrite {
+		resultMemoryLease = s.server.memoryPolicy.Open()
+		defer func() {
+			if !published {
+				resultMemoryLease.Release()
+			}
+		}()
+	}
+
 	runStart := time.Now()
 	var result *QueryResult
-	if !s.inTransaction && !isWrite && s.messageQueue != nil && (principal == nil || principal.Fingerprint != "" && !principal.PasswordChangeRequired) {
-		// An auto-commit read produces its rows as PULL asks for them
-		// once it has more than lazyResultThreshold (#939); RUN and those
-		// PULLs are then already answered.
+	if !isWrite && s.messageQueue != nil && (principal == nil || principal.Fingerprint != "" && !principal.PasswordChangeRequired) {
+		// A read produces its rows as PULL asks for them once it has more
+		// than lazyResultThreshold (#939); RUN and those PULLs are then
+		// already answered.
 		var served bool
-		result, served, err = s.runStreamed(ctx, runCancel, executor, query, params, dbName, runStart, newFineGrainedResultScope(principal, impersonated))
+		result, served, err = s.runStreamed(ctx, runCancel, executor, query, params, dbName, runStart, newFineGrainedResultScope(principal, impersonated), resultMemoryLease)
 		if served {
+			published = true
 			return nil
 		}
 	} else {
@@ -317,6 +331,11 @@ func (s *Session) handleRun(data []byte) error {
 		// not only one that marks it itself.
 		err = nornicerrors.MarkStatementTimeout(err, context.Cause(ctx))
 		err = nornicerrors.NormalizeTerminalOutcome(err)
+		if err == nil && result != nil && resultMemoryLease != nil {
+			answer := cypher.NewResultStream(1, nil)
+			answer.LimitMemory(resultMemoryLease.SetTo)
+			err = answer.Settle(result.Rows)
+		}
 	}
 	// Complete any RUN-owned timeout cleanup before sending a response. The
 	// defer remains the panic/early-return safety net; finishRun is idempotent.
@@ -368,24 +387,6 @@ func (s *Session) handleRun(data []byte) error {
 		}
 		result.Rows = filtered
 	}
-	var resultMemoryLease *memory.Lease
-	if s.server != nil && s.server.memoryPolicy != nil && result != nil && !isWrite {
-		// RUN can return before PULL. Keep a separate reservation with the
-		// read result; the decode/execution reservation ends with this call.
-		// A completed autocommit write may already be durable, so memory
-		// pressure must never make it appear rolled back after execution.
-		resultBytes := int64(len(result.Rows)) * 24
-		for _, row := range result.Rows {
-			// Retained rows own typed array payloads just like cached values.
-			resultBytes += util.EstimateCacheValueBytes(row)
-		}
-		if resultBytes > 0 {
-			resultMemoryLease, err = s.server.memoryPolicy.Reserve(resultBytes)
-		}
-		if err != nil {
-			return s.sendApplicationAdmissionFailure(err)
-		}
-	}
 
 	// Track write operation for deferred flush
 	if isWrite {
@@ -421,25 +422,13 @@ func (s *Session) handleRun(data []byte) error {
 	// Note: Neo4j only sends qid for EXPLICIT transactions, not implicit/autocommit
 	// For implicit transactions, only send fields and t_first
 	if s.inTransaction {
-		statementID := s.queryId
-		s.queryId++
-		if s.resultStreams == nil {
-			s.resultStreams = make(map[int64]*resultStream)
-		}
-		s.resultStreams[statementID] = &resultStream{
+		statementID := s.openTransactionResult(&resultStream{
 			result:   result,
 			delivery: delivery,
 			isWrite:  isWrite,
 			database: resultDatabase,
 			fgac:     s.lastResultFGAC,
-		}
-		if resultMemoryLease != nil {
-			if s.resultMemoryLeases == nil {
-				s.resultMemoryLeases = make(map[int64]*memory.Lease)
-			}
-			s.resultMemoryLeases[statementID] = resultMemoryLease
-		}
-		s.latestStatementID = statementID
+		}, resultMemoryLease)
 		successMetadata := map[string]any{
 			"fields":  result.Columns,
 			"t_first": time.Since(runStart).Milliseconds(),
@@ -460,6 +449,25 @@ func (s *Session) handleRun(data []byte) error {
 		return err
 	}
 	return s.flushRunResponse()
+}
+
+// openTransactionResult gives the explicit transaction's newest statement its
+// qid and keeps its result, with the memory it holds, for PULL and DISCARD.
+func (s *Session) openTransactionResult(stream *resultStream, lease *memory.Lease) int64 {
+	statementID := s.queryId
+	s.queryId++
+	if s.resultStreams == nil {
+		s.resultStreams = make(map[int64]*resultStream)
+	}
+	s.resultStreams[statementID] = stream
+	if lease != nil {
+		if s.resultMemoryLeases == nil {
+			s.resultMemoryLeases = make(map[int64]*memory.Lease)
+		}
+		s.resultMemoryLeases[statementID] = lease
+	}
+	s.latestStatementID = statementID
+	return statementID
 }
 
 // flushRunResponse flushes pending RUN output. Pipelined clients (the Neo4j
@@ -814,69 +822,56 @@ func (s *Session) handlePull(data []byte) error {
 		return s.flushIfPending()
 	}
 
-	rowContext := s.parentContext()
-	if stream.fgac.fingerprint != "" && stream.result != nil && (len(stream.result.Rows) != 0 || stream.lazy != nil) {
-		if s.authResult == nil || s.authResult.bearerClaims == nil {
-			s.refreshAuthResult()
-		}
-		var current *auth.FineGrainedRequest
-		var target *auth.User
-		current, target, err = s.validateFineGrainedResult(rowContext, stream.fgac)
-		if err != nil {
-			if stream.delivery != nil {
-				stream.delivery.Fail()
-			}
-			s.finishResultStream(statementID, stream)
-			s.failedUntilReset = true
-			if stream.isWrite && !s.inTransaction {
-				// RUN already committed this auto-commit write. Do not expose
-				// rows after revocation or describe the stored write as refused.
-				return s.sendFailure("Neo.ClientError.Security.CommittedResultWithheld",
-					"auto-commit write was stored, but result rows are withheld after an access change; reconcile before retrying")
-			}
-			return s.sendFailure("Neo.ClientError.Security.Forbidden", auth.ErrFineGrainedForbidden.Error())
-		}
-		rowContext = s.withFineGrainedIdentity(s.withSessionIdentity(rowContext), current, target)
-	}
-
-	// A lazy result produces the rows this PULL takes (#939). An error the
-	// statement meets fails this PULL after the rows before it.
+	// A lazy result produces the rows this PULL takes, a batch at a time
+	// (#939): each goes to the client while the statement makes the next. An
+	// error the statement meets fails this PULL after the rows before it.
 	var lazyFailure *lazyStatementError
-	if err := s.fillLazyResult(&stream, options.limit); err != nil {
-		lazyFailure = err.(*lazyStatementError)
-	}
-
-	// Stream records - use batched writing for large result sets
-	remaining := len(stream.result.Rows) - stream.index
-	if options.limit > 0 && remaining > options.limit {
-		remaining = options.limit
-	}
-
-	// For large batches (>50 records), use batched writing to reduce syscalls
-	if remaining > 50 {
-		if err := s.sendRecordsBatched(s.resultRowContext(rowContext, stream.fgac), stream.result.Rows[stream.index:stream.index+remaining], stream.database, stream.delivery); err != nil {
-			return err
-		}
-		stream.index += remaining
-	} else {
-		// Small batches: send individually (avoids buffer allocation overhead)
-		pullN := options.limit
-		if pullN != 0 && stream.index < len(stream.result.Rows) {
-			rowContext = s.resultRowContext(rowContext, stream.fgac)
-		}
-		for stream.index < len(stream.result.Rows) {
-			if pullN == 0 {
-				break
+	for remaining := options.limit; remaining != 0; {
+		rowContext := s.parentContext()
+		if stream.fgac.fingerprint != "" && stream.result != nil && (len(stream.result.Rows) != 0 || stream.lazy != nil) {
+			if s.authResult == nil || s.authResult.bearerClaims == nil {
+				s.refreshAuthResult()
 			}
-
-			row := stream.result.Rows[stream.index]
-			if err := s.writeRecordNoFlush(rowContext, row, stream.database, stream.delivery); err != nil {
+			var current *auth.FineGrainedRequest
+			var target *auth.User
+			current, target, err = s.validateFineGrainedResult(rowContext, stream.fgac)
+			if err != nil {
+				s.closeLazyResult()
+				if stream.delivery != nil {
+					stream.delivery.Fail()
+				}
+				s.finishResultStream(statementID, stream)
+				s.failedUntilReset = true
+				if stream.isWrite && !s.inTransaction {
+					// RUN already committed this auto-commit write. Do not expose
+					// rows after revocation or describe the stored write as refused.
+					return s.sendFailure("Neo.ClientError.Security.CommittedResultWithheld",
+						"auto-commit write was stored, but result rows are withheld after an access change; reconcile before retrying")
+				}
+				return s.sendFailure("Neo.ClientError.Security.Forbidden", auth.ErrFineGrainedForbidden.Error())
+			}
+			rowContext = s.withFineGrainedIdentity(s.withSessionIdentity(rowContext), current, target)
+		}
+		if lazyFailure = s.fillLazyResult(&stream, options.limit); lazyFailure != nil {
+			break
+		}
+		rows := stream.result.Rows[stream.index:]
+		if remaining > 0 {
+			rows = rows[:min(remaining, len(rows))]
+			remaining -= len(rows)
+		}
+		if len(rows) > 0 {
+			if err := s.sendRecordsBatched(s.resultRowContext(rowContext, stream.fgac), rows, stream.database, stream.delivery); err != nil {
 				return err
 			}
-
-			stream.index++
-			if pullN > 0 {
-				pullN--
+			stream.index += len(rows)
+		}
+		if stream.lazy == nil {
+			break
+		}
+		if remaining != 0 {
+			if err := s.flushDelivery(); err != nil {
+				return err
 			}
 		}
 	}
@@ -887,6 +882,16 @@ func (s *Session) handlePull(data []byte) error {
 		}
 		s.finishResultStream(statementID, stream)
 		return s.sendLazyFailure(lazyFailure)
+	}
+
+	// The client has the rows it asked for. Whether that was the last one is
+	// known once the statement has made another row or ended; the rows do not
+	// wait for that.
+	if stream.lazy != nil && stream.index == len(stream.result.Rows) {
+		if err := s.flushDelivery(); err != nil {
+			return err
+		}
+		s.loadLazyResult(&stream, 1)
 	}
 
 	// Check if more records available
@@ -1028,15 +1033,14 @@ func (s *Session) handleDiscard(data []byte) error {
 		lazy := stream.lazy
 		lazy.close()
 		// The client is told that this succeeded, unless the statement had failed.
-		lazy.outcome.settle(!nornicerrors.HasStatusDiagnostic(lazy.err))
-		reason := s.activeRunReason()
-		s.clearActiveRun()
+		lazy.outcome.settle(!lazy.mustReport())
+		s.lazyResultEnded(lazy)
 		stream.lazy = nil
 		stream.index = len(stream.result.Rows)
-		if nornicerrors.HasStatusDiagnostic(lazy.err) {
+		if lazy.mustReport() {
 			lazy.errorConsumed = true
 			s.finishResultStream(statementID, stream)
-			return s.sendLazyFailure(&lazyStatementError{err: lazy.err, query: lazy.query, reason: reason})
+			return s.sendLazyFailure(&lazyStatementError{err: lazy.err, query: lazy.query, reason: lazy.reason})
 		}
 	}
 	discarded := 0
@@ -1056,11 +1060,12 @@ func (s *Session) handleDiscard(data []byte) error {
 		if stream.lazy == nil || discarded == options.limit {
 			break
 		}
-		if err := s.fillLazyResult(&stream, options.limit-discarded); err != nil {
+		if failure := s.fillLazyResult(&stream, options.limit); failure != nil {
 			s.finishResultStream(statementID, stream)
-			return s.sendLazyFailure(err.(*lazyStatementError))
+			return s.sendLazyFailure(failure)
 		}
 	}
+	s.loadLazyResult(&stream, 1)
 	hasMore := stream.index < len(stream.result.Rows) || stream.lazy != nil
 	if !hasMore && stream.delivery != nil {
 		stream.delivery.Fail()
@@ -1160,8 +1165,10 @@ func (s *Session) handleReset(data []byte) error {
 	// pending result's outcome keeps its statement's classification.
 	if failure := s.pendingResultFailure; failure != nil {
 		s.pendingResultFailure = nil
-		err = nornicerrors.CombineTerminalOutcomes(failure, err)
-		s.markTransactionCleanupFailed()
+		if nornicerrors.HasStatusDiagnostic(failure.err) {
+			err = nornicerrors.CombineTerminalOutcomes(failure, err)
+			s.markTransactionCleanupFailed()
+		}
 	}
 	if err != nil {
 		if nornicerrors.HasStatusDiagnostic(err) {
@@ -1488,8 +1495,8 @@ func (s *Session) handleRollback(data []byte) error {
 	return s.flushIfPending()
 }
 
-// sendRecord sends a RECORD response.
-// Uses buffer pooling to reduce allocations for high-frequency record sending.
+// recordEntityDatabaseResolver names the constituent an entity of a composite
+// database comes from, for its element id; nil for any other database.
 func (s *Session) recordEntityDatabaseResolver(dbName string) boltEntityDatabaseResolver {
 	if s.server == nil || s.server.dbManager == nil {
 		return nil
@@ -1508,57 +1515,6 @@ func (s *Session) recordEntityDatabaseResolver(dbName string) boltEntityDatabase
 		}
 		return composite.ConstituentDatabaseForEdge(ctx, edgeID)
 	}
-}
-
-func (s *Session) sendRecord(ctx context.Context, fields []any) error {
-	var encodeErr error
-
-	buf := s.recordBuf
-	if cap(buf) < 16*1024 {
-		buf = make([]byte, 0, 16*1024)
-	}
-	buf = buf[:0]
-
-	// Format: <struct marker 0xB1> <signature 0x71> <list of fields>
-	buf = append(buf, recordHeader...)
-	buf, encodeErr = encodeRecordListInto(ctx, buf, fields, s.useUTCDateTimeStructs(), s.boltV5(), s.database, s.recordEntityDatabaseResolver(s.database))
-	if encodeErr != nil {
-		s.recordBuf = buf[:0]
-		return encodeErr
-	}
-
-	// sendChunk flushes immediately, so it's safe to reuse the buffer after.
-	err := s.sendChunk(buf)
-	s.recordBuf = buf[:0]
-	return err
-}
-
-// writeRecordNoFlush writes a RECORD message but does not flush.
-// It is used by PULL streaming to batch many records into a single flush
-// (the final SUCCESS message flushes everything). dbName is the database the
-// active result stream ran on (its entities carry its element ids, #745).
-func (s *Session) writeRecordNoFlush(ctx context.Context, fields []any, dbName string, delivery ...*resultstream.Delivery) error {
-	var encodeErr error
-
-	buf := s.recordBuf
-	if cap(buf) < 16*1024 {
-		buf = make([]byte, 0, 16*1024)
-	}
-	buf = buf[:0]
-
-	buf = append(buf, recordHeader...)
-	buf, encodeErr = encodeRecordListInto(ctx, buf, fields, s.useUTCDateTimeStructs(), s.boltV5(), dbName, s.recordEntityDatabaseResolver(dbName))
-	if encodeErr != nil {
-		s.recordBuf = buf[:0]
-		return encodeErr
-	}
-
-	err := s.writeMessageNoFlush(buf)
-	if err == nil && len(delivery) > 0 && delivery[0] != nil {
-		delivery[0].ObserveWritten(buf)
-	}
-	s.recordBuf = buf[:0]
-	return err
 }
 
 // sendRecordsBatched sends multiple RECORD responses using buffered I/O.

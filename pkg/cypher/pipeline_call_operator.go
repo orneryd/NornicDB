@@ -189,6 +189,7 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		kept := memoryAccount{scope: memory}
 		keptRows := rowEstimator{known: memory.knownLists()}
 		defer kept.close()
+		held := heldMemoryFromContext(runCtx).stage()
 		for _, outer := range outerRows {
 			rowMark := memory.mark()
 			input := pipelineRow{}
@@ -277,6 +278,18 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 					if execErr = kept.grow(estimateResultRowBytes(values, keptRows.known) + outerBytes); execErr != nil {
 						break
 					}
+				}
+			}
+			if execErr == nil && held != nil {
+				if hasReturn && inner != nil {
+					// The outer row's values count once, however many rows it has.
+					execErr = held.keepRow(outer)
+					for index := 0; execErr == nil && index < len(inner.Rows); index++ {
+						execErr = held.keep(inner.Rows[index])
+					}
+					held.count += len(inner.Rows) - 1
+				} else {
+					execErr = held.keepRow(outer)
 				}
 			}
 			if inner != nil {

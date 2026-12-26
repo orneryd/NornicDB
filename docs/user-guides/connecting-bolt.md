@@ -214,9 +214,42 @@ For cross-origin browser clients (e.g. a UI on `https://app.example.com` connect
 | `NORNICDB_BOLT_WEBSOCKET_PONG_TIMEOUT`     | `60s`    | Pong arrival deadline.                                                    |
 | `NORNICDB_BOLT_SNIFF_TIMEOUT`              | `5s`     | Bound on the transport-sniff peek.                                        |
 | `NORNICDB_BOLT_AUTH_TIMEOUT`               | `30s`    | Bound on the pre-HELLO handshake/auth window.                             |
-| `NORNICDB_BOLT_STATEMENT_TIMEOUT`          | disabled | Fallback server-side `RUN` timeout when the driver sends no `tx_timeout`. |
+| `NORNICDB_BOLT_STATEMENT_TIMEOUT`          | disabled | Fallback server-side `RUN` timeout, up to the last row, when the driver sends no `tx_timeout`. |
 
 See `docs/operations/configuration.md` for the YAML and CLI equivalents.
+
+## Large answers
+
+A read sends its rows while it makes them, in auto-commit and in an explicit
+transaction, for every fetch size (`PULL n`), `-1` included. `RUN` is answered
+after the first 1,000 rows or 4 MiB, or when the statement ends before that. A
+client that reads slowly slows the statement down; the server holds a few MiB
+for it, and at least one row, however large that is. As in Neo4j, an error past
+the first rows arrives with the `PULL` that reaches it, not with `RUN`, and a
+client that commits without reaching it commits.
+
+The server holds rows before it can send the first one in these cases:
+
+- `ORDER BY`, `DISTINCT` and aggregation in the last `RETURN`, `UNION`, `PROFILE`,
+  composite databases, databases with a row limit, and every statement that writes
+  hold the whole answer.
+- A `LIMIT` up to 1,000 holds its page, which is large when the rows are.
+- A `MATCH` with a `WHERE`, or one that an index answers with many nodes, holds all
+  its matches first. So does a `CALL` with the rows of its body or procedure, and a
+  `WITH` with `ORDER BY`, `DISTINCT` or aggregation.
+- An explicit transaction runs one statement at a time. If the client sends the
+  next statement while an answer is open, the server takes the rest of that
+  answer into memory first, so that it does not contain what the next statement
+  writes. A loop that sends a query for each row of a large answer therefore holds
+  the large answer. Read it in pages, or in a session of its own.
+
+While rows are still to be made, the statement and the snapshot of its transaction
+stay open. A transaction timeout ends them, also when the client is silent, and so
+does `NORNICDB_BOLT_STATEMENT_TIMEOUT` when it is set: it counts from `RUN` until
+the last row is made, with the time the client takes to read, unless `RUN` itself
+carries a `tx_timeout`. When the transaction ends without the client, the server
+gives back at once what its open answers hold, and the client's next message is
+answered with the reason.
 
 ## Disconnect cancellation
 

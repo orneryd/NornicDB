@@ -2,7 +2,6 @@ package cypher
 
 import (
 	"context"
-	"math"
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
@@ -132,17 +131,9 @@ func (e *StorageExecutor) pipelineLookupPageFor(ctx context.Context, clauses []p
 	if !containsFold(window.text, "LIMIT") || !stablePagination(ctx, window.text) {
 		return nil, false
 	}
-	limit, hasLimit := e.parseIntModifier(ctx, window.text, "LIMIT")
-	if !hasLimit || limit < 0 {
+	page, ok := e.clauseWindow(ctx, window.text, nil)
+	if _, bounded := page.prefix(); !ok || !bounded {
 		return nil, false
-	}
-	skip := 0
-	if topLevelKeywordIndex(ctx, window.text, "SKIP") >= 0 {
-		var ok bool
-		skip, ok = e.parseIntModifier(ctx, window.text, "SKIP")
-		if !ok || skip < 0 || skip > math.MaxInt-limit {
-			return nil, false
-		}
 	}
 	orderIndex := topLevelKeywordIndex(ctx, window.text, "ORDER BY")
 	orderProperty := ""
@@ -165,8 +156,8 @@ func (e *StorageExecutor) pipelineLookupPageFor(ctx context.Context, clauses []p
 	}
 	return &pipelineLookupPage{
 		window:           windowIndex,
-		skip:             skip,
-		limit:            limit,
+		skip:             page.skip,
+		limit:            page.limit,
 		orderProperty:    orderProperty,
 		windowOrderIndex: orderIndex,
 		driveVariable:    driver.variable,
@@ -283,66 +274,6 @@ func (e *StorageExecutor) pipelineLookupPageNodeSource(ctx context.Context, inpu
 		})
 		return completed && valid
 	}
-}
-
-// pipelineApplyReturnPageSource applies a RETURN over a lookup page whose
-// rows arrive in the page's order: the projection streams each row and the
-// page's SKIP / LIMIT stops the source once the window is full.
-func (e *StorageExecutor) pipelineApplyReturnPageSource(ctx context.Context, plan *returnProjectionPlan, source pipelineRowSource, page *pipelineLookupPage) (*ExecuteResult, bool) {
-	result := &ExecuteResult{Columns: append([]string(nil), plan.columns...), Rows: make([][]interface{}, 0)}
-	if page.limit == 0 {
-		return result, true
-	}
-	projs := plan.projections
-	projected := make(pipelineRow, len(projs))
-	consumed, kept, valid, stopped := 0, 0, true, false
-	completed := source(func(row pipelineRow) bool {
-		if err := ctx.Err(); err != nil {
-			recordExpressionFailure(ctx, err)
-			valid = false
-			return false
-		}
-		clear(projected)
-		for _, p := range projs {
-			saved, bound := rowExpressionOriginBinding{}, false
-			if profileRuntimeFromContext(ctx) != nil {
-				saved, bound = bindRowExpressionOrigin(row, p.expressionStart)
-			}
-			value, ok := e.evaluateRowExpressionWithContext(ctx, p.expr, row)
-			if bound {
-				restoreRowExpressionOrigin(row, saved)
-			}
-			if !ok {
-				pipelineItemUnevaluable(ctx, p.expr)
-				valid = false
-				return false
-			}
-			projected[p.alias] = value
-		}
-		if consumed < page.skip {
-			consumed++
-			return true
-		}
-		outRow := make([]interface{}, len(result.Columns))
-		for index, column := range result.Columns {
-			outRow[index] = projected[column]
-		}
-		result.Rows = append(result.Rows, outRow)
-		consumed++
-		kept++
-		if kept < page.limit {
-			return true
-		}
-		stopped = true
-		return false
-	})
-	if !valid {
-		return nil, false
-	}
-	if !completed && !stopped {
-		return nil, false
-	}
-	return result, true
 }
 
 // pipelineLookupPageWithSource projects a lookup page's WITH window over the

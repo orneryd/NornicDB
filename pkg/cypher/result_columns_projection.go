@@ -52,9 +52,12 @@ type returnProjectionPlan struct {
 	starProjections []returnProjection
 	distinct        bool
 	modifiers       string
-	projections     []returnProjection
-	columns         []string
-	hasAggregate    bool
+	// window is the SKIP and LIMIT of modifiers in a plan opened for one run
+	// (openReturnWindow); nil in a cached plan.
+	window       *rowWindow
+	projections  []returnProjection
+	columns      []string
+	hasAggregate bool
 	// parameterPassthrough proves the entire cached source is one plain RETURN
 	// of bare parameters. Its admission cannot depend on their runtime types.
 	parameterPassthrough bool

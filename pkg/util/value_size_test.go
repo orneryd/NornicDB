@@ -19,3 +19,18 @@ func TestReadCacheListOwnership(t *testing.T) {
 		}
 	}
 }
+
+type sizedTestEntity struct{ properties map[string]any }
+
+func (e *sizedTestEntity) EstimatedBytes(size func(any) int64) int64 { return size(e.properties) }
+
+func TestRetainedBytesOfEntities(t *testing.T) {
+	entity := &sizedTestEntity{properties: map[string]any{"v": make([]float32, 1<<18)}}
+	for name, value := range map[string]any{
+		"entity": entity, "list": []any{entity}, "typed list": []*sizedTestEntity{entity}, "map": map[string]any{"n": entity},
+	} {
+		if got := EstimateCacheValueBytes(value); got < 1<<20 {
+			t.Errorf("%s: %d bytes", name, got)
+		}
+	}
+}

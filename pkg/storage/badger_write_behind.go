@@ -27,22 +27,15 @@ type bufferedMemoryAdmissionError struct{ cause error }
 func (e *bufferedMemoryAdmissionError) Error() string { return e.StatusMessage() }
 func (e *bufferedMemoryAdmissionError) Unwrap() error { return e.cause }
 func (e *bufferedMemoryAdmissionError) BoltErrorCode() string {
-	return "Neo.TransientError.General.MemoryPoolOutOfMemoryError"
+	return memory.RefusalCode
 }
 func (e *bufferedMemoryAdmissionError) StatusMessage() string {
-	if errors.Is(e.cause, memory.ErrStaleSample) {
-		return localization.ApplicationMemoryUnavailable().Fallback
-	}
-	return localization.ApplicationMemoryPressure().Fallback
+	return memory.RefusalMessage(e.cause).Fallback
 }
 
 func bufferedMemoryError(cause error) error {
-	message := localization.ApplicationMemoryPressure()
-	if cause == memory.ErrStaleSample {
-		message = localization.ApplicationMemoryUnavailable()
-	}
 	return &bufferedMemoryAdmissionError{cause: localization.NewLocalizedError(
-		"Neo.TransientError.General.MemoryPoolOutOfMemoryError", message, cause)}
+		memory.RefusalCode, memory.RefusalMessage(cause), cause)}
 }
 
 // estimateBufferedCommitBytes forecasts payload plus read-overlay growth

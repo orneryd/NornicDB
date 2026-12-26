@@ -36,6 +36,12 @@ func (a *transactionalBoltQueryExecutorAdapter) HasPendingTransactionWrites() bo
 	return a.executor != nil && a.executor.HasPendingTransactionWrites()
 }
 
+// TransactionTermination reports the end of the open transaction from outside
+// its statements (cypher.StorageExecutor.TransactionTermination).
+func (a *transactionalBoltQueryExecutorAdapter) TransactionTermination() (<-chan struct{}, func() error) {
+	return a.executor.TransactionTermination()
+}
+
 // BeginTransaction preclaims adapter ownership so panic compensation can reach
 // a downstream transaction allocated before the panic.
 func (a *transactionalBoltQueryExecutorAdapter) BeginTransaction(ctx context.Context, _ map[string]any) error {

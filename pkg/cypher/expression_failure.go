@@ -97,11 +97,28 @@ type expressionFailure struct {
 	readScopeEngine *storage.BadgerEngine
 	readScopes      storage.RevealScopes
 	mapKeyOrders    map[uintptr][]string
+	// noMapKeyOrders is set once the rows go to a consumer that does not read
+	// the orders (dropMapKeyOrders).
+	noMapKeyOrders bool
+}
+
+// dropMapKeyOrders forgets the statement's map orders and records no more. A
+// transport that takes rows while they are made reads only their values; the
+// orders of all of them would outlive every row.
+func dropMapKeyOrders(ctx context.Context) {
+	if failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure); ok && failure != nil {
+		failure.mu.Lock()
+		failure.mapKeyOrders, failure.noMapKeyOrders = nil, true
+		failure.mu.Unlock()
+	}
 }
 
 func (failure *expressionFailure) recordMapKeyOrder(value map[string]interface{}, keys []string) {
 	failure.mu.Lock()
 	defer failure.mu.Unlock()
+	if failure.noMapKeyOrders {
+		return
+	}
 	if failure.mapKeyOrders == nil {
 		failure.mapKeyOrders = make(map[uintptr][]string)
 	}

@@ -39,7 +39,7 @@ type TransactionContext struct {
 	coordinatorOwned bool
 	active           bool
 	// storageRolledBack records early cleanup after a failure that ended the
-	// transaction (endsTransaction). The protocol transaction stays failed
+	// transaction (EndsTransaction). The protocol transaction stays failed
 	// until its owner receives COMMIT or ROLLBACK, while staged storage and its
 	// budget are released immediately.
 	// (The flags sit together so the context keeps its allocation size.)
@@ -89,7 +89,7 @@ func (e *StorageExecutor) failTransaction(ctx context.Context, err error) error 
 }
 
 // fail is failTransaction's rule for the transaction tx. It also ends a
-// transaction that is already failed when err ends it (endsTransaction): an
+// transaction that is already failed when err ends it (EndsTransaction): an
 // idle transaction that TERMINATE TRANSACTIONS or the server's transaction
 // timeout ends after one of its statements failed still gives back its
 // storage at once (transactionEnd).
@@ -98,7 +98,7 @@ func (tx *TransactionContext) fail(ctx context.Context, err error) {
 		return
 	}
 	first := tx.failed == nil
-	ends := endsTransaction(err)
+	ends := EndsTransaction(err)
 	if !first && !ends {
 		return
 	}
@@ -138,13 +138,13 @@ func (tx *TransactionContext) fail(ctx context.Context, err error) {
 	}
 }
 
-// endsTransaction reports whether err ended its transaction, as Neo4j
-// terminates it: a memory limit, a transaction timeout (the server's, NOR-284,
+// EndsTransaction reports whether err ended its transaction, as Neo4j
+// terminates it: a memory limit (a transaction's or the application's), a transaction timeout (the server's, NOR-284,
 // or the client's) or TERMINATE TRANSACTIONS. Such a transaction releases its
 // native storage at once (staged writes and their memory, its key locks and
 // its write admission), so an idle client holds nothing other transactions
 // or schema changes wait for; it stays failed until its owner ends it.
-func endsTransaction(err error) bool {
+func EndsTransaction(err error) bool {
 	switch code, _ := nornicerrors.Neo4jStatus(err); code {
 	case transactionMemoryLimitCode, memoryPoolOutOfMemoryCode,
 		nornicerrors.TransactionTimedOut, nornicerrors.TransactionTimedOutClientConfiguration,

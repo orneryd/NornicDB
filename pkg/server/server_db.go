@@ -590,12 +590,7 @@ func (s *Server) handleTransactionEndpoint(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) writeRequestAdmissionError(w http.ResponseWriter, r *http.Request, err error) {
-	message := localization.ApplicationMemoryPressure()
-	if errors.Is(err, memory.ErrStaleSample) {
-		message = localization.ApplicationMemoryUnavailable()
-	}
-	s.writeLocalizedNeo4jError(w, r, http.StatusServiceUnavailable,
-		"Neo.TransientError.General.MemoryPoolOutOfMemoryError", message)
+	s.writeLocalizedNeo4jError(w, r, http.StatusServiceUnavailable, memory.RefusalCode, memory.RefusalMessage(err))
 }
 
 // TransactionRequest follows Neo4j HTTP API format. TransactionMetadata is

@@ -616,6 +616,22 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	return collected, nil
 }
 
+// collectHeldNodes is collectNodesWithStreamingProjection for nodes that become
+// the answer: held asks the memory limit for each as it is read.
+func (e *StorageExecutor) collectHeldNodes(ctx context.Context, held *heldRows, labels []string, properties map[string]interface{}, whereVariable, whereClause string, limit int, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
+	if held == nil {
+		return e.collectNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, keysOnly...)
+	}
+	var collected []*storage.Node
+	row := make([]interface{}, 1)
+	err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, nil, func(node *storage.Node) error {
+		collected = append(collected, node)
+		row[0] = node
+		return held.keep(row)
+	}, len(keysOnly) > 0 && keysOnly[0])
+	return collected, err
+}
+
 // profileKindNodeByLabelScan and profileKindAllNodesScan name the node scan a
 // PROFILE statement actually performed: the plan operators that claim a scan.
 // A scan reads each entity it hands on once, whichever storage primitive

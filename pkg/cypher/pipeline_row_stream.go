@@ -297,10 +297,15 @@ func materializePipelineSource(ctx context.Context, source pipelineRowSource) ([
 		out      []pipelineRow
 		memory   memoryAccount
 		estimate rowEstimator
-	}{out: make([]pipelineRow, 0)}
+		held     *heldRows
+	}{out: make([]pipelineRow, 0), held: heldMemoryFromContext(ctx).stage()}
 	collected.memory.scope = memoryScopeFromContext(ctx)
 	collected.estimate.known = collected.memory.scope.knownLists()
 	ok := source(func(row pipelineRow) bool {
+		if err := collected.held.keepRow(row); err != nil {
+			recordExpressionFailure(ctx, err)
+			return false
+		}
 		retained := make(pipelineRow, len(row))
 		if collected.memory.scope == nil {
 			for name, value := range row {
@@ -768,34 +773,11 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 	if !ok {
 		return nil, false
 	}
-	skip, limit := 0, -1
-	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
-		if !ok {
-			return nil, false
-		}
+	window, ok := e.clauseWindow(ctx, clause, rows)
+	if !ok {
+		return nil, false
 	}
-	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
-		if !ok {
-			return nil, false
-		}
-	}
-	projected := e.pipelineWithRowSource(ctx, input, plan)
-	return func(yield func(pipelineRow) bool) bool {
-		if limit == 0 {
-			return true
-		}
-		seen, kept := 0, 0
-		return projected(func(row pipelineRow) bool {
-			if seen < skip {
-				seen++
-				return true
-			}
-			kept++
-			return yield(row) && (limit < 0 || kept < limit)
-		})
-	}, true
+	return e.pipelineWithRowSource(ctx, window.source(input), plan), true
 }
 
 // pipelineUnwindSource is the one owner of an UNWIND clause's values. prepared

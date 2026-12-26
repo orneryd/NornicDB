@@ -240,6 +240,45 @@ func (p *Policy) reserveLocked(bytes int64) error {
 	return nil
 }
 
+// Open returns a lease without a charge, for work that learns its size while
+// it grows (Lease.SetTo). It is nil, which asks nothing, without a limit.
+func (p *Policy) Open() *Lease {
+	if p == nil || p.limit <= 0 {
+		return nil
+	}
+	return &Lease{policy: p}
+}
+
+// SetTo makes the lease cover total bytes. It gives back what it has beyond
+// that; a growth can be refused, which leaves the lease as it is.
+func (l *Lease) SetTo(total int64) error {
+	if l == nil || l.policy == nil {
+		return nil
+	}
+	p := l.policy
+	p.mu.Lock()
+	growth := total - l.bytes
+	p.mu.Unlock()
+	if growth > 0 {
+		ReleaseRetainedCaches(p, growth)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l.released {
+		return ErrLimitExceeded
+	}
+	if growth = total - l.bytes; growth > 0 {
+		if err := p.reserveLocked(growth); err != nil {
+			return err
+		}
+	} else if growth < 0 {
+		p.reserved += growth
+		p.recovery.released++
+	}
+	l.bytes = total
+	return nil
+}
+
 // ReserveWireRequest forecasts decode and parser expansion for an incoming
 // message. Unknown-size streams grow this same reservation before accumulating
 // bytes. A transport may also impose its own size bound. This forecast is not
@@ -318,7 +357,9 @@ func (l *Lease) Release() {
 		l.policy.mu.Lock()
 		l.policy.reserved -= l.bytes
 		l.released = true
-		l.policy.recovery.released++
+		if l.bytes != 0 {
+			l.policy.recovery.released++
+		}
 		l.policy.mu.Unlock()
 	})
 }
