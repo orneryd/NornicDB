@@ -120,7 +120,7 @@ func TestFastRPReadsItsOptions(t *testing.T) {
 	refused(", propertyRatio: 0.5, featureProperties: ['name']", "The feature properties ['name'] are not present for all requested labels. Requested labels: ['P']. Properties available on all requested labels: ['age']")
 	for _, procedure := range []string{"stream", "stats"} {
 		_, err = exec.Execute(ctx, "CALL gds.fastRP."+procedure+"('options', {embeddingDimension: 1, propertyRatio: 2, featureProperties: ['age']})", nil)
-		require.ErrorContains(t, err, "Value for `propertyRatio` was `2`, but must be within the range [0.00, 1.00].")
+		require.ErrorContains(t, err, "Value for `propertyRatio` was `2.0`, but must be within the range [0.00, 1.00].")
 	}
 	refused(", propertyRatio: -0.5", "Value for `propertyRatio` was `-0.5`, but must be within the range [0.00, 1.00].")
 }

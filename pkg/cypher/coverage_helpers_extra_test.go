@@ -34,29 +34,6 @@ func (e *cypherVisibleMemoryEngine) GetEdgesByTypeVisibleAt(ctx context.Context,
 	return e.edges, nil
 }
 
-func TestAggregateExpressionHelpers(t *testing.T) {
-	cases := []struct {
-		expr        string
-		isAggregate bool
-		identity    interface{}
-	}{
-		{expr: "collect(n)", isAggregate: true, identity: []interface{}{}},
-		{expr: " COUNT (*)", isAggregate: true, identity: int64(0)},
-		{expr: "sum (n.score)", isAggregate: true, identity: int64(0)},
-		{expr: "avg(n.score)", isAggregate: true, identity: nil},
-		{expr: "n.name", isAggregate: false, identity: nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.expr, func(t *testing.T) {
-			require.Equal(t, tc.isAggregate, isAggregateExpression(tc.expr))
-			require.Equal(t, tc.identity, aggregateIdentity(tc.expr))
-		})
-	}
-
-	require.True(t, rowHasAggregate([]returnItem{{expr: "n.name"}, {expr: "max(n.age)"}}))
-	require.False(t, rowHasAggregate([]returnItem{{expr: "n.name"}, {expr: "n.age"}}))
-}
-
 func TestSmallCypherHelperBranches(t *testing.T) {
 	require.Equal(t, []string{"Memory", "Evidence", "Session"}, splitCSVLabels(" Memory, Evidence ,, Session "))
 	require.Empty(t, splitCSVLabels(" , , "))

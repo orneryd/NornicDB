@@ -31,7 +31,7 @@ func readRemoteStatementPolicy(ctx context.Context, source string) (fabric.Remot
 	} // The remote grammar remains authoritative.
 	effects := syntax.Effects()
 	policy.Uncertain = effects.CallCount() > 0
-	if effects.RemoteReadOnly() {
+	if _, projects := projectingFunctionCall(effects); effects.RemoteReadOnly() && !projects {
 		policy.AccessMode = storage.RemoteAccessRead
 	}
 	return policy, nil

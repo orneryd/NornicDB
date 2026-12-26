@@ -1394,7 +1394,7 @@ Build plugins on the same platform/architecture as your NornicDB deployment.
 What carries over from Neo4j with APOC, and what doesn't:
 
 - **Built-in functions:** `SHOW FUNCTIONS` lists 53 built-in `apoc.*` functions (54 beside a loaded plugin's case-distinct `apoc.coll.SUM`). Of the 41 that read ordinary values, 35 are real APOC functions, five are [NornicDB extensions](#nornicdb-extensions), and `apoc.coll.split` is an APOC procedure offered here as a function. The twelve [native graph, path and temporal functions](#native-graph-and-temporal-values) — `apoc.node.id`, `apoc.node.labels`, `apoc.node.degree`, `apoc.rel.id`, `apoc.rel.type`, `apoc.rel.startNode`, `apoc.rel.endNode`, `apoc.nodes.connected`, `apoc.path.elements`, `apoc.path.slice`, `apoc.path.combine`, and `apoc.temporal.format` — bring the total to 53. `apoc.node.id` and `apoc.rel.id` keep NornicDB's accepted string-ID design exception; they do not implement Neo4j's numeric internal IDs.
-- **Built-in procedures:** `SHOW PROCEDURES` lists the current registered surface. The GDS-named graph catalog — `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists`, and `gds.graph.project` — now takes GDS's parameters and returns GDS's columns, as do `gds.fastRP.stream` / `gds.fastRP.stats` (#1161 closed); `gds.version` answers as a function. The `gds.linkPrediction.*.stream` names and the `apoc.algo.*` family remain [NornicDB extensions](#nornicdb-extensions). The remaining procedure capability gaps — the 102 of 118 historical procedure-only catalog entries with no bundled `CALL` contract — are tracked in the [versioned procedure capability audit](apoc-procedure-capabilities.md) and [#1318](https://github.com/orneryd/NornicDB/issues/1318).
+- **Built-in procedures:** `SHOW PROCEDURES` lists the current registered surface. The GDS-named graph catalog — `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists`, and `gds.graph.project` — now takes GDS's parameters and returns GDS's columns, as do `gds.fastRP.stream` / `gds.fastRP.stats` (#1161 closed), `gds.louvain.stream`, `gds.nodeSimilarity.stream` and `gds.nodeSimilarity.filtered.stream`; `gds.version` answers as a function. The `gds.linkPrediction.*.stream` names, `gds.nodeSimilarity.rows.stream` and the `apoc.algo.*` family are [NornicDB extensions](#nornicdb-extensions). The remaining procedure capability gaps — the 102 of 118 historical procedure-only catalog entries with no bundled `CALL` contract — are tracked in the [versioned procedure capability audit](apoc-procedure-capabilities.md) and [#1318](https://github.com/orneryd/NornicDB/issues/1318).
 - **The APOC plugin:** the Go library catalog has 982 names, including genuine functions, procedure-only entries and NornicDB extensions. The plugin excludes the 118 confirmed procedure-only entries and 50 scalar names owned by native implementations, exporting 814 functions. See the [versioned procedure capability audit](apoc-procedure-capabilities.md) for every entry, available native contracts, and remaining gaps; the typed handler dispatcher does not certify full APOC semantics. Loaded function metadata is available through `SHOW FUNCTIONS`.
 - File operations respect security settings, and the plugin system allows custom extensions. Performance characteristics may differ.
 
@@ -1402,13 +1402,14 @@ What carries over from Neo4j with APOC, and what doesn't:
 
 These names are NornicDB's own: they don't exist in APOC Core, APOC Extended or GDS 2.13.12 (on Neo4j 5.26.30) as the same kind of name. They are kept as NornicDB extensions; a query that uses them runs only on NornicDB.
 
-**Built-in procedures (14):**
+**Built-in procedures (15):**
 
 | name | nearest real equivalent |
 |---|---|
 | `apoc.algo.pageRank`, `apoc.algo.betweenness`, `apoc.algo.closeness`, `apoc.algo.wcc`, `apoc.algo.louvain`, `apoc.algo.labelPropagation` | GDS's `gds.pageRank.stream`, `gds.betweenness.stream`, `gds.closeness.stream`, `gds.wcc.stream`, `gds.louvain.stream`, `gds.labelPropagation.stream` |
 | `gds.linkPrediction.adamicAdar.stream`, `.commonNeighbors.stream`, `.resourceAllocation.stream`, `.preferentialAttachment.stream` | GDS's `gds.alpha.linkprediction.adamicAdar` / `commonNeighbors` / `resourceAllocation` / `preferentialAttachment`: functions over one pair of nodes, not procedures |
 | `gds.linkPrediction.jaccard.stream`, `gds.linkPrediction.predict.stream` | none (`predict` combines topology and embeddings) |
+| `gds.nodeSimilarity.rows.stream` | GDS's `gds.nodeSimilarity.filtered.stream`, which needs a projected graph; this one takes the statement's own rows |
 | `apoc.cypher.doitall` | APOC's `apoc.cypher.doIt` |
 | `apoc.periodic.rock_n_roll` | APOC's `apoc.periodic.iterate` |
 

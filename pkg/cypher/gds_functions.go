@@ -99,8 +99,8 @@ func fnGDSGraphExists(workCtx context.Context, ctx cypherfn.Context, args []stri
 
 // fnGDSNodeProperty is gds.util.nodeProperty(graphName, nodeId, propertyKey,
 // nodeLabel = '*'): the node's value of a projected property in the graph,
-// NaN when it has none, as in GDS (#1161). A node the graph doesn't hold
-// gives null.
+// NaN when it has none, as in GDS (#1161). A node the graph doesn't hold, or
+// not with nodeLabel, gives null.
 func fnGDSNodeProperty(workCtx context.Context, ctx cypherfn.Context, args []string) (interface{}, error) {
 	const name = "gds.util.nodeProperty"
 	if err := gdsArity(name, args, 3, 4); err != nil {
@@ -144,7 +144,7 @@ func fnGDSNodeProperty(workCtx context.Context, ctx cypherfn.Context, args []str
 	if !ok {
 		return nil, fmt.Errorf("%s expects a node or node id as argument 2, got %s", name, cypherTypeSystemName(values[1]))
 	}
-	if _, inGraph := projection.nodeIndex[string(id)]; !inGraph {
+	if _, inGraph := projection.nodeIndex[string(id)]; !inGraph || !projection.nodeHasLabel(string(id), label) {
 		return nil, nil
 	}
 	// GDS's utility reads scalars as Double and arrays in their projected

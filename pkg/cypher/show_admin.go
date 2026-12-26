@@ -430,6 +430,18 @@ func (tx *runningTransaction) startQuery(query string, statement *statementConte
 	}
 }
 
+// runningStatementText is the statement that ctx belongs to, as the client sent
+// it; "" when none is registered.
+func runningStatementText(ctx context.Context) string {
+	tx, _ := ctx.Value(ctxKeyRunningTransaction{}).(*runningTransaction)
+	if tx == nil {
+		return ""
+	}
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.query
+}
+
 func (tx *runningTransaction) endQuery() {
 	tx.mu.Lock()
 	tx.query, tx.queryNumber, tx.statement = "", 0, nil

@@ -260,7 +260,7 @@ Expected: Diana ranks high (2 common neighbors: Bob and Charlie)
 
  **GDS's functions**: `gds.alpha.linkprediction.*`, `gds.util.asNode` / `asNodes` / `NaN` / `infinity` / `isFinite` / `isInfinite` and `gds.version()` take GDS 2.13's arguments and give its values
  **NornicDB extensions**: the `gds.linkPrediction.*.stream` procedures aren't GDS's (GDS has none by those names); a query using them runs only on NornicDB
- **GDS procedures**: `gds.graph.project`, `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists`, `gds.fastRP.stream` / `stats` and `gds.util.nodeProperty` / `gds.graph.exists()` take GDS 2.13's parameters and give its columns, values and errors; the `.stream` procedures can read a projected graph by name
+ **GDS procedures**: `gds.graph.project` (also as the aggregating function over a query's rows), `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists`, `gds.fastRP.stream` / `stats` and `gds.util.nodeProperty` / `gds.graph.exists()` take GDS 2.13's parameters and give its columns, values and errors; the `.stream` procedures can read a projected graph by name
 
  **Not Implemented**: the rest of GDS: see [GDS in the feature parity list](../neo4j-migration/feature-parity.md#graph-data-science-gds)
 

@@ -122,6 +122,21 @@ func (failure *expressionFailure) copyMapKeyOrder(source, copied map[string]inte
 	transferMapKeyOrder(failure.mapKeyOrders, failure.mapKeyOrders, source, copied)
 }
 
+// mapKeyOrder is the order in which the statement wrote value's keys, nil when
+// value is no map literal of the statement.
+func mapKeyOrder(ctx context.Context, value map[string]interface{}) []string {
+	failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure)
+	if !ok {
+		return nil
+	}
+	failure.mu.Lock()
+	defer failure.mu.Unlock()
+	if keys := failure.mapKeyOrders[uintptr(reflect.ValueOf(value).UnsafePointer())]; len(keys) == len(value) {
+		return slices.Clone(keys)
+	}
+	return nil
+}
+
 func snapshotMapKeyOrders(ctx context.Context) map[uintptr][]string {
 	failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure)
 	if !ok {

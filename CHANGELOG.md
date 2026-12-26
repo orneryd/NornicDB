@@ -13,6 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
   in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
   in a statement equals the one computed outside the database. A NornicDB extension.
+- **Four graph functions of GDS and NornicDB (N152-431).**
+  - `RETURN gds.graph.project(name, source, target, dataConfig, configuration)`,
+    GDS's Cypher aggregation projection: a graph from the rows of any query, with
+    computed relationships, labels and weights. It needs the write privilege, as
+    `CALL gds.graph.project` does.
+  - `gds.louvain.stream`: communities of a projected graph, with GDS's levels,
+    seeds and community ids.
+  - `gds.nodeSimilarity.stream` and `gds.nodeSimilarity.filtered.stream`: nodes that
+    share neighbours, by Jaccard, Overlap or Cosine. The column `shared`, a
+    NornicDB extension, names the shared neighbours of each pair.
+  - `gds.nodeSimilarity.rows.stream`: similarity to one node over rows that the
+    statement builds itself, with no projection, also by resource allocation.
+    A NornicDB extension.
+
+### Fixed
+
+- The graph functions answer as GDS does in more cases (N152-431).
+  `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not
+  have the label in the graph; until now it returned the value. FastRP rounds a list
+  feature with an integer above 2^53, as it rounds a single number, instead of
+  refusing it. Messages and a graph's schema print numbers as Java does: `1.0E7`,
+  `1.0E-4`, `Infinity`, not `10000000.0`, `0.0001`, `+Inf`. A `propertyRatio` of
+  NaN is refused.
+- `gds.fastRP` takes `relationshipTypes: []` for no relationship and refuses an empty
+  `relationshipWeightProperty`, as GDS does; until now it took them for every type and
+  for no weight. It stops when its statement is cancelled, and what it holds counts
+  against the statement's memory limit (N152-431).
+- `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
+  end, as GDS does; until now it made a graph with that name (N152-431).
 
 ## [1.5.6]
 

@@ -114,7 +114,7 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 				return nil, false
 			}
 			templates[index].states = append(templates[index].states, pipelineAggregateState{name: name, expression: inner, distinct: distinct, memory: memoryAccount{scope: memory}})
-			needsValidation = needsValidation || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc"
+			needsValidation = needsValidation || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc" || name == gdsProjectAggregate
 			rewritten.WriteString(projection.expr[last:span.start])
 			rewritten.WriteString(traversalAggPlaceholder(offset))
 			last = span.end
@@ -512,6 +512,8 @@ type pipelineAggregateState struct {
 	values           []interface{}
 	mean, squared    float64
 	percentileRows   []pipelineRow
+	// graph is what gds.graph.project's rows gave so far (#1194).
+	graph *gdsAggregationProjection
 	// duration is the running sum of sum() / avg() over durations; numbers
 	// and durations can't be mixed (aggregateMixesNumberAndDuration).
 	duration *CypherDuration
@@ -524,6 +526,12 @@ func (state *pipelineAggregateState) add(ctx context.Context, executor *StorageE
 	if state.name == "count" && state.expression == "*" {
 		state.count++
 		return true
+	}
+	if state.name == gdsProjectAggregate {
+		if state.graph == nil {
+			state.graph = &gdsAggregationProjection{arguments: executor.splitFunctionArgs(state.expression), memory: memoryAccount{scope: state.memory.scope}}
+		}
+		return state.graph.add(ctx, executor, row)
 	}
 	if state.name == "percentilecont" || state.name == "percentiledisc" {
 		arguments := executor.splitFunctionArgs(state.expression)
@@ -677,6 +685,15 @@ func addInt64(left, right int64) (int64, bool) {
 
 func (state *pipelineAggregateState) result(ctx context.Context, executor *StorageExecutor) (interface{}, bool) {
 	switch state.name {
+	case gdsProjectAggregate:
+		if state.graph == nil {
+			return nil, true
+		}
+		value, err := state.graph.publish(ctx)
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+		}
+		return value, err == nil
 	case "count":
 		return state.count, true
 	case "sum":
