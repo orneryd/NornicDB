@@ -137,6 +137,7 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // report it, and that read reads no node.
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
 	wrapper, transactional := nativeTransactionView(e.storage)
+	account := openReadAccount(ctx)
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return plan, used, err
@@ -150,6 +151,7 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context,
 	}
 	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 	if err != nil || !current {
+		account.giveBack()
 		return nodeIndexCandidatePlan{}, false, err
 	}
 	return plan, used, nil
@@ -163,17 +165,17 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	// The pattern, WHERE and parameters are the resolved inputs the read
 	// applies; they are read once, here, as the dispatch read them.
 	seed := nodeIndexCandidatePlan{pattern: nodePattern, where: whereClause, params: params}
-	if e.fineGrainedGraph == nil && hint.limit > 0 && hint.orderExpr != "" {
-		orderedPlans := []func() ([]*storage.Node, bool, error){
-			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull, hint.distinctPrimary)
+	if e.fineGrainedGraph == nil && hint.servesOrder(ctx, whereClause) {
+		orderedPlans := []func(context.Context) ([]*storage.Node, bool, error){
+			func(ctx context.Context) ([]*storage.Node, bool, error) {
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull, hint.distinctPrimary, hint.skips)
 			},
-			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral, hint.distinctPrimary)
+			func(ctx context.Context) ([]*storage.Node, bool, error) {
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral, hint.distinctPrimary, hint.skips)
 			},
 		}
 		for _, ordered := range orderedPlans {
-			nodes, used, err := ordered()
+			nodes, used, err := attemptedRead(ctx, ordered)
 			if err != nil {
 				return nodeIndexCandidatePlan{}, false, err
 			}
@@ -221,30 +223,8 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	// only because its plan was tried first. Range and IS NOT NULL seeks
 	// remain the fallbacks they were.
 	var seeks nodeIndexSeekSet
-	if seek, planned, err := e.planPropertyIndexInOrParam(ctx, nodePattern, prepared, params); err != nil {
+	if err := e.addPointSeeks(ctx, nodePattern, prepared, params, &seeks); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
-	} else if planned {
-		seeks.add(seek)
-	}
-	for _, sides := range prepared.points(ctx).equalityOr {
-		seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, sides)
-		if err != nil {
-			return nodeIndexCandidatePlan{}, false, err
-		}
-		if planned {
-			seeks.add(seek)
-		}
-	}
-	if err := e.addPropertyIndexInCompoundSeeks(ctx, nodePattern, prepared, params, &seeks); err != nil {
-		return nodeIndexCandidatePlan{}, false, err
-	}
-	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, nodePattern, prepared, &seeks); err != nil {
-		return nodeIndexCandidatePlan{}, false, err
-	}
-	if seek, planned, err := e.planPatternPropertySeek(ctx, nodePattern, e.getStorage(ctx)); err != nil {
-		return nodeIndexCandidatePlan{}, false, err
-	} else if planned {
-		seeks.add(seek)
 	}
 	plan, used, err := e.resolveRankedNodeIndexSeek(ctx, &seeks, seed)
 	if err != nil {

@@ -256,6 +256,46 @@ func TestLimitEndsTheReadBehindAnIndex(t *testing.T) {
 	}
 }
 
+// A page behind the first one reads the window of the index that ends with it, not the label.
+func TestLimitWithSkipReadsTheOrderedWindow(t *testing.T) {
+	params := map[string]interface{}{"x": int64(0), "k": int64(10), "l": int64(5)}
+	page := func(from, step int64) (rows [][]interface{}) {
+		for i := range int64(5) {
+			rows = append(rows, []interface{}{from + i*step})
+		}
+		return rows
+	}
+	for _, test := range []struct {
+		statement string
+		rows      [][]interface{}
+	}{
+		{"MATCH (n:L) WHERE n.q > 0 RETURN n.q ORDER BY n.q SKIP 10 LIMIT 5", page(11, 1)},
+		{"MATCH (n:L) WHERE n.q > $x RETURN n.q ORDER BY n.q DESC SKIP $k LIMIT $l", page(50, -1)},
+		{"MATCH (n:L) RETURN n.q ORDER BY n.q SKIP 10 LIMIT 5", page(11, 1)},
+		{"MATCH (n:L) RETURN DISTINCT n.q ORDER BY n.q SKIP 10 LIMIT 5", page(11, 1)},
+		{"MATCH (n:L) WHERE n.q > 0 WITH n ORDER BY n.q SKIP 10 LIMIT 5 RETURN n.q", page(11, 1)},
+		{"MATCH (n:L) WHERE n.q > 0 WITH n ORDER BY n.q SKIP 10 LIMIT 5 WHERE n.q < 90 RETURN n.q", page(11, 1)},
+	} {
+		t.Run(test.statement, func(t *testing.T) {
+			exec := indexedReadStore(t)
+			reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+			result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), test.statement, params)
+			require.NoError(t, err)
+			require.Equal(t, test.rows, result.Rows)
+			require.LessOrEqual(t, reads.sought()+reads.scanned(), int64(15), "nodes read for the page")
+		})
+	}
+	exec := indexedReadStore(t)
+	for statement, rows := range map[string]int{
+		"MATCH (n:L) RETURN n.q ORDER BY n.q SKIP 57 LIMIT 5": 3, "MATCH (n:L) RETURN n.q ORDER BY n.q SKIP 90 LIMIT 5": 0, "MATCH (n:L) RETURN n.q ORDER BY n.q SKIP 2 LIMIT 0": 0,
+		"MATCH (n:L) RETURN DISTINCT n.g ORDER BY n.g SKIP 1 LIMIT 5": 3, "MATCH (n:L) RETURN n.none ORDER BY n.none SKIP 58 LIMIT 5": 2,
+	} {
+		result, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+		require.Len(t, result.Rows, rows, statement)
+	}
+}
+
 // A node that an index lists and that is gone when it is read does not count.
 func TestLimitDoesNotCountANodeThatIsGone(t *testing.T) {
 	exec := limitedReadStore(t)

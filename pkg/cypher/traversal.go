@@ -712,7 +712,7 @@ const (
 	traversalEndSeed
 )
 
-func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide) (*ExecuteResult, bool, error) {
+func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide, pays ...func() (bool, error)) (*ExecuteResult, bool, error) {
 	if limit <= 0 || strings.TrimSpace(orderExpr) == "" {
 		return nil, false, nil
 	}
@@ -737,13 +737,22 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 			return nil, false, nil
 		}
 		var result *ExecuteResult
-		for _, seed := range seedNodes {
+		for at, seed := range seedNodes {
 			if err := ctx.Err(); err != nil {
 				return nil, true, err
+			}
+			// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+			if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+				if worth, err := pays[0](); err != nil || !worth {
+					return nil, err != nil, err
+				}
 			}
 			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
 			if err != nil {
 				return nil, true, err
+			}
+			if getExpressionFailure(ctx) != nil {
+				return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
 			}
 			if result == nil {
 				result = part
@@ -816,12 +825,21 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	paths := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes)))
-	for _, endNode := range seedNodes {
+	paths, asked := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes))), askCondition(ctx, whereClause)
+	for at, endNode := range seedNodes {
+		// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+		if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+			if worth, err := pays[0](); err != nil || !worth {
+				return nil, err != nil, err
+			}
+		}
 		reversedPaths := e.traverseFromNode(ctx, endNode, reversed)
+		if getExpressionFailure(ctx) != nil {
+			return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
+		}
 		for _, reversedPath := range reversedPaths {
 			path := reversePathResult(reversedPath)
-			if whereClause != "" && !e.evaluateWhereOnPath(ctx, whereClause, e.buildPathContext(path, matches)) {
+			if whereClause != "" && !asked.answered(e.evaluateWhereOnPath(asked.ctx, whereClause, e.buildPathContext(path, matches))) {
 				continue
 			}
 			paths = append(paths, path)
@@ -2467,7 +2485,7 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 	}
 
 	var filtered []PathResult
-	where := prepareRowPredicate(strings.TrimSpace(whereClause))
+	where, asked := prepareRowPredicate(strings.TrimSpace(whereClause)), askCondition(ctx, whereClause)
 	for _, path := range paths {
 		context := e.buildPathContext(path, matches)
 		for name, value := range extra {
@@ -2484,7 +2502,7 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 		}
 		values := e.pathContextValues(ctx, context)
 		bindParameterRow(ctx, values)
-		if where.holds(e, ctx, values) {
+		if asked.answered(where.holds(e, asked.ctx, values)) {
 			filtered = append(filtered, path)
 		}
 	}

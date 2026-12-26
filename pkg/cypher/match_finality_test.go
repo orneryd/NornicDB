@@ -123,6 +123,46 @@ func TestOrderedReadNamesTheMatchedNode(t *testing.T) {
 	}
 }
 
+// Of an index in the wanted order and one that lists the few nodes that can pass, the one
+// that reads less is read, with and without SKIP, on a node and on either end of a relationship.
+func TestOrderedReadGivesWayToASelectiveSeek(t *testing.T) {
+	exec := finalReadStore(t)
+	for _, statement := range []string{
+		"MATCH (n:V)-[:S]->(m:Z) SET n.few = toInteger((400 - n.q) / 10), m.few = toInteger((400 - n.q) / 10), m.half = n.q % 2", "CREATE INDEX FOR (n:Z) ON (n.half)", "MATCH (n:V) WHERE n.q > 390 SET n.rare = 1", "CREATE INDEX FOR (n:V) ON (n.rare)", "CREATE INDEX FOR (n:V) ON (n.few)", "CREATE INDEX FOR (n:Z) ON (n.few)",
+	} {
+		_, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+	}
+	for _, test := range []struct {
+		statement string
+		first     int64
+		read      int64 // at most, nodes sought
+	}{
+		{"MATCH (n:V) WHERE n.q > 0 AND n.few = 1 RETURN n.q ORDER BY n.q LIMIT 5", 381, 60},
+		{"MATCH (n:V) WHERE n.q > 0 AND n.few = 1 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 383, 10},
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE n.q > 0 AND n.few = 1 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 383, 30},
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE m.v > 0 AND n.few = 1 RETURN m.v ORDER BY m.v LIMIT 5", 381, 320}, // compared after 32 of the 200 start nodes read
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE m.v > 0 AND n.few = 1 RETURN m.v ORDER BY m.v SKIP 2 LIMIT 5", 383, 60},
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE n.q > 0 AND m.few = 1 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 383, 420}, // the range on n.q is read first
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE m.v > 0 AND n.q > 390 RETURN m.v ORDER BY m.v SKIP 2 LIMIT 3", 393, 60},
+		{"MATCH (n:V) WHERE n.few < 2 AND n.q > 0 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 383, 40},
+		{"MATCH (n:V) WHERE n.rare IS NOT NULL RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 393, 20},
+		// the order is the cheaper one
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE n.q > 0 AND m.half = 1 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 5, 240},
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE m.v > 0 AND n.g = 1 RETURN m.v ORDER BY m.v SKIP 2 LIMIT 5", 5, 240},
+		{"MATCH (n:V) WHERE n.q > 0 RETURN n.q ORDER BY n.q LIMIT 5", 1, 5}, {"MATCH (n:V) WHERE n.q > 0 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 3, 7},
+		{"MATCH (n:V) WHERE n.q > 0 AND n.g = 1 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 5, 14},
+		{"MATCH (n:V)-[:S]->(m:Z) WHERE n.q > 0 RETURN n.q ORDER BY n.q SKIP 2 LIMIT 5", 3, 220},
+	} {
+		reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+		result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), test.statement, nil)
+		require.NoError(t, err, test.statement)
+		require.Equal(t, test.first, result.Rows[0][0], test.statement)
+		require.Zero(t, reads.scanned(), test.statement)
+		require.LessOrEqual(t, reads.sought(), test.read, test.statement)
+	}
+}
+
 // An OR over an index and an EXISTS that one node answers read no more nodes than they need.
 func TestLimitReachesEveryIndexRead(t *testing.T) {
 	exec := finalReadStore(t)

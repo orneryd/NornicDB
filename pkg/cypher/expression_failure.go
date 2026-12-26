@@ -122,11 +122,16 @@ func withExpressionFailureSlot(ctx context.Context) context.Context {
 // handle captured from the statement's actual context, not that context itself,
 // so reveal metadata does not retain the owning request context.
 type expressionFailure struct {
-	mu              sync.Mutex
-	err             error
-	readScopeEngine *storage.BadgerEngine
-	readScopes      storage.RevealScopes
-	mapKeyOrders    map[uintptr][]string
+	mu  sync.Mutex
+	err error
+	// attempt marks the slot of a read that may give way to another one (attemptedRead).
+	// There conditionFailure is the last failure of a condition itself, which is not the
+	// statement's; err is every other failure. Only an askedCondition writes it.
+	attempt          bool
+	conditionFailure error
+	readScopeEngine  *storage.BadgerEngine
+	readScopes       storage.RevealScopes
+	mapKeyOrders     map[uintptr][]string
 	// noMapKeyOrders is set once the rows go to a consumer that does not read
 	// the orders (dropMapKeyOrders).
 	noMapKeyOrders bool
@@ -211,13 +216,23 @@ func recordExpressionFailure(ctx context.Context, err error) {
 	}
 }
 
+// getExpressionFailure is the failure of ctx's slot. In an attempt it is that of a condition
+// when there is no other: a read stops for either (both tells them apart).
 func getExpressionFailure(ctx context.Context) error {
 	if failure := expressionErrorSlot(ctx); failure != nil {
-		failure.mu.Lock()
-		defer failure.mu.Unlock()
-		return failure.err
+		err, condition := failure.both()
+		if err != nil {
+			return err
+		}
+		return condition
 	}
 	return nil
+}
+
+func (failure *expressionFailure) both() (err, condition error) {
+	failure.mu.Lock()
+	defer failure.mu.Unlock()
+	return failure.err, failure.conditionFailure
 }
 
 func expressionErrorSlot(ctx context.Context) *expressionFailure {

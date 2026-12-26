@@ -865,7 +865,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimit(
 	limit int,
 	mode indexOrderMode,
 ) ([]*storage.Node, bool, error) {
-	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false)
+	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false, false)
 }
 
 func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(
@@ -876,6 +876,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 	limit int,
 	mode indexOrderMode,
 	distinctPrimary bool,
+	skips bool,
 ) ([]*storage.Node, bool, error) {
 	wrapper, transactional := nativeTransactionView(e.storage)
 	if transactional && wrapper.owner != nil {
@@ -884,7 +885,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 			return nil, false, err
 		}
 	}
-	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary)
+	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary, skips)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return nodes, used, err
 	}
@@ -903,6 +904,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	limit int,
 	mode indexOrderMode,
 	distinctPrimary bool,
+	skips bool,
 ) ([]*storage.Node, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -913,6 +915,15 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, whereClause, orderExpr, mode, distinctPrimary)
 	if err != nil || !ok {
 		return nil, false, err
+	}
+	if skips {
+		// Such a page is read further into the order: compare before the first entry.
+		if pays, err := e.orderedReadPays(ctx, nodePattern, whereClause, limit); err != nil || !pays {
+			return nil, false, err
+		}
+		if seek, err := e.rangeSeekProperty(ctx, nodePattern, whereClause); err != nil || seek != "" && seek != read.specs[0].propName {
+			return nil, false, err
+		}
 	}
 	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, read.specs, read.label, limit, read.bounds, distinctPrimary)
 	if mode == indexOrderExplicitNotNull {

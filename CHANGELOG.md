@@ -416,6 +416,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LIMIT` ends the read behind an index too (N152-1145). A condition that an index
   answers read the node of every match before it kept the first five, which could
   make a statement slower with an index than without one.
+- `ORDER BY` an indexed property with `SKIP` reads the rows up to the end of the page
+  from the index (N152-1056). Every page after the first read and sorted the label.
+- `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
+  few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
+  order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.
 
 ## [1.5.6]
 

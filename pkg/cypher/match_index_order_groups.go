@@ -72,15 +72,18 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	// query does show would be the wrong ones.
 	hideSystemNodes := shouldHideSystemNodes(e.getStorage(ctx))
 	var filter func(*storage.Node) bool
+	asked, stopped := askCondition(ctx, where), false
 	if strings.TrimSpace(where) != "" {
-		filter = e.compileNodeWhereFilter(ctx, pattern.variable, where)
+		holds := e.compileNodeWhereFilter(asked.ctx, pattern.variable, where)
+		filter = func(node *storage.Node) bool { return asked.answered(holds(node)) }
 	}
 	nodes := make([]*storage.Node, 0, util.LimitCap(limit))
 	var accepted map[storage.NodeID]struct{}
 	var after storage.PropertyIndexGroupContinuation
 	visited := false
 	var distinctValues cypherValueIndex
-	fullSnapshotRetry := false
+	fullSnapshotRetry, account := false, openReadAccount(ctx)
+	compared, examined := strings.TrimSpace(where) == "" && len(pattern.properties) == 0, 0
 	for window := limit; ; {
 		var visitErr error
 		found, next, err := schema.VisitPropertyIndexGroupsWindow(ctx, label, specs[0].propName, specs[0].descending, bounds, window, after, func(ids []storage.NodeID) bool {
@@ -119,6 +122,9 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 					continue
 				}
 				if filter != nil && !filter(node) {
+					if stopped = asked.stops(); stopped {
+						return false
+					}
 					continue
 				}
 				if accepted != nil {
@@ -162,6 +168,9 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			}
 			return true
 		})
+		if stopped {
+			return nil, false, nil
+		}
 		if errors.Is(err, storage.ErrPropertyIndexValueOrderUnavailable) {
 			return nil, false, nil
 		}
@@ -170,6 +179,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			// and capture one complete index view; only concurrent mutation pays
 			// for that larger snapshot.
 			fullSnapshotRetry = true
+			account.giveBack()
 			nodes = nodes[:0]
 			distinctValues = cypherValueIndex{}
 			accepted = nil
@@ -204,6 +214,13 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			}
 		}
 		after = next
+		// Most pages are full by now. For one that is not, another index may read less.
+		if examined = min(examined, math.MaxInt-window) + window; !compared && examined > orderedReadCompared {
+			compared = true
+			if pays, err := e.orderedReadPays(ctx, pattern, where, limit); err != nil || !pays {
+				return nil, false, err
+			}
+		}
 		if window > math.MaxInt/2 {
 			window = math.MaxInt
 		} else {

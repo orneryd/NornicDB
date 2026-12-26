@@ -116,6 +116,8 @@ type pipelineMatchPhysicalHint struct {
 	orderExpr             string
 	limit                 int
 	earlyLimit            int
+	// skips means that the ordered window of limit rows begins with skipped ones.
+	skips bool
 	// distinctPrimary means the terminal RETURN projects only the first
 	// indexed order property. One accepted node per value group is sufficient.
 	distinctPrimary bool

@@ -110,11 +110,23 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 		var result *ExecuteResult
 		var handled bool
 		var err error
-		if rowHint.limit > 0 && rowHint.orderExpr != "" {
-			result, handled, err = e.tryExecuteTraversalSeedOrderLimit(rowCtx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalStartSeed)
-			if err == nil && !handled {
-				result, handled, err = e.tryExecuteTraversalSeedOrderLimit(rowCtx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalEndSeed)
-			}
+		ordered := rowHint.servesOrder(rowCtx, physicalWhere)
+		pays := func() (bool, error) {
+			return e.orderedTraversalPays(rowCtx, materializedPattern, physicalWhere, rowHint)
+		}
+		if ordered && rowHint.skips {
+			// The skipped rows lengthen the walk: compare before its first start node.
+			ordered, err = pays()
+			pays = nil
+		}
+		if err == nil && ordered {
+			result, handled, err = attemptedRead(rowCtx, func(ctx context.Context) (*ExecuteResult, bool, error) {
+				walked, done, err := e.tryExecuteTraversalSeedOrderLimit(ctx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalStartSeed, pays)
+				if err != nil || done {
+					return walked, done, err
+				}
+				return e.tryExecuteTraversalSeedOrderLimit(ctx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalEndSeed, pays)
+			})
 		}
 		if err != nil {
 			return nil, true, err
@@ -412,8 +424,9 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	skip, limit := window.skip, window.limit
 	if plan.ordered {
 		// No unordered early cap may precede the sort.
-		if skip == 0 && plan.orderExpr != "" {
-			hint.limit, hint.orderExpr, hint.distinctPrimary = limit, plan.orderExpr, plan.distinctPrimary
+		if plan.orderExpr != "" {
+			// The ordered window holds the skipped rows too.
+			hint.limit, hint.orderExpr, hint.distinctPrimary, hint.skips = end, plan.orderExpr, plan.distinctPrimary, skip > 0
 		}
 		return hint
 	}
@@ -466,8 +479,8 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 		}
 		plan.bounded, plan.projection, plan.ordered = clause.text, true, orderIndex >= 0
 		// This narrow pushdown preserves the one projected node's order.
-		// An alias, expression, multiple projections or SKIP stays on the
-		// general WITH path.
+		// An alias, expression or multiple projections stay on the general
+		// WITH path.
 		if !plan.ordered || projection.star || len(projection.projections) != 1 {
 			return plan
 		}
