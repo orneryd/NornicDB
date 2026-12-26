@@ -699,3 +699,25 @@ func TestSchemaIndexFillGateIgnoresForeignFills(t *testing.T) {
 		require.Len(t, ddlIndexValueOwnerIDs(t, fixture.store, label, property, "alice"), 2)
 	})
 }
+
+// A first-use token changes the persisted schema definition even when its
+// node is unrelated to the index. The writer must finish during the build;
+// the staged declaration must never overwrite the token's newer definition.
+func TestCreateIndexOnlineRejectsConcurrentSchemaDefinition(t *testing.T) {
+	fixture := newDDLPublicationFixture(t, "badger")
+	exec := fixture.executor()
+	seedDDLPopulation(t, exec, "Indexed", "v", "seed")
+	gate := newDDLFillGate(t, "online_token", "Indexed")
+	err := gate.runParked(t, exec, t.Context(), "CREATE INDEX online_token FOR (n:Indexed) ON (n.v)", func() {
+		ctx, cancel := context.WithTimeout(t.Context(), ddlStatementJoinBudget)
+		defer cancel()
+		_, writeErr := fixture.executor().Execute(ctx, "CREATE (:FirstUseToken {v:'new'})", nil)
+		require.NoError(t, writeErr)
+	})
+	require.ErrorIs(t, err, storage.ErrConflict)
+	require.False(t, ddlPublishedCompositeIndex(fixture.store.GetSchema(), "online_token"))
+	require.Equal(t, []string{"new"}, ddlEqualityValues(t, fixture.executor(), "FirstUseToken", "v", "new", "newToken"))
+	_, err = fixture.executor().Execute(t.Context(), "CREATE INDEX online_token FOR (n:Indexed) ON (n.v)", nil)
+	require.NoError(t, err)
+	require.Len(t, ddlIndexValueOwnerIDs(t, fixture.store, "Indexed", "v", "seed"), 1)
+}

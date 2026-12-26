@@ -1650,6 +1650,13 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 		return nil, bookkeeping.abort(ctx, running.terminationError(), "terminated")
 	}
 
+	if start.schema != nil {
+		if err := tx.PrepareOnlineSchemaCommit(txCtx); err != nil {
+			_ = tx.Rollback()
+			return nil, bookkeeping.abort(ctx, err, err.Error())
+		}
+	}
+
 	// Commit successful transaction. The statement's context makes commit-time
 	// validation stop when the statement is terminated or its client goes away
 	// (#1115); the deferred handler in Execute reports Transaction.Terminated.

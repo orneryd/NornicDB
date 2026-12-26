@@ -647,6 +647,11 @@ CREATE INDEX person_name FOR (p:Person) ON (p.name)
 CREATE INDEX person_email FOR (p:Person) ON (p.email)
 ```
 
+An autocommit node range index scans the stored population while ordinary data
+writes continue. The index becomes available to queries after it catches up with
+concurrent writes and publishes its definition. If a concurrent schema change
+invalidates the build, retry the index statement after that change completes.
+
 ### 3. Use EXPLAIN/PROFILE
 
 ```cypher

@@ -494,3 +494,40 @@ func TestSchemaDDLFirstTokenPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlineNodeIndexReconcilesPublicationTail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	fixture := newSchemaDDLFixture(t, "online_tail")
+	fixture.seed(t, "keep", "delete")
+
+	ddl, view := fixture.beginStagedDDL(t)
+	require.NoError(t, view.AddCompositeIndex("w_v", "W", []string{"v"}))
+	online, err := ddl.BuildOnlineNodeIndex(ctx, "w_v")
+	require.NoError(t, err)
+	require.True(t, online)
+	require.NoError(t, ddl.StageSchemaChanges())
+	fixture.writeThroughEngine(t, "early", "early")
+	require.NoError(t, ddl.PrepareOnlineSchemaCommit(ctx))
+
+	lateID := NodeID(fixture.namespace + ":late")
+	_, err = fixture.engine.CreateNode(ctx, &Node{
+		ID:         lateID,
+		Labels:     []string{"W"},
+		Properties: map[string]interface{}{"v": "late"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, fixture.engine.DeleteNode(ctx, NodeID(fixture.namespace+":seed-delete")))
+	_, published := fixture.schema.GetCompositeIndex("w_v")
+	require.False(t, published)
+
+	require.NoError(t, ddl.CommitContext(ctx))
+	for _, value := range []string{"keep", "early", "late"} {
+		ids, err := fixture.schema.PropertyIndexLookup(ctx, "W", "v", value)
+		require.NoError(t, err)
+		require.Len(t, ids, 1, value)
+	}
+	ids, err := fixture.schema.PropertyIndexLookup(ctx, "W", "v", "delete")
+	require.NoError(t, err)
+	require.Empty(t, ids)
+}
