@@ -47,84 +47,12 @@ func mergeCreateConflict(err error) bool {
 	return strings.Contains(lowerASCII(err.Error()), "already exists")
 }
 
-func mergeLookupCacheKey(labels []string, prop string, val interface{}) string {
-	return unwindMergeKey(unwindMergeLabelsKey(labels), map[string]interface{}{prop: val})
-}
-
 func cloneNodePropertiesMap(in map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(in))
 	for k, v := range in {
 		out[k] = v
 	}
 	return out
-}
-
-func (e *StorageExecutor) evictMergeNodeCacheEntries(labels []string, props map[string]interface{}, nodeID storage.NodeID) {
-	if len(labels) == 0 || len(props) == 0 {
-		return
-	}
-	e.ensureNodeLookupCache()
-
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	for prop, val := range props {
-		key := mergeLookupCacheKey(labels, prop, val)
-		cached, ok := e.nodeLookupCache[key]
-		if !ok || cached == nil {
-			continue
-		}
-		if nodeID == "" || cached.ID == nodeID {
-			delete(e.nodeLookupCache, key)
-		}
-	}
-}
-
-func (e *StorageExecutor) findMergeNodeInCache(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) *storage.Node {
-	if len(labels) == 0 || len(props) == 0 {
-		return nil
-	}
-	e.ensureNodeLookupCache()
-
-	var cachedNode *storage.Node
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.RLock()
-	for prop, val := range props {
-		if cached, ok := e.nodeLookupCache[mergeLookupCacheKey(labels, prop, val)]; ok {
-			if mergeNodeMatches(cached, labels, props) {
-				cachedNode = cached
-				break
-			}
-		}
-	}
-	cacheMu.RUnlock()
-
-	if cachedNode == nil {
-		return nil
-	}
-	if store == nil {
-		return cachedNode
-	}
-
-	liveNode, err := e.getQueryNode(ctx, store, cachedNode.ID)
-	if err == nil && mergeNodeMatches(liveNode, labels, props) {
-		return liveNode
-	}
-
-	e.evictMergeNodeCacheEntries(labels, props, cachedNode.ID)
-	return nil
-}
-
-func (e *StorageExecutor) cacheMergeNode(labels []string, props map[string]interface{}, node *storage.Node) {
-	if node == nil || len(labels) == 0 || len(props) == 0 {
-		return
-	}
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	for prop, val := range props {
-		e.nodeLookupCache[mergeLookupCacheKey(labels, prop, val)] = node
-	}
 }
 
 // prepareMergeKeys readies a transaction for a MERGE lookup of a node with
@@ -257,192 +185,42 @@ func mergeCandidatePopulation(ctx context.Context, store storage.Engine, labels 
 	return candidates, nil
 }
 
+// findMergeNode is the last read of a MERGE before it creates the node: the
+// first match, nil if there is none. An index that lists none is checked against
+// the pattern's other indexes (mergeNodeIndexedCandidateIDs).
 func (e *StorageExecutor) findMergeNode(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (*storage.Node, error) {
-	return lookedUp(ctx, store, func(ctx context.Context) (*storage.Node, error) {
-		return e.lookUpMergeNode(ctx, store, labels, props)
-	}, func(found *storage.Node, visit func(node *storage.Node)) { eachNode([]*storage.Node{found}, visit) })
-}
-
-func (e *StorageExecutor) lookUpMergeNode(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (*storage.Node, error) {
-	if len(props) == 0 {
-		candidates, err := mergeCandidatePopulation(ctx, store, labels)
-		if err != nil {
-			return nil, err
-		}
-		for _, node := range candidates {
-			if mergeNodeMatches(node, labels, props) {
-				return node, nil
-			}
-		}
-		return nil, nil
-	}
-	if len(labels) == 0 {
-		candidates, err := mergeCandidatePopulation(ctx, store, labels)
-		if err != nil {
-			return nil, err
-		}
-		for _, node := range candidates {
-			if mergeNodeMatches(node, labels, props) {
-				return node, nil
-			}
-		}
-		return nil, nil
-	}
-
-	if cached := e.findMergeNodeInCache(ctx, store, labels, props); cached != nil {
-		e.markMergeSchemaLookupUsed()
-		return cached, nil
-	}
-
-	// Schema hot path: prefer exact composite lookups for full-key MERGE patterns,
-	// then fall back to the smallest single-property candidate set.
-	schema := store.GetSchema()
-	schemaLookupUsed := false
-	if schema != nil {
-		label := labels[0]
-
-		indexes, err := schema.SeekableCompositeIndexesForLabel(ctx, label)
-		if err != nil {
-			return nil, err
-		}
-		for _, idx := range indexes {
-			if !mergeIndexMatchesAllProperties(idx, props) {
-				continue
-			}
-			schemaLookupUsed = true
-			e.markMergeSchemaLookupUsed()
-			ids, err := compositeIndexLookup(ctx, store, schema, idx, compositeLookupValues(idx, props), true)
-			if err != nil {
-				return nil, err
-			}
-			candidateNodes, err := e.loadMergeCandidateNodes(ctx, store, ids)
-			if err != nil {
-				return nil, err
-			}
-			for _, n := range candidateNodes {
-				if mergeNodeMatches(n, labels, props) {
-					e.cacheMergeNode(labels, props, n)
-					return n, nil
-				}
-			}
-		}
-
-		// A complete unique constraint on any pattern label proves the key's
-		// candidate set. Ordinary indexes retain the existing first-label
-		// lookup, since an unfilled later index must not hide a match.
-		for _, uniqueLabel := range labels {
-			for _, prop := range mergePropertyNamesSorted(props) {
-				val := props[prop]
-				nodeID, valueFound, constraintExists, cacheComplete, err := schema.LookupUniqueConstraintValue(ctx, uniqueLabel, prop, val)
-				if err != nil {
-					return nil, err
-				}
-				if !constraintExists {
-					continue
-				}
-				e.markMergeSchemaLookupUsed()
-				if !valueFound {
-					if cacheComplete {
-						schemaLookupUsed = true
-					}
-					continue
-				}
-				candidates, err := e.loadMergeCandidateNodes(ctx, store, []storage.NodeID{nodeID})
-				if err != nil {
-					return nil, err
-				}
-				for _, n := range candidates {
-					if mergeNodeMatches(n, labels, props) {
-						e.cacheMergeNode(labels, props, n)
-						return n, nil
-					}
-				}
-				if cacheComplete {
-					schemaLookupUsed = true
-				}
-			}
-		}
-
-		bestIDs := []storage.NodeID(nil)
-		bestCount := -1
-		for _, prop := range mergePropertyNamesSorted(props) {
-			val := props[prop]
-			indexed, err := schema.HasPropertyIndex(ctx, label, prop)
-			if err != nil {
-				return nil, err
-			}
-			if !indexed {
-				continue
-			}
-			schemaLookupUsed = true
-			e.markMergeSchemaLookupUsed()
-			ids, err := propertyIndexLookup(ctx, store, schema, label, prop, val)
-			if err != nil {
-				return nil, err
-			}
-			count := len(ids)
-			if bestCount == -1 || count < bestCount {
-				bestIDs = ids
-				bestCount = count
-				if count <= 1 {
-					break
-				}
-			}
-		}
-		candidates, err := e.loadMergeCandidateNodes(ctx, store, bestIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, n := range candidates {
-			if mergeNodeMatches(n, labels, props) {
-				e.cacheMergeNode(labels, props, n)
-				return n, nil
-			}
-		}
-	}
-	if schemaLookupUsed {
-		return nil, nil
-	}
-	e.markMergeScanFallbackUsed()
-
-	// The release scanned the first written label; any pattern label lists
-	// every match, so the one with the fewest nodes is scanned (NOR-414).
-	nodes, err := mergeCandidatePopulation(ctx, store, labels)
-	if err != nil {
+	matches, _, err := e.readMergeNodes(ctx, store, labels, props, true)
+	if err != nil || len(matches) == 0 {
 		return nil, err
 	}
-	for _, node := range nodes {
-		if mergeNodeMatches(node, labels, props) {
-			e.cacheMergeNode(labels, props, node)
-			return node, nil
-		}
-	}
-
-	// No global AllNodes() fallback (#640, #694): the label index and schema
-	// lookups are transactionally maintained and authoritative. Scanning every
-	// node in the database for each creating MERGE row made bulk MERGE
-	// ingestion quadratic (85 ms per row at 20k nodes) while Neo4j bounds the
-	// lookup to the label's own scan. A missed label means no match, exactly
-	// as in Neo4j with an out-of-date index.
-	return nil, nil
+	return matches[0], nil
 }
 
-// findMergeNodesScanned is findMergeNodes, also reporting whether it read
-// the pattern's whole label (or its complete pinned equality population). Only such an
-// answer is complete: a node any other lookup (the MERGE cache, a schema
-// index) could return carries the label, so a scan that found none means
-// there is none. An index answer is not; findMergeNode tries further
-// sources after it.
+// findMergeNodesScanned returns every node that matches a MERGE node pattern in
+// store's view, and whether it read the pattern's whole label (or its complete
+// pinned equality population) for that. After an index answered that there is
+// none, the MERGE asks once more before it creates the node, for one that
+// another client has committed meanwhile; after a scan it does not.
+//
+// There is no global AllNodes() fallback for a pattern with labels (#640,
+// #694): the label index and the schema lookups are transactionally maintained
+// and authoritative. Scanning every node for each creating MERGE row made bulk
+// MERGE ingestion quadratic (85 ms per row at 20k nodes), while Neo4j bounds
+// the lookup to the label's own scan.
 func (e *StorageExecutor) findMergeNodesScanned(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (matches []*storage.Node, scanned bool, err error) {
+	return e.readMergeNodes(ctx, store, labels, props, false)
+}
+
+func (e *StorageExecutor) readMergeNodes(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, beforeCreate bool) (matches []*storage.Node, scanned bool, err error) {
 	matches, err = lookedUp(ctx, store, func(ctx context.Context) (found []*storage.Node, err error) {
-		found, scanned, err = e.scanMergeNodes(ctx, store, labels, props)
+		found, scanned, err = e.scanMergeNodes(ctx, store, labels, props, beforeCreate)
 		return found, err
 	}, eachNode)
 	return matches, scanned, err
 }
 
-func (e *StorageExecutor) scanMergeNodes(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (matches []*storage.Node, scanned bool, err error) {
-	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, store, labels, props)
+func (e *StorageExecutor) scanMergeNodes(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, beforeCreate bool) (matches []*storage.Node, scanned bool, err error) {
+	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, store, labels, props, beforeCreate)
 	if err != nil {
 		return nil, false, err
 	}
@@ -516,14 +294,31 @@ func (e *StorageExecutor) scanMergeNodes(ctx context.Context, store storage.Engi
 	return matches, true, nil
 }
 
+// mergeIndexRead is readNodeIndex for a MERGE. A property index and a constraint
+// file a duration under a key of its own for every value they are given, so that
+// no lookup finds one: their miss is no answer. A composite index files it by its
+// text.
+func mergeIndexRead(ctx context.Context, store storage.Engine, schema *storage.SchemaManager, read nodeIndexRead, values ...interface{}) ([]storage.NodeID, bool, error) {
+	ids, answered, err := readNodeIndex(ctx, store, schema, read, values...)
+	if read.composite == nil && len(ids) == 0 && cypherValueKindOf(values[0]) == valueKindDuration {
+		answered = false
+	}
+	return ids, answered, err
+}
+
 // mergeNodeIndexedCandidateIDs returns the candidate node IDs for a MERGE node
 // pattern from the schema, and whether the schema answered: a unique
 // constraint on one of the pattern's properties (at most one node holds a
 // value), a composite index covering every pattern property, or the smallest
 // single-property index result. When it answers, every node matching the
-// pattern is among the candidates, so findMergeNodes needs no label scan
-// (#640, #694). It answers nothing for a pattern without labels or properties.
-func (e *StorageExecutor) mergeNodeIndexedCandidateIDs(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) ([]storage.NodeID, bool, error) {
+// pattern is among the candidates, so findMergeNodesScanned needs no label scan
+// (#640, #694). It answers nothing for a pattern without labels or properties,
+// and nothing when no index keeps the pattern's values.
+//
+// The first index that answers decides. beforeCreate asks on after one that
+// lists no node, so that an index that was declared after the nodes and lists
+// none of them makes no duplicate.
+func (e *StorageExecutor) mergeNodeIndexedCandidateIDs(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, beforeCreate bool) ([]storage.NodeID, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -534,24 +329,21 @@ func (e *StorageExecutor) mergeNodeIndexedCandidateIDs(ctx context.Context, stor
 	if schema == nil {
 		return nil, false, nil
 	}
-	// A complete unique constraint can answer for any pattern label. Keep
-	// ordinary indexes on the first label to preserve incomplete-index fallback.
+	// A uniqueness constraint answers for any pattern label, an ordinary index
+	// for the first.
+	answered := false
 	for _, uniqueLabel := range labels {
 		for _, prop := range mergePropertyNamesSorted(props) {
-			nodeID, valueFound, constraintExists, cacheComplete, err := schema.LookupUniqueConstraintValue(ctx, uniqueLabel, prop, props[prop])
+			ids, answers, err := mergeIndexRead(ctx, store, schema, nodeIndexRead{label: uniqueLabel, property: prop, unique: true}, props[prop])
 			if err != nil {
 				return nil, false, err
 			}
-			if !constraintExists {
-				continue
-			}
-			if valueFound {
+			if answers {
 				e.markMergeSchemaLookupUsed()
-				return []storage.NodeID{nodeID}, true, nil
-			}
-			if cacheComplete {
-				e.markMergeSchemaLookupUsed()
-				return nil, true, nil
+				if len(ids) > 0 || !beforeCreate {
+					return ids, true, nil
+				}
+				answered = true
 			}
 		}
 	}
@@ -561,34 +353,39 @@ func (e *StorageExecutor) mergeNodeIndexedCandidateIDs(ctx context.Context, stor
 		return nil, false, err
 	}
 	for _, idx := range indexes {
-		if mergeIndexMatchesAllProperties(idx, props) {
+		if len(idx.Properties) == 1 || !mergeIndexMatchesAllProperties(idx, props) {
+			continue // the loop below reads the indexes of one property
+		}
+		ids, answers, err := mergeIndexRead(ctx, store, schema, nodeIndexRead{label: label, composite: idx, full: true}, compositeLookupValues(idx, props)...)
+		if err != nil {
+			return nil, false, err
+		}
+		if answers {
 			e.markMergeSchemaLookupUsed()
-			ids, err := compositeIndexLookup(ctx, store, schema, idx, compositeLookupValues(idx, props), true)
-			return ids, true, err
+			if len(ids) > 0 || !beforeCreate {
+				return ids, true, nil
+			}
+			answered = true
 		}
 	}
 	var best []storage.NodeID
 	found := false
 	for _, prop := range mergePropertyNamesSorted(props) {
-		indexed, err := schema.HasPropertyIndex(ctx, label, prop)
+		ids, answers, err := mergeIndexRead(ctx, store, schema, nodeIndexRead{label: label, property: prop}, props[prop])
 		if err != nil {
 			return nil, false, err
 		}
-		if !indexed {
-			continue
-		}
-		ids, err := propertyIndexLookup(ctx, store, schema, label, prop, props[prop])
-		if err != nil {
-			return nil, false, err
-		}
-		if !found || len(ids) < len(best) {
+		if answers && (!found || len(ids) < len(best)) {
 			best, found = ids, true
+			if len(best) <= 1 {
+				break
+			}
 		}
 	}
 	if found {
 		e.markMergeSchemaLookupUsed()
 	}
-	return best, found, nil
+	return best, found || answered, nil
 }
 
 // parseMergePattern parses a MERGE pattern like "(n:Label {prop: value})"

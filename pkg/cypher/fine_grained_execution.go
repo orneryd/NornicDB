@@ -2,7 +2,6 @@ package cypher
 
 import (
 	"context"
-	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -53,8 +52,6 @@ func (e *StorageExecutor) throughRightsView(request *auth.FineGrainedRequest, en
 	scoped := e.cloneWithStorage(request.Graph(engine, database))
 	scoped.fineGrainedGraph = request
 	scoped.fineGrainedSource = engine
-	scoped.nodeLookupCache = make(map[string]*storage.Node)
-	scoped.nodeLookupCacheMu = &sync.RWMutex{}
 	return scoped
 }
 
@@ -111,8 +108,6 @@ func (e *StorageExecutor) bindBoostedFineGrainedProcedure(ctx context.Context, p
 	}
 	scoped := e.cloneWithStorage(boosted.Graph(e.fineGrainedSource, database))
 	scoped.fineGrainedGraph = boosted
-	scoped.nodeLookupCache = make(map[string]*storage.Node)
-	scoped.nodeLookupCacheMu = &sync.RWMutex{}
 	return auth.WithFineGrainedRequest(ctx, boosted), scoped
 }
 

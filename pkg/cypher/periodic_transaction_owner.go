@@ -105,11 +105,6 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 			recordExpressionFailure(callerContext, err)
 			return nil, err
 		}
-		if wrapper.txNodeLookupCacheMu != nil {
-			wrapper.txNodeLookupCacheMu.Lock()
-			clear(wrapper.txNodeLookupCache)
-			wrapper.txNodeLookupCacheMu.Unlock()
-		}
 	}
 	return result, nil
 }

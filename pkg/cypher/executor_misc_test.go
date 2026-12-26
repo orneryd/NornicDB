@@ -1952,11 +1952,6 @@ func TestCypherUtilityConstructorsAndProcedureDDLBranches(t *testing.T) {
 	// Flush on non-async engine is a no-op nil.
 	require.NoError(t, exec.Flush())
 
-	// queryDeletesNodes helper behavior.
-	assert.True(t, queryDeletesNodes("MATCH (n) DETACH DELETE n"))
-	assert.False(t, queryDeletesNodes("MATCH (a)-[r]->(b) DELETE r"))
-	assert.True(t, queryDeletesNodes("MATCH (n) DELETE n"))
-
 	// CREATE PROCEDURE: active tx disallowed.
 	exec.txContext = &TransactionContext{active: true}
 	_, err := exec.executeCreateProcedure(ctx, "CREATE PROCEDURE p_cov() MODE READ AS RETURN 1 AS v")

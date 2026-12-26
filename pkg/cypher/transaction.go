@@ -409,7 +409,6 @@ func (e *StorageExecutor) handleCommit(ctx context.Context) (*ExecuteResult, err
 	if wrapper := e.txContext.storageWrapper; wrapper != nil {
 		actions = func(admittedCtx context.Context) error {
 			txExec := e.cloneWithStorage(wrapper)
-			txExec.promoteNodeLookupCacheTo(e)
 			completionErr := wrapper.completeCommitActions(admittedCtx)
 			txExec.refreshSearchAfterCommit(ctx, wrapper)
 			return completionErr
@@ -614,9 +613,7 @@ func (e *StorageExecutor) executeInTransaction(ctx context.Context, cypher strin
 	}
 
 	// Reuse one storage adapter for the explicit transaction lifetime. Besides
-	// preserving namespace and mutation state, this prevents every statement
-	// (including RETURN literals) from allocating and reseeding a 1000-entry
-	// transaction lookup cache.
+	// preserving namespace and mutation state, no statement allocates its own.
 	txWrapper := e.transactionStorageFor(tx)
 
 	// Pass the wrapper through context (same pattern as implicit transactions)

@@ -889,37 +889,6 @@ func TestCallDbClearQueryCaches(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("clear_node_lookup_cache", func(t *testing.T) {
-		// Execute query that uses node lookup cache
-		_, err := exec.Execute(ctx, `MATCH (n:User {name: 'Alice'}) RETURN n`, nil)
-		if err != nil {
-			t.Fatalf("Failed to execute query: %v", err)
-		}
-
-		// Verify node lookup cache has entry
-		exec.nodeLookupCacheMu.RLock()
-		cacheSizeBefore := len(exec.nodeLookupCache)
-		exec.nodeLookupCacheMu.RUnlock()
-
-		// Clear caches
-		_, err = exec.Execute(ctx, `CALL db.clearQueryCaches()`, nil)
-		if err != nil {
-			t.Fatalf("db.clearQueryCaches() failed: %v", err)
-		}
-
-		// Verify node lookup cache is cleared
-		exec.nodeLookupCacheMu.RLock()
-		cacheSizeAfter := len(exec.nodeLookupCache)
-		exec.nodeLookupCacheMu.RUnlock()
-
-		if cacheSizeAfter != 0 {
-			t.Errorf("Node lookup cache should be empty after clear, got size %d", cacheSizeAfter)
-		}
-		if cacheSizeBefore > 0 && cacheSizeAfter >= cacheSizeBefore {
-			t.Errorf("Cache should have been cleared (before: %d, after: %d)", cacheSizeBefore, cacheSizeAfter)
-		}
-	})
 }
 
 // ========================================
