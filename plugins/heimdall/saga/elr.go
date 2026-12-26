@@ -3,6 +3,8 @@ package saga
 import (
 	"errors"
 	"math"
+	"runtime"
+	"sync"
 )
 
 const (
@@ -35,6 +37,7 @@ type elrPass struct {
 
 type elasticRecurrence struct {
 	beta, bias, rate []float32
+	betaMul          func([]float32, []float32, []float32)
 	passes           [maxLoops][maxLoops]elrPass
 }
 
@@ -71,7 +74,11 @@ func prepareELR(params []float32) *elasticRecurrence {
 	}
 	in, inBias := take(elrHidden*elrFeatures), take(elrHidden)
 	out, outBias := take(elrHidden*elrHidden), take(elrHidden)
-	elr := &elasticRecurrence{beta: take(width * width), bias: take(width), rate: take(width)}
+	elr := &elasticRecurrence{beta: take(width * width), bias: take(width), rate: make([]float32, width)}
+	for i, value := range take(width) {
+		r := float64(value)
+		elr.rate[i] = float32(max(r, 0) + math.Log1p(math.Exp(-math.Abs(r))))
+	}
 	entryScale, entryShift, anchor, exit := take(width*elrHidden), take(width*elrHidden), take(width*elrHidden), take(width*elrHidden)
 	var layerHeads [elrLayers][2]elrFiLM
 	for i := range layerHeads {
@@ -134,11 +141,35 @@ func loopFeatures(turn, budget int) [elrFeatures]float32 {
 
 func elrLinear(weights, x []float32) []float32 {
 	y := make([]float32, len(weights)/len(x))
+	elrLinearInto(y, weights, x)
+	return y
+}
+
+func elrLinearInto(y, weights, x []float32) {
 	for i := range y {
 		for j, value := range weights[i*len(x) : (i+1)*len(x)] {
 			y[i] += value * x[j]
 		}
 	}
+}
+
+// The dense beta gate has independent rows. Keep the summation order within
+// each row while distributing the work; the small FiLM matrices stay serial.
+func (e *elasticRecurrence) betaGate(x []float32) []float32 {
+	y := make([]float32, width)
+	if e.betaMul != nil {
+		e.betaMul(y, e.beta, x)
+		return y
+	}
+	workers := min(runtime.GOMAXPROCS(0), 4)
+	var wg sync.WaitGroup
+	for worker := range workers - 1 {
+		start, end := worker*width/workers, (worker+1)*width/workers
+		wg.Go(func() { elrLinearInto(y[start:end], e.beta[start*width:end*width], x) })
+	}
+	start := (workers - 1) * width / workers
+	elrLinearInto(y[start:], e.beta[start*width:], x)
+	wg.Wait()
 	return y
 }
 
@@ -172,11 +203,9 @@ func (e *elasticRecurrence) begin(x, anchor []float32, turn int, pass *elrPass) 
 	for i := range x {
 		x[i] += anchor[i]
 	}
-	gate := elrLinear(e.beta, x)
+	gate := e.betaGate(x)
 	for i := range gate {
-		r := float64(e.rate[i])
-		rate := max(r, 0) + math.Log1p(math.Exp(-math.Abs(r)))
-		gate[i] = sigmoid(gate[i]+e.bias[i]) * float32(rate)
+		gate[i] = sigmoid(gate[i]+e.bias[i]) * e.rate[i]
 	}
 	if turn > 0 {
 		rms := float32(math.Sqrt(magnitude(x)/float64(len(x)) + 1e-6))

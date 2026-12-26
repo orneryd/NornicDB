@@ -4,11 +4,12 @@ package saga
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Metal -framework Foundation
+#cgo LDFLAGS: -framework Metal -framework Foundation -framework Accelerate
 #include <stdlib.h>
 void *saga_start(const char *source);
 void saga_expert(void *,const void *,const void *);
 void *saga_upload(void *device,const void *data,size_t bytes);
+void *saga_upload_floats(void *device,const void *data,size_t bytes);
 int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows,unsigned count);
 int saga_mul_recurrent(void *device,void *forget,void *input,void *gate,const void *x,void *y,unsigned count);
 int saga_mul_pair(void *device,void *first,void *second,const void *x,void *y,unsigned cols,unsigned firstRows,unsigned secondRows);
@@ -16,6 +17,9 @@ void saga_drop(void *object);
 void saga_profile(void *device,int enable,double *gpu,double *wait);
 int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
 int saga_token(void *,void *,void *,unsigned);
+int saga_block(void *,void *,void *,unsigned,unsigned,unsigned,void *,void *);
+int saga_sublayer(void *,void *,const void *,void *,unsigned);
+void saga_beta(float *,const float *,const float *);
 int saga_head(void *,void *,void *,unsigned);
 int saga_logits(void *,void *,const void *,unsigned,void *);
 */
@@ -35,8 +39,10 @@ type metalWeight struct {
 	size int
 }
 type metalProjector struct {
-	device  unsafe.Pointer
-	weights map[string]metalWeight
+	device     unsafe.Pointer
+	weights    map[string]metalWeight
+	film       unsafe.Pointer
+	conditions map[*elrPass]unsafe.Pointer
 }
 
 // Freeze buffer bindings once. Each layer has six packed matrices and
@@ -75,20 +81,15 @@ func (p *metalProjector) prepareToken(m *model) error {
 		return errors.New("Metal dialogue head setup failed")
 	}
 	m.batchHead = func(xs [][]float32) ([][]float32, error) {
-		const stride = 2*width + 4
+		const stride = 2*width + 2
 		input := make([]float32, len(xs)*stride)
 		for i, x := range xs {
 			a, scale := quantizedInput(x, m.norms["lm_head.norm"])
 			z, d := m.heads.residual.centered(x)
 			packed := input[i*stride : (i+1)*stride]
-			var bias float32
-			for j, v := range a {
-				plane := (j >> 4) & 3
-				packed[(j&^63)+4*(j&15)+plane] = v / float32(uint32(1)<<uint(2*plane))
-				bias += v
-			}
+			copy(packed, a)
 			copy(packed[width:], z)
-			packed[2*width], packed[2*width+1], packed[2*width+2] = bias, scale, m.heads.scale/d
+			packed[2*width], packed[2*width+1] = scale, m.heads.scale/d
 		}
 		y := make([]float32, vocabSize*len(xs))
 		if C.saga_logits(p.device, p.weights["lm_head"].ptr, unsafe.Pointer(&input[0]), C.uint(len(xs)), unsafe.Pointer(&y[0])) == 0 {
@@ -102,6 +103,101 @@ func (p *metalProjector) prepareToken(m *model) error {
 			return nil, err
 		}
 		return out[0], nil
+	}
+	return nil
+}
+
+func (p *metalProjector) prepareLoopBlocks(m *model) error {
+	upload := func(data []float32) unsafe.Pointer {
+		return C.saga_upload_floats(p.device, unsafe.Pointer(&data[0]), C.size_t(4*len(data)))
+	}
+	weights := make([]float32, 0, elrLayers*4*width*elrRank)
+	for _, layer := range m.elr.passes[0][0].layers {
+		for _, film := range layer {
+			weights = append(weights, film.down...)
+			weights = append(weights, film.up...)
+		}
+	}
+	p.film = upload(weights)
+	if p.film == nil {
+		return errors.New("Metal ELR adapter allocation failed")
+	}
+	p.conditions = make(map[*elrPass]unsafe.Pointer, m.loops+1)
+	data := make([]float32, elrLayers*2*(3*width+elrRank))
+	for _, budget := range []int{1, m.loops} {
+		for turn := range budget {
+			pass := &m.elr.passes[budget-1][turn]
+			if p.conditions[pass] != nil {
+				continue
+			}
+			clear(data)
+			for i, layer := range pass.layers {
+				for j, film := range layer {
+					if film.scale == nil {
+						continue
+					}
+					row := data[(2*i+j)*(3*width+elrRank):]
+					for k := range width {
+						row[k], row[2*width+k] = 1+film.scale[k], 1+film.residual[k]
+					}
+					copy(row[width:2*width], film.shift)
+					copy(row[3*width:], film.gate)
+				}
+			}
+			p.conditions[pass] = upload(data)
+			if p.conditions[pass] == nil {
+				return errors.New("Metal ELR conditioning allocation failed")
+			}
+		}
+	}
+	// Generation serializes access to the backend, so both graph entry
+	// points can reuse these pointer-free staging vectors.
+	scratch := make([]float32, 4*width)
+	m.blockStep = func(start, end int, xs [][]float32, state *[layers][width]float32, pass *elrPass) error {
+		condition := p.conditions[pass]
+		if state == nil || (pass != nil && condition == nil) {
+			return errors.New("Metal recurrent block has no state or conditioning")
+		}
+		data := xs[0]
+		if len(xs) > 1 {
+			if len(xs) > len(scratch)/width {
+				return errors.New("Metal recurrent block batch exceeds its staging buffer")
+			}
+			data = scratch[:len(xs)*width]
+			for i, x := range xs {
+				copy(data[i*width:], x)
+			}
+		}
+		if C.saga_block(p.device, unsafe.Pointer(&data[0]), unsafe.Pointer(&state[0][0]), C.uint(len(xs)),
+			C.uint(start), C.uint(end), p.film, condition) == 0 {
+			return errors.New("Metal recurrent block execution failed")
+		}
+		if len(xs) > 1 {
+			for i, x := range xs {
+				copy(x, data[i*width:(i+1)*width])
+			}
+		}
+		return nil
+	}
+	m.sublayerStep = func(layer int, z []float32, state *[width]float32) ([]float32, error) {
+		out := make([]float32, width)
+		var staging unsafe.Pointer
+		if state != nil {
+			// A channel vector may be a field of a sequence containing Go
+			// pointers. Pass independent, pointer-free storage to cgo.
+			copy(scratch, state[:])
+			staging = unsafe.Pointer(&scratch[0])
+		}
+		if C.saga_sublayer(p.device, unsafe.Pointer(&out[0]), unsafe.Pointer(&z[0]), staging, C.uint(layer)) == 0 {
+			return nil, errors.New("Metal hybrid backbone sublayer execution failed")
+		}
+		if state != nil {
+			copy(state[:], scratch)
+		}
+		return out, nil
+	}
+	m.elr.betaMul = func(y, weights, x []float32) {
+		C.saga_beta((*C.float)(&y[0]), (*C.float)(&weights[0]), (*C.float)(&x[0]))
 	}
 	return nil
 }
@@ -121,7 +217,7 @@ func openMetal() (projector, error) {
 	if d == nil {
 		return nil, errors.New("SAGA Metal initialization failed")
 	}
-	return &metalProjector{d, make(map[string]metalWeight)}, nil
+	return &metalProjector{device: d, weights: make(map[string]metalWeight)}, nil
 }
 func (m *metalProjector) Upload(key string, data []byte) error {
 	if m.device == nil || len(data) == 0 || len(data)%18 != 0 || m.weights[key].ptr != nil {
@@ -192,6 +288,16 @@ func (m *metalProjector) MultiplyFixedBatch(key string, x []float32, cols, rows 
 	return y, nil
 }
 func (m *metalProjector) Release() {
+	for _, condition := range m.conditions {
+		if condition != nil {
+			C.saga_drop(condition)
+		}
+	}
+	clear(m.conditions)
+	if m.film != nil {
+		C.saga_drop(m.film)
+		m.film = nil
+	}
 	for _, b := range m.weights {
 		C.saga_drop(b.ptr)
 	}

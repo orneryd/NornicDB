@@ -205,6 +205,13 @@ func (s *sequence) stepBatch(ctx context.Context, ids []int) ([][]float32, error
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if next := m.deviceBlockEnd(i, end); next > i {
+				if err := m.blockStep(i, next, xs, state, pass); err != nil {
+					return err
+				}
+				i = next
+				continue
+			}
 			if group, member := hybridLocation(i); m.hybrid != nil && group >= 0 && member == 0 {
 				// Cross-layer selection belongs to the current token. Run the
 				// writer and reader together before the next token writes.

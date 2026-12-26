@@ -200,6 +200,12 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	}
 	m.loopCache = cacheMode
 	m.untrainedToken = o.UntrainedToken
+	if device, ok := backend.(interface{ prepareLoopBlocks(*model) error }); ok && m.elr != nil {
+		if err := device.prepareLoopBlocks(m); err != nil {
+			backend.Release()
+			return nil, err
+		}
+	}
 	life, cancel := context.WithCancel(context.Background())
 	return &Generator{experts: bank, path: o.Directory, model: m, gate: make(chan struct{}, 1), life: life, cancel: cancel}, nil
 }

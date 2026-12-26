@@ -71,7 +71,11 @@ applies to the action-classification, tool-result and generative paths.
 * Each pair's second layer adds a top-2-of-4 SwiGLU ternary expert residual
   alongside the original shared MLP; `ExpertTop: 1` is the top-1 control.
   Hybrid projections use the selected backend's packed T64 path. Routing,
-  attention reduction, cache management and ELR modulation run in Go on the host.
+  attention reduction, and cache management run in Go on the host.
+  On Metal, the ordinary layer spans run in one command buffer with
+  device-side recurrence, FiLM and SwiGLU. At hybrid layers, the shared
+  sublayers run on Metal while attention and routing retain their host
+  boundaries. The dense ELR gate uses Accelerate on the host.
 * `LoopDraft: 2` proposes two tokens with one loop of the same checkpoint
   and verifies a target block on a private sequence fork. A rejected
   suffix never becomes target state. With `per_loop`, verification visits
@@ -142,10 +146,24 @@ SAGA_ARCH_PROFILE=1 SAGA_METAL=1 SAGA_MODEL=/path/to/weights \
 The Metal T64 and vocabulary projections reuse each packed activation tile
 across two output rows per SIMD group, an approach also used in
 [llama.cpp's quantized Metal matrix-vector kernels](https://github.com/ggml-org/llama.cpp/blob/9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe/ggml/src/ggml-metal/kernels/mul_mv.metal).
+Metal rearranges the loaded T64 weights into nonzero and negative bit masks
+and computes the signed dot products exactly using population counts. The
+checkpoint format is unchanged.
 The three recurrent input projections share one Metal dispatch. The hybrid
 query and latent projections also dispatch together, as do pairs of selected
 expert gates. Attention reduction, expert selection, and authorization checks
 still run through the same Go paths.
+
+A two-loop token applies 48 backbone layers and the vocabulary head. They
+use about 972 MB of packed weight data per token if streamed once, or about
+354 GB/s at 364 tokens/s. Including FP32 FiLM and dense loop gates brings
+the estimate to about 382 GB/s, before hybrid projections and command
+overhead. These are traffic estimates, not throughput measurements.
+
+On an M2 Max, the trained two-loop pilot measured 41.8 tokens/s over 32
+decode steps, excluding prefill. The original single-pass checkpoint
+measured 175.2 tokens/s in the same run. A separate 1 GiB Metal streaming
+read test reached about 365 GB/s; it did not run the model.
 
 For gradient-based Wikipedia continuation on Louise, use the
 [MLX training and export recipe](training/README.md). The native Go

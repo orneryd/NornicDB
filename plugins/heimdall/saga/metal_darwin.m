@@ -2,10 +2,25 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-enum { ScratchStride=33540, MaxPrompt=32, MaxHeadBatch=4, HeadStride=5124 };
+#define ACCELERATE_NEW_LAPACK
+#include <Accelerate/Accelerate.h>
+#include <stdint.h>
+// Scratch offsets and FiLM strides match t64.metal.
+enum {
+    ScratchStride=36120, MaxPrompt=32, MaxHeadBatch=4, Width=2560,
+    HeadStride=2*Width+2, HeadPackedStride=Width/4+Width+2,
+    AttentionOut=24064, FilmInput=33540,
+    FilmRank=16, FilmCond=3*Width+FilmRank, FilmWeights=2*Width*FilmRank
+};
 typedef struct {
-    unsigned rowBytes, count, sharedInput, rows[3];
+    unsigned blocks, count, sharedInput, rows[3];
 } SagaMatvec;
+
+// The beta gate is a dense FP32 matrix-vector product. Accelerate keeps the
+// operation on the host while the Metal graph is between loop passes.
+void saga_beta(float *out,const float *weights,const float *x) {
+    cblas_sgemv(CblasRowMajor,CblasNoTrans,Width,Width,1,weights,Width,x,1,0,out,1);
+}
 
 @interface SagaT64 : NSObject
 @property(strong) id<MTLDevice> device;
@@ -13,6 +28,7 @@ typedef struct {
 @property(strong) id<MTLComputePipelineState> pipeline;
 @property(strong) NSMutableArray<id<MTLComputePipelineState>> *quant;
 @property(strong) id<MTLComputePipelineState> project, pair, channels;
+@property(strong) id<MTLComputePipelineState> film;
 @property(strong) id<MTLComputePipelineState> logits;
 @property(strong) id<MTLBuffer> adapter, lookup;
 @property(strong) id<MTLBuffer> scratch, state;
@@ -35,8 +51,8 @@ void *saga_start(const char *source) {
         id<MTLFunction> kernel = [lib newFunctionWithName:@"saga_t64"];
         if (!kernel) { NSLog(@"SAGA Metal library: %@", error); return NULL; }
         s.pipeline = [s.device newComputePipelineStateWithFunction:kernel error:&error];
-        s.quant = [NSMutableArray arrayWithCapacity:5];
-        for (unsigned op=0;op<=6;op+=(op==0?3:1)) {
+        s.quant = [NSMutableArray arrayWithCapacity:9];
+        for (unsigned op=0;op<=10;op+=(op==0?3:1)) {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&op type:MTLDataTypeUInt atIndex:0];
             id<MTLFunction> fn = [lib newFunctionWithName:@"saga_quant" constantValues:values error:&error];
@@ -50,6 +66,8 @@ void *saga_start(const char *source) {
         s.project = [s.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"saga_project"] error:&error];
         s.pair = [s.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"saga_pair"] error:&error];
         s.channels = [s.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"saga_channels"] error:&error];
+        s.film = [s.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"saga_film"] error:&error];
+        if (!s.film || s.film.threadExecutionWidth!=32 || s.film.maxTotalThreadsPerThreadgroup<256) return NULL;
         if (!s.channels || s.channels.maxTotalThreadsPerThreadgroup<128) return NULL;
         if (!s.pair || s.pair.threadExecutionWidth!=32 || s.pair.maxTotalThreadsPerThreadgroup<128) return NULL;
         if (!s.project || s.project.threadExecutionWidth!=32 || s.project.maxTotalThreadsPerThreadgroup<128) return NULL;
@@ -69,6 +87,53 @@ void *saga_start(const char *source) {
     }
 }
 
+// T64 interleaves four trits per byte. Store the same 64 weights as two
+// nonzero/negative mask pairs so inference can use integer popcounts.
+static unsigned saga_pack_byte_mask(uint64_t lanes) {
+    // Gather the low bit of each byte into the high byte in lane order.
+    return (unsigned)((lanes*UINT64_C(0x0102040810204080))>>56);
+}
+
+static void saga_pack_block(uint32_t *out,const unsigned char *packed) {
+    uint64_t lower,upper;
+    memcpy(&lower,packed,8);
+    memcpy(&upper,packed+8,8);
+    uint32_t nonzero=0,negative=0;
+    const uint64_t lane=UINT64_C(0x0101010101010101);
+    #pragma clang loop unroll(full)
+    for(unsigned digit=0;digit<4;digit++){
+        unsigned shift=2*digit;
+        uint64_t l0=(lower>>shift)&lane,l1=(lower>>(shift+1))&lane;
+        uint64_t u0=(upper>>shift)&lane,u1=(upper>>(shift+1))&lane;
+        uint32_t nz=saga_pack_byte_mask((l0^lane)|l1)|(saga_pack_byte_mask((u0^lane)|u1)<<8);
+        uint32_t neg=saga_pack_byte_mask(lane^(l0|l1))|(saga_pack_byte_mask(lane^(u0|u1))<<8);
+        if(digit&1){
+            out[digit-1]=nonzero|(nz<<16);
+            out[digit]=negative|(neg<<16);
+        }else{
+            nonzero=nz;
+            negative=neg;
+        }
+    }
+}
+
+static void saga_pack_activation(uint32_t *out,const float *a,unsigned cols) {
+    const uint64_t lane=UINT64_C(0x0101010101010101);
+    for(unsigned block=0;block<cols;block+=32){
+        uint32_t *p=out+block/4;
+        unsigned char bytes[32];
+        for(unsigned j=0;j<32;j++)bytes[j]=(unsigned char)(int32_t)a[block+j];
+        uint64_t words[4];
+        memcpy(words,bytes,sizeof(words));
+        for(unsigned plane=0;plane<8;plane++){
+            uint32_t mask=0;
+            for(unsigned chunk=0;chunk<4;chunk++)
+                mask|=saga_pack_byte_mask((words[chunk]>>plane)&lane)<<(8*chunk);
+            p[plane]=mask;
+        }
+    }
+}
+
 void *saga_upload(void *device, const void *data, size_t bytes) {
     @autoreleasepool {
         SagaT64 *s = (__bridge SagaT64 *)device;
@@ -81,9 +146,16 @@ void *saga_upload(void *device, const void *data, size_t bytes) {
         memcpy(dst,src,2);
         for (size_t i=0; i<bytes/18; ++i) {
             if (memcmp(src,src+i*18,2)) return NULL;
-            memcpy(dst+16+i*16,src+i*18+2,16);
+            saga_pack_block((uint32_t*)(dst+16+i*16),src+i*18+2);
         }
         return (__bridge_retained void *)w;
+    }
+}
+
+void *saga_upload_floats(void *device, const void *data, size_t bytes) {
+    @autoreleasepool {
+        SagaT64 *s = (__bridge SagaT64 *)device;
+        return (__bridge_retained void *)[s.device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
     }
 }
 
@@ -92,7 +164,8 @@ void saga_expert(void *device,const void *codes,const void *norms) {
         SagaT64 *s = (__bridge SagaT64 *)device;
         NSArray *layer = s.layers[31];
         id<MTLBuffer> w = layer[5], n = layer[6];
-        memcpy((unsigned char *)w.contents+16,codes,2560*6912/4);
+        for(unsigned i=0;i<Width*6912/64;i++)
+            saga_pack_block((uint32_t*)((unsigned char*)w.contents+16+i*16),(const unsigned char*)codes+i*16);
         memcpy(n.contents,norms,(9*2560+6912)*sizeof(float));
     }
 }
@@ -105,6 +178,18 @@ void saga_profile(void *device,int enable,double *gpu,double *wait) {
     s.gpuTime = s.waitTime = 0;
 }
 
+static BOOL saga_submit(SagaT64 *s,id<MTLCommandBuffer> cmd) {
+    BOOL profile=s.profile;
+    double begin=profile?CFAbsoluteTimeGetCurrent():0;
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if(profile){
+        s.waitTime+=CFAbsoluteTimeGetCurrent()-begin;
+        s.gpuTime+=cmd.GPUEndTime-cmd.GPUStartTime;
+    }
+    return cmd.status==MTLCommandBufferStatusCompleted;
+}
+
 static int saga_multiply(void *device, void *const *weights, const void *x, void *y,
                          unsigned cols, const unsigned *rows, unsigned count, unsigned groups,
                          BOOL sharedInput) {
@@ -112,23 +197,9 @@ static int saga_multiply(void *device, void *const *weights, const void *x, void
         SagaT64 *s = (__bridge SagaT64 *)device;
         const unsigned vectors=sharedInput?count:groups*count;
         const float *input=x;
-        _Float16 *packed=s.input.contents;
-        float bias[3*MaxHeadBatch];
-        for(unsigned t=0;t<vectors;t++){
-            float sum=0;
-            for(unsigned block=0;block<cols;block+=64){
-                const float *a=input+t*cols+block;
-                _Float16 *p=packed+t*cols+block;
-                for(unsigned j=0;j<16;j++){
-                    p[4*j]=a[j];
-                    p[4*j+1]=a[16+j]*0.25f;
-                    p[4*j+2]=a[32+j]*0.0625f;
-                    p[4*j+3]=a[48+j]*0.015625f;
-                    sum+=a[j]+a[16+j]+a[32+j]+a[48+j];
-                }
-            }
-            bias[t]=sum;
-        }
+        uint32_t *packed=s.input.contents;
+        for(unsigned t=0;t<vectors;t++)
+            saga_pack_activation(packed+t*cols/4,input+t*cols,cols);
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return 0;
@@ -138,7 +209,7 @@ static int saga_multiply(void *device, void *const *weights, const void *x, void
         [enc setBuffer:s.output offset:0 atIndex:2];
         [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>1?1:0] offset:0 atIndex:5];
         [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>2?2:0] offset:0 atIndex:6];
-        SagaMatvec dims={cols/4,count,sharedInput,{0}};
+        SagaMatvec dims={cols/32,count,sharedInput,{0}};
         unsigned maxRows=0, totalRows=0;
         for (unsigned i=0;i<groups;i++) {
             dims.rows[i]=rows[i];
@@ -146,18 +217,9 @@ static int saga_multiply(void *device, void *const *weights, const void *x, void
             totalRows+=rows[i];
         }
         [enc setBytes:&dims length:sizeof(dims) atIndex:3];
-        [enc setBytes:bias length:vectors*sizeof(float) atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake((maxRows+7)/8,count,groups) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         [enc endEncoding];
-        BOOL profile = s.profile;
-        double begin = profile ? CFAbsoluteTimeGetCurrent() : 0;
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (profile) {
-            s.waitTime += CFAbsoluteTimeGetCurrent() - begin;
-            s.gpuTime += cmd.GPUEndTime - cmd.GPUStartTime;
-        }
-        if (cmd.status != MTLCommandBufferStatusCompleted) return 0;
+        if (!saga_submit(s,cmd)) return 0;
         memcpy(y, s.output.contents, count*totalRows*sizeof(float));
         return 1;
     }
@@ -194,7 +256,12 @@ int saga_logits(void *device,void *weights,const void *input,unsigned count,void
     @autoreleasepool {
         SagaT64 *s=(__bridge SagaT64 *)device;
         if (!count || count > MaxHeadBatch) return 0;
-        memcpy(s.input.contents,input,count*HeadStride*sizeof(float));
+        for(unsigned t=0;t<count;t++){
+            const float *a=(const float*)input+t*HeadStride;
+            uint32_t *packed=(uint32_t*)s.input.contents+t*HeadPackedStride;
+            saga_pack_activation(packed,a,Width);
+            memcpy(packed+Width/4,a+Width,(Width+2)*sizeof(float));
+        }
         id<MTLCommandBuffer> cmd=[s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
         if (!enc) return 0;
@@ -206,9 +273,7 @@ int saga_logits(void *device,void *weights,const void *input,unsigned count,void
         [enc setBuffer:s.lookup offset:0 atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(32000/8,count,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         [enc endEncoding];
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (cmd.status!=MTLCommandBufferStatusCompleted) return 0;
+        if (!saga_submit(s,cmd)) return 0;
         memcpy(out,s.output.contents,count*32000*sizeof(float));
         return 1;
     }
@@ -226,30 +291,43 @@ int saga_layer(void *device,void *f,void *i,void *g,void *o,void *gate,void *dow
     }
 }
 
-// A serial compute encoder orders dependent kernels without a host round trip.
-// Prompt positions have disjoint scratch. Only the per-channel recurrence
-// crosses positions; single-token generation still uses the original kernel.
-int saga_token(void *device,void *x,void *state,unsigned count) {
+// Dependent kernels share one encoder and only expose the residual and state
+// at block boundaries. Prompt positions have disjoint scratch.
+static int saga_graph(void *device,void *x,void *state,unsigned count,unsigned start,unsigned end,
+                      void *film,void *condition,const void *prepared,unsigned firstOp,unsigned endOp) {
     @autoreleasepool {
         SagaT64 *s = (__bridge SagaT64 *)device;
-        if (s.layers.count != 32 || !count || count>MaxPrompt) return 0;
-        for(unsigned j=0;j<count;j++)
-            memcpy((float*)s.scratch.contents+j*ScratchStride,(float*)x+j*2560,2560*sizeof(float));
-        if (state) memcpy(s.state.contents,state,32*2560*sizeof(float));
+        if (s.layers.count != 32 || !count || count>MaxPrompt || start>=end || end>32 ||
+            (condition && (!film || start<8))) return 0;
+        float *scratch=s.scratch.contents;
+        if(prepared){
+            memcpy(scratch+FilmInput,prepared,Width*sizeof(float));
+            if(firstOp==4)memset(scratch,0,Width*sizeof(float));
+        }else{
+            for(unsigned j=0;j<count;j++)
+                memcpy(scratch+j*ScratchStride,(float*)x+j*Width,Width*sizeof(float));
+        }
+        size_t stateOffset=start*Width*sizeof(float);
+        size_t stateSize=(end-start)*Width*sizeof(float);
+        if (state) memcpy((char*)s.state.contents+stateOffset,state,stateSize);
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return 0;
         [enc setBuffer:s.scratch offset:0 atIndex:0];
         [enc setBuffer:s.state offset:0 atIndex:1];
-        unsigned layer=0;
-        for (NSArray<id<MTLBuffer>> *buffers in s.layers) {
+        for (unsigned layer=start;layer<end;layer++) {
+            NSArray<id<MTLBuffer>> *buffers=s.layers[layer];
             [enc setBuffer:buffers[6] offset:0 atIndex:2];
             // Forget, input and gate depend only on the layer input. Issue
             // all three together before the recurrent state update.
             [enc setBuffer:buffers[1] offset:0 atIndex:5];
             [enc setBuffer:buffers[2] offset:0 atIndex:6];
-            for (unsigned op=0;op<6;op+=(op==0?3:1)) {
-                unsigned args[2]={op,layer};
+            [enc setBuffer:condition?(__bridge id<MTLBuffer>)film:buffers[6]
+                     offset:condition?(layer-8)*2*FilmWeights*sizeof(float):0 atIndex:7];
+            [enc setBuffer:condition?(__bridge id<MTLBuffer>)condition:buffers[6]
+                     offset:condition?(layer-8)*2*FilmCond*sizeof(float):0 atIndex:8];
+            for (unsigned op=firstOp;op<endOp;op+=(op==0?3:1)) {
+                unsigned args[4]={op,layer,condition!=NULL,0};
                 if(op==3 && count>1){
                     unsigned channels[2]={count,layer};
                     [enc setBytes:channels length:sizeof(channels) atIndex:3];
@@ -258,6 +336,13 @@ int saga_token(void *device,void *x,void *state,unsigned count) {
                 }
                 [enc setBytes:args length:sizeof(args) atIndex:3];
                 unsigned slot=op==0?0:(op==3 && count>1)?4:op-2;
+                if(prepared && (op==0 || op==4)){
+                    slot=op==0?7:8;
+                }else if(condition && (op==0 || op==4)){
+                    [enc setComputePipelineState:s.film];
+                    [enc dispatchThreadgroups:MTLSizeMake(count,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+                    slot=op==0?5:6;
+                }
                 [enc setComputePipelineState:s.quant[slot]];
                 [enc dispatchThreadgroups:MTLSizeMake(op==0?3:1,count,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
                 [enc setBuffer:buffers[op] offset:0 atIndex:4];
@@ -272,15 +357,27 @@ int saga_token(void *device,void *x,void *state,unsigned count) {
                     if(count>1)[enc setBufferOffset:0 atIndex:0];
                 }
             }
-            layer++;
         }
         [enc endEncoding];
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (cmd.status!=MTLCommandBufferStatusCompleted) return 0;
+        if (!saga_submit(s,cmd)) return 0;
+        unsigned out=prepared && endOp==4?AttentionOut:0;
         for(unsigned j=0;j<count;j++)
-            memcpy((float*)x+j*2560,(float*)s.scratch.contents+j*ScratchStride,2560*sizeof(float));
-        if (state) memcpy(state,s.state.contents,32*2560*sizeof(float));
+            memcpy((float*)x+j*Width,scratch+j*ScratchStride+out,Width*sizeof(float));
+        if (state) memcpy(state,(char*)s.state.contents+stateOffset,stateSize);
         return 1;
     }
+}
+
+int saga_block(void *device,void *x,void *state,unsigned count,unsigned start,unsigned end,void *film,void *condition) {
+    if(start>=32)return 0;
+    void *stateSlice=state?(float*)state+start*Width:NULL;
+    return saga_graph(device,x,stateSlice,count,start,end,film,condition,NULL,0,6);
+}
+
+int saga_sublayer(void *device,void *out,const void *z,void *state,unsigned layer) {
+    return saga_graph(device,out,state,1,layer,layer+1,NULL,NULL,z,state?0:4,state?4:6);
+}
+
+int saga_token(void *device,void *x,void *state,unsigned count) {
+    return saga_block(device,x,state,count,0,32,NULL,NULL);
 }

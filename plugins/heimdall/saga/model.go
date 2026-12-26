@@ -39,6 +39,8 @@ type model struct {
 	outputHead   func([]float32) ([]float32, error)
 	batchHead    func([][]float32) ([][]float32, error)
 	tokenStep    func([]float32, *[layers][width]float32) error
+	blockStep    func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
+	sublayerStep func(int, []float32, *[width]float32) ([]float32, error)
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -203,9 +205,16 @@ func (s *sequence) fused() bool {
 }
 
 func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, state *[layers][width]float32, pass *elrPass, recurrent *latentCache, event LoopEvent) error {
-	for i := start; i < end; i++ {
+	for i := start; i < end; {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if next := s.m.deviceBlockEnd(i, end); next > i {
+			if err := s.m.blockStep(i, next, [][]float32{x}, state, pass); err != nil {
+				return err
+			}
+			i = next
+			continue
 		}
 		var film *[2]elrFiLM
 		if pass != nil {
@@ -224,13 +233,31 @@ func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, st
 		if err := s.runLayer(ctx, i, x, state, film, hybrid, member, cache, event); err != nil {
 			return err
 		}
+		i++
 	}
 	return nil
 }
 
-// runLayer executes one HGRNBit block using the shared projector interface.
-// The fused device tokenStep is only a single-pass fast path; Dory loops use
-// this per-layer path so blocks can be split into input, recurrent and output.
+// The hybrid pairs and consultation points remain host boundaries. A
+// contiguous span between them can keep its intermediate tensors on device.
+func (m *model) deviceBlockEnd(start, end int) int {
+	if m.blockStep == nil || m.elr == nil || m.layerStep != nil {
+		return start
+	}
+	if m.hybrid == nil {
+		return end
+	}
+	for layer := start; layer < end; layer++ {
+		if group, _ := hybridLocation(layer); group >= 0 {
+			return layer
+		}
+	}
+	return end
+}
+
+// runLayer handles a layer that is not in a device block. Hybrid layers
+// keep their attention cache, expert routing, and consultation here even
+// when the backbone sublayers run on Metal.
 func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[layers][width]float32, film *[2]elrFiLM, hybrid *hybridGroup, member int, cache *latentCache, event LoopEvent) error {
 	m := s.m
 	if state == nil {
@@ -247,7 +274,14 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	}
 	z := norm(x, m.norms[b+"attn_norm"], 1e-6)
 	attnFilm.input(z)
-	y, err := m.recurrentAttention(i, a, z, &state[i])
+	var y []float32
+	var err error
+	device := m.sublayerStep != nil && m.elr != nil
+	if device {
+		y, err = m.sublayerStep(i, z, &state[i])
+	} else {
+		y, err = m.recurrentAttention(i, a, z, &state[i])
+	}
 	if err != nil {
 		return err
 	}
@@ -283,11 +317,11 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 			}
 		}
 	}
-	pair, err := m.project(b+"mlp.gate_proj", z)
-	if err != nil {
-		return err
+	if device {
+		y, err = m.sublayerStep(i, z, nil)
+	} else {
+		y, err = m.sharedMLP(b, z)
 	}
-	y, err = m.project(b+"mlp.down_proj", swiglu(pair))
 	if err != nil {
 		return err
 	}
@@ -298,6 +332,14 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	}
 	mlpFilm.add(x, y)
 	return nil
+}
+
+func (m *model) sharedMLP(prefix string, x []float32) ([]float32, error) {
+	pair, err := m.project(prefix+"mlp.gate_proj", x)
+	if err != nil {
+		return nil, err
+	}
+	return m.project(prefix+"mlp.down_proj", swiglu(pair))
 }
 
 func swiglu(pair []float32) []float32 {
@@ -383,8 +425,9 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	hIn := slices.Clone(x)
 	// Last-loop caching: all loop passes start from the same committed
 	// recurrent state; only the final pass retains its writes.
-	var backup [loopRecurrentLayers][width]float32
+	var backup *[loopRecurrentLayers][width]float32
 	if loops > 1 && m.loopCache == loopCacheLast {
+		backup = new([loopRecurrentLayers][width]float32)
 		for i := range loopRecurrentLayers {
 			backup[i] = state[loopRecurrentStart+i]
 		}
