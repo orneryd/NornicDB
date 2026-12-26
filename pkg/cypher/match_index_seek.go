@@ -1529,6 +1529,7 @@ func compareLiteralValues(left, right interface{}, op string) (bool, bool) {
 	}
 }
 
+// parseVariableProperty returns the property that expr reads directly from variable.
 func parseVariableProperty(expr, variable string) (string, bool) {
 	dot := strings.IndexByte(expr, '.')
 	if dot <= 0 || dot >= len(expr)-1 {
@@ -1538,11 +1539,14 @@ func parseVariableProperty(expr, variable string) (string, bool) {
 	if !strings.EqualFold(lhs, strings.TrimSpace(variable)) {
 		return "", false
 	}
-	prop := normalizePropertyKey(strings.TrimSpace(expr[dot+1:]))
-	if prop == "" {
+	// n.q % 3, n.at.year and n.l[0] read a property and are none.
+	prop := strings.TrimSpace(expr[dot+1:])
+	if isBacktickQuotedName(prop) {
+		prop = normalizePropertyKey(prop)
+	} else if !cyphertext.IsIdentifier(prop) {
 		return "", false
 	}
-	return prop, true
+	return prop, prop != ""
 }
 
 func topLevelEqualsIndex(clause string) int {

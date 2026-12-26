@@ -131,6 +131,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- **A condition that calculates with a property finds its nodes.** `n.q % 3 = 0`,
+  `n.q + 1 = 5`, `n.at.year = 2026` and `n.l[0] = 1` were read as a property of that
+  whole name, which no node has. Without a label such a statement found nothing, and
+  with a label nothing as soon as it had a `LIMIT`.
 - A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
   Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
   and ended the server, for a user with read access too; from 2^62 on they broke

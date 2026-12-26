@@ -200,7 +200,7 @@ func pipelineSingleNodeCountProjection(items []returnItem, variable string) (str
 	var call functionCallFacts
 	if inspectFunctionCall(item.expr, namedFunctionCall, "count", &call) {
 		op, ok := parseRowOperand(call.inner, rowOperandSimple)
-		if ok && op.directProperty && op.variable == variable && op.chain != "has_embedding" {
+		if ok && op.directProperty && op.variable == variable && !computedNodeProperty(op.chain) {
 			return item.column(), op.chain, true
 		}
 	}

@@ -954,7 +954,7 @@ func scanProjectionWithRequired(projection, required []string) []string {
 // scanRequiredProperties returns the property values every node a node scan
 // may match must have: the pattern's properties and the WHERE's top-level
 // equalities between variable.property and a constant (parameter, literal or
-// bound value; parseSimpleIndexedEquality). It serves a labelled and a
+// bound value; requiredStoredValue). It serves a labelled and a
 // label-less scan alike: the label is only an engine hint, so both forms carry
 // the same required values. Over-approximating the WHERE is safe because the
 // caller still evaluates it on every node the scan returns.
@@ -968,7 +968,7 @@ func (e *StorageExecutor) scanRequiredProperties(ctx context.Context, properties
 		required[key] = value
 	}
 	for _, conjunct := range splitTopLevelAndConjuncts(ctx, clause) {
-		property, value, ok := e.parseSimpleIndexedEquality(ctx, variable, unwrapOuterParens(strings.TrimSpace(conjunct)))
+		property, value, ok := e.requiredStoredValue(ctx, variable, strings.TrimSpace(conjunct))
 		if !ok {
 			continue
 		}

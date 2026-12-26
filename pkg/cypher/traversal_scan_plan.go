@@ -145,9 +145,10 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 }
 
 // scanPropertyEquality accepts a direct property, optionally with a
-// constant default, compared with a literal or parameter. Classify both
-// operands before evaluating anything. A producer, expression that can
-// fail, or reference to a later match must remain on the joined row.
+// constant default, compared with a literal, a parameter or a value that an
+// earlier clause may have bound. Classify both operands before evaluating
+// anything. A producer, expression that can fail, or reference to a later
+// match must remain on the joined row.
 type scanPropertyEquality struct {
 	key      string
 	value    string
@@ -182,7 +183,7 @@ func parseScanPropertyEquality(where, variable string) (scanPropertyEquality, bo
 		switch {
 		case op.directProperty && op.variable == variable:
 			eq.key = op.chain
-		case !wrapped && (op.kind == rowOperandLiteral || op.kind == rowOperandParameter):
+		case !wrapped:
 			eq.value = side
 		default:
 			return scanPropertyEquality{}, false
@@ -191,23 +192,30 @@ func parseScanPropertyEquality(where, variable string) (scanPropertyEquality, bo
 	return eq, eq.key != "" && eq.value != ""
 }
 
-// An absent or invisible property can match through its default. Only
-// require the stored string when the default cannot satisfy the predicate.
-// The original WHERE still checks every row admitted by storage.
-func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, where string) map[string]any {
-	eq, ok := parseScanPropertyEquality(where, variable)
-	if !ok || eq.key == "id" || eq.key == "has_embedding" {
-		return nil
+// requiredStoredValue is the one answer to which stored value condition demands of
+// every node it holds for: ok only for an equality of a stored property with a value
+// that is the same for the whole read. An absent or invisible property can match
+// through its default, so the default must not satisfy the equality itself.
+func (e *StorageExecutor) requiredStoredValue(ctx context.Context, variable, condition string) (property string, value any, ok bool) {
+	eq, equality := parseScanPropertyEquality(condition, variable)
+	if !equality || computedNodeProperty(eq.key) {
+		return "", nil, false
 	}
 	value, constant := e.indexSeekConstant(ctx, eq.value)
-	text, isString := value.(string)
-	if !constant || !isString {
-		return nil
+	if !constant || eq.fallback != nil && cypherEquality(eq.fallback.literal, value) != false {
+		return "", nil, false
 	}
-	if eq.fallback != nil && cypherEquality(eq.fallback.literal, text) != false {
-		return nil
+	return eq.key, value, true
+}
+
+// requiredLabelEquality lets a labelled scan skip a node by the bytes of a string.
+// The original WHERE still checks every row admitted by storage.
+func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, where string) map[string]any {
+	property, value, _ := e.requiredStoredValue(ctx, variable, where)
+	if text, isString := value.(string); isString {
+		return map[string]any{property: text}
 	}
-	return map[string]any{eq.key: text}
+	return nil
 }
 
 // tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
