@@ -79,7 +79,12 @@ func (g *gpu) prepareToken(m *model) error {
 	return nil
 }
 
-func (*gpu) prepareELR(m *model) error {
+func (g *gpu) prepareELR(m *model) error {
+	if enabled, err := g.PrepareSAGAMLP(); err != nil {
+		return err
+	} else if enabled {
+		m.sharedMLPStep = g.SAGASharedMLP
+	}
 	if simd.Info().Accelerated {
 		// The beta matrix is read once per loop. Use the existing CPU SIMD
 		// path without adding a device round trip between passes.

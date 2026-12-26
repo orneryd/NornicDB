@@ -18,6 +18,7 @@
 package vulkan
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
@@ -108,15 +109,61 @@ type VkPhysicalDeviceProperties struct {
 
 type physicalSubgroupProperties struct {
 	sType                     uint32
-	pNext                     uintptr
+	pNext                     *physicalFloatControls
 	size, stages, operations  uint32
 	quadOperationsInAllStages uint32
+}
+
+type physicalFloatControls struct {
+	sType                uint32
+	pNext                uintptr
+	denormIndependence   uint32
+	roundingIndependence uint32
+	preserveSpecial      [3]uint32 // float16, float32, float64
+	preserveDenorm       [3]uint32
+	flushDenorm          [3]uint32
+	roundToEven          [3]uint32
+	roundToZero          [3]uint32
+}
+
+func (p physicalFloatControls) supportsSAGAMLP() bool {
+	return p.preserveSpecial[1] != 0 && p.preserveSpecial[2] != 0 &&
+		p.preserveDenorm[1] != 0 && p.preserveDenorm[2] != 0 &&
+		p.roundToEven[1] != 0 && p.roundToEven[2] != 0
+}
+
+type deviceExtensionProperties struct {
+	name    [256]byte
+	version uint32
+}
+
+func hasDeviceExtension(device VkPhysicalDevice, name string) bool {
+	var count uint32
+	if vkEnumerateDeviceExtensionProperties(device, 0, &count, nil) != VK_SUCCESS || count == 0 {
+		return false
+	}
+	extensions := make([]deviceExtensionProperties, count)
+	if vkEnumerateDeviceExtensionProperties(device, 0, &count, &extensions[0]) != VK_SUCCESS {
+		return false
+	}
+	for _, ext := range extensions[:count] {
+		if string(bytes.TrimRight(ext.name[:], "\x00")) == name {
+			return true
+		}
+	}
+	return false
 }
 
 type physicalProperties2 struct {
 	sType uint32
 	pNext *physicalSubgroupProperties
 	props VkPhysicalDeviceProperties
+}
+
+type physicalDeviceFeatures struct {
+	beforeFloat64 [39]uint32
+	shaderFloat64 uint32
+	afterFloat64  [15]uint32
 }
 
 // VkPhysicalDeviceMemoryProperties structure
@@ -167,8 +214,8 @@ type VkDeviceCreateInfo struct {
 	EnabledLayerCount       uint32
 	PpEnabledLayerNames     uintptr
 	EnabledExtensionCount   uint32
-	PpEnabledExtensionNames uintptr
-	PEnabledFeatures        uintptr
+	PpEnabledExtensionNames **byte
+	PEnabledFeatures        *physicalDeviceFeatures
 }
 
 // VkBufferCreateInfo structure
@@ -218,6 +265,8 @@ var (
 	vkEnumeratePhysicalDevices               func(instance VkInstance, pPhysicalDeviceCount *uint32, pPhysicalDevices *VkPhysicalDevice) VkResult
 	vkGetPhysicalDeviceProperties            func(physicalDevice VkPhysicalDevice, pProperties *VkPhysicalDeviceProperties)
 	vkGetPhysicalDeviceProperties2           func(VkPhysicalDevice, *physicalProperties2)
+	vkGetPhysicalDeviceFeatures              func(VkPhysicalDevice, *physicalDeviceFeatures)
+	vkEnumerateDeviceExtensionProperties     func(VkPhysicalDevice, uintptr, *uint32, *deviceExtensionProperties) VkResult
 	vkGetPhysicalDeviceMemoryProperties      func(physicalDevice VkPhysicalDevice, pMemoryProperties *VkPhysicalDeviceMemoryProperties)
 	vkGetPhysicalDeviceQueueFamilyProperties func(physicalDevice VkPhysicalDevice, pQueueFamilyPropertyCount *uint32, pQueueFamilyProperties *VkQueueFamilyProperties)
 	vkCreateDevice                           func(physicalDevice VkPhysicalDevice, pCreateInfo *VkDeviceCreateInfo, pAllocator uintptr, pDevice *VkDevice) VkResult
@@ -283,6 +332,7 @@ type Device struct {
 	name           string
 	memory         uint64
 	sagaSubgroup   uint32
+	sagaExactMLP   bool
 	mu             sync.Mutex
 }
 
@@ -437,11 +487,17 @@ func NewDevice(deviceID int) (*Device, error) {
 	// Get device properties
 	var properties VkPhysicalDeviceProperties
 	vkGetPhysicalDeviceProperties(physicalDevice, &properties)
+	const floatControlsExtension = "VK_KHR_shader_float_controls"
 	var sagaSubgroup uint32
+	var floatControls physicalFloatControls
 	if vkGetPhysicalDeviceProperties2 != nil && properties.ApiVersion >= VK_API_VERSION_1_1 {
 		const compute = 0x20
 		const required = 0x01 | 0x04 | 0x08 // basic, arithmetic, ballot
 		subgroup := physicalSubgroupProperties{sType: 1000094000}
+		if hasDeviceExtension(physicalDevice, floatControlsExtension) {
+			floatControls.sType = 1000197000 // VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES
+			subgroup.pNext = &floatControls
+		}
 		extended := physicalProperties2{sType: 1000059001, pNext: &subgroup}
 		vkGetPhysicalDeviceProperties2(physicalDevice, &extended)
 		if (subgroup.size == 32 || subgroup.size == 64) && subgroup.stages&compute != 0 && subgroup.operations&required == required {
@@ -486,10 +542,22 @@ func NewDevice(deviceID int) (*Device, error) {
 		PQueuePriorities: &queuePriority,
 	}
 
+	var supported, enabled physicalDeviceFeatures
+	if sagaSubgroup != 0 && floatControls.supportsSAGAMLP() {
+		vkGetPhysicalDeviceFeatures(physicalDevice, &supported)
+		enabled.shaderFloat64 = supported.shaderFloat64
+	}
 	deviceCreateInfo := VkDeviceCreateInfo{
 		SType:                VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		QueueCreateInfoCount: 1,
 		PQueueCreateInfos:    &queueCreateInfo,
+		PEnabledFeatures:     &enabled,
+	}
+	if enabled.shaderFloat64 != 0 {
+		extension := []byte(floatControlsExtension + "\x00")
+		names := [...]*byte{&extension[0]}
+		deviceCreateInfo.EnabledExtensionCount = uint32(len(names))
+		deviceCreateInfo.PpEnabledExtensionNames = &names[0]
 	}
 
 	var device VkDevice
@@ -527,6 +595,7 @@ func NewDevice(deviceID int) (*Device, error) {
 		name:           deviceName,
 		memory:         deviceMemory,
 		sagaSubgroup:   sagaSubgroup,
+		sagaExactMLP:   enabled.shaderFloat64 != 0,
 	}, nil
 }
 

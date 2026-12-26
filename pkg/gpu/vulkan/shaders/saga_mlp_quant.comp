@@ -1,0 +1,160 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_EXT_spirv_intrinsics : require
+
+// DenormPreserve, SignedZeroInfNanPreserve and RoundingModeRTE.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 32);
+spirv_execution_mode(capabilities=[4464], 4459, 64);
+spirv_execution_mode(capabilities=[4466], 4461, 32);
+spirv_execution_mode(capabilities=[4466], 4461, 64);
+spirv_execution_mode(capabilities=[4467], 4462, 32);
+spirv_execution_mode(capabilities=[4467], 4462, 64);
+
+layout(local_size_x=128) in;
+layout(binding=0,std430) buffer Scratch { float s[]; };
+layout(binding=1) readonly buffer Norms { float norms[]; };
+layout(push_constant) uniform Params { uint layer; uint stage; };
+
+const uint D=2560, H=6912, Partials=5120, Pair=10240, Q=26624;
+shared double squares[128];
+shared float peaks[128];
+shared float roundedRMS;
+shared uint ambiguous;
+
+float checkedRound(double v,double relativeError) {
+    float lo=float(v*(1.0lf-relativeError));
+    float hi=float(v*(1.0lf+relativeError));
+    if(lo!=hi || isnan(lo)) atomicOr(ambiguous,1u);
+    return lo;
+}
+
+// Reduce to [-ln(2)/2, ln(2)/2]. The degree-13 Taylor remainder
+// is under 7e-18. The interval also covers double evaluation error.
+float referenceExp(float x) {
+    if(x < -104.0) return 0.0;
+    if(x > 90.0) return uintBitsToFloat(0x7f800000u);
+    if(isnan(x)) {
+        atomicOr(ambiguous,1u);
+        return 1.0;
+    }
+    double f=double(x);
+    int k=int(roundEven(f*1.44269504088896340736lf));
+    double r=fma(-double(k),0.69314718055994530942lf,f);
+    double p=1.0lf/6227020800.0lf;
+    p=fma(p,r,1.0lf/479001600.0lf);
+    p=fma(p,r,1.0lf/39916800.0lf);
+    p=fma(p,r,1.0lf/3628800.0lf);
+    p=fma(p,r,1.0lf/362880.0lf);
+    p=fma(p,r,1.0lf/40320.0lf);
+    p=fma(p,r,1.0lf/5040.0lf);
+    p=fma(p,r,1.0lf/720.0lf);
+    p=fma(p,r,1.0lf/120.0lf);
+    p=fma(p,r,1.0lf/24.0lf);
+    p=fma(p,r,1.0lf/6.0lf);
+    p=fma(p,r,0.5lf);
+    p=fma(p,r,1.0lf);
+    p=fma(p,r,1.0lf);
+    return checkedRound(ldexp(p,k),1.0e-14lf);
+}
+
+void reduceSquares(uint t) {
+    barrier();
+    [[unroll]] for(uint delta=64;delta>0;delta>>=1) {
+        if(t<delta) squares[t]+=squares[t+delta];
+        barrier();
+    }
+}
+
+void activate(uint t) {
+    uint group=gl_WorkGroupID.x;
+    uint j=128*group+t;
+    if(t==0) ambiguous=0;
+    barrier();
+    float gate=s[Pair+j];
+    precise float denominator=1.0+referenceExp(-gate);
+    precise double reciprocal=1.0lf/double(denominator);
+    float sigmoid=float(reciprocal);
+    precise float value=gate*sigmoid*s[Pair+H+j];
+    if(isnan(value)||isinf(value)) {
+        atomicOr(ambiguous,1u);
+        value=0.0;
+    }
+    s[Pair+j]=value;
+    squares[t]=double(value)*double(value);
+    reduceSquares(t);
+    if(t==0) {
+        uvec2 words=unpackDouble2x32(squares[0]);
+        uint i=Partials+3*group;
+        s[i]=uintBitsToFloat(words.x);
+        s[i+1]=uintBitsToFloat(words.y);
+        s[i+2]=float(ambiguous);
+    }
+}
+
+void quantize(uint t) {
+    if(t==0) ambiguous=0;
+    barrier();
+    squares[t]=0.0lf;
+    if(t<H/128) {
+        uint index=Partials+3*t;
+        squares[t]=packDouble2x32(floatBitsToUint(vec2(s[index],s[index+1])));
+        if(s[index+2]!=0.0) atomicOr(ambiguous,1u);
+    }
+    reduceSquares(t);
+    // Nonnegative double sum: the error of the serial Go reduction plus
+    // the parallel tree is bounded by fewer than H double roundings.
+    // Publish the rounded float before widening it for division.
+    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(H)+1.0e-8lf),1.0e-12lf);
+    barrier();
+    float rms=roundedRMS;
+    double denominator=double(rms);
+    precise double inv=1.0lf/denominator;
+    float peak=0.0;
+    uint offset=layer*(9*D+H)+9*D;
+    for(uint j=t;j<H;j+=128) {
+        precise float weighted=s[Pair+j]*norms[offset+j];
+        precise double normalized=double(weighted)*inv;
+        float value=float(normalized);
+        if(isnan(value)||isinf(value)) {
+            atomicOr(ambiguous,1u);
+            value=0.0;
+        }
+        s[Pair+j]=value;
+        peak=max(peak,abs(value));
+    }
+    peaks[t]=peak;
+    barrier();
+    [[unroll]] for(uint delta=64;delta>0;delta>>=1) {
+        if(t<delta) peaks[t]=max(peaks[t],peaks[t+delta]);
+        barrier();
+    }
+    peak=peaks[0];
+    float factor=peak>0.0?float(127.0lf/double(peak)):0.0;
+    if(isinf(factor)) {
+        if(t==0) atomicOr(ambiguous,1u);
+        factor=0.0;
+    }
+    uint lane=gl_SubgroupInvocationID;
+    for(uint j=t;j<H;j+=128) {
+        precise float scaled=s[Pair+j]*factor;
+        uint a=uint(int(roundEven(scaled)));
+        [[unroll]] for(uint plane=0;plane<8;plane++) {
+            uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
+            if((lane&31u)==0) s[Q+j/4+plane]=uintBitsToFloat(mask[lane/32]);
+        }
+    }
+    barrier();
+    if(t==0) {
+        s[D]=float(ambiguous);
+        s[D+1]=peak;
+    }
+}
+
+void main() {
+    uint t=gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
+    if(stage==0) activate(t);
+    else quantize(t);
+}

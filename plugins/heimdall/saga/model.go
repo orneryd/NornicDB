@@ -42,6 +42,7 @@ type model struct {
 	blockStep           func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
 	sublayerStep        func(int, []float32, *[width]float32) ([]float32, error)
 	hybridAttentionStep func(int, []float32, *[width]float32, hybridLayer, [2]int) ([]float32, [2][]float32, error)
+	sharedMLPStep       func(int, []float32, float32) ([]float32, error)
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -160,6 +161,10 @@ func quantizeInputInto(a, x, w []float32, denominator float32) float32 {
 }
 func (m *model) project(name string, x []float32) ([]float32, error) {
 	a, scale := quantizedInput(x, m.norms[name+".norm"])
+	return m.projectQuantized(name, a, scale)
+}
+
+func (m *model) projectQuantized(name string, a []float32, scale float32) ([]float32, error) {
 	if scale == 0 {
 		return make([]float32, m.rows[name]), nil
 	}
@@ -339,7 +344,7 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	if device {
 		y, err = m.sublayerStep(i, z, nil)
 	} else {
-		y, err = m.sharedMLP(b, z)
+		y, err = m.sharedMLP(i, b, z)
 	}
 	if err != nil {
 		return err
@@ -353,8 +358,19 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	return nil
 }
 
-func (m *model) sharedMLP(prefix string, x []float32) ([]float32, error) {
-	pair, err := m.project(prefix+"mlp.gate_proj", x)
+func (m *model) sharedMLP(layer int, prefix string, x []float32) ([]float32, error) {
+	gate := prefix + "mlp.gate_proj"
+	a, scale := quantizedInput(x, m.norms[gate+".norm"])
+	if scale == 0 {
+		return make([]float32, width), nil
+	}
+	if m.sharedMLPStep != nil {
+		y, err := m.sharedMLPStep(layer, a, scale)
+		if y != nil || err != nil {
+			return y, err
+		}
+	}
+	pair, err := m.projectQuantized(gate, a, scale)
 	if err != nil {
 		return nil, err
 	}

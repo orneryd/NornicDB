@@ -74,6 +74,8 @@ func registerFunctions(lib uintptr) {
 	purego.RegisterFunc(&vkDestroyInstance, getProcAddress(lib, "vkDestroyInstance"))
 	purego.RegisterFunc(&vkEnumeratePhysicalDevices, getProcAddress(lib, "vkEnumeratePhysicalDevices"))
 	purego.RegisterFunc(&vkGetPhysicalDeviceProperties, getProcAddress(lib, "vkGetPhysicalDeviceProperties"))
+	purego.RegisterFunc(&vkGetPhysicalDeviceFeatures, getProcAddress(lib, "vkGetPhysicalDeviceFeatures"))
+	purego.RegisterFunc(&vkEnumerateDeviceExtensionProperties, getProcAddress(lib, "vkEnumerateDeviceExtensionProperties"))
 	if address := getProcAddress(lib, "vkGetPhysicalDeviceProperties2"); address != 0 {
 		purego.RegisterFunc(&vkGetPhysicalDeviceProperties2, address)
 	}

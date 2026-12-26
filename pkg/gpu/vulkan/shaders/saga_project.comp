@@ -14,7 +14,7 @@ shared float partial[64];
 void main(){
 #ifdef SAGA_BITPLANES
     uint row=2*(gl_WorkGroupID.x*gl_NumSubgroups+gl_SubgroupID);
-    uint blocks=op==5?216:80;
+    uint blocks=op==5||op==6?216:80;
     uint dest=op==1||op==2?PAIR+(op-1)*D:Q;
     uint meta=op==1||op==2?PAIR+2*D+op*2:SCALE;
     uint first=4+row*blocks*2,second=first+blocks*2;
@@ -27,14 +27,25 @@ void main(){
     }
     ivec2 dots=subgroupAdd(sum);
     if(subgroupElect()){
-        vec2 y=vec2(dots)*unpackHalf2x16(w[0]).x*s[meta];
-        if(op==5){
-            s[row]+=y.x;
-            s[row+1]+=y.y;
+        if(op==7){
+            precise vec2 weighted=vec2(dots)*unpackHalf2x16(w[0]).x;
+            precise vec2 gated=weighted*s[meta];
+            s[PAIR+row]=gated.x;
+            s[PAIR+row+1]=gated.y;
+        }else if(op==6){
+            vec2 y=vec2(dots)*unpackHalf2x16(w[0]).x;
+            s[row]=y.x;
+            s[row+1]=y.y;
         }else{
-            uint offset=(op<3?F+op*D:op==3?OUT:PAIR)+row;
-            s[offset]=y.x;
-            s[offset+1]=y.y;
+            vec2 y=vec2(dots)*unpackHalf2x16(w[0]).x*s[meta];
+            if(op==5){
+                s[row]+=y.x;
+                s[row+1]+=y.y;
+            }else{
+                uint offset=(op<3?F+op*D:op==3?OUT:PAIR)+row;
+                s[offset]=y.x;
+                s[offset+1]=y.y;
+            }
         }
     }
 #else

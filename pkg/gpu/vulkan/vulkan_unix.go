@@ -75,6 +75,8 @@ func registerFunctions(lib uintptr) {
 	purego.RegisterLibFunc(&vkDestroyInstance, lib, "vkDestroyInstance")
 	purego.RegisterLibFunc(&vkEnumeratePhysicalDevices, lib, "vkEnumeratePhysicalDevices")
 	purego.RegisterLibFunc(&vkGetPhysicalDeviceProperties, lib, "vkGetPhysicalDeviceProperties")
+	purego.RegisterLibFunc(&vkGetPhysicalDeviceFeatures, lib, "vkGetPhysicalDeviceFeatures")
+	purego.RegisterLibFunc(&vkEnumerateDeviceExtensionProperties, lib, "vkEnumerateDeviceExtensionProperties")
 	if address, err := purego.Dlsym(lib, "vkGetPhysicalDeviceProperties2"); err == nil {
 		purego.RegisterFunc(&vkGetPhysicalDeviceProperties2, address)
 	}

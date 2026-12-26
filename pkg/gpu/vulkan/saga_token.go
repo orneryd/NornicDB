@@ -141,6 +141,9 @@ type tokenGraph struct {
 	quant, project, prompt *ComputePipeline
 	scratch, io, norms     *Buffer
 	cmd                    [SAGAMaxBatch]VkCommandBuffer
+	mlpProjection          [sagaLayers][2]VkDescriptorSet
+	mlp                    *ComputePipeline
+	mlpCmd                 [sagaLayers]VkCommandBuffer
 	load, save             VkCommandBuffer
 	ready                  bool
 }
@@ -152,8 +155,13 @@ func (g *tokenGraph) release(d *Device) {
 			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
 		}
 	}
+	for _, cmd := range g.mlpCmd {
+		if cmd != 0 {
+			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+		}
+	}
 	d.mu.Unlock()
-	for _, p := range []*ComputePipeline{g.quant, g.project, g.prompt} {
+	for _, p := range []*ComputePipeline{g.quant, g.project, g.prompt, g.mlp} {
 		if p != nil {
 			p.Release()
 		}
@@ -302,6 +310,7 @@ func (t *Ternary) PrepareSAGA(norms []float32, names [sagaLayers][6]string) (err
 				return err
 			}
 		}
+		g.mlpProjection[i] = [2]VkDescriptorSet{sets[i][4], sets[i][5]}
 	}
 	for index := range g.cmd {
 		count := uint32(index + 1)
