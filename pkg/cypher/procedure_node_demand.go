@@ -90,7 +90,7 @@ func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []
 		return demand
 	}
 	var order nodeHeaderDemand
-	ordered := nodePropertyDemand(variables[0], yield.orderBy, nil, &order)
+	ordered := nodePropertyDemand(ctx, variables[0], yield.orderBy, nil, &order)
 	if ordered == nil || order.keys {
 		return demand
 	}

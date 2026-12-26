@@ -142,7 +142,7 @@ func (e *StorageExecutor) tryFastPathMatchVectorCosine(ctx context.Context, cyph
 
 	scoreExprIsAlias := make([]bool, len(returnItems))
 	scoreExprIsAlias[cosineIdx] = true
-	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
+	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(ctx, varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
 	if !projectionOK {
 		projectedProps = nil
 	}
@@ -390,7 +390,7 @@ func (e *StorageExecutor) tryFastPathMatchWithVectorCosineProjection(ctx context
 	for i := range returnItems {
 		scoreExprIsAlias[i] = strings.EqualFold(strings.TrimSpace(returnItems[i].expr), scoreRef)
 	}
-	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
+	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(ctx, varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
 	if !projectionOK {
 		projectedProps = nil
 	}
@@ -939,7 +939,7 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 	return out, true, nil
 }
 
-func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
+func nodeProjectionPropertiesForVectorFastPath(ctx context.Context, varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
 	props := make(map[string]struct{}, util.SafePreallocSum(len(matchProps), len(returnItems)))
 	for prop := range matchProps {
 		props[prop] = struct{}{}
@@ -949,7 +949,7 @@ func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string
 			props[preWhereNotNullProp] = struct{}{}
 		}
 	} else if preWhereClause != "" {
-		if !collectNodePropertyRefsForProjection(varName, preWhereClause, props) {
+		if !collectNodePropertyRefsForProjection(ctx, varName, preWhereClause, props) {
 			return nil, false
 		}
 	}
@@ -957,7 +957,7 @@ func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string
 		if i < len(scoreExprIsAlias) && scoreExprIsAlias[i] {
 			continue
 		}
-		if !collectNodePropertyRefsForProjection(varName, item.expr, props) {
+		if !collectNodePropertyRefsForProjection(ctx, varName, item.expr, props) {
 			return nil, false
 		}
 	}
@@ -984,13 +984,13 @@ func appendProjectedProperty(properties []string, property string) []string {
 	return properties
 }
 
-func collectNodePropertyRefsForProjection(varName string, expr string, props map[string]struct{}) bool {
+func collectNodePropertyRefsForProjection(ctx context.Context, varName string, expr string, props map[string]struct{}) bool {
 	if strings.TrimSpace(expr) == "*" {
 		return false
 	}
 	// Use MATCH's read proof for nested expressions too. Passing a node
 	// through a map or function can require its entire property map.
-	properties := pipelineNodePredicateProperties(varName, expr, nil)
+	properties := pipelineNodePredicateProperties(ctx, varName, expr, nil)
 	if properties == nil {
 		return false
 	}
