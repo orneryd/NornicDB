@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prepare the body of `CALL { }`, also of one inside another, and an
   `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
   instead of once for each row (N15-21).
+- Set the body of a subquery or a `CALL { }` up once for each statement that only
+  reads (N152-689, N15-21): its executor, its context and the operator of each
+  `MATCH` serve one row after the other. A row only puts its values in, and they
+  are taken out again when it ends.
 
 ## [1.5.6]
 

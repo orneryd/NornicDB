@@ -113,6 +113,7 @@ const (
 	clauseAnalysisMerge
 	clauseAnalysisDelete
 	clauseAnalysisRemove
+	clauseAnalysisRuns
 	clauseAnalysisCount
 )
 
@@ -354,6 +355,8 @@ type clauseTail struct {
 	call   lazyReading[*callClausePlan]
 	with   lazyReading[*withClausePlan]
 	window lazyReading[*withWindowPlan]
+	// Of the body of a CALL { … }.
+	runs pipelineRuns
 }
 
 // clauseTailFor returns the statement's reading of clauses.

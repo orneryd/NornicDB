@@ -481,33 +481,7 @@ func unionSplitFor(ctx context.Context, query string) unionSplit {
 // procedure call in it, …). EXISTS, COUNT and COLLECT all run their bodies
 // here, so a body gives the same rows whichever of them wraps it.
 func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query string, values map[string]interface{}) (*ExecuteResult, error) {
-	// Correlated expression imports remain visible across a WITH horizon. The
-	// existing context masks them when a nested CALL selects its own imports.
-	// Without a WITH there is no dropping horizon and the row already owns them.
 	shape := unionSplitFor(ctx, query)
-	if shape.mayWith {
-		imports := pipelineRow(values)
-		for name := range values {
-			if strings.HasPrefix(name, "$") || strings.HasPrefix(name, "\x00") {
-				imports = make(pipelineRow, len(values))
-				for variable, value := range values {
-					if !strings.HasPrefix(variable, "$") && !strings.HasPrefix(variable, "\x00") {
-						imports[variable] = value
-					}
-				}
-				break
-			}
-		}
-		ctx = withPipelineImports(ctx, imports)
-	}
-	// The expression's current lexical row owns its imports. A traversal's
-	// ambient context may still bind the same name to an earlier endpoint;
-	// it must not replace a quantifier/comprehension/reduce local in the body.
-	// Without an ambient value scope the correlated executor already seeds
-	// the pipeline from values, so it needs no additional context allocation.
-	if len(valueBindingsFromContext(ctx)) != 0 {
-		ctx = withValueBindings(ctx, values)
-	}
 	// A UNION body: each branch runs for the row, and the shared UNION
 	// combiner (executeUnion) joins them, as for a top-level UNION.
 	if shape.union {
@@ -515,12 +489,15 @@ func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query strin
 			return e.runCorrelatedSubquery(ctx, branch, values)
 		})
 	}
-	correlated := e.correlatedSubqueryExecutor(ctx, values)
-	outcome := correlated.executePipeline(ctx, query)
-	if outcome.terminal() {
-		return outcome.result, outcome.err
+	run := e.subqueryRun(ctx, query, values, shape.mayWith)
+	outcome := run.executor.executePipelineRun(run.ctx, query, run)
+	if !outcome.terminal() {
+		return run.executor.executeInternal(run.ctx, query, getParamsFromContext(run.ctx))
 	}
-	return correlated.executeInternal(ctx, query, getParamsFromContext(ctx))
+	if outcome.err == nil {
+		run.give()
+	}
+	return outcome.result, outcome.err
 }
 
 // boundNodeLookupCount counts the rows of a body that is one labelled node

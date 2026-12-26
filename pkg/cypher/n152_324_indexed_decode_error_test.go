@@ -62,24 +62,21 @@ func TestN152324IndexedCandidateReadReportsBodyError(t *testing.T) {
 		nodeCandidateReadIdentity, nodeCandidateReadSeek,
 		nodeCandidateReadIndexedProperty, nodeCandidateReadInline,
 	} {
-		nodes, err := executor.readNodeCandidates(t.Context(), store, nodeCandidateRead{
-			ids:    []storage.NodeID{"test:damaged"},
+		nodes, err := executor.readNodeCandidates(t.Context(), store, []storage.NodeID{"test:damaged"}, nodeCandidateRead{
 			policy: policy,
-		})
+		}, nil)
 		require.ErrorIs(t, err, decodeErr, "candidate policy %d", policy)
 		require.Nil(t, nodes, "candidate policy %d must not return a partial result", policy)
 	}
-	nodes, err := executor.readNodeCandidates(t.Context(), store, nodeCandidateRead{
-		ids:    []storage.NodeID{"test:healthy", "test:damaged"},
+	nodes, err := executor.readNodeCandidates(t.Context(), store, []storage.NodeID{"test:healthy", "test:damaged"}, nodeCandidateRead{
 		policy: nodeCandidateReadIdentity,
-	})
+	}, nil)
 	require.ErrorIs(t, err, decodeErr)
 	require.Nil(t, nodes, "an earlier healthy candidate must not escape a later failed read")
 	store.err = storage.ErrNotFound
-	nodes, err = executor.readNodeCandidates(t.Context(), store, nodeCandidateRead{
-		ids:    []storage.NodeID{"test:damaged", "test:healthy"},
+	nodes, err = executor.readNodeCandidates(t.Context(), store, []storage.NodeID{"test:damaged", "test:healthy"}, nodeCandidateRead{
 		policy: nodeCandidateReadIdentity,
-	})
+	}, nil)
 	require.NoError(t, err, "a genuinely stale index candidate remains skippable")
 	require.Len(t, nodes, 1)
 	require.Equal(t, storage.NodeID("test:healthy"), nodes[0].ID)

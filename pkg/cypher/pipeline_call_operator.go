@@ -220,9 +220,10 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		kept := memoryAccount{scope: memory}
 		keptRows := rowEstimator{known: memory.knownLists()}
 		defer kept.close()
+		input := pipelineRow{}
 		for _, outer := range outerRows {
 			rowMark := memory.mark()
-			input := pipelineRow{}
+			clear(input)
 			bindParameterRow(runCtx, input)
 			if hasLegacyImports {
 				for name, value := range outer {
@@ -259,27 +260,11 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 				if currentBranch >= len(branchInputs) {
 					return nil, unresolvedStatementError()
 				}
-				branchInput := make(pipelineRow, len(branchInputs[currentBranch]))
-				scope := make(map[string]struct{}, len(branchInputs[currentBranch]))
-				for name, value := range input {
-					if strings.HasPrefix(name, "$") {
-						branchInput[name] = value
-					}
+				run := runExec.callRun(runCtx, branchClauses, input, branchInputs[currentBranch], branchRetained[currentBranch])
+				inner, handled, execErr := runExec.runPipelineClauses(run.ctx, run.firstRows(), run.scope, branchClauses, branchClauses, &pipelineRowOutput{}, nil, run)
+				if execErr == nil && handled {
+					run.give()
 				}
-				for _, name := range branchInputs[currentBranch] {
-					if value, exists := input[name]; exists {
-						branchInput[name] = value
-						scope[name] = struct{}{}
-					}
-				}
-				carried := pipelineRow{}
-				for _, name := range branchRetained[currentBranch] {
-					carried[name] = branchInput[name]
-				}
-
-				branchCtx := withPipelineImports(withValueBindings(runCtx, branchInput), carried)
-
-				inner, handled, execErr := runExec.runPipelineClauseRows(branchCtx, []pipelineRow{branchInput}, scope, branchClauses, branchClauses, &pipelineRowOutput{}, nil)
 				if execErr == nil {
 					execErr = getExpressionFailure(runCtx)
 				}

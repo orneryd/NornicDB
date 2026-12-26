@@ -439,6 +439,13 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	return hint
 }
 
+// matchWindowIsFixed reports whether the hint that remaining give a MATCH is the same
+// for every row: its SKIP and LIMIT are numbers or parameters.
+func matchWindowIsFixed(ctx context.Context, e *StorageExecutor, remaining []pipelineClause) bool {
+	bounded := clauseTailFor(ctx, remaining).matchHint(ctx, e).bounded
+	return bounded == "" || intModifierIsFixed(ctx, bounded, "SKIP") && intModifierIsFixed(ctx, bounded, "LIMIT")
+}
+
 func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pipelineClause) *matchHintPlan {
 	plan := &matchHintPlan{hint: pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: pipelineReadOnlyTail(remaining)}}
 	if len(remaining) > 0 && remaining[0].kind == pipelineClauseWith {

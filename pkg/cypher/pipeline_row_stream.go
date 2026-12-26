@@ -442,140 +442,184 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	if hint.lookupPage != nil && len(templates) == 1 {
 		return e.pipelineLookupPageNodeSource(ctx, inputSource, templates[0], templateHints[0]), true, nil
 	}
-	type candidateCache struct {
-		key          string
-		nodes        []*storage.Node
-		initialized  bool
-		alternatives map[string][]*storage.Node
+	match := &nodeMatchSource{
+		e: e, ctx: ctx, from: inputSource, templates: templates, hints: templateHints, oneRow: hint.oneRow, first: hint.first,
+		current:    make(pipelineRow, len(templates)),
+		resolved:   make([]nodePatternInfo, len(templates)),
+		candidates: make([]nodeMatchCandidates, len(templates)),
 	}
-	caches := make([]candidateCache, len(templates))
-	prefetched, _ := ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
-	return func(yield func(pipelineRow) bool) bool {
-		valid := true
-		current := make(pipelineRow, len(templates))
-		resolved := make([]nodePatternInfo, len(templates))
-		candidates := make([]struct {
-			nodes []*storage.Node
-			ready bool
-		}, len(templates))
-		completed := inputSource(func(input pipelineRow) bool {
-			clear(current)
-			clear(candidates)
-			for name, value := range input {
-				current[name] = value
+	match.prefetched, _ = ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
+	return match.rows, true, nil
+}
+
+// nodeMatchSource is a MATCH of node patterns over the rows of from. Its buffers
+// serve one row after the other, and one reading of from after the other when a
+// body keeps the MATCH (matchRun); between two readings they hold no value.
+type nodeMatchSource struct {
+	e             *StorageExecutor
+	ctx           context.Context
+	from          pipelineRowSource
+	templates     []*pipelineNodeMatchTemplate
+	hints         []pipelineMatchPhysicalHint
+	prefetched    nodeBatchCandidates
+	oneRow, first bool
+
+	input      pipelineRow
+	current    pipelineRow
+	resolved   []nodePatternInfo
+	candidates []nodeMatchCandidates
+	yield      func(pipelineRow) bool
+	valid      bool
+	// candidateCtx has the values of bound, the last row whose candidates were
+	// read. A kept body begins every time with the same map.
+	candidateCtx context.Context
+	bound        pipelineRow
+}
+
+// nodeMatchCandidates are the nodes of one pattern: those for the row, and those
+// read before for the same or other values.
+type nodeMatchCandidates struct {
+	nodes []*storage.Node
+	ready bool
+
+	key          string
+	keyed        []*storage.Node
+	initialized  bool
+	alternatives map[string][]*storage.Node
+}
+
+func (m *nodeMatchSource) rows(yield func(pipelineRow) bool) bool {
+	m.yield, m.valid = yield, true
+	completed := m.from(m.begin)
+	m.input, m.yield = nil, nil
+	clear(m.current)
+	clear(m.resolved)
+	clear(m.candidates)
+	if !m.first {
+		m.candidateCtx, m.bound = nil, nil
+	}
+	return completed && m.valid
+}
+
+func (m *nodeMatchSource) begin(row pipelineRow) bool {
+	m.input = row
+	clear(m.current)
+	for name, value := range row {
+		m.current[name] = value
+	}
+	for index, template := range m.templates {
+		m.candidates[index].nodes, m.candidates[index].ready = nil, false
+		pattern, ok, evalErr := template.node(m.ctx, m.e, row)
+		if evalErr != nil {
+			recordExpressionFailure(m.ctx, evalErr)
+			m.valid = false
+			return false
+		}
+		if !ok {
+			pipelineItemUnevaluable(m.ctx, template.pattern)
+			m.valid = false
+			return false
+		}
+		m.resolved[index] = pattern
+	}
+	return m.visit(0)
+}
+
+// visit binds the pattern at index and those behind it, and hands on each row that
+// has them all.
+func (m *nodeMatchSource) visit(index int) bool {
+	if err := m.ctx.Err(); err != nil {
+		recordExpressionFailure(m.ctx, err)
+		m.valid = false
+		return false
+	}
+	if index == len(m.resolved) {
+		return m.yield(m.current)
+	}
+	pattern := m.resolved[index]
+	if value, bound := m.current[pattern.variable]; bound {
+		node, typed := value.(*storage.Node)
+		if !typed {
+			if err := boundPatternNodeValueError(pattern.variable, value); err != nil {
+				recordExpressionFailure(m.ctx, err)
+				m.valid = false
+				return false
 			}
-			candidateCtx := ctx
-			candidatesBound := false
-			for index, template := range templates {
-				pattern, ok, evalErr := template.node(ctx, e, input)
-				if evalErr != nil {
-					recordExpressionFailure(ctx, evalErr)
-					valid = false
+		}
+		if !typed || node == nil || !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
+			return true
+		}
+		return m.visit(index + 1)
+	}
+	// Only unbound visits discover candidates. Earlier patterns may
+	// bind this variable or reject the row before any scan is needed.
+	if !m.candidates[index].ready {
+		template := m.templates[index]
+		key, keyed := "", false
+		prefetchedPattern := false
+		var prefetchedBatch map[string][]*storage.Node
+		if len(pattern.labels) == 1 && len(pattern.properties) == 1 {
+			prefetchedBatch, prefetchedPattern = m.prefetched[nodeBatchMatchKey{label: pattern.labels[0], prop: template.properties[0].key}]
+		}
+		if !prefetchedPattern && !m.oneRow {
+			key, keyed = pipelinePropertiesKey(pattern.properties)
+		}
+		cache := &m.candidates[index]
+		nodes, cached := cache.keyed, keyed && cache.initialized && cache.key == key
+		if keyed && !cached && cache.alternatives != nil {
+			nodes, cached = cache.alternatives[key]
+		}
+		if !keyed || !cached {
+			if prefetchedPattern {
+				// The batch prefetch already index-seeked every
+				// distinct value of this UNWIND batch: the row's own
+				// value hits it directly instead of an index seek
+				// per row (see buildRelationshipBatchNodeMatchIndex).
+				value, _ := pattern.properties[template.properties[0].key]
+				// The list is the prefetch's own and is only read here.
+				nodes = prefetchedBatch[propEqKeyBatch(normalizePropValue(value))]
+			} else {
+				readCtx := m.ctx
+				if len(m.input) > 0 {
+					if m.candidateCtx == nil || !sameParameterMap(m.bound, m.input) {
+						m.candidateCtx, m.bound = withValueBindings(m.ctx, m.input), m.input
+					}
+					readCtx = m.candidateCtx
+				}
+				var err error
+				nodes, _, err = m.e.collectPipelineInitialNodeCandidates(readCtx, pattern, "", m.hints[index])
+				if err != nil {
+					recordExpressionFailure(m.ctx, err)
+					m.valid = false
 					return false
 				}
-				if !ok {
-					pipelineItemUnevaluable(ctx, template.pattern)
-					valid = false
-					return false
-				}
-				resolved[index] = pattern
-			}
-			var visit func(int) bool
-			visit = func(index int) bool {
-				if err := ctx.Err(); err != nil {
-					recordExpressionFailure(ctx, err)
-					valid = false
-					return false
-				}
-				if index == len(resolved) {
-					return yield(current)
-				}
-				pattern := resolved[index]
-				if value, bound := current[pattern.variable]; bound {
-					node, typed := value.(*storage.Node)
-					if !typed {
-						if err := boundPatternNodeValueError(pattern.variable, value); err != nil {
-							recordExpressionFailure(ctx, err)
-							valid = false
-							return false
+				if keyed {
+					if !cache.initialized {
+						cache.key, cache.keyed, cache.initialized = key, nodes, true
+					} else {
+						if cache.alternatives == nil {
+							cache.alternatives = make(map[string][]*storage.Node)
 						}
-					}
-					if !typed || node == nil || !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
-						return true
-					}
-					return visit(index + 1)
-				}
-				// Only unbound visits discover candidates. Earlier patterns may
-				// bind this variable or reject the row before any scan is needed.
-				if !candidates[index].ready {
-					template := templates[index]
-					key, keyed := "", false
-					prefetchedPattern := false
-					var prefetchedBatch map[string][]*storage.Node
-					if len(pattern.labels) == 1 && len(pattern.properties) == 1 {
-						prefetchedBatch, prefetchedPattern = prefetched[nodeBatchMatchKey{label: pattern.labels[0], prop: template.properties[0].key}]
-					}
-					if !prefetchedPattern && !hint.oneRow {
-						key, keyed = pipelinePropertiesKey(pattern.properties)
-					}
-					cache := &caches[index]
-					nodes, cached := cache.nodes, keyed && cache.initialized && cache.key == key
-					if keyed && !cached && cache.alternatives != nil {
-						nodes, cached = cache.alternatives[key]
-					}
-					if !keyed || !cached {
-						if prefetchedPattern {
-							// The batch prefetch already index-seeked every
-							// distinct value of this UNWIND batch: the row's own
-							// value hits it directly instead of an index seek
-							// per row (see buildRelationshipBatchNodeMatchIndex).
-							value, _ := pattern.properties[template.properties[0].key]
-							// The list is the prefetch's own and is only read here.
-							nodes = prefetchedBatch[propEqKeyBatch(normalizePropValue(value))]
-						} else {
-							if !candidatesBound && len(input) > 0 {
-								candidateCtx = withValueBindings(ctx, input)
-								candidatesBound = true
-							}
-							var err error
-							nodes, _, err = e.collectPipelineInitialNodeCandidates(candidateCtx, pattern, "", templateHints[index])
-							if err != nil {
-								recordExpressionFailure(ctx, err)
-								valid = false
-								return false
-							}
-							if keyed {
-								if !cache.initialized {
-									cache.key, cache.nodes, cache.initialized = key, nodes, true
-								} else {
-									if cache.alternatives == nil {
-										cache.alternatives = make(map[string][]*storage.Node)
-									}
-									cache.alternatives[key] = nodes
-								}
-							}
-						}
-					}
-					candidates[index].nodes = nodes
-					candidates[index].ready = true
-				}
-				for _, node := range candidates[index].nodes {
-					if !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
-						continue
-					}
-					current[pattern.variable] = node
-					accepted := visit(index + 1)
-					delete(current, pattern.variable)
-					if !accepted {
-						return false
+						cache.alternatives[key] = nodes
 					}
 				}
-				return true
 			}
-			return visit(0)
-		})
-		return completed && valid
-	}, true, nil
+		}
+		m.candidates[index].nodes = nodes
+		m.candidates[index].ready = true
+	}
+	for _, node := range m.candidates[index].nodes {
+		if !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
+			continue
+		}
+		m.current[pattern.variable] = node
+		accepted := m.visit(index + 1)
+		delete(m.current, pattern.variable)
+		if !accepted {
+			return false
+		}
+	}
+	return true
 }
 
 // pipelineStreamedNodeMatchSource is the source of a one-pattern node MATCH

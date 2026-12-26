@@ -1411,9 +1411,7 @@ func parseOrderByModifier(ctx context.Context, modifiers string) (column string,
 // ok is false when the keyword is absent or the value is not a non-negative
 // integer.
 func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keyword string) (value int, ok bool) {
-	modifier := clauseAnalysisFor(ctx, paginationAnalysis(keyword), modifiers, func(text string) intModifier {
-		return readIntModifier(ctx, text, keyword)
-	})
+	modifier := intModifierFor(ctx, modifiers, keyword)
 	if modifier.expression == "" {
 		return modifier.value, modifier.literal
 	}
@@ -1426,6 +1424,20 @@ type intModifier struct {
 	value      int
 	literal    bool
 	expression string
+}
+
+// intModifierFor returns the statement's reading of a SKIP or LIMIT.
+func intModifierFor(ctx context.Context, modifiers, keyword string) intModifier {
+	return clauseAnalysisFor(ctx, paginationAnalysis(keyword), modifiers, func(text string) intModifier {
+		return readIntModifier(ctx, text, keyword)
+	})
+}
+
+// intModifierIsFixed reports whether a statement gives the SKIP or LIMIT one value:
+// none, a number or a parameter.
+func intModifierIsFixed(ctx context.Context, modifiers, keyword string) bool {
+	expression := intModifierFor(ctx, modifiers, keyword).expression
+	return expression == "" || expression[0] == '$' && cyphertext.IsIdentifier(expression[1:])
 }
 
 // paginationAnalysis is the analysis that keeps a text's SKIP or LIMIT.
