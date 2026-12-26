@@ -322,18 +322,18 @@ func initVulkan() error {
 
 // Device represents a Vulkan GPU device.
 type Device struct {
-	instance       VkInstance
-	physicalDevice VkPhysicalDevice
-	device         VkDevice
-	computeQueue   VkQueue
-	commandPool    VkCommandPool
-	queueFamily    uint32
-	id             int
-	name           string
-	memory         uint64
-	sagaSubgroup   uint32
-	sagaExactMLP   bool
-	mu             sync.Mutex
+	instance        VkInstance
+	physicalDevice  VkPhysicalDevice
+	device          VkDevice
+	computeQueue    VkQueue
+	commandPool     VkCommandPool
+	queueFamily     uint32
+	id              int
+	name            string
+	memory          uint64
+	sagaSubgroup    uint32
+	sagaExactLayers bool
+	mu              sync.Mutex
 }
 
 // Buffer represents a Vulkan memory buffer.
@@ -585,17 +585,17 @@ func NewDevice(deviceID int) (*Device, error) {
 	}
 
 	return &Device{
-		instance:       instance,
-		physicalDevice: physicalDevice,
-		device:         device,
-		computeQueue:   computeQueue,
-		commandPool:    commandPool,
-		queueFamily:    uint32(computeFamily),
-		id:             deviceID,
-		name:           deviceName,
-		memory:         deviceMemory,
-		sagaSubgroup:   sagaSubgroup,
-		sagaExactMLP:   enabled.shaderFloat64 != 0,
+		instance:        instance,
+		physicalDevice:  physicalDevice,
+		device:          device,
+		computeQueue:    computeQueue,
+		commandPool:     commandPool,
+		queueFamily:     uint32(computeFamily),
+		id:              deviceID,
+		name:            deviceName,
+		memory:          deviceMemory,
+		sagaSubgroup:    sagaSubgroup,
+		sagaExactLayers: enabled.shaderFloat64 != 0,
 	}, nil
 }
 

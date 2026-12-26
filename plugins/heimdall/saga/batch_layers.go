@@ -10,11 +10,15 @@ type recurrentProjector interface {
 	MultiplyRecurrentInputs([3]string, []float32, int) ([]float32, error)
 }
 
+func recurrentInputNames(prefix string) [3]string {
+	return [3]string{prefix + "f_proj", prefix + "i_proj", prefix + "g_proj"}
+}
+
 // The three recurrent inputs are independent. Backends with grouped
 // dispatch can upload their separately quantized inputs and issue all
 // three projections before synchronizing with the host.
 func (m *model) projectRecurrentInputs(prefix string, xs [][]float32) ([3][][]float32, error) {
-	names := [3]string{prefix + "f_proj", prefix + "i_proj", prefix + "g_proj"}
+	names := recurrentInputNames(prefix)
 	var result [3][][]float32
 	if backend, ok := m.backend.(recurrentProjector); ok {
 		count := len(xs)

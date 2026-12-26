@@ -15,8 +15,10 @@ void main(){
 #ifdef SAGA_BITPLANES
     uint row=2*(gl_WorkGroupID.x*gl_NumSubgroups+gl_SubgroupID);
     uint blocks=op==5||op==6?216:80;
-    uint dest=op==1||op==2?PAIR+(op-1)*D:Q;
-    uint meta=op==1||op==2?PAIR+2*D+op*2:SCALE;
+    bool exactInput=op>=8&&op<=10;
+    uint inputOp=exactInput?op-8:op;
+    uint dest=inputOp==1||inputOp==2?PAIR+(inputOp-1)*D:Q;
+    uint meta=inputOp==1||inputOp==2?PAIR+2*D+inputOp*2:SCALE;
     uint first=4+row*blocks*2,second=first+blocks*2;
     ivec2 sum=ivec2(0);
     for(uint j=gl_SubgroupInvocationID;j<blocks;j+=gl_SubgroupSize){
@@ -27,12 +29,13 @@ void main(){
     }
     ivec2 dots=subgroupAdd(sum);
     if(subgroupElect()){
-        if(op==7){
+        if(op==7||exactInput){
             precise vec2 weighted=vec2(dots)*unpackHalf2x16(w[0]).x;
-            precise vec2 gated=weighted*s[meta];
-            s[PAIR+row]=gated.x;
-            s[PAIR+row+1]=gated.y;
-        }else if(op==6){
+            precise vec2 projected=weighted*s[meta];
+            uint target=exactInput?F+inputOp*D:PAIR;
+            s[target+row]=projected.x;
+            s[target+row+1]=projected.y;
+        }else if(op==6||op==11){
             vec2 y=vec2(dots)*unpackHalf2x16(w[0]).x;
             s[row]=y.x;
             s[row+1]=y.y;

@@ -83,7 +83,13 @@ func (g *gpu) prepareELR(m *model) error {
 	if enabled, err := g.PrepareSAGAMLP(); err != nil {
 		return err
 	} else if enabled {
+		if err := g.PrepareSAGARecurrent(); err != nil {
+			return err
+		}
 		m.sharedMLPStep = g.SAGASharedMLP
+		m.recurrentStep = func(layer int, input []float32, scales [3]float32, state *[width]float32) ([]float32, error) {
+			return g.SAGARecurrent(layer, input, scales, state[:])
+		}
 	}
 	if simd.Info().Accelerated {
 		// The beta matrix is read once per loop. Use the existing CPU SIMD

@@ -165,11 +165,14 @@ commands, packs directly into mapped input buffers, and uses integer
 bit-plane kernels on devices with the required compute subgroup features.
 On Vulkan devices with FP64 and the necessary float controls, the shared
 MLP keeps its gate, SwiGLU, normalization and down projection on the GPU.
-Each fused layer needs one submission instead of two and skips readback
-of the 13,824 gate values. The host-normalized reference path handles
-ambiguous rounding and devices without the required features. Vulkan recurrence still uses
-Go normalization and rounding; the dense ELR gate uses CPU SIMD when
-available. The grouped host projections share one RMS denominator and
+The recurrent attention block also keeps the forget, input, and gate
+projections on the GPU through normalization, the recurrent update, and
+the output projection. Each fused sublayer needs one submission instead
+of two, and only the final projection and (for attention) the updated
+state return to the host. If a rounding interval crosses a float32
+boundary, the host-normalized reference runs from the original state.
+Devices without the required features use that same reference path.
+The dense ELR gate uses CPU SIMD when available. The grouped host projections share one RMS denominator and
 quantize directly into their batch buffer. Host FiLM accumulates its
 low-rank projections in the original order without allocating intermediate
 vectors. A small exponential table accelerates the host sigmoid, falling
@@ -186,21 +189,23 @@ and command overhead. These are traffic estimates.
 | Hardware | Prior decode, same session | Updated decode | Separate streaming read |
 |---|---:|---:|---:|
 | Apple M2 Max, Metal | 46.28 tokens/s | 50.33 tokens/s (49.17–51.56) | about 365 GB/s |
-| Radeon VII, Vulkan | 14.20 tokens/s | 15.42 tokens/s (15.05–16.07) | about 675 GB/s |
+| Radeon VII, Vulkan | 15.90 tokens/s | 18.11 tokens/s (17.70–18.40) | about 675 GB/s |
 
 Each decode figure is the median of five interleaved 32-step runs per
 revision with the same trained pilot, one stream, and drafting off. Metal
 compares the two builds of its hybrid attention path against `a824324e1`;
-Vulkan compares the fused MLP with `42bb7286b`. Decode excludes model
+Vulkan compares fused recurrent attention with the MLP-only fusion at
+`70f6a854a`. Decode excludes model
 loading and prefill; host load was not isolated. A separate instrumented
-33-token prefill took 0.46 s on Metal and 1.55 s on Vulkan. The streaming
+33-token prefill took 0.46 s on Metal and 1.57 s on Vulkan. The streaming
 probes used 1 GiB on Metal and 512 MiB on Vulkan, with no inference. The
 Vulkan read figure includes dispatch time. These measurements do not
 establish a model throughput ceiling; 364 tokens/s remains a target.
 
 Vulkan's separate path made 216 layer and expert projection round trips
 per token, plus the vocabulary head. A successful fusion removes one
-round trip per shared MLP, up to 48 per two-loop token. Metal spent about
+round trip per shared MLP and one per recurrent attention sublayer, up to
+96 per two-loop token. Metal spent about
 11 ms/token executing GPU commands and
 17.5 ms/token in the encompassing submit-and-wait calls. These timings
 include instrumentation and are separate from the decode medians.
@@ -209,9 +214,11 @@ include instrumentation and are separate from the decode medians.
 the trained checkpoint and checks float32 logits and recurrent state bit for
 bit across 32 decode steps. Enable it with the same model and sidecar paths
 used for the throughput probe. `TestVulkanSharedMLPParity` compares the output
-of every fused MLP against separate projections on the trained workload;
-the Radeon run compared 1,836 outputs bit for bit and took the reference
-path four times. The serial and batched draft-verifier assertions are unchanged.
+of every fused MLP against separate projections. `TestVulkanRecurrentAttentionParity`
+also checks the recurrent state and verifies that an ambiguous GPU result
+does not modify the input state. On the Radeon, each test compared 1,836
+results bit for bit and took the reference path four times. The serial and
+batched draft-verifier assertions are unchanged.
 
 [llama.cpp's December 2026 Vulkan epilogue fusion](https://github.com/ggml-org/llama.cpp/pull/33412)
 and [expert projection fusion](https://github.com/ggml-org/llama.cpp/pull/33745)

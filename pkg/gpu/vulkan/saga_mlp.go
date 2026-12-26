@@ -10,79 +10,121 @@ import (
 	"unsafe"
 )
 
-//go:generate glslangValidator --target-env vulkan1.1 -V shaders/saga_mlp_quant.comp -o shaders/saga_mlp_quant.spv
-//go:embed shaders/saga_mlp_quant.spv
-var sagaMLPQuant []byte
+//go:generate glslangValidator --target-env vulkan1.1 -V shaders/saga_exact_quant.comp -o shaders/saga_exact_quant.spv
+//go:embed shaders/saga_exact_quant.spv
+var sagaExactQuant []byte
+
+// Operation numbers match the exact epilogue and bit-plane projection shaders.
+const (
+	exactActivateMLP, exactQuantizeMLP                            = 0, 1
+	exactNormalizeGate, exactAdvanceState, exactQuantizeRecurrent = 2, 3, 4
+	exactProjectMLPDown, exactProjectMLPGate                      = 6, 7
+	exactProjectRecurrentInputs, exactProjectRecurrentOutput      = 8, 11
+)
 
 // PrepareSAGAMLP records the optional two-projection shared MLP for decoders
 // whose device supports both bit-plane kernels and the required float controls.
 func (t *Ternary) PrepareSAGAMLP() (bool, error) {
 	g := t.token
 	d := t.context.device
-	if g == nil || !d.sagaExactMLP {
+	if g == nil || !d.sagaExactLayers {
 		return false, nil
 	}
-	if g.mlp != nil || len(t.input) <= sagaDim/4 || len(t.output) < sagaDim+2 {
+	if g.exactQuant != nil || len(t.input) <= sagaDim/4 || len(t.output) < sagaDim+2 {
 		return false, fmt.Errorf("invalid Vulkan SAGA MLP buffers")
 	}
-	p, err := d.createPipeline(sagaMLPQuant, 2, 8)
+	p, err := d.createPipeline(sagaExactQuant, 2, 8)
 	if err != nil {
 		return false, err
 	}
-	g.mlp = p
+	g.exactQuant = p
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	set, err := d.sagaDescriptors(p, g.scratch, g.norms)
 	if err != nil {
 		return false, err
 	}
-	const transfer, transferRead, transferWrite = 0x1000, 0x800, 0x1000
-	const host, hostRead = 0x4000, 0x2000
-	const compute, sr, sw = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT
+	g.exactNorms = set
 	const quantInput, quantScale = 26624, 33536
 	copies := [2]bufferCopy{
 		{DstOffset: quantInput * 4, Size: sagaDim},
 		{SrcOffset: sagaDim, DstOffset: quantScale * 4, Size: 4},
 	}
-	readback := bufferCopy{Size: (sagaDim + 2) * 4}
-	info := VkCommandBufferAllocateInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, CommandPool: d.commandPool, Level: VK_COMMAND_BUFFER_LEVEL_PRIMARY, CommandBufferCount: 1}
-	begin := VkCommandBufferBeginInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}
+	readback := [...]bufferCopy{{Size: (sagaDim + 2) * 4}}
 	for layer := range g.mlpCmd {
-		if r := vkAllocateCommandBuffers(d.device, &info, &g.mlpCmd[layer]); r != VK_SUCCESS {
-			return false, fmt.Errorf("SAGA MLP command allocation: %d", r)
-		}
-		cmd := g.mlpCmd[layer]
-		if r := vkBeginCommandBuffer(cmd, &begin); r != VK_SUCCESS {
-			return false, fmt.Errorf("SAGA MLP command begin: %d", r)
-		}
-		barrier := func(from, to, src, dst uint32) {
-			b := VkMemoryBarrier{SType: VK_STRUCTURE_TYPE_MEMORY_BARRIER, SrcAccessMask: src, DstAccessMask: dst}
-			vkCmdPipelineBarrier(cmd, from, to, 0, 1, &b, 0, 0, 0, 0)
-		}
-		dispatch := func(p *ComputePipeline, set VkDescriptorSet, op, groups uint32) {
-			args := [2]uint32{uint32(layer), op}
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline)
-			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipelineLayout, 0, 1, &set, 0, 0)
-			vkCmdPushConstants(cmd, p.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, unsafe.Pointer(&args[0]))
-			vkCmdDispatch(cmd, groups, 1, 1)
-		}
-		vkCmdCopyBuffer(cmd, t.x.buffer, g.scratch.buffer, uint32(len(copies)), &copies[0])
-		barrier(transfer, compute, transferWrite, sr|sw)
-		dispatch(g.project, g.mlpProjection[layer][0], 7, sagaGroups(13824, d.sagaSubgroup))
-		barrier(compute, compute, sw, sr|sw)
-		dispatch(g.mlp, set, 0, 6912/128)
-		barrier(compute, compute, sw, sr|sw)
-		dispatch(g.mlp, set, 1, 1)
-		barrier(compute, compute, sw, sr|sw)
-		dispatch(g.project, g.mlpProjection[layer][1], 6, sagaGroups(sagaDim, d.sagaSubgroup))
-		barrier(compute, transfer, sw, transferRead)
-		vkCmdCopyBuffer(cmd, g.scratch.buffer, t.y.buffer, 1, &readback)
-		barrier(transfer, host, transferWrite, hostRead)
-		if r := vkEndCommandBuffer(cmd); r != VK_SUCCESS {
-			return false, fmt.Errorf("SAGA MLP command end: %d", r)
+		if err := d.recordExactLayer(&g.mlpCmd[layer], layer, func(r exactLayerRecording) {
+			r.upload(t.x, g.scratch, copies[:])
+			r.dispatch(g.project, g.exactProjection[layer][4], exactProjectMLPGate, sagaGroups(13824, d.sagaSubgroup))
+			r.barrier()
+			r.dispatch(g.exactQuant, set, exactActivateMLP, 6912/128)
+			r.barrier()
+			r.dispatch(g.exactQuant, set, exactQuantizeMLP, 1)
+			r.barrier()
+			r.dispatch(g.project, g.exactProjection[layer][5], exactProjectMLPDown, sagaGroups(sagaDim, d.sagaSubgroup))
+			r.readback(g.scratch, t.y, readback[:])
+		}); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+type exactLayerRecording struct {
+	cmd   VkCommandBuffer
+	layer uint32
+}
+
+const (
+	exactCompute         = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+	exactShaderReadWrite = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+	exactTransferStage   = 0x1000
+	exactTransferRead    = 0x800
+	exactTransferWrite   = 0x1000
+)
+
+func (r exactLayerRecording) memoryBarrier(from, to, src, dst uint32) {
+	b := VkMemoryBarrier{SType: VK_STRUCTURE_TYPE_MEMORY_BARRIER, SrcAccessMask: src, DstAccessMask: dst}
+	vkCmdPipelineBarrier(r.cmd, from, to, 0, 1, &b, 0, 0, 0, 0)
+}
+
+func (r exactLayerRecording) upload(from, to *Buffer, ranges []bufferCopy) {
+	vkCmdCopyBuffer(r.cmd, from.buffer, to.buffer, uint32(len(ranges)), &ranges[0])
+	r.memoryBarrier(exactTransferStage, exactCompute, exactTransferWrite, exactShaderReadWrite)
+}
+
+func (r exactLayerRecording) dispatch(p *ComputePipeline, set VkDescriptorSet, op, groups uint32) {
+	args := [2]uint32{r.layer, op}
+	vkCmdBindPipeline(r.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline)
+	vkCmdBindDescriptorSets(r.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipelineLayout, 0, 1, &set, 0, 0)
+	vkCmdPushConstants(r.cmd, p.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, unsafe.Pointer(&args[0]))
+	vkCmdDispatch(r.cmd, groups, 1, 1)
+}
+
+func (r exactLayerRecording) barrier() {
+	r.memoryBarrier(exactCompute, exactCompute, VK_ACCESS_SHADER_WRITE_BIT, exactShaderReadWrite)
+}
+
+func (r exactLayerRecording) readback(from, to *Buffer, ranges []bufferCopy) {
+	r.memoryBarrier(exactCompute, exactTransferStage, VK_ACCESS_SHADER_WRITE_BIT, exactTransferRead)
+	vkCmdCopyBuffer(r.cmd, from.buffer, to.buffer, uint32(len(ranges)), &ranges[0])
+	const host, hostRead = 0x4000, 0x2000
+	r.memoryBarrier(exactTransferStage, host, exactTransferWrite, hostRead)
+}
+
+func (d *Device) recordExactLayer(cmd *VkCommandBuffer, layer int, record func(exactLayerRecording)) error {
+	info := VkCommandBufferAllocateInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, CommandPool: d.commandPool, Level: VK_COMMAND_BUFFER_LEVEL_PRIMARY, CommandBufferCount: 1}
+	begin := VkCommandBufferBeginInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}
+	if r := vkAllocateCommandBuffers(d.device, &info, cmd); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA layer command allocation: %d", r)
+	}
+	if r := vkBeginCommandBuffer(*cmd, &begin); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA layer command begin: %d", r)
+	}
+	record(exactLayerRecording{cmd: *cmd, layer: uint32(layer)})
+	if r := vkEndCommandBuffer(*cmd); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA layer command end: %d", r)
+	}
+	return nil
 }
 
 // SAGASharedMLP returns nil when the reference CPU path is required for a
@@ -94,7 +136,7 @@ func (t *Ternary) SAGASharedMLP(layer int, x []float32, scale float32) ([]float3
 	}
 	// The gate projection shares the ordinary T64 shader. Keep any scale
 	// that could produce subnormal gate outputs on the original path.
-	if !(scale >= 0x1p-102) || math.IsInf(float64(scale), 0) {
+	if !exactScaleSupported(scale) {
 		return nil, nil
 	}
 	d := t.context.device
@@ -105,17 +147,24 @@ func (t *Ternary) SAGASharedMLP(layer int, x []float32, scale float32) ([]float3
 	if err := t.submit(g.mlpCmd[layer : layer+1]); err != nil {
 		return nil, err
 	}
+	return t.exactLayerOutput(), nil
+}
+
+func exactScaleSupported(scale float32) bool {
+	return scale >= 0x1p-102 && !math.IsInf(float64(scale), 0)
+}
+
+func (t *Ternary) exactLayerOutput() []float32 {
 	if t.output[sagaDim] != 0 {
-		return nil, nil
+		return nil
+	}
+	scale := t.output[sagaDim+1] / 127
+	if scale == 0 {
+		return make([]float32, sagaDim)
 	}
 	out := slices.Clone(t.output[:sagaDim])
-	downScale := t.output[sagaDim+1] / 127
-	if downScale == 0 {
-		clear(out)
-		return out, nil
-	}
 	for i := range out {
-		out[i] *= downScale
+		out[i] *= scale
 	}
-	return out, nil
+	return out
 }

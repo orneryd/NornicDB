@@ -18,7 +18,8 @@ layout(binding=0,std430) buffer Scratch { float s[]; };
 layout(binding=1) readonly buffer Norms { float norms[]; };
 layout(push_constant) uniform Params { uint layer; uint stage; };
 
-const uint D=2560, H=6912, Partials=5120, Pair=10240, Q=26624;
+const uint D=2560, H=6912, F=D, I=2*D, G=3*D, State=24064, Pair=10240, Q=26624;
+const uint NormSize=9*D+H, RecurrentRMS=224, RecurrentStatus=225;
 shared double squares[128];
 shared float peaks[128];
 shared float roundedRMS;
@@ -68,61 +69,106 @@ void reduceSquares(uint t) {
     }
 }
 
-void activate(uint t) {
-    uint group=gl_WorkGroupID.x;
-    uint j=128*group+t;
-    if(t==0) ambiguous=0;
-    barrier();
-    float gate=s[Pair+j];
-    precise float denominator=1.0+referenceExp(-gate);
+float logistic(float x) {
+    precise float denominator=1.0+referenceExp(-x);
     precise double reciprocal=1.0lf/double(denominator);
-    float sigmoid=float(reciprocal);
-    precise float value=gate*sigmoid*s[Pair+H+j];
+    return float(reciprocal);
+}
+
+float finiteActivation(float value) {
     if(isnan(value)||isinf(value)) {
         atomicOr(ambiguous,1u);
-        value=0.0;
+        return 0.0;
     }
-    s[Pair+j]=value;
+    return value;
+}
+
+// Partials occupy the eventual projection output, which is not live until
+// the quantized activations have been produced.
+void storePartial(uint t,uint group,float value) {
     squares[t]=double(value)*double(value);
     reduceSquares(t);
     if(t==0) {
         uvec2 words=unpackDouble2x32(squares[0]);
-        uint i=Partials+3*group;
+        uint i=3*group;
         s[i]=uintBitsToFloat(words.x);
         s[i+1]=uintBitsToFloat(words.y);
         s[i+2]=float(ambiguous);
     }
 }
 
-void quantize(uint t) {
-    if(t==0) ambiguous=0;
+void activateMLP(uint t) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    uint group=gl_WorkGroupID.x;
+    uint j=128*group+t;
+    float gate=s[Pair+j];
+    precise float value=gate*logistic(gate)*s[Pair+H+j];
+    value=finiteActivation(value);
+    s[Pair+j]=value;
+    storePartial(t,group,value);
+}
+
+void normalizeGate(uint t) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    precise double sum=0.0lf;
+    for(uint j=t;j<D;j+=128) {
+        float gate=finiteActivation(s[G+j]);
+        sum+=double(gate)*double(gate);
+    }
+    squares[t]=sum;
+    reduceSquares(t);
+    if(t==0) {
+        s[RecurrentRMS]=checkedRound(sqrt(squares[0]/double(D)+1.0e-6lf),1.0e-12lf);
+        s[RecurrentStatus]=float(ambiguous);
+    }
+}
+
+void advanceRecurrent(uint t) {
+    if(t==0) ambiguous=uint(s[RecurrentStatus]);
+    barrier();
+    uint group=gl_WorkGroupID.x;
+    uint j=128*group+t;
+    uint base=layer*NormSize;
+    precise float lo=norms[base+8*D+j];
+    precise float forget=lo+(1.0-lo)*logistic(s[F+j]);
+    float u=s[I+j];
+    precise float h=forget*s[State+j]+(1.0-forget)*u*logistic(u);
+    s[State+j]=finiteActivation(h);
+    precise float weighted=s[G+j]*norms[base+4*D+j];
+    precise double normalized=double(weighted)/double(s[RecurrentRMS]);
+    precise float value=float(normalized)*(h*logistic(h));
+    value=finiteActivation(value);
+    s[G+j]=value;
+    storePartial(t,group,value);
+}
+
+void quantize(uint t,uint count,uint inputBase,uint normOffset) {
+    if(t==0) ambiguous=0u;
     barrier();
     squares[t]=0.0lf;
-    if(t<H/128) {
-        uint index=Partials+3*t;
+    if(t<count/128) {
+        uint index=3*t;
         squares[t]=packDouble2x32(floatBitsToUint(vec2(s[index],s[index+1])));
         if(s[index+2]!=0.0) atomicOr(ambiguous,1u);
     }
     reduceSquares(t);
-    // Nonnegative double sum: the error of the serial Go reduction plus
-    // the parallel tree is bounded by fewer than H double roundings.
+    // Bound the rounding difference between the nonnegative serial sum
+    // and tree reduction before converting the RMS to float.
     // Publish the rounded float before widening it for division.
-    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(H)+1.0e-8lf),1.0e-12lf);
+    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(count)+1.0e-8lf),1.0e-12lf);
     barrier();
     float rms=roundedRMS;
     double denominator=double(rms);
     precise double inv=1.0lf/denominator;
     float peak=0.0;
-    uint offset=layer*(9*D+H)+9*D;
-    for(uint j=t;j<H;j+=128) {
-        precise float weighted=s[Pair+j]*norms[offset+j];
+    uint offset=layer*NormSize+normOffset;
+    for(uint j=t;j<count;j+=128) {
+        precise float weighted=s[inputBase+j]*norms[offset+j];
         precise double normalized=double(weighted)*inv;
-        float value=float(normalized);
-        if(isnan(value)||isinf(value)) {
-            atomicOr(ambiguous,1u);
-            value=0.0;
-        }
-        s[Pair+j]=value;
+        float value=finiteActivation(float(normalized));
+        s[inputBase+j]=value;
         peak=max(peak,abs(value));
     }
     peaks[t]=peak;
@@ -138,8 +184,8 @@ void quantize(uint t) {
         factor=0.0;
     }
     uint lane=gl_SubgroupInvocationID;
-    for(uint j=t;j<H;j+=128) {
-        precise float scaled=s[Pair+j]*factor;
+    for(uint j=t;j<count;j+=128) {
+        precise float scaled=s[inputBase+j]*factor;
         uint a=uint(int(roundEven(scaled)));
         [[unroll]] for(uint plane=0;plane<8;plane++) {
             uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
@@ -155,6 +201,9 @@ void quantize(uint t) {
 
 void main() {
     uint t=gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
-    if(stage==0) activate(t);
-    else quantize(t);
+    if(stage==0) activateMLP(t);
+    else if(stage==1) quantize(t,H,Pair,9*D);
+    else if(stage==2) normalizeGate(t);
+    else if(stage==3) advanceRecurrent(t);
+    else quantize(t,D,G,5*D);
 }

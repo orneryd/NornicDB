@@ -43,6 +43,7 @@ type model struct {
 	sublayerStep        func(int, []float32, *[width]float32) ([]float32, error)
 	hybridAttentionStep func(int, []float32, *[width]float32, hybridLayer, [2]int) ([]float32, [2][]float32, error)
 	sharedMLPStep       func(int, []float32, float32) ([]float32, error)
+	recurrentStep       func(int, []float32, [3]float32, *[width]float32) ([]float32, error)
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -386,6 +387,19 @@ func swiglu(pair []float32) []float32 {
 }
 
 func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]float32) ([]float32, error) {
+	if m.recurrentStep != nil {
+		names := recurrentInputNames(a)
+		input := make([]float32, len(names)*width)
+		var scales [3]float32
+		denominator := projectionDenominator(z)
+		for i, name := range names {
+			scales[i] = quantizeInputInto(input[i*width:(i+1)*width], z, m.norms[name+".norm"], denominator)
+		}
+		out, err := m.recurrentStep(layer, input, scales, st)
+		if out != nil || err != nil {
+			return out, err
+		}
+	}
 	inputs, err := m.projectRecurrentInputs(a, [][]float32{z})
 	if err != nil {
 		return nil, err
