@@ -408,7 +408,7 @@ var recordedStorageAccessInventory = map[string][]constituentAccessClass{
 	"composite_engine.go#sumConstituentDegree":        {accessPropagates},
 	"composite_engine.go#BulkCreateNodes":             {accessPropagates},
 	"composite_engine.go#BulkCreateEdges":             {accessPropagates, accessPropagates, accessPropagates},
-	"composite_engine.go#BatchGetNodes":               {accessPropagates},
+	"composite_engine.go#eachNodeSource":              {accessPropagates},
 	"composite_engine.go#sumConstituentCounts":        {accessPropagates},
 	"composite_engine.go#StreamNodeChunks":            {accessPropagates},
 

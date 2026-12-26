@@ -61,6 +61,7 @@ var (
 	_ NodeSelectionReader = (*MemoryEngine)(nil)
 	_ NodeSelectionReader = (*WALEngine)(nil)
 	_ NodeSelectionReader = (*NamespacedEngine)(nil)
+	_ NodeSelectionReader = (*CompositeEngine)(nil)
 	_ NodeSelectionReader = (*badgerReadSnapshot)(nil)
 	_ NodeSelectionReader = (*namespacedEntityReadSnapshot)(nil)
 )

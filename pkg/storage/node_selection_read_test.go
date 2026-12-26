@@ -496,3 +496,48 @@ func qualifiedNodes(scope NodeID, nodes []*Node) []*Node {
 	}
 	return nodes
 }
+
+// A composite answers each ID from the constituent that holds it, as its batch read
+// does, whether that constituent can select or not.
+func TestCompositeNodeSelection(t *testing.T) {
+	for name, wrap := range map[string]func(Engine) Engine{
+		"selecting":     func(engine Engine) Engine { return engine },
+		"not selecting": func(engine Engine) Engine { return engineWithoutSelection{engine} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			left, right := NewNamespacedEngine(createTestBadgerEngine(t), "left"), NewNamespacedEngine(createTestBadgerEngine(t), "right")
+			selectionNodes(t, left, 30)
+			selectionNodes(t, right, 60)
+			composite := NewCompositeEngine(map[string]Engine{"a": wrap(left), "b": right}, map[string]string{"a": "left", "b": "right"}, map[string]string{"a": "read", "b": "read"})
+			ids := []NodeID{"n45", "absent", "4:left:n3", "n45", "4:left:n7", "4:right:n7", "4:right:n59", "4:left:n59", "4:nowhere:n1", "", "n59"}
+			whole, err := composite.BatchGetNodes(t.Context(), ids)
+			require.NoError(t, err)
+			require.Len(t, whole, 6)
+			present := readSelection(t, composite, NodeSelection{IDs: ids, Presence: true})
+			part := readSelection(t, composite, NodeSelection{IDs: ids, Properties: []string{"short"}})
+			all := readSelection(t, composite, NodeSelection{IDs: ids})
+			for position, id := range ids {
+				want := whole[id]
+				_, found := present[position]
+				require.Equal(t, want != nil, found, "%q", id)
+				if want == nil {
+					require.NotContains(t, part, position)
+					require.NotContains(t, all, position)
+					continue
+				}
+				for _, got := range []*Node{part[position], all[position]} {
+					require.Equal(t, want.ID, got.ID)
+					require.Equal(t, want.Labels, got.Labels)
+					require.Equal(t, want.RuntimeMetadata().Database, got.RuntimeMetadata().Database)
+				}
+				require.Equal(t, map[string]any{"short": want.Properties["short"]}, part[position].Properties)
+				require.Equal(t, want.Properties, all[position].Properties)
+			}
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.ErrorIs(t, composite.ReadNodeSelection(canceled, NodeSelection{IDs: ids}, func(int, *Node) error { return nil }), context.Canceled)
+			require.ErrorIs(t, composite.ReadNodeSelection(t.Context(), NodeSelection{IDs: ids}, func(int, *Node) error { return ErrInvalidID }), ErrInvalidID)
+			require.ErrorIs(t, composite.ReadNodeSelection(t.Context(), NodeSelection{IDs: ids}, nil), ErrInvalidData)
+		})
+	}
+}

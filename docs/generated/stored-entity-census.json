@@ -3645,7 +3645,7 @@
       "field": "pkg/storage.CompositeEngine.transactionTimeout",
       "class": "configuration",
       "func": "pkg/storage.CompositeEngine.SetServerTransactionTimeout",
-      "pos": "pkg/storage/composite_engine.go:1614"
+      "pos": "pkg/storage/composite_engine.go:1682"
     },
     {
       "field": "pkg/storage.CompositeIndex.orderedRevision",
