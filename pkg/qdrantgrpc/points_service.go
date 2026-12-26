@@ -462,6 +462,26 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
 	}
 
+	together := false // whether the store has read the nodes of all hits that had none
+	if includePayload && !includeVectors {
+		// A payload needs no vectors, so that its points can be read together.
+		var ids []storage.NodeID
+		var unread []*searchResult
+		for index := range results {
+			if results[index].Node == nil {
+				ids, unread = append(ids, storage.NodeID(results[index].ID)), append(unread, &results[index])
+			}
+		}
+		if len(ids) > 0 {
+			var nodes []*storage.Node
+			if nodes, together, err = search.ReadHitNodes(ctx, store, ids, search.HitNodeWhole, nil); err != nil {
+				return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
+			}
+			for index := range nodes {
+				unread[index].Node = nodes[index] // nil for a point that is gone
+			}
+		}
+	}
 	out := make([]*qpb.ScoredPoint, 0, len(results))
 	for _, r := range results {
 		nodeID := storage.NodeID(r.ID)
@@ -474,7 +494,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 
 		if needNode {
 			node := r.Node
-			if node == nil {
+			if node == nil && !together {
 				if node, err = search.ReadHit(ctx, nodeID, store.GetNode); err != nil {
 					return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
 				}

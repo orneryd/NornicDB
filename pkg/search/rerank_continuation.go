@@ -21,6 +21,17 @@ func (s *Service) stage2RerankCandidates(ctx context.Context, query string, resu
 	candidates := make([]RerankCandidate, 0, end-start)
 	newCandidates := 0
 	memoized := 0
+	var ids []storage.NodeID
+	for _, result := range results[start:end] {
+		if _, ranked := memo.get(query, result.ID); !ranked {
+			ids = append(ids, storage.NodeID(result.ID))
+		}
+	}
+	nodes, err := s.hitNodes(ctx, ids, HitNodeWhole, nil, seenOrphans)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	candidatesOf(ctx).keep(ids, nodes) // most of them are the hits
 	for index := start; index < end; index++ {
 		result := results[index]
 		candidate := RerankCandidate{ID: result.ID, Score: result.RRFScore}
@@ -29,12 +40,9 @@ func (s *Service) stage2RerankCandidates(ctx context.Context, query string, resu
 			candidates = append(candidates, candidate)
 			continue
 		}
-		node, err := s.readHitNode(ctx, storage.NodeID(result.ID))
-		if err != nil {
-			return nil, 0, 0, err
-		}
+		node := nodes[0]
+		nodes = nodes[1:]
 		if node == nil {
-			_ = s.handleOrphanedEmbedding(ctx, result.ID, storage.ErrNotFound, seenOrphans)
 			candidates = append(candidates, candidate)
 			continue
 		}
@@ -216,19 +224,28 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 		ids := make([]string, 0, end-start)
 		candidates := make([]RerankCandidate, 0, end-start)
 		members := make([]int, 0, end-start)
+		var unread []storage.NodeID
+		for _, index := range fresh[start:end] {
+			if row := &response.Results[index]; row.Relationship == nil && !row.relationshipHit && (opts.Graph || !row.hasNodeText()) {
+				unread = append(unread, storage.NodeID(searchResultID(*row)))
+			}
+		}
+		readCtx, err := s.withRerankNodes(ctx, unread)
+		if err != nil {
+			return err
+		}
 		for _, index := range fresh[start:end] {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			id := searchResultID(response.Results[index])
 			candidate := RerankCandidate{ID: id, Score: response.Results[index].Score}
-			var err error
 			if opts.Graph {
 				// Preserve the mixed node/relationship text selection used by
 				// non-cursor graph reranking, including relationship properties.
-				candidate.Content, err = s.graphRerankContent(ctx, &response.Results[index], query, maxChars)
+				candidate.Content, err = s.graphRerankContent(readCtx, &response.Results[index], query, maxChars)
 			} else {
-				candidate.Content, err = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans)
+				candidate.Content, err = s.continuationRerankContent(readCtx, &response.Results[index], query, maxChars, seenOrphans)
 			}
 			if err != nil {
 				return err
@@ -292,6 +309,31 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 	return ctx.Err()
 }
 
+// hasNodeText reports whether result still has the properties its search read.
+func (result *SearchResult) hasNodeText() bool {
+	return result.sourceNode != nil && len(result.sourceNode.Properties) > 0
+}
+
+// withRerankNodes reads the nodes ids together, for rerankNode under the context it
+// returns.
+func (s *Service) withRerankNodes(ctx context.Context, ids []storage.NodeID) (context.Context, error) {
+	nodes, err := s.readNodes(ctx, ids, HitNodeWhole, nil)
+	if err != nil {
+		return ctx, err
+	}
+	memory := &candidateMemory{}
+	memory.keep(ids, nodes)
+	return context.WithValue(ctx, candidateMemoryKey{}, memory), nil
+}
+
+// rerankNode is the whole node id, as withRerankNodes has read it.
+func (s *Service) rerankNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	if known := candidatesOf(ctx).admitted(id); known != nil && known.node != nil {
+		return known.node, nil
+	}
+	return s.readHitNode(ctx, id)
+}
+
 // continuationRerankContent is the text a continuation window's reranker sees
 // for one fused row. The row's node is the one its search already hydrated, so
 // a delivered document isn't read and hydrated again just to build provider
@@ -299,13 +341,10 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 // caller provider that returns bare hits) is read from storage. A row whose
 // node is gone has no text, and the window keeps it in fused order.
 func (s *Service) continuationRerankContent(ctx context.Context, result *SearchResult, query string, maxChars int, seenOrphans map[string]bool) (string, error) {
-	id := result.NodeID
-	if id == "" {
-		id = storage.NodeID(searchResultID(*result))
-	}
+	id := storage.NodeID(searchResultID(*result))
 	node := result.sourceNode
-	if node == nil || len(node.Properties) == 0 {
-		read, err := s.readHitNode(ctx, id)
+	if !result.hasNodeText() {
+		read, err := s.rerankNode(ctx, id)
 		if err != nil {
 			return "", err
 		}

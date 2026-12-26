@@ -704,12 +704,18 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 // batchContinuationNodesWithoutEmbeddings hydrates a continuation page through
 // the shared optional-capability owner, then falls back to this caller's own
 // contract: the engine's bulk node read. That fallback is not the point-read
-// fallback Service.batchGetNodesWithoutEmbeddings uses, and neither replaces
+// fallback Service.readNodes uses, and neither replaces
 // the other.
 func batchContinuationNodesWithoutEmbeddings(ctx context.Context, engine storage.Engine, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	nodes, answered, err := optionalBatchNodesWithoutEmbeddings(ctx, engine, ids)
+	read, answered, err := ReadHitNodes(ctx, engine, ids, HitNodeWhole, nil)
 	if err != nil {
 		return nil, err
+	}
+	nodes := make(map[storage.NodeID]*storage.Node, len(ids))
+	for index, node := range read {
+		if node != nil {
+			nodes[ids[index]] = node
+		}
 	}
 	if answered {
 		return nodes, nil

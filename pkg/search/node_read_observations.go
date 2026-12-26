@@ -62,8 +62,8 @@ func (s *Service) schemaConstraints(ctx context.Context) []storage.Constraint {
 // read and leave the caller's own fallback to answer. A reader that failed did
 // run, so answered is true with the error, and the attempt is one request with
 // the zero rows a failed read returned.
-func optionalBatchNodesWithoutEmbeddings(ctx context.Context, engine storage.Engine, ids []storage.NodeID) (nodes map[storage.NodeID]*storage.Node, answered bool, err error) {
-	reader, ok := engine.(storage.BatchNodeWithoutEmbeddingsReader)
+func optionalBatchNodesWithoutEmbeddings(ctx context.Context, source any, ids []storage.NodeID) (nodes map[storage.NodeID]*storage.Node, answered bool, err error) {
+	reader, ok := source.(storage.BatchNodeWithoutEmbeddingsReader)
 	if !ok {
 		return nil, false, nil
 	}
@@ -78,34 +78,6 @@ func optionalBatchNodesWithoutEmbeddings(ctx context.Context, engine storage.Eng
 	}
 	counter.Add(int64(len(nodes)), 1)
 	return nodes, true, nil
-}
-
-func (s *Service) batchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	// An empty request reads nothing, so it neither runs the optional reader nor
-	// reports an attempt.
-	if len(ids) == 0 {
-		return map[storage.NodeID]*storage.Node{}, nil
-	}
-	nodes, answered, err := optionalBatchNodesWithoutEmbeddings(ctx, s.searchReadEngine(ctx), ids)
-	if err != nil {
-		return nil, err
-	}
-	if answered {
-		return nodes, nil
-	}
-	// This caller's own fallback is the point reader, one actual node read per
-	// id. It is not the continuation page's bulk fallback.
-	nodes = make(map[storage.NodeID]*storage.Node, len(ids))
-	for _, id := range ids {
-		node, err := s.readHitNode(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if node != nil {
-			nodes[id] = node
-		}
-	}
-	return nodes, nil
 }
 
 // readEdgeImage owns the full relationship point read used by refresh and

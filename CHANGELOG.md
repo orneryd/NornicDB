@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A filter reads each candidate once.** A search with `filters` or `where` read the
   nodes of its candidates again in each branch, at each wider step, for the hits and
   for every deeper page of a cursor.
+- A reranker's candidates, the ends of relationship hits and the hits of a client with
+  limited rights are read together, no longer one by one.
 
 ### Fixed
 

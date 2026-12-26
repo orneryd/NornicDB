@@ -330,11 +330,11 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"vector, where":                 {reads: "bodies 1", ask: search("", vector, admitAll)},
 		"single reads, where":           {reads: "body 4", single: true, ask: search("common", nil, admitAll)},
 		"hybrid, MMR":                   {reads: "bodies 1, node 4", ask: search("common", vector, func(o *SearchOptions) { o.MMREnabled, o.MMRLambda = true, 0.5 })},
-		"hybrid, reranker":              {reads: "bodies 1, body 4, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"hybrid, reranker":              {reads: "bodies 1, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"vector, matches":               {reads: "bodies 1, metadata 4", ask: search("", vector, func(o *SearchOptions) { o.SkipMatches = false })},
 
-		"sees everything, keyword":   {reads: "bodies 1, node 4", user: "everything", ask: search("common", nil, nil)},
-		"sees everything, one label": {reads: "bodies 1, node 4, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
+		"sees everything, keyword":   {reads: "bodies 2", user: "everything", ask: search("common", nil, nil)},
+		"sees everything, one label": {reads: "bodies 2, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
 		"sees everything, vector":    {reads: "bodies 1, node 4", user: "everything", ask: search("", vector, nil)},
 		// No public search asks for several vectors of one node, so this one asks the reader.
 		"sees everything, many vectors a node": {reads: "nodes 1", user: "everything", vectors: 6, left: 18, ask: func(ctx context.Context, service *Service) ([]string, error) {
@@ -356,8 +356,8 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			}
 			return found, err
 		}},
-		"sees everything, hybrid":              {reads: "bodies 1, node 8", user: "everything", ask: search("common", vector, nil)},
-		"sees everything, hybrid, reranker":    {reads: "bodies 1, node 16", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"sees everything, hybrid":              {reads: "bodies 2, node 4", user: "everything", ask: search("common", vector, nil)},
+		"sees everything, hybrid, reranker":    {reads: "bodies 2, node 4", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"sees some properties, keyword":        {reads: "bodies 1, nodes 1", user: "some properties", ask: search("common", nil, nil)},
 		"sees some properties, unknown fields": {reads: "bodies 1, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
 
@@ -410,11 +410,11 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"sees some properties, relationships, unknown fields": {reads: "node 14, relationship 7", user: "some properties", gone: "r0", ask: search("common", nil, relationships), prepare: func(s *Service) {
 			clear(s.relationshipSearch().fulltext.(*FulltextIndexV2).fieldDocuments)
 		}},
-		"nodes and relationships, reranker": {reads: "bodies 1, body 4, relationship 6", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
+		"nodes and relationships, reranker": {reads: "bodies 2, relationship 6", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
 
 		"page":                  {reads: "bodies 2", ask: page(nil, HitNodeWhole, nil)},
 		"page of relationships": {reads: "bodies 1, relationship 6", gone: "r0", ask: page(relationships, HitNodeWhole, nil)},
-		"page, reranker": {reads: "bodies 1, body 4, selection 1", ask: page(func(o *SearchOptions) { o.RerankEnabled = true }, HitNodeIdentity,
+		"page, reranker": {reads: "bodies 2, selection 1", ask: page(func(o *SearchOptions) { o.RerankEnabled = true }, HitNodeIdentity,
 			func(context.Context, string) ([]float32, error) { return vector, nil })},
 	} {
 		rows[name] = one

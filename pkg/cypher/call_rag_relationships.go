@@ -28,12 +28,13 @@ func (e *StorageExecutor) relationshipSearchResult(ctx context.Context, response
 		Columns: retrievalResultSchemas(dbRetrieveRelationshipsColumns)[0],
 		Rows:    make([][]interface{}, 0, len(response.Results)),
 	}
+	endpoints, err := e.hitEndpoints(ctx, response.Results)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range response.Results {
 		relationship := r.Relationship
-		start, end, err := e.hitEndpoints(ctx, relationship)
-		if err != nil {
-			return nil, err
-		}
+		start, end := endpoints(relationship)
 		result.Rows = append(result.Rows, []interface{}{
 			relationship,
 			start,

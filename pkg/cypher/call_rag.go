@@ -291,9 +291,13 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		if procedure == "" {
 			return executeSearchContinuationPage(page, database)
 		}
-		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) (err error) {
-			m["kind"], m["node"], m["relationship"], m["start"], m["end"], err = e.graphSearchEntity(ctx, r)
-			return err
+		endpoints, err := e.hitEndpoints(ctx, page.Results)
+		if err != nil {
+			return nil, err
+		}
+		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) error {
+			m["kind"], m["node"], m["relationship"], m["start"], m["end"] = e.graphSearchEntity(r, endpoints)
+			return nil
 		})
 	}
 	continuationRequest := search.SearchContinuationRequest{

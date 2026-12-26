@@ -31,6 +31,12 @@ func (e retrievalEndpointAbsentEngine) GetNode(ctx context.Context, id storage.N
 	return e.Engine.GetNode(ctx, id)
 }
 
+func (e retrievalEndpointAbsentEngine) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	nodes, err := e.Engine.BatchGetNodes(ctx, ids)
+	delete(nodes, e.absent)
+	return nodes, err
+}
+
 // newRetrievalEndpointFixture is the graph these tests search: one CITES
 // relationship whose start node carries a stored vector, indexed by the
 // relationship search service the returned executor answers with.
@@ -67,11 +73,10 @@ func newRetrievalEndpointFixture(t testing.TB) (storage.Engine, *StorageExecutor
 	return store, exec, svc
 }
 
-// TestRetrieveRelationshipsEndpointsAreCanonicalPointReads: each row's start and
-// end are read through the statement's canonical point read, so a profiled
-// statement records one node access per endpoint image instead of an unobserved
-// raw read.
-func TestRetrieveRelationshipsEndpointsAreCanonicalPointReads(t *testing.T) {
+// TestRetrieveRelationshipsEndpointsAreReadTogether: the starts and ends of all rows
+// are one read of the statement, which a profiled statement records with the endpoint
+// images it returned.
+func TestRetrieveRelationshipsEndpointsAreReadTogether(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
 		ctx := context.Background()
 		_, exec, _ := newRetrievalEndpointFixture(t)
@@ -90,19 +95,18 @@ func TestRetrieveRelationshipsEndpointsAreCanonicalPointReads(t *testing.T) {
 		require.True(t, ok, "row value %T", result.Rows[0][2])
 		require.Equal(t, "b", end.Properties["name"])
 
-		access := planOperatorOfType(executionPlanFromResult(t, result).Root, queryprofile.KindNodeByIDSeek)
-		require.NotNil(t, access, "each endpoint is the statement's canonical point read")
+		access := planOperatorOfType(executionPlanFromResult(t, result).Root, queryprofile.KindNodeBatchByIDSeek)
+		require.NotNil(t, access, "the endpoints are one read of the statement")
 		rows, hits := access.ActualRows, access.DBHits
 		require.Equal(t, int64(2), rows, "both endpoint images exist")
-		require.Equal(t, int64(2), hits, "one access per endpoint")
+		require.Equal(t, int64(1), hits, "one access for all endpoints")
 	})
 }
 
-// TestRetrieveRelationshipsUnreadableEndpointIsOneAccessWithoutRow: an endpoint
-// the statement cannot read is one point-read attempt with no row and the row's
-// endpoint stays null; the endpoint it can read keeps the full stored image a
-// native consumer reads, vectors included.
-func TestRetrieveRelationshipsUnreadableEndpointIsOneAccessWithoutRow(t *testing.T) {
+// TestRetrieveRelationshipsUnreadableEndpointIsNoRow: an endpoint the statement
+// cannot read is no row of the read and the row's endpoint stays null; the endpoint it
+// can read keeps the full stored image a native consumer reads, vectors included.
+func TestRetrieveRelationshipsUnreadableEndpointIsNoRow(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
 		ctx := context.Background()
 		store, _, svc := newRetrievalEndpointFixture(t)
@@ -118,14 +122,14 @@ func TestRetrieveRelationshipsUnreadableEndpointIsOneAccessWithoutRow(t *testing
 		require.Len(t, result.Rows, 1)
 		start, ok := result.Rows[0][1].(*storage.Node)
 		require.True(t, ok, "row value %T", result.Rows[0][1])
-		require.Len(t, start.ChunkEmbeddings, 1, "the default point read keeps the stored vectors")
+		require.Len(t, start.ChunkEmbeddings, 1, "the default read keeps the stored vectors")
 		require.Nil(t, result.Rows[0][2], "an unreadable endpoint is null")
 
-		access := planOperatorOfType(executionPlanFromResult(t, result).Root, queryprofile.KindNodeByIDSeek)
+		access := planOperatorOfType(executionPlanFromResult(t, result).Root, queryprofile.KindNodeBatchByIDSeek)
 		require.NotNil(t, access)
 		rows, hits := access.ActualRows, access.DBHits
-		require.Equal(t, int64(1), rows, "the unreadable endpoint is one attempt and no row")
-		require.Equal(t, int64(2), hits, "both endpoints were attempted")
+		require.Equal(t, int64(1), rows, "the unreadable endpoint is no row")
+		require.Equal(t, int64(1), hits, "both endpoints were asked for in one read")
 	})
 }
 

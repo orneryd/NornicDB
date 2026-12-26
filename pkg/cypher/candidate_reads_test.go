@@ -68,6 +68,3 @@ func TestFilterReadsEachCandidateOnce(t *testing.T) {
 		})
 	}
 }
-
-// A LIMIT behind db.retrieve ends the reading of hits, not the search: the rows are the
-// first ones of the statement without it.

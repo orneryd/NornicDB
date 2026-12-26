@@ -6365,17 +6365,24 @@ func (s *Service) adaptiveBM25Search(
 	}
 	filter := func(results []indexResult) ([]indexResult, error) {
 		if scope != nil && !scopedScoring {
+			results = slices.DeleteFunc(results, func(hit indexResult) bool {
+				_, found := documents[hit.ID]
+				return !found
+			})
+			ids := make([]storage.NodeID, len(results))
+			for index, hit := range results {
+				ids[index] = storage.NodeID(hit.ID)
+			}
+			nodes, err := s.readNodes(ctx, ids, HitNodeWhole, nil)
+			if err != nil {
+				return nil, err
+			}
 			admitted := results[:0]
-			for _, hit := range results {
-				document, found := documents[hit.ID]
-				if !found {
-					continue
-				}
-				node, err := ReadHit(ctx, storage.NodeID(hit.ID), scope.engine.GetNode)
-				if err != nil {
+			for index, hit := range results {
+				if err := hitCancellation(ctx, index); err != nil {
 					return nil, err
 				}
-				if node != nil && document == s.extractSearchableText(node) {
+				if nodes[index] != nil && documents[hit.ID] == s.extractSearchableText(nodes[index]) {
 					admitted = append(admitted, hit)
 				}
 			}
@@ -8404,12 +8411,11 @@ func (s *Service) filterByTypeAndProperties(
 		if err != nil {
 			return err
 		}
-		for index, id := range ids {
+		for index, node := range nodes {
 			if err := hitCancellation(ctx, index); err != nil {
 				return err
 			}
-			node := nodes[id]
-			delete(nodes, id) // one the filter rejects is garbage from here on
+			nodes[index] = nil // one the filter rejects is garbage from here on
 			decision := candidateDecision{exists: node != nil}
 			if node != nil && (len(typeSet) == 0 || nodeMatchesType(node, typeSet)) {
 				if decision.admitted, err = opts.admitsNode(ctx, node); err != nil {
@@ -8440,24 +8446,18 @@ func (s *Service) filterByTypeAndProperties(
 // candidateNodes reads what filterByTypeAndProperties tests of each candidate:
 // the filtered properties, with the labels and type when the index metadata did
 // not decide them. Where can read anything, so it needs the whole node.
-func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, typesResolved bool) (map[storage.NodeID]*storage.Node, error) {
-	if opts.Where == nil {
-		properties := make([]string, 0, len(opts.Filters)+1)
-		for property := range opts.Filters {
-			properties = append(properties, property)
-		}
-		if len(opts.Types) > 0 && !typesResolved {
-			properties = append(properties, "type")
-		}
-		nodes := make(map[storage.NodeID]*storage.Node, len(ids))
-		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
-			nodes[ids[position]] = node
-		})
-		if err != nil || answered {
-			return nodes, err
-		}
+func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, typesResolved bool) ([]*storage.Node, error) {
+	if opts.Where != nil {
+		return s.readNodes(ctx, ids, HitNodeWhole, nil)
 	}
-	return ReadHits(ctx, ids, s.batchGetNodesWithoutEmbeddings)
+	properties := make([]string, 0, len(opts.Filters)+1)
+	for property := range opts.Filters {
+		properties = append(properties, property)
+	}
+	if len(opts.Types) > 0 && !typesResolved {
+		properties = append(properties, "type")
+	}
+	return s.readNodes(ctx, ids, HitNodeProperties, properties)
 }
 
 func boundedResultLimit(total, limit int) int {

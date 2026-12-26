@@ -11,8 +11,9 @@ import (
 
 // Every read of a node or relationship that decides whether a candidate is a hit,
 // or that reads a hit, goes through ReadHit (one), ReadHits (many) or
-// selectHits (many, only as far as they are needed; ReadHitNodes reads
-// the nodes of a search's hits with it). They are the one place that
+// selectHits (many, only as far as they are needed). ReadHitNodes is made of them
+// and reads the nodes of a search's hits and candidates, unless their vectors are
+// needed too. They are the one place that
 // tells an entity that is gone or hidden, which the search leaves out, from a read
 // that failed, which ends the search: it has no answer then, not a part of one
 // either, and neither another search nor a new scan may stand in for it.
@@ -90,23 +91,30 @@ const MaxRankings = 8
 
 // hitsPresent reports which of the hits that selection names exist and are visible in
 // source, without reading them. answered is false when source cannot tell.
-func hitsPresent(ctx context.Context, source storage.Engine, selection storage.NodeSelection) (present []bool, answered bool, err error) {
+func hitsPresent(ctx context.Context, source any, selection storage.NodeSelection) (present []bool, answered bool, err error) {
 	selection.Presence = true
 	present = make([]bool, len(selection.IDs))
 	answered, err = readHitSelection(ctx, source, selection, func(position int, _ *storage.Node) { present[position] = true })
 	return present, answered, err
 }
 
-// ReadHitNodes reads the nodes of the hits ids from engine, together, without
-// their embeddings and only as far as read and properties ask, in the order of
-// ids. One that is gone or hidden is nil. answered is false when engine cannot
-// read so many, or a part of a node, at once.
-func ReadHitNodes(ctx context.Context, engine storage.Engine, ids []storage.NodeID, read HitNodeRead, properties []string) (nodes []*storage.Node, answered bool, err error) {
+// ReadHitNodes reads the nodes of the hits ids from source, an engine or a snapshot,
+// together, without their embeddings and only as far as read and properties ask, in
+// the order of ids. One that is gone or hidden is nil. A source that cannot read a
+// part of a node gives whole ones for HitNodeProperties. answered is false when it
+// cannot read many either.
+func ReadHitNodes(ctx context.Context, source any, ids []storage.NodeID, read HitNodeRead, properties []string) (nodes []*storage.Node, answered bool, err error) {
+	engine, _ := source.(storage.Engine)
 	nodes = make([]*storage.Node, len(ids))
+	selected := func(properties []string) (bool, error) {
+		return readHitSelection(ctx, source, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+			nodes[position] = node
+		})
+	}
 	switch read {
 	case HitNodeIdentity:
 		var present []bool
-		if present, answered, err = hitsPresent(ctx, engine, storage.NodeSelection{IDs: ids}); !answered || err != nil {
+		if present, answered, err = hitsPresent(ctx, source, storage.NodeSelection{IDs: ids}); !answered || err != nil {
 			break
 		}
 		identities := identityNodes(storage.DatabaseOf(engine), len(ids))
@@ -117,22 +125,22 @@ func ReadHitNodes(ctx context.Context, engine storage.Engine, ids []storage.Node
 			}
 		}
 	case HitNodeProperties:
-		properties = append([]string{}, properties...)
+		if answered, err = selected(append([]string{}, properties...)); answered || err != nil {
+			break
+		}
+		fallthrough
 	default:
-		properties = nil // every one
 		var batch map[storage.NodeID]*storage.Node
 		batch, err = ReadHits(ctx, ids, func(ctx context.Context, ids []storage.NodeID) (found map[storage.NodeID]*storage.Node, err error) {
-			found, answered, err = optionalBatchNodesWithoutEmbeddings(ctx, engine, ids)
+			found, answered, err = optionalBatchNodesWithoutEmbeddings(ctx, source, ids)
 			return found, err
 		})
 		for index, id := range ids {
 			nodes[index] = batch[id]
 		}
-	}
-	if err == nil && !answered && read != HitNodeIdentity {
-		answered, err = readHitSelection(ctx, engine, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
-			nodes[position] = node
-		})
+		if err == nil && !answered && read == HitNodeWhole {
+			answered, err = selected(nil)
+		}
 	}
 	if err != nil || !answered {
 		return nil, answered, err
@@ -144,7 +152,7 @@ func ReadHitNodes(ctx context.Context, engine storage.Engine, ids []storage.Node
 // candidates of a filter. The profile counts the nodes storage returned, as for a
 // batch of whole nodes: not those only remembered from an earlier read, and none
 // of a read that failed.
-func readHitSelection(ctx context.Context, engine storage.Engine, selection storage.NodeSelection, visit func(position int, node *storage.Node)) (answered bool, err error) {
+func readHitSelection(ctx context.Context, source any, selection storage.NodeSelection, visit func(position int, node *storage.Node)) (answered bool, err error) {
 	var remembered []bool
 	if recheck := selection.Recheck; recheck != nil {
 		selection.Recheck = func(known []bool) {
@@ -154,7 +162,11 @@ func readHitSelection(ctx context.Context, engine storage.Engine, selection stor
 	}
 	read := int64(0)
 	answered, err = selectHits(ctx, selection, func(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
-		return storage.ReadNodeSelectionThrough(ctx, engine, selection, visit)
+		reader, ok := source.(storage.NodeSelectionReader)
+		if !ok {
+			return storage.ErrNotImplemented
+		}
+		return reader.ReadNodeSelection(ctx, selection, visit)
 	}, func(position int, node *storage.Node) {
 		if remembered == nil || !remembered[position] {
 			read++
@@ -168,6 +180,21 @@ func readHitSelection(ctx context.Context, engine storage.Engine, selection stor
 		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(read, 1)
 	}
 	return answered, err
+}
+
+// readNodes is ReadHitNodes from the store the request reads. What that cannot read
+// together is read one by one.
+func (s *Service) readNodes(ctx context.Context, ids []storage.NodeID, read HitNodeRead, properties []string) ([]*storage.Node, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	nodes, answered, err := ReadHitNodes(ctx, s.searchReadEngine(ctx), ids, read, properties)
+	if answered || err != nil {
+		return nodes, err
+	}
+	return ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+		return s.readNodeImage(ctx, id, metadataNodeImage)
+	})
 }
 
 // ReadHitsSingly is ReadHit for the hits ids, one after the other, in their order: for

@@ -173,7 +173,7 @@ func TestEmbeddingFreeBatchFallbacksStayDistinct(t *testing.T) {
 		observer := &fixtureowner.QueryReadObserver{}
 		ctx := queryprofile.WithObserver(context.Background(), observer)
 
-		nodes, err := service.batchGetNodesWithoutEmbeddings(ctx, ids)
+		nodes, err := service.readNodes(ctx, ids, HitNodeWhole, nil)
 
 		require.NoError(t, err)
 		require.Len(t, nodes, 2)
@@ -217,7 +217,7 @@ func TestEmbeddingFreeBatchFallbacksStayDistinct(t *testing.T) {
 		observer := &fixtureowner.QueryReadObserver{}
 		ctx := queryprofile.WithObserver(context.Background(), observer)
 
-		nodes, err := service.batchGetNodesWithoutEmbeddings(ctx, nil)
+		nodes, err := service.readNodes(ctx, nil, HitNodeWhole, nil)
 
 		require.NoError(t, err)
 		require.Empty(t, nodes)

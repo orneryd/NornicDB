@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 
@@ -360,8 +361,8 @@ func RowIdentities(ctx context.Context, database string, rows []FulltextRow) ([]
 // to the caller.
 func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, properties []string, metadata bool) ([]*storage.Node, error) {
 	nodes := make([]*storage.Node, len(rows))
-	selection := storage.NodeSelection{Properties: properties}
 	var positions []int
+	var ids []storage.NodeID
 	for index, row := range rows {
 		if err := hitCancellation(ctx, index); err != nil {
 			return nil, err
@@ -370,55 +371,44 @@ func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, pro
 			nodes[index] = selectedNodeCopy(image.node, properties)
 			continue
 		}
-		positions = append(positions, index)
-		selection.IDs = append(selection.IDs, storage.NodeID(row.ID))
+		positions, ids = append(positions, index), append(ids, storage.NodeID(row.ID))
 	}
 	if len(positions) == 0 {
 		return nodes, ctx.Err()
 	}
-	read := d.selectRowNodes
-	if properties == nil && !metadata && !d.view.queryNodes {
-		// No selection returns vectors.
-		read = func(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error { return storage.ErrNotImplemented }
-	}
 	if !d.certified() {
 		return nil, errFulltextRowUnavailable
 	}
-	found := 0
-	answered, err := selectHits(ctx, selection, read, func(position int, node *storage.Node) {
-		found++
-		nodes[positions[position]] = node
-	})
-	if !answered {
-		for _, index := range positions {
-			node, _, err := d.Entity(ctx, rows[index].ID, rows[index].Document)
-			if err != nil {
-				return nil, err
-			}
-			nodes[index] = storage.CopyNode(node)
+	if properties != nil || metadata || d.view.queryNodes { // else the vectors are needed too
+		read, source := HitNodeProperties, any(d.snapshot)
+		if properties == nil {
+			read = HitNodeWhole
 		}
-		return nodes, nil
+		if d.policyGraph != nil {
+			source = d.acquisition.engine
+		}
+		stored, answered, err := ReadHitNodes(ctx, source, ids, read, properties)
+		if err != nil {
+			return nil, err
+		}
+		if answered {
+			if slices.Contains(stored, nil) || !d.certified() {
+				return nil, errFulltextRowUnavailable // the documents are acquired anew
+			}
+			for index, position := range positions {
+				nodes[position] = stored[index]
+			}
+			return nodes, nil
+		}
 	}
-	if err == nil && (found != len(positions) || !d.certified()) {
-		err = errFulltextRowUnavailable // the documents are acquired anew
+	for _, index := range positions {
+		node, _, err := d.Entity(ctx, rows[index].ID, rows[index].Document)
+		if err != nil {
+			return nil, err
+		}
+		nodes[index] = selectedNodeCopy(node, properties)
 	}
-	if err != nil {
-		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(0, 1)
-		return nil, err
-	}
-	queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(int64(found), 1)
 	return nodes, nil
-}
-
-func (d FulltextDocuments) selectRowNodes(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
-	if d.policyGraph != nil {
-		return storage.ReadNodeSelectionThrough(ctx, d.acquisition.engine, selection, visit)
-	}
-	reader, ok := d.snapshot.(storage.NodeSelectionReader)
-	if !ok {
-		return storage.ErrNotImplemented
-	}
-	return reader.ReadNodeSelection(ctx, selection, visit)
 }
 
 // selectedNodeCopy is a detached copy of node with only properties.

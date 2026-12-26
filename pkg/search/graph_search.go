@@ -224,6 +224,16 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 		top = opts.RerankTopK
 	}
 	maxChars := effectiveRerankMaxChars(opts)
+	var ids []storage.NodeID
+	for _, candidate := range pool[:top] {
+		if candidate.result.Relationship == nil {
+			ids = append(ids, storage.NodeID(searchResultID(candidate.result)))
+		}
+	}
+	readCtx, err := s.withRerankNodes(ctx, ids)
+	if err != nil {
+		return nil, rerankOutcome{}, err
+	}
 	byKey := make(map[string]*graphCandidate, len(pool))
 	candidates := make([]RerankCandidate, 0, len(pool))
 	for index, candidate := range pool {
@@ -231,7 +241,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 		byKey[key] = candidate
 		text := ""
 		if index < top {
-			if text, err = s.graphRerankContent(ctx, &candidate.result, query, maxChars); err != nil {
+			if text, err = s.graphRerankContent(readCtx, &candidate.result, query, maxChars); err != nil {
 				return nil, rerankOutcome{}, err
 			}
 		}
@@ -280,11 +290,8 @@ func (s *Service) graphRerankContent(ctx context.Context, result *SearchResult, 
 		}
 		return boundedPrefix(s.relationshipSearchableText(edge), maxChars), nil
 	}
-	id := result.NodeID
-	if id == "" {
-		id = storage.NodeID(result.ID)
-	}
-	node, err := s.readHitNode(ctx, id)
+	id := storage.NodeID(searchResultID(*result))
+	node, err := s.rerankNode(ctx, id)
 	if err != nil {
 		return "", err
 	}

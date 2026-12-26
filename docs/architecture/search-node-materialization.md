@@ -133,6 +133,18 @@ up again. What was seen counts for a read when the node has not changed since th
 read's view, so a snapshot older than a change asks storage. With a decay policy
 or suppressed nodes every read asks storage.
 
+`search.ReadHitNodes` is the one function that reads the nodes of hits and of a
+filter's candidates: for the search service, for the procedures, for the text a
+reranker gets, for the ends of relationship hits and for the pages of a cursor. Other
+reads remain where it cannot serve:
+
+- MMR, the exact vector search and the rights check of vector candidates need the
+  stored vectors, which it never returns.
+- `HitImage` returns the very node image that gave the score.
+- A `where` on relationships is asked until the limit is reached, and may read the
+  vectors of both ends.
+- Relationships themselves: storage has no read of many.
+
 Every read of a candidate or of a hit goes through `search.ReadHit`, `ReadHits` or
 `selectHits` (`pkg/search/hit_reads.go`). They are the one place that tells two
 cases apart:

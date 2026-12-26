@@ -232,40 +232,41 @@ func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, read HitNo
 	if read == HitNodeIdentity {
 		read = HitNodeWhole // an engine that cannot tell whether a node exists without reading it
 	}
-	candidates := candidatesOf(ctx)
-	nodes := make([]*storage.Node, len(ids))
-	positions, missing := make([]int, 0, len(ids)), make([]storage.NodeID, 0, len(ids))
-	for index, id := range ids {
-		if decision := candidates.admitted(id); decision == nil || decision.node == nil {
-			positions, missing = append(positions, index), append(missing, id)
-		} else if nodes[index] = decision.node; read == HitNodeProperties {
-			nodes[index] = selectedNodeCopy(decision.node, append([]string{}, properties...))
+	// Without a candidate read before, missing is ids, and what is read is the answer.
+	var nodes []*storage.Node
+	var positions []int
+	missing := ids
+	if candidates := candidatesOf(ctx); candidates.used() {
+		nodes, positions, missing = make([]*storage.Node, len(ids)), make([]int, 0, len(ids)), make([]storage.NodeID, 0, len(ids))
+		selected := append([]string{}, properties...)
+		for index, id := range ids {
+			if decision := candidates.admitted(id); decision == nil || decision.node == nil {
+				positions, missing = append(positions, index), append(missing, id)
+			} else if nodes[index] = decision.node; read == HitNodeProperties {
+				nodes[index] = selectedNodeCopy(decision.node, selected)
+			}
+		}
+		if len(missing) == 0 {
+			return nodes, ctx.Err()
 		}
 	}
-	if len(missing) == 0 {
-		return nodes, ctx.Err()
-	}
-	engine := s.searchReadEngine(ctx)
-	stored, answered, err := ReadHitNodes(ctx, engine, missing, read, properties)
-	if err == nil && !answered && read != HitNodeWhole {
-		stored, answered, err = ReadHitNodes(ctx, engine, missing, HitNodeWhole, nil)
-	}
+	stored, err := s.readNodes(ctx, missing, read, properties)
 	if err != nil {
 		return nil, err
 	}
 	for index, id := range missing {
-		var node *storage.Node
-		if answered {
-			node = stored[index]
-		} else if node, err = s.readHitNode(ctx, id); err != nil {
-			return nil, err
+		if nodes != nil {
+			nodes[positions[index]] = stored[index]
 		}
-		if nodes[positions[index]] = node; node == nil {
+		if stored[index] == nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
 		}
+	}
+	if nodes == nil {
+		nodes = stored
 	}
 	return nodes, nil
 }
