@@ -31,13 +31,9 @@ func loadTemporalLocationAt(zoneID string, _ time.Time) (*time.Location, bool) {
 	return loadTemporalLocation(zoneID)
 }
 
-func loadPinnedTemporalLocation(zoneID string) (*time.Location, bool) {
-	if zoneID == "UTC" {
-		return time.UTC, true
-	}
-	if cached, ok := temporalLocationCache.get(zoneID); ok {
-		return cached, true
-	}
+// temporalZoneFile is zoneID's rules in the pinned IANA data, nil when they
+// have no such zone.
+func temporalZoneFile(zoneID string) *zip.File {
 	temporalZoneFilesOnce.Do(func() {
 		temporalZoneFiles = make(map[string]*zip.File)
 		archive, err := zip.NewReader(bytes.NewReader(temporalZoneinfoArchive), int64(len(temporalZoneinfoArchive)))
@@ -50,7 +46,27 @@ func loadPinnedTemporalLocation(zoneID string) (*time.Location, bool) {
 			}
 		}
 	})
-	file := temporalZoneFiles[zoneID]
+	return temporalZoneFiles[zoneID]
+}
+
+// NamedZone is the zone a Go time carries by name: its location's IANA path,
+// or "" for UTC, a fixed offset and the host's zone. Bolt's answers and the
+// value a statement reads use it.
+func NamedZone(value time.Time) string {
+	if zoneID := value.Location().String(); strings.Contains(zoneID, "/") {
+		return zoneID
+	}
+	return ""
+}
+
+func loadPinnedTemporalLocation(zoneID string) (*time.Location, bool) {
+	if zoneID == "UTC" {
+		return time.UTC, true
+	}
+	if cached, ok := temporalLocationCache.get(zoneID); ok {
+		return cached, true
+	}
+	file := temporalZoneFile(zoneID)
 	if file == nil {
 		// UTC+01:00 and the like are zones of their own (prefixedOffsetZone).
 		if id, offset, length, ok := prefixedOffsetZone(zoneID); ok && length == len(zoneID) && id == zoneID {

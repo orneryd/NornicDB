@@ -1,7 +1,9 @@
 # Exact JSON strings at graph boundaries
 
 The canonical `internal/jsontext` codec preserves escaped unpaired UTF16 units
-as exact internal string bytes and emits standard JSON `\uXXXX` escapes. Valid
+as exact internal string bytes and emits standard JSON `\uXXXX` escapes. The one
+exception is `EscapeRequired`, which `apoc.convert.toPythonJson` uses for its
+`python-canonical` profile: it writes such a unit as itself, as Python does. Valid
 Unicode strings, valid surrogate pairs and literal backslash-u spellings keep
 their original meaning. A historical stored name containing the six characters
 `\ud800` remains those characters; storage loading does not run Cypher source

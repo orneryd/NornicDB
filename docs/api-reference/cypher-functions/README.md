@@ -254,6 +254,35 @@ RETURN reduce(out = '', i IN range(0, size(lines) - 1) |
 
 Each overlap list scans all intervals, so a span costs O(intervals). For many spans over one source, bind the lists once (`WITH s.starts AS starts, s.ends AS ends UNWIND $spans AS q …`).
 
+### Exact JSON Text (1 function, a NornicDB extension)
+
+`apoc.convert.toPythonJson(value, {profile})` writes a value as the exact JSON text another program's serializer writes, so a digest or a name-based UUID computed in a statement equals the one computed outside the database. `apoc.convert.toJson` writes APOC's JSON, whose number forms and spacing differ.
+
+| Profile | The text of |
+| --- | --- |
+| `python-canonical` | Python's `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)` |
+| `python-sorted` | Python's `json.dumps(value, sort_keys=True, default=str)` on the values the Neo4j Python driver (6.x) reads |
+
+- **Both:** map keys are sorted by code point; integers are in decimal; floats are Python's repr (`1.0`, `0.0001`, `1e+16`, `1.5e-05`); null is the text `null`. A duration is the list `[months, days, seconds, nanoseconds]` and a point the list of its coordinates, as the driver's tuples are written.
+- **`python-canonical`:** no spaces, non-ASCII characters as themselves. NaN, infinities, temporal values and byte arrays are an error, as `json.dumps` raises.
+- **`python-sorted`:** `", "` and `": "` as separators; every character outside `' '` to `'~'` as `\uXXXX`, one beyond U+FFFF as a surrogate pair; `NaN`, `Infinity`, `-Infinity`. A temporal value is the driver's `str()`: `2024-03-05`, `09:08:07.000000000+05:30`, `2024-03-05T09:08:07.000000000+00:00`. A byte array is Python's `bytes` text (`b'\x00a'`).
+- **Errors in both:** nodes, relationships, paths, vectors and UUIDs, also inside a list or map (write `properties(n)` or `toString(uuid)` instead); a profile of another name; more than 9,998 lists and maps in one another. That is where `json.dumps` of Python 3.13 raises `RecursionError` on Linux; on Windows it already does after 2,998.
+
+Date-times in a named zone, in `python-sorted`:
+
+- The text shows only the zone's offset, as the driver writes it: rounded to the minute, and by floor division, so a `-03:30` zone writes `-04:30`.
+- The text equals the driver's only when both sides have the same zone data. The server carries IANA's 2026d; the driver uses the `pytz` installed beside it. Winnipeg, for example, has other rules from November 2026 on in 2026f, which `pytz` 2026.6 carries: noon UTC on 24 December 2026 (`epochSeconds: 1798113600`) is `-05:00` there and `-06:00` by 2026d. Store the instant or an offset if a digest must not depend on that.
+- `pytz` knows a zone's changes only between December 1901 and January 2038, and the function follows it: a later instant has the zone's last offset. Noon UTC in July 2050 in London is `12:00:00.000000000+00:00`, without summer time.
+
+A temporal value with a year outside 1 to 9999, or with a zone that `pytz` doesn't know (such as `GMT+01:00`), is an error in both profiles, because the driver can't read it. For one day the driver does have a text, 31 December of year 0 in UTC; it is refused here too.
+
+```cypher
+// A payload digest, and a name-based ID over canonical parts
+RETURN apoc.util.sha256([apoc.convert.toPythonJson($payload, {profile: 'python-canonical'})]) AS payloadHash,
+       toString(uuid.v5('6ba7b811-9dad-11d1-80b4-00c04fd430c8',
+                        'example:record:' + apoc.convert.toPythonJson($parts, {profile: 'python-canonical'}))) AS id
+```
+
 ### APOC digests
 
 `apoc.util.sha256(values)`, `apoc.util.sha1(values)` and `apoc.util.md5(values)` are built in. They return the lower-case hex digest of the values' Java string forms concatenated; null list elements add nothing. For example, `apoc.util.sha256(['a', 'b', null, 'c'])` hashes the UTF-8 text `abc`. The bundled APOC handlers use the same implementation.
