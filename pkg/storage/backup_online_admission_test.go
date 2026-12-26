@@ -9,21 +9,17 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
 type pausedBackupOutput struct {
-	buffer  bytes.Buffer
-	entered chan struct{}
-	release chan struct{}
-	first   sync.Once
+	gate   *fixtureowner.PauseGate
+	buffer bytes.Buffer
 }
 
 func (w *pausedBackupOutput) Write(p []byte) (int, error) {
-	w.first.Do(func() {
-		close(w.entered)
-		<-w.release
-	})
+	w.gate.Pause(w.gate.Armed, w.gate.Entered)
 	return w.buffer.Write(p)
 }
 
@@ -55,12 +51,12 @@ func TestOnlineBackupAllowsAcceptedWriteAndLaterRead(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(prepared.Abort)
 
-	output := &pausedBackupOutput{entered: make(chan struct{}), release: make(chan struct{})}
-	var released sync.Once
-	finish := func() { released.Do(func() { close(output.release) }) }
+	gate := fixtureowner.NewPauseGate()
+	gate.Armed.Store(true)
+	output := &pausedBackupOutput{gate: gate}
 	var workers sync.WaitGroup
 	t.Cleanup(func() {
-		finish()
+		gate.ReleaseWrites()
 		workers.Wait()
 	})
 	backupDone := make(chan error, 1)
@@ -68,7 +64,7 @@ func TestOnlineBackupAllowsAcceptedWriteAndLaterRead(t *testing.T) {
 	deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	select {
-	case <-output.entered:
+	case <-gate.Entered:
 	case err := <-backupDone:
 		t.Fatalf("backup returned before pausing output: %v", err)
 	case <-deadline.Done():
@@ -146,7 +142,7 @@ func TestOnlineBackupAllowsAcceptedWriteAndLaterRead(t *testing.T) {
 	default:
 	}
 
-	finish()
+	gate.ReleaseWrites()
 	select {
 	case err := <-backupDone:
 		require.NoError(t, err)
