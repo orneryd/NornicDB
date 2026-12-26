@@ -60,17 +60,19 @@ func (b *BadgerEngine) withBackupSnapshot(ctx context.Context, write func(*manag
 	if err := b.FlushWriteBehind(ctx); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.ensureOpenLocked(false) != nil {
-		return localizedError(localization.StorageClientStorageClosed(), ErrStorageClosed)
+	// Admit the backup as engine work so Close keeps the handle alive until
+	// the output finishes. Badger pins the read timestamp while streaming;
+	// Restore already drains these reads before replacing storage.
+	db, err := b.beginHelperTxn()
+	if err != nil {
+		return localizedError(localization.StorageClientStorageClosed(), err)
 	}
+	defer b.work.Leave()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	return write(b.db)
+	return write(db)
 }
 
 func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, projected bool) error {
