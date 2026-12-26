@@ -850,7 +850,7 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 		s.indexMu.RUnlock()
 		return exactHits(ctx, exactSearch[uint32]{
 			service: s, vectors: &fileVectors{store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
-		}, hidden || !ready)
+		}, !ready, hidden)
 	}
 	if memory == nil {
 		return nil, nil
@@ -858,7 +858,7 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 	return exactHits(ctx, exactSearch[memoryPlace]{
 		service: s, vectors: memoryVectors{index: memory, dimensions: len(queryEmbedding), lock: lockMemory, unlock: unlockMemory},
 		prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
-	}, hidden)
+	}, false, hidden)
 }
 
 // cypherVectorQuery is a Cypher vector query's query vector, prepared once

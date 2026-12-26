@@ -62,9 +62,7 @@ func (s *Service) clearIndexes(all bool) error {
 	clear(s.edgeTypes)
 	clear(s.edgePropVector)
 	for id, usage := range s.indexCapacityByNode {
-		usage.vectorResident = 0
-		usage.vectorMetadata = 0
-		s.indexCapacityByNode[id] = usage
+		s.chargeIndexLocked(s.indexCapacityByNode, id, indexCapacityUsage{bm25Resident: usage.bm25Resident, bm25Metadata: usage.bm25Metadata})
 	}
 	clear(s.indexCapacityByEdge)
 	s.vectorResidentBytes = 0

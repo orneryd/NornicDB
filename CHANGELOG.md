@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The search service keeps nothing for nodes and relationships that no search
+  can find (N152-1171).** It kept the labels and a record of sizes for every node
+  and a record of sizes for every relationship of a database, also for those without
+  a text and without a vector: 248 bytes for each such node and 121 for each such
+  relationship. Labels are now kept only for nodes in the word index or with a
+  vector, and equal lists of labels are kept once. Sizes are kept only while one of
+  the limits `db.nornic.memory.index.*.max` is set, or for vectors in memory, whose
+  bytes the search status shows. Hits, filters, limits and published figures are as
+  before. The first start with index files of an earlier version takes over what is
+  needed of them.
+- **The reads of a limited client no longer show that a hidden vector exists
+  (N152-1171).** When one of the limits `db.nornic.memory.index.*.max` had refused
+  the vectors of a node, an exact vector search of a client that may not read the
+  whole graph no longer read that node. The number of reads in its profile then fell,
+  also for a vector the client may not see. The node is now read like any other
+  with the label. Hits, scores, errors and what a limit refuses are the same.
+
 ## [1.5.6]
 
 ### Added

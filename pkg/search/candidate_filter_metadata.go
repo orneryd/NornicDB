@@ -1,6 +1,7 @@
 package search
 
 import (
+	"encoding/binary"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -93,18 +94,100 @@ func nodeFilterValues(node *storage.Node) (labels []string, nodeType string, typ
 	return node.Labels, strings.ToLower(value), typed
 }
 
-// keepFilterValuesLocked records them for the node. Caller holds indexMu.
-func (s *Service) keepFilterValuesLocked(id string, node *storage.Node) {
+// nodeIndexedLocked reports whether node id has a text or a vector in the
+// indexes. No other node can be a hit. Caller holds indexMu.
+func (s *Service) nodeIndexedLocked(id string) bool {
+	if s.holdsNodeVectorsLocked(id) {
+		return true
+	}
+	index := s.fulltext()
+	if v2, ok := index.(*FulltextIndexV2); ok {
+		_, found := v2.documentSlot(id)
+		return found
+	}
+	if index == nil {
+		return false
+	}
+	_, found := index.GetDocument(id)
+	return found
+}
+
+// keepHitValuesLocked is the one decision what the service keeps of a node beside
+// its entries in the indexes: the values that filter its hits and the places of its
+// chunks for a node that can be a hit, and nothing for any other. It is called
+// when the node's entries are what they are to be. Caller holds indexMu.
+func (s *Service) keepHitValuesLocked(id string, node *storage.Node) {
+	s.forgetHitValuesLocked(id)
+	if !s.nodeIndexedLocked(id) {
+		return
+	}
 	labels, nodeType, typed := nodeFilterValues(node)
-	kept := make([]string, len(labels))
-	copy(kept, labels)
-	s.nodeLabels[id] = kept
+	s.nodeLabels[id] = s.labelLists.shared(labels, len(s.nodeLabels))
 	if typed {
 		s.nodeTypes[id] = nodeType
-	} else {
-		delete(s.nodeTypes, id)
 	}
+	s.rememberChunkSpansLocked(id, node)
+}
+
+// forgetHitValuesLocked gives up what keepHitValuesLocked kept. Caller holds indexMu.
+func (s *Service) forgetHitValuesLocked(id string) {
+	delete(s.nodeLabels, id)
+	delete(s.nodeTypes, id)
+	delete(s.nodeChunkSpans, id)
 	s.documentKinds.forget(id)
+}
+
+// takeSavedNodesLocked takes what a loaded vector file says of the nodes, as far as
+// it has all of it. Of a node without an entry, which a file of an earlier version
+// has too, nothing is kept (keepHitValuesLocked). The text index is loaded before.
+// Caller holds indexMu and mu.
+func (s *Service) takeSavedNodesLocked(vectors *VectorFileStore) {
+	labels, types, named, properties, chunks, complete := vectors.NodeQueryMetadataWithTypes()
+	if !complete {
+		return
+	}
+	s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
+	s.nodeLabels, s.nodeTypes = make(map[string][]string), make(map[string]string)
+	for id, values := range labels {
+		if !s.nodeIndexedLocked(id) {
+			continue
+		}
+		s.nodeLabels[id] = s.labelLists.shared(values, len(s.nodeLabels))
+		if nodeType, typed := types[id]; typed {
+			s.nodeTypes[id] = nodeType
+		}
+	}
+	s.documentKinds.reset()
+	s.rebuildNodeMembersLocked()
+	clear(s.nodeChunkSpans)
+}
+
+// labelLists has each list of labels once for all nodes that have it. The lists it
+// gives out are never written to. Service.indexMu guards it.
+type labelLists struct {
+	lists map[string][]string
+	key   []byte
+}
+
+// shared returns the list with these labels. nodes is how many nodes have one: lists
+// that no node has any more are given up together once there are far more than that.
+func (l *labelLists) shared(labels []string, nodes int) []string {
+	l.key = l.key[:0]
+	for _, label := range labels {
+		l.key = append(binary.AppendUvarint(l.key, uint64(len(label))), label...)
+	}
+	if list, ok := l.lists[string(l.key)]; ok {
+		return list
+	}
+	if l.lists == nil || len(l.lists) > 1024+2*nodes {
+		l.lists = make(map[string][]string)
+	}
+	list := make([]string, len(labels))
+	for i, label := range labels {
+		list[i] = strings.Clone(label)
+	}
+	l.lists[string(l.key)] = list
+	return list
 }
 
 // nodeMatchesType is the label-or-type-property predicate shared by batch

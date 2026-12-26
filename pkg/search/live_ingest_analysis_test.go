@@ -19,6 +19,7 @@ func TestLiveIndexAnalyzesNewDocumentOnce(t *testing.T) {
 			calls.Add(1)
 			return tokens
 		}}
+		options.MetadataMemoryMaxBytes = 1 << 20 // sizes are kept for a limit
 		service := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, &options)
 		t.Cleanup(func() { _ = service.Close() })
 		node := &storage.Node{ID: "test:n1", Labels: []string{"Item"}, Properties: map[string]any{"name": "alpha beta alpha"}}
