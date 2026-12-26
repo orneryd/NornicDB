@@ -338,7 +338,7 @@ func (q *snapshotQualification) compact(b testing.TB, before map[string]bool) (t
 	b.Helper()
 	statsBefore, _ := q.journal.GetSnapshotStats()
 	started := time.Now()
-	if err := q.journal.createSnapshotAndCompact(b.Context(), saveCompactionSnapshot); err != nil {
+	if err := q.journal.createSnapshotAndCompactAt(b.Context(), saveCompactionSnapshot, q.journal.snapshotDir, true); err != nil {
 		b.Fatalf("compaction: %v", err)
 	}
 	elapsed := time.Since(started)
@@ -718,9 +718,8 @@ func (q *snapshotQualification) runOperation(b *testing.B, overlap bool) snapsho
 	if overlap {
 		run = startSnapshotForeground(b, q, "overlap", 0)
 	} else {
-		// The control needs its own journal record past the previous cut: an
-		// idle cut that equals the compacted sequence performs no snapshot at
-		// all (TestAutoCompactionSkipsSnapshotWhenWALHasNotAdvanced).
+		// The control writes its own journal record past the previous cut, so
+		// both modes retire a journal.
 		if _, _, err := q.foregroundWrite(b.Context(), 0, 0, 1, "idle"); err != nil {
 			b.Fatalf("advance journal cut: %v", err)
 		}
@@ -734,7 +733,7 @@ func (q *snapshotQualification) runOperation(b *testing.B, overlap bool) snapsho
 	before := readSnapshotMemoryCounters()
 	b.StartTimer()
 	started := time.Now()
-	err = q.journal.createSnapshotAndCompact(b.Context(), saveCompactionSnapshot)
+	err = q.journal.createSnapshotAndCompactAt(b.Context(), saveCompactionSnapshot, q.journal.snapshotDir, true)
 	elapsed := time.Since(started)
 	b.StopTimer()
 	// Capture operation costs before read-back validation decodes the full file.

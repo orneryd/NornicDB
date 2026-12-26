@@ -1518,7 +1518,7 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 						return fmt.Errorf("record native restore recovery boundary: %w", err)
 					}
 					if db.wal != nil {
-						db.wal.RecordNativeRestoreBoundary(restoreWALFloor)
+						db.wal.RecordNativeRestore(storage.NativeRestore{Through: restoreWALFloor})
 					}
 				}
 				if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {

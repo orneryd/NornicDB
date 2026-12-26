@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -101,9 +102,11 @@ func TestCompactionSnapshotAllowsPostCutWritesAndRecoversBothSides(t *testing.T)
 	_, err = recovered.GetNode(t.Context(), "test:after")
 	require.NoError(t, err)
 	initial, _ := owner.GetSnapshotStats()
+	aged := time.Now().Add(-snapshotMaxAge)
+	require.NoError(t, os.Chtimes(snapshotPath, aged, aged))
 	require.NoError(t, owner.createSnapshotAndCompact(t.Context(), saveCompactionSnapshot))
 	next, _ := owner.GetSnapshotStats()
-	require.Equal(t, initial+1, next, "post-cut records must trigger the next compaction")
+	require.Equal(t, initial+1, next, "post-cut records count as changes for the next compaction")
 	require.NoError(t, owner.createSnapshotAndCompact(t.Context(), saveCompactionSnapshot))
 	idle, _ := owner.GetSnapshotStats()
 	require.Equal(t, next, idle, "an idle cut must not write again")

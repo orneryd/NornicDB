@@ -346,7 +346,7 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 	if err := db.View(func(tx *badger.Txn) error {
 		var err error
 		plans, err = w.planPropertyEpochSealLocked(func(entry WALEntry) error {
-			if entry.Operation != OpBufferedCommit || entry.Sequence <= w.nativeRestoreFloor {
+			if entry.Operation != OpBufferedCommit || w.nativeRestore != nil && entry.Sequence <= w.nativeRestore.Through {
 				return nil
 			}
 			payload, err := decompressWALBufferedCommitPayload(entry.Data)
@@ -394,11 +394,13 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 	return w.applyPropertyEpochSealLocked(plans)
 }
 
-// RecordNativeRestoreBoundary aligns close-time receipt validation with replay.
+// RecordNativeRestore aligns close-time receipt validation with replay, and
+// tells the next snapshot check that the older snapshots are none of this store.
 // Call only after persisting the native restore marker, or when recovering the
 // same WAL from that marker. A boundary can never retire future appends.
-func (w *WAL) RecordNativeRestoreBoundary(through uint64) {
+func (w *WAL) RecordNativeRestore(restore NativeRestore) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.nativeRestoreFloor = min(through, w.sequence.Load())
+	restore.Through = min(restore.Through, w.sequence.Load())
+	w.nativeRestore = &restore
 }

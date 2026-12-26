@@ -44,8 +44,8 @@ func (w *WALEngine) logger() *slog.Logger {
 //   - Embedding updates: embedding-only updates are logged using OpUpdateEmbedding,
 //     which names the node but not its new embedding. Replay leaves the node
 //     without managed embeddings, so it is embedded again.
-//   - Auto-compaction: optional periodic snapshots + WAL truncation to prevent
-//     unbounded WAL growth.
+//   - Auto-compaction: optional snapshots when enough has changed + WAL
+//     truncation to prevent unbounded WAL growth.
 type WALEngine struct {
 	pendingEntityCommits sync.Map
 	engine               Engine
@@ -64,11 +64,11 @@ type WALEngine struct {
 	snapshot       *engineWorker // the running auto-compaction loop, accepted work of work
 	// work is the WAL engine's one owner: the auto-compaction loop is its
 	// accepted work and Close is its one stop.
-	work              lifecycle.WorkLifetime
-	lastSnapshotTime  atomic.Int64
-	totalSnapshots    atomic.Int64
-	compactedSequence atomic.Uint64
-	hasCompacted      atomic.Bool
+	work             lifecycle.WorkLifetime
+	lastSnapshotTime atomic.Int64
+	totalSnapshots   atomic.Int64
+	recovery         RecoverySource // guarded by compactionMu
+	damageSnapshots  [2]time.Time   // when a damaged journal last led to a snapshot; guarded by compactionMu
 }
 
 // ListNamespaces returns known namespaces from the wrapped engine, if supported.
@@ -304,13 +304,6 @@ func NewWALEngine(engine Engine, wal *WAL) *WALEngine {
 			native.schemaWAL = w
 		}
 	}
-	// Existing WAL state predates this process's compaction cadence. Treat it
-	// as the baseline so an idle restart does not rewrite the entire database;
-	// the first subsequent mutation advances the sequence and triggers a snapshot.
-	if wal != nil {
-		w.compactedSequence.Store(wal.sequence.Load())
-		w.hasCompacted.Store(true)
-	}
 	return w
 }
 
@@ -331,8 +324,9 @@ func (w *WALEngine) RecordMaterializedAccess(entityID string) {
 }
 
 // EnableAutoCompaction starts automatic snapshot creation and WAL truncation.
-// Snapshots are created at the configured SnapshotInterval, and the WAL is
-// truncated after each successful snapshot to prevent unbounded growth.
+// Every SnapshotInterval it checks whether enough has changed for a new
+// snapshot (snapshotDue), and the WAL is truncated after each successful
+// snapshot to prevent unbounded growth.
 //
 // Snapshots are saved to snapshotDir/snapshot-<timestamp>.json
 //
@@ -342,7 +336,7 @@ func (w *WALEngine) RecordMaterializedAccess(entityID string) {
 // Example:
 //
 //	walEngine.EnableAutoCompaction("data/snapshots")
-//	// WAL will now be automatically truncated every SnapshotInterval
+//	// WAL will now be automatically truncated when a snapshot has covered it
 func (w *WALEngine) EnableAutoCompaction(snapshotDir string) error {
 	w.snapshotMu.Lock()
 	defer w.snapshotMu.Unlock()
@@ -499,8 +493,14 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		return err
 	}
 	defer w.compactionMu.Unlock()
+	var point RecoveryPoint
+	var pointErr, leftover error
+	if !force {
+		point, leftover, pointErr = w.retireLeftover(ctx, snapshotDir)
+	}
+	// Whatever follows, every check settles the parked commands here.
 	if err := w.admitSnapshotCut(ctx); err != nil {
-		return err
+		return errors.Join(pointErr, leftover, err)
 	}
 	mutationLocked := true
 	defer func() {
@@ -518,8 +518,13 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	if err := removeInterruptedSnapshotFiles(snapshotDir); err != nil {
 		return err
 	}
-	if !force && w.hasCompacted.Load() && w.wal.sequence.Load() == w.compactedSequence.Load() {
-		return nil
+	if !force {
+		if pointErr != nil {
+			return pointErr
+		}
+		if due, err := w.snapshotDue(ctx, point, leftover); err != nil || !due {
+			return errors.Join(leftover, err)
+		}
 	}
 	snapshotSequence, err := w.wal.cutForSnapshot()
 	if err != nil {
@@ -528,8 +533,6 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	if err := w.wal.Checkpoint(); err != nil {
 		return fmt.Errorf("failed to create snapshot checkpoint: %w", err)
 	}
-
-	checkpointSequence := w.wal.sequence.Load()
 
 	// Save snapshot with high-resolution timestamp to avoid filename collisions
 	// when snapshots happen multiple times within the same second.
@@ -570,31 +573,25 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		return fmt.Errorf("failed to save snapshot: %w", recordSnapshotSourceFailure(snapshotDir, err))
 	}
 
-	// Truncate WAL to remove entries before snapshot
-	// This is the key compaction step that prevents unbounded growth
-	if err := w.wal.ManageSnapshot(ctx, snapshotSequence, WALSnapshotTruncate); err != nil {
-		// Log error but don't fail - snapshot is still valid
-		// Next compaction will try again
-		return fmt.Errorf("failed to truncate WAL (snapshot saved): %w", err)
-	}
-
-	// Prune old snapshot files so disk space stays bounded
-	if err := PruneOldSnapshotFiles(snapshotDir, w.wal.config); err != nil {
+	// The snapshot is the store's recovery point now. The journal before it can
+	// go, and so can older snapshots, whether the retirement succeeds or not:
+	// failed ones must not pile up copies of the store.
+	published := confirmedSnapshot{RecoverySnapshotFile{Path: snapshotPath, Sequence: snapshotSequence}}
+	retireErr := w.retireBehind(ctx, published)
+	if err := PruneOldSnapshotFiles(snapshotDir, w.wal.config, published.Path); err != nil {
 		// Log but don't fail the compaction.
 		w.logger().Warn("wal snapshot pruning failed",
 			"subsystem", "wal_compaction",
 			slog.Any("error", err),
 		)
 	}
-	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshotPath, snapshotSequence); err != nil {
-		return fmt.Errorf("failed to record managed vector snapshot proof: %w", err)
+	if retireErr != nil {
+		return retireErr
 	}
 
 	// Update stats
 	w.totalSnapshots.Add(1)
 	w.lastSnapshotTime.Store(time.Now().UnixNano())
-	w.compactedSequence.Store(checkpointSequence)
-	w.hasCompacted.Store(true)
 
 	return nil
 }

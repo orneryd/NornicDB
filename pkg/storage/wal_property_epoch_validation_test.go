@@ -327,7 +327,7 @@ func TestWALPropertyEpochUnappliedLogCannotGainCleanProof(t *testing.T) {
 			// must still demand the next commit's receipt.
 			require.NoError(t, wal.Append(OpBufferedCommit, map[string]any{"tx_id": "retired"}))
 			require.NoError(t, wal.Sync())
-			replayed, err := RecoverBufferedCommitsAtOpenAfter(dest, wal, wal.Sequence())
+			replayed, err := RecoverBufferedCommitsAtOpenAfter(dest, wal, &NativeRestore{Through: wal.Sequence()})
 			require.NoError(t, err)
 			require.Zero(t, replayed)
 		}

@@ -17,7 +17,7 @@ database:
 | Environment setting | Default | Effect |
 | --- | --- | --- |
 | `NORNICDB_WAL_AUTO_COMPACTION_ENABLED` | `true` | Enable periodic snapshot/compaction checks. |
-| `NORNICDB_WAL_SNAPSHOT_INTERVAL` | `300000` | Milliseconds between server checks. |
+| `NORNICDB_WAL_SNAPSHOT_INTERVAL` | `300000` | Milliseconds between two checks whether [enough has changed](#when-a-snapshot-is-written) for a new snapshot. |
 | `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_COUNT` | Storage default: 3 | Snapshot file count. Server value 0 leaves the storage default in effect. |
 | `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE` | `0s` | Snapshot age limit; 0 disables age pruning. |
 | `NORNICDB_WAL_RETENTION_MAX_SEGMENTS` | `0` | Covered sealed-segment count limit when retention is enabled. |
@@ -26,24 +26,51 @@ database:
 
 The server uses `<dataDir>/wal` and `<dataDir>/snapshots`. `wal_dir`, `wal_snapshot_dir`, `wal_batch_sync_interval`, `wal_max_file_size`, and `wal_max_entries` are not server YAML knobs. Direct `storage.WALConfig` callers have additional controls: its default snapshot interval is one hour, overridden to five minutes by the server.
 
+## When a snapshot is written
+
+A recovery snapshot is a copy of the whole store. It is there for a store whose files are damaged: a rebuild starts from it and replays the journal behind it. An ordinary start, also after a crash, only reads the headers of the snapshots. Each snapshot allows the journal before it to go. The amount that has changed therefore decides when the next one is written, not the clock.
+
+At every check the store looks for its recovery point: the snapshot with the highest journal sequence that can be read, that no retired part of the journal has left behind, and that is not older than the last native restore. Without one, or with a damaged journal behind it, a store that has been written to or restored gets a snapshot at once, whether something has changed or not. Otherwise it gets the next one when something has changed since that snapshot and one of these is true:
+
+- The journal behind it has reached half its size, and at least 8 MiB.
+- That journal holds as many COMMITs as the store has nodes and relationships, but at least 10,000 and at most 1,000,000. A start checks every COMMIT, so many small ones count by their number. A COMMIT counts once, however many nodes it changes; a large one counts by its bytes. A node that is changed in a hundred COMMITs counts a hundred times. Storing the embeddings of a node counts as one more.
+- It is at least 24 hours old.
+
+So a large store that is written to is copied after a good part of it has changed. Every store decides for itself: the shared one and each isolated database. A restart changes nothing about the decision. These are thresholds, not limits, and nothing refuses a write because the journal is long. A check can come later than the moment a threshold is reached, and writes go on while the snapshot is written: the journal is then longer than the threshold. With a shorter interval the store finds out sooner, and so it can write more snapshots when it changes completely within one interval. To have a snapshot at a time of your choice, use an ordinary [backup](backup-restore.md).
+
+Plan the disk space for the snapshots that are kept (three by default), one more while it is being written, and a journal of half a snapshot plus what is written during one interval and one snapshot. Covered journal files that you keep with the retention settings come on top. A start reads this journal as well. On the machine it was measured on, 50,000 small COMMITs added about 5 seconds to a start.
+
+## When something fails
+
+The log says `wal auto-compaction failed` with the reason, at most once for each check.
+
+- **The snapshot cannot be written,** for example on a full disk. It stays due and is tried again at the next check. The journal keeps every change and grows until one succeeds.
+- **The snapshot is written, but the journal cannot be shortened.** The next check repeats only this step. It writes no second snapshot for it. But the file may have been damaged in the meantime, or its name may not have reached the disk. So the check first reads the snapshot from its first record to its last, once for each file, and syncs the file and its directory. If the snapshot is damaged, it does not count: the journal stays, and the next snapshot is due as after the one before it. Retired files that could not be deleted are deleted at a later check or at the first check after a start.
+- **Writes come as fast as the journal can be read.** The log says `the journal grows as fast as it can be read`. Nothing is removed, and the next check tries again. If the message comes at every check, the journal goes on growing: slow the writes down for a moment, or give the store a faster disk.
+- **A record of the journal cannot be read.** Nothing is removed. The message names the file and the last good record. The store itself goes on, but a rebuild could not get past that record. So the next check writes a new snapshot. It covers the damaged file and frees the journal from it. If the journal is damaged again and again, this happens twice within an hour at most; after that the log only reports it. Until then do not restart the server, because a start refuses a journal with such a file. Look for a failing disk. With journal retention the damaged file stays as history: a start and a rebuild do not need it once a snapshot covers it, but the transaction log procedures report it.
+- **The store is damaged and its journal has a hole.** The automatic rebuild refuses before it moves anything, and names the file and the last record it can read. It never goes on without the records behind the damage. Restore a [backup](backup-restore.md) into a new directory.
+
+The journal is never shortened without a snapshot on the disk that covers what goes, and the snapshot a rebuild would start from is never pruned, whatever its age.
+
 ## Compaction boundary
 
 The automatic worker:
 
-1. Acquires the mutation barrier and checks that accepted native publication permits a snapshot.
-2. Skips unchanged intervals after a completed compaction.
-3. Captures the WAL sequence/checkpoint and flushes acknowledged write-behind generations into Badger.
-4. Streams entities to a temporary snapshot, syncs it, renames it, and applies platform directory-sync policy.
-5. Calls `ManageSnapshot(ctx, sequence, storage.WALSnapshotTruncate)` to retire covered history.
-6. Prunes snapshot files after successful compaction.
+1. Finds the recovery point. If the journal before it has not been retired yet, confirms the snapshot (reads it completely, syncs it) and retires that journal.
+2. Acquires the mutation barrier and checks that accepted native publication permits a snapshot. Goes back to sleep unless one is due.
+3. Seals the active journal file. This is the cut: every record before it is in a finished file, every later one in the next file.
+4. Flushes acknowledged write-behind generations into Badger, syncs it and pins its state. Writes go on from here.
+5. Streams entities to a temporary snapshot, syncs it, renames it, and applies platform directory-sync policy.
+6. Calls `ManageSnapshot(ctx, sequence, storage.WALSnapshotTruncate)` to retire covered history: it reads every file that stays from its first to its last record, publishes the manifest without the covered files, and deletes them. A file that stays is not rewritten, with one exception: with asynchronous writes, a file that retention keeps can still have an open list of property names, and closing it writes the file once more. The finished files are read while COMMITs go on. Only what has come in meanwhile is read under the journal's lock, as a rule at most 1 MiB and never more than 32 MiB.
+7. Prunes old snapshot files, also if step 6 has failed.
 
 The snapshot and sequence must describe the same publication cut. Snapshot creation can delay writers behind the barrier and performs I/O proportional to stored data. It is not constant-time. Automatic snapshots use binary streaming format version 3 despite their `.json` suffix. That format includes schema definitions at the same cut as entities. Later schema changes and whole-namespace retirements are replayed from the WAL.
 
-Incomplete snapshots are not recovery points. Persistence errors prevent corresponding truncation. If truncation fails after a snapshot is saved, the snapshot can remain usable while the WAL stays larger. Invalid manifests, unsupported formats, and unreadable records are not permission to discard history.
+Incomplete snapshots are not recovery points. Persistence errors prevent corresponding truncation. Invalid manifests, unsupported formats, and unreadable records are not permission to discard history.
 
 ## Retained segments
 
-Zero/zero segment limits mean compaction drops covered entries; they do not enable an unlimited ledger. Setting either enables retention. Compaction seals the active segment and preserves uncovered history. The current retention routine protects covered segments whose creation time is inside the age window, then processes the remaining covered candidates. The count branch keeps the newest configured count only when that candidate population exceeds the count; candidates at or below the count are retired. A count setting alone therefore does not guarantee retention of that many covered segments. With age protection enabled, total retained segments can exceed the count setting. Qualify the required history on the actual store rather than treating these settings as a minimum ledger guarantee.
+Zero/zero segment limits mean compaction drops covered entries; they do not enable an unlimited ledger. Setting either enables retention. Covered segments whose creation time is inside the age window stay, and of the others the newest up to the count. With age protection enabled, total retained segments can exceed the count setting. Every snapshot seals the active segment, so a segment holds at most what was written between two snapshots. Qualify the required history on the actual store rather than treating these settings as a minimum ledger guarantee.
 
 ```yaml
 database:
@@ -67,7 +94,7 @@ Use `WALEngine.EnableAutoCompaction(snapshotDir)` / `DisableAutoCompaction` on a
 
 `WAL.ManageSnapshot` provides:
 
-- `storage.WALSnapshotTruncate`: validate/truncate covered active history, or rotate/apply configured retention.
+- `storage.WALSnapshotTruncate`: check what stays, then retire the covered files or apply the configured retention. A sequence in the middle of a file keeps that file whole.
 - `storage.WALSnapshotRetention`: prune sealed, covered segments without flushing/rotating the active WAL. Sequence zero is a no-op.
 
 Raw `WAL.CreateSnapshot` builds an in-memory snapshot. It neither persists it nor establishes the wrapper's publication/mutation barrier. Do not follow it with truncation on a live database without matching coordination and successful persistence. Prefer the coordinated WAL engine lifecycle.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
+	"github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
@@ -607,6 +608,7 @@ func TestManyChunkNodeCommitsAndIsCompacted(t *testing.T) {
 			lab.mustRun("CREATE (:Many {id: 'many', text: 'alpha', flag: false})", nil)
 			lab.embed("Many", chunks)
 			lab.requireVectors("Many", 1, chunks)
+			testfixture.KeepSnapshotsDue(t, lab.root)
 			newest := func() string { return newestPublishedSnapshot(t, lab.root) }
 			before := newest()
 			_, err := lab.run("MATCH (n:Many {id: 'many'}) SET n.flag = true", nil, explicit)

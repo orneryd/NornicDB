@@ -32,14 +32,13 @@ func TestSnapshotNativeSyncFailure(t *testing.T) {
 	want := errors.New("sync refused")
 	owner.engine = failNativeSnapshotSync{engine, want}
 	defer func() { owner.engine = engine }()
-	before := owner.compactedSequence.Load()
 	err := owner.createSnapshotAndCompact(t.Context(), func(context.Context, compactionSnapshot, string) error {
 		t.Fatal("published snapshot after a sync error")
 		return nil
 	})
 	require.ErrorIs(t, err, want)
-	require.Equal(t, before, owner.compactedSequence.Load())
+	require.Zero(t, owner.wal.snapshotCut, "a refused snapshot must not retire the journal")
 	owner.engine = engine
 	require.NoError(t, owner.createSnapshotAndCompact(t.Context(), saveCompactionSnapshot))
-	require.Greater(t, owner.compactedSequence.Load(), before)
+	require.Positive(t, owner.wal.snapshotCut)
 }

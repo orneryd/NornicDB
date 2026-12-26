@@ -244,7 +244,7 @@ func TestPruneOldSnapshotFiles(t *testing.T) {
 
 	// Keep only 2 most recent
 	cfg := &WALConfig{SnapshotRetentionMaxCount: 2}
-	err := PruneOldSnapshotFiles(dir, cfg)
+	err := PruneOldSnapshotFiles(dir, cfg, "")
 	require.NoError(t, err)
 
 	entries, err := os.ReadDir(dir)
@@ -262,7 +262,7 @@ func TestPruneOldSnapshotFiles_AdditionalBranches(t *testing.T) {
 	t.Run("nil config is no-op", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "snapshot-a.json"), []byte(`{}`), 0644))
-		require.NoError(t, PruneOldSnapshotFiles(dir, nil))
+		require.NoError(t, PruneOldSnapshotFiles(dir, nil, ""))
 	})
 
 	t.Run("max age prunes stale snapshots", func(t *testing.T) {
@@ -278,7 +278,7 @@ func TestPruneOldSnapshotFiles_AdditionalBranches(t *testing.T) {
 		require.NoError(t, PruneOldSnapshotFiles(dir, &WALConfig{
 			SnapshotRetentionMaxAge:   24 * time.Hour,
 			SnapshotRetentionMaxCount: 10,
-		}))
+		}, ""))
 
 		_, oldErr := os.Stat(oldPath)
 		require.True(t, os.IsNotExist(oldErr))
@@ -293,7 +293,7 @@ func TestPruneOldSnapshotFiles_AdditionalBranches(t *testing.T) {
 		}
 		require.NoError(t, PruneOldSnapshotFiles(dir, &WALConfig{
 			SnapshotRetentionMaxCount: 0,
-		}))
+		}, ""))
 
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
@@ -634,6 +634,7 @@ func TestWALCompactionUnderLoad(t *testing.T) {
 		err = walEngine.EnableAutoCompaction(snapshotDir)
 		require.NoError(t, err)
 
+		fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 		// Spawn concurrent writers
 		var wg sync.WaitGroup
 		writeCount := 100
@@ -776,6 +777,7 @@ func TestWALSnapshotRecovery(t *testing.T) {
 			err = walEngine.EnableAutoCompaction(snapshotDir)
 			require.NoError(t, err)
 
+			fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 			// Create nodes in batches with delays to allow multiple snapshots
 			for batch := 0; batch < 5; batch++ {
 				for i := 0; i < 20; i++ {

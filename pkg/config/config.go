@@ -307,8 +307,9 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_AUTO_COMPACTION_ENABLED
 	WALAutoCompactionEnabled bool
 
-	// WALSnapshotInterval controls how often auto-compaction checks for WAL
-	// mutations that need a new snapshot. Idle checks do not write a snapshot.
+	// WALSnapshotInterval controls how often auto-compaction checks whether
+	// enough has changed for a new snapshot. It does not set how often one is
+	// written: see docs/operations/wal-compaction.md.
 	// Environment: NORNICDB_WAL_SNAPSHOT_INTERVAL (milliseconds)
 	WALSnapshotInterval time.Duration
 
