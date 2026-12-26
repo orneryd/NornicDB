@@ -267,7 +267,7 @@ func (b *CommitBuffer) Commits() []bufferedCommit {
 // second copy is paid per operation.
 func (b *CommitBuffer) AddCommit(c bufferedCommit) {
 	b.commits = append(b.commits, c)
-	for _, op := range c.ops {
+	for index, op := range c.ops {
 		visitOperationTotalCounts(op, b.totalCounts.add)
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
@@ -287,6 +287,12 @@ func (b *CommitBuffer) AddCommit(c bufferedCommit) {
 				}
 			}
 		case OpDeleteNode:
+			// The acknowledged index frame already owns these predecessors.
+			// Buffered materialization reads adjacency/history from its
+			// own physical view, so the generation keeps just the IDs.
+			if op.cascadeEdges != nil {
+				c.ops[index].cascadeEdges = nil
+			}
 			b.deletedNodeIDs[op.NodeID] = struct{}{}
 			// DETACH DELETE tombstones the node's relationships too. Fold
 			// them into the generation's delete set so the overlay hides
@@ -725,11 +731,11 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
 	w.mu.Lock()
 	w.readEpoch.Store((w.readEpoch.Load() + 2) | 1)
 	w.markCommitReadScopesLocked(c)
-	w.active.AddCommit(c)
-	// The statement is committed: its frame is selected on that commit's
-	// completion lifetime, so the fold cannot cancel.
+	// Select the acknowledged index frame before the buffer releases any
+	// cascade images it doesn't need for physical materialization.
 	accepted := context.Background()
 	states, _ := newCommitStates(accepted, c.ops)
+	w.active.AddCommit(c)
 	w.opCount += len(c.ops) + len(c.writes) + len(c.deletes)
 	if w.opCount < 1 {
 		w.opCount = 1

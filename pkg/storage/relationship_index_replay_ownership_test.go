@@ -34,6 +34,16 @@ func TestRelationshipEqualityIndexRecoversBufferedCascade(t *testing.T) {
 	require.NoError(t, tx.Commit())
 	require.True(t, tx.AcknowledgedBuffered())
 
+	func() {
+		engine.writeBehind.mu.RLock()
+		defer engine.writeBehind.mu.RUnlock()
+		commits := engine.writeBehind.active.commits
+		require.NotEmpty(t, commits)
+		for _, op := range commits[len(commits)-1].ops {
+			require.Empty(t, op.cascadeEdges, "physical replay retains only the cascaded IDs")
+		}
+	}()
+
 	crashClose(t, engine, engine.bufferedCommitWAL)
 	recovered := newWriteBehindTestEngine(t, time.Hour, options)
 	require.Len(t, recovered.relationshipUniqueIndexes.entries, 2, "the persisted schema prebuilds both indexes from the old physical edge")

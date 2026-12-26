@@ -284,6 +284,9 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 			registry := tx.engine.storedEntityObservers.Load()
 			countsOnly := registry != nil && (*registry)[tx.namespace].countsOnly
 			operations := slices.Clone(tx.operations)
+			for i := range operations {
+				operations[i].cascadeEdges = nil // the parked write owns these transient images
+			}
 			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly})
 			if err != nil {
 				return err

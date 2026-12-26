@@ -66,9 +66,6 @@ func estimateBufferedPayloadBytes(namespace, txID string, ops []Operation, write
 		for _, edge := range [2]*Edge{op.Edge, op.OldEdge} {
 			bytes += estimateRetainedEdgeBytes(edge)
 		}
-		for _, edge := range op.cascadeEdges {
-			bytes += 8 + estimateRetainedEdgeBytes(edge)
-		}
 	}
 	for key, value := range writes {
 		bytes += int64(64 + len(key) + len(value))
