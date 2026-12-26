@@ -24,6 +24,8 @@
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.Outcomes).Record",
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.OwnedTimer).Stop",
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.OwnedTimer).complete",
+      "(*github.com/orneryd/nornicdb/pkg/lifecycle.TimerFunc).Release",
+      "(*github.com/orneryd/nornicdb/pkg/lifecycle.TimerFunc).Run",
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).Acquire",
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).Active",
       "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).BeginStop",
@@ -54,6 +56,7 @@
       "github.com/orneryd/nornicdb/pkg/lifecycle.AfterFuncOwned",
       "github.com/orneryd/nornicdb/pkg/lifecycle.DrainReverse",
       "github.com/orneryd/nornicdb/pkg/lifecycle.NewFakeComponent",
+      "github.com/orneryd/nornicdb/pkg/lifecycle.NewTimerFunc",
       "github.com/orneryd/nornicdb/pkg/lifecycle.NewWorkLifetime",
       "github.com/orneryd/nornicdb/pkg/lifecycle.Run",
       "github.com/orneryd/nornicdb/pkg/lifecycle.nextSeq",
@@ -65,10 +68,11 @@
       "pkg/lifecycle/doc.go [compiled]": "57fa68a6dd97ea564f2a4139f35bd61ff5ab78df3a69cfce49931a9be37a27c5",
       "pkg/lifecycle/once_completion.go [compiled]": "0733a441ae5494287553a50346900f61f0e36ce2fe2674b42d1714e5c4939465",
       "pkg/lifecycle/outcomes.go [compiled]": "b8af8a676ab519e3b7657704b16cc18f8eb72aeec197b95d7f98f712279d8e8f",
-      "pkg/lifecycle/owned_timer.go [compiled]": "620916510ab50afb326d328d616b2d0575e43eee37e4977a210f2cb986c308e9",
+      "pkg/lifecycle/owned_timer.go [compiled]": "4db3e7f235208332a5105a4ca132ea8699b9e32c54d7ac560ce71130a8f66a14",
       "pkg/lifecycle/shutdown.go [compiled]": "40cff00f7a1e5dc2c049726df6f5d9374ae3857eeb0e10e7f021411f4776c15f",
       "pkg/lifecycle/supervisor.go [compiled]": "71f5a73aa7013a87a833b5897886f318233e8032b9653e7e05f6ea4c2291795e",
       "pkg/lifecycle/testenv.go [compiled]": "5351a788e0f66f65711405a76f4639276985b6670b3a1e5d6253545fe1b258af",
+      "pkg/lifecycle/timer_func.go [compiled]": "b711062f39b5561fc71632830aa4df3cd25b25a93562bcb20bef1a81d5afa956",
       "pkg/lifecycle/work_lifetime.go [compiled]": "48219f2c6d8d84f7d3cee1183a09e13db62838d4a4b30f8198b306a7f4e04458"
     },
     "Review": {
@@ -97,8 +101,10 @@
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.OnceCompletion).start": "4268c53c3fed008748333676528c1c87f0b73b7a5d39ab63faa8ea78346f9abd",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.Outcomes).Err": "d8c71b436acf960279a46f2dbdc99c7341dd2ce08e835abc1815c9bfc81b100f",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.Outcomes).Record": "ee7c01596c754c51e4bce37c69a0abbe22e23131cbf1e7b5a27d103b8dae92f1",
-        "(*github.com/orneryd/nornicdb/pkg/lifecycle.OwnedTimer).Stop": "530283c95661448ff8b132c01c748fbae5fe54f7c995829dc3835c4ef926e17e",
+        "(*github.com/orneryd/nornicdb/pkg/lifecycle.OwnedTimer).Stop": "53f2180c4699f25842d3084a0302109a3e0567c6c5e39c2c26b098e5f8d3f7dd",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.OwnedTimer).complete": "c58c25e0684f62164260dcc2ad983d5423397d0d76b614330ed04e484ddafe10",
+        "(*github.com/orneryd/nornicdb/pkg/lifecycle.TimerFunc).Release": "4a5bacb94fc4ac0093a5ed6b0937f4d3b66469d0a0077f12cec391ef3afeb832",
+        "(*github.com/orneryd/nornicdb/pkg/lifecycle.TimerFunc).Run": "48897fc00987b00352b3b03ba91698819406063845eb57ab443b73ec96e5b396",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).Acquire": "d6f1d4d5d788675ba47643a76efd6b0eb45a5594b672f38df41a08ad67eadcd0",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).Active": "29583c1ce020479cec12f61714827eeb096323353b6d8dc34888673517493f5e",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).BeginStop": "e752d2e891f05c34167013cea2c91143d6657c5088a7839c3c56e6a53ff05042",
@@ -126,15 +132,16 @@
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).init": "e00f4118174f9d1c3ac76dfe7eb338e5123bb2882165b619b314b438071f9ff1",
         "(*github.com/orneryd/nornicdb/pkg/lifecycle.WorkLifetime).initContext": "7ac9ba3fe7798704b64ad8ad9b7e3aa9b0f737d8099060239cb8867f16112684",
         "github.com/orneryd/nornicdb/pkg/lifecycle.AfterFuncJoined": "6bb6fb2039522b4a4291218781500b888615ba44ae35ad73963a0809b2f94fc2",
-        "github.com/orneryd/nornicdb/pkg/lifecycle.AfterFuncOwned": "7a7defc01df3edf25a6384f36d253920a1595656a7dce74be3ea5d0f88c06b53",
+        "github.com/orneryd/nornicdb/pkg/lifecycle.AfterFuncOwned": "417fb34832b2884a9b2352a5d42d4427316382e6703b9214d7b6dcedc1a9694f",
         "github.com/orneryd/nornicdb/pkg/lifecycle.DrainReverse": "03aea866d5dea2c4709a4b1d1fba4cd157076935b9b8ab7b27f84195cae90063",
         "github.com/orneryd/nornicdb/pkg/lifecycle.NewFakeComponent": "552845a164ff7be14592e5d64a259d4d12e6cab86c53ac067e45b99e4b8be241",
+        "github.com/orneryd/nornicdb/pkg/lifecycle.NewTimerFunc": "6571413c28f93026d37360dcd5eabce2334a7ea6498b6a3fe9333d833d10a1c9",
         "github.com/orneryd/nornicdb/pkg/lifecycle.NewWorkLifetime": "151a6f6cda5fe680b2dbe76ad16e9d38c7e2ffe0c6bd8fea394ae25c709cc5ca",
         "github.com/orneryd/nornicdb/pkg/lifecycle.Run": "46971ac6cd59410dbff27800833cc038fd32413c286584906b468fa6ea441707",
         "github.com/orneryd/nornicdb/pkg/lifecycle.nextSeq": "43208e64ecaaf2b59c58d4f5a2e3b187eb0d3e7b5023edde8eddfb238216e9f3",
         "github.com/orneryd/nornicdb/pkg/lifecycle.requireContext": "3018b54bafeaba96cf337c916fb85ce12b87af997b22e5a9773e8e9d72dc6e81"
       },
-      "Closure": "a98fbb43530f25eaf1adb2b0b815ba11b790f8ffe9341318a9a98fae9446e858",
+      "Closure": "af40c8063f2bfcd70907f8475481dd358336f379a72f0e8e74b3800667427780",
       "Modules": null,
       "Callers": null,
       "FieldWriters": {
@@ -172,7 +179,7 @@
           "initContext declared"
         ]
       },
-      "Reason": "Reviewed normal-return contract only: Context calls init before reading private ctx; initContext's sync.Once.Do initializes it with context.WithCancel(non-nil parent). NewWorkLifetime rejects nil; zero value uses Background. Cancellation preserves a non-nil context. No request provenance or owner substitution is exempted; nullable wrapper results and direct ctx field loads are not covered. Current source revalidation retains that same result-slot-zero contract: OnceCompletion.do is retired in favor of start, Do/DoContext/Go dispatch are changed, WorkLifetime.Close joins via new JoinStopped; none changes Context/init/initContext or writes WorkLifetime.ctx. Complete compiled provider package, source closure, method set and sole initContext ctx writer are repinned from actual loaded parser bytes. No request provenance, nullable wrapper or direct-field exemption is added.",
+      "Reason": "Reviewed normal-return contract only: Context calls init before reading private ctx; initContext's sync.Once.Do initializes it with context.WithCancel(non-nil parent). NewWorkLifetime rejects nil; zero value uses Background. Cancellation preserves a non-nil context. No request provenance or owner substitution is exempted; nullable wrapper results and direct ctx field loads are not covered. Current source revalidation retains that same result-slot-zero contract: OnceCompletion.do is retired in favor of start, Do/DoContext/Go dispatch are changed, WorkLifetime.Close joins via new JoinStopped; none changes Context/init/initContext or writes WorkLifetime.ctx. Complete compiled provider package, source closure, method set and sole initContext ctx writer are repinned from actual loaded parser bytes. No request provenance, nullable wrapper or direct-field exemption is added. Technical source re-review 2026-12-26 against 83ff587747 for the releasable timer function: the package gains timer_func.go with NewTimerFunc, TimerFunc.Run and TimerFunc.Release, and two functions change, AfterFuncOwned and OwnedTimer.Stop. They keep the timer's function behind a pointer and let go of it once the timer is stopped for good. None of the five reads or writes a WorkLifetime, calls Context, init or initContext, or creates a context. Context, init, initContext, NewWorkLifetime and the bytes of work_lifetime.go are unchanged, the method set is the same, and initContext stays the only writer of WorkLifetime.ctx. So Context still returns the context that sync.Once made from a non-nil parent, never nil. Nothing else in the package changes, and no exemption is added.",
       "Approver": "Codex independent current-source revalidation after complete-program source, method, writer and overlay controls; existing normal-return contract retained"
     }
   }
