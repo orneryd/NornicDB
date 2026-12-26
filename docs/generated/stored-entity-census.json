@@ -4959,7 +4959,7 @@
       "field": "pkg/storage.propertyIndexSnapshot.groupEnds",
       "class": "owned read-snapshot group boundaries",
       "func": "pkg/storage.PropertyIndex.snapshotPropertyIndexLocked$1",
-      "pos": "pkg/storage/schema_property_index_snapshot.go:419"
+      "pos": "pkg/storage/schema_property_index_snapshot.go:417"
     },
     {
       "field": "pkg/storage.recentLabelScan.refused",

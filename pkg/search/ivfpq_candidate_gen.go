@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // IVFPQCandidateGen implements CandidateGenerator using IVF/PQ compressed ANN.
@@ -160,7 +161,7 @@ func (g *IVFPQCandidateGen) searchCandidatesWithEvidence(ctx context.Context, qu
 	if g.overlay == nil {
 		return base, candidateEvidence{exhausted: complete, routedComplete: routed, mainKeysOnly: mainKeysOnly}.withBound(bound), nil
 	}
-	merged := make(map[string]Candidate, len(base)+k)
+	merged := make(map[string]Candidate, len(base)+util.LimitCap(k))
 	for _, candidate := range base {
 		if !g.overlay.IsRemoved(candidate.ID) {
 			merged[candidate.ID] = candidate
