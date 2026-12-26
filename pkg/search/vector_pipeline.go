@@ -11,6 +11,7 @@ package search
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -309,41 +310,13 @@ func (b *FileStoreBruteForceCandidateGen) searchExactCandidates(ctx context.Cont
 	default:
 	}
 
-	candidateLimit := boundCandidateLimit(k)
-	normalizedQuery := vector.Normalize(query)
-	initialCap := candidateLimit
-	if initialCap > 1024 {
-		initialCap = 1024
-	}
-	candidates := make([]Candidate, 0, initialCap)
-
-	// Explicit brute-force path over file-backed vectors.
-	if err := b.vectorStore.IterateChunked(4096, func(ids []string, vecs [][]float32) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+	for {
+		candidates, population, err := b.vectorStore.bestRows(ctx, vector.Normalize(query), boundCandidateLimit(k), minSimilarity)
+		if errors.Is(err, errVectorsMoved) {
+			continue // the file was compacted meanwhile
 		}
-		for i := range ids {
-			score := float64(vector.DotProduct(normalizedQuery, vecs[i]))
-			if score < minSimilarity {
-				continue
-			}
-			candidates = append(candidates, Candidate{ID: ids[i], Score: score})
-		}
-		return nil
-	}); err != nil {
-		return exactCandidatePage{}, err
+		return exactCandidatePage{candidates: candidates, population: population}, err
 	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].Score > candidates[j].Score
-	})
-	population := len(candidates)
-	if population > candidateLimit {
-		candidates = candidates[:candidateLimit]
-	}
-	return exactCandidatePage{candidates: candidates, population: population}, nil
 }
 
 // HNSWCandidateGen implements CandidateGenerator using HNSW approximate search.

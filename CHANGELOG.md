@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An exact vector search over vectors in files no longer reads all of them when they
+  do not fit in memory (N152-1248).** It goes over int8 codes, a quarter of the size,
+  and reads only the vectors that can be hits: with 50,000 vectors of 2,048 numbers
+  and room for 300 MiB of file pages a search with 50 hits takes 0.05 s instead of
+  1.9 s. Hits, order and scores are unchanged.
+  On Linux the server makes the codes in the background when they are needed; they use
+  disk space while it runs and are in no saved file.
+
 ## [1.5.6]
 
 ### Added
