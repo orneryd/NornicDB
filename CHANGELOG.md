@@ -411,6 +411,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the value written out it stopped after five.
 - `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
   every path.
+- `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the
+  `MATCH` before it read the whole label.
 
 ## [1.5.6]
 

@@ -446,8 +446,9 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 	plan := &matchHintPlan{hint: pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: pipelineReadOnlyTail(remaining)}}
 	if len(remaining) > 0 && remaining[0].kind == pipelineClauseWith {
 		clause := remaining[0]
-		if topLevelKeywordIndex(ctx, clause.text, "WHERE") >= 0 {
-			return plan
+		if where := topLevelKeywordIndex(ctx, clause.text, "WHERE"); where >= 0 {
+			// It tests the rows that SKIP and LIMIT have let through.
+			clause.text = clause.text[:where]
 		}
 		orderIndex := topLevelKeywordIndex(ctx, clause.text, "ORDER BY")
 		admission := clause

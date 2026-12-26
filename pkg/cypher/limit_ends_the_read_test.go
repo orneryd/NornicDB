@@ -60,7 +60,7 @@ func limitedReadStore(t *testing.T) *StorageExecutor {
 }
 
 // The LIMIT behind a MATCH ends its read, however the statement hands it on: with a
-// parameter in the condition, and behind OPTIONAL MATCH.
+// parameter in the condition, behind OPTIONAL MATCH, and before the WHERE of a WITH.
 func TestLimitEndsTheReadOfTheNodes(t *testing.T) {
 	params := map[string]interface{}{"x": int64(0), "y": int64(20), "w": "w", "l": int64(5), "k": int64(2), "id": int64(1), "ids": []interface{}{int64(1), int64(2)}}
 	for _, test := range []struct {
@@ -85,6 +85,11 @@ func TestLimitEndsTheReadOfTheNodes(t *testing.T) {
 		{"OPTIONAL MATCH (n:L) WITH n LIMIT 5 RETURN n.key", 5, 5},
 		{"OPTIONAL MATCH (n:L)-[:R]->(m:T) RETURN m.q LIMIT 5", 5, 5},
 		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > 0 RETURN a.id, n.key LIMIT 5", 5, 12},
+		{"MATCH (n:L) WITH n LIMIT 5 WHERE n.q > 0 RETURN n.key", 5, 5},
+		{"MATCH (n:L) WITH n SKIP 2 LIMIT 5 WHERE n.q > $x RETURN n.key", 5, 7},
+		{"MATCH (n:L) WITH n.key AS key LIMIT 5 WHERE key IS NOT NULL RETURN key", 5, 5},
+		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 WHERE n.s = $w RETURN n.key", 5, 5},
+		{"OPTIONAL MATCH (n:L) WITH n LIMIT 5 WHERE n.q > $x RETURN n.key", 5, 5},
 	} {
 		for name, parser := range map[string]func() func(){"ordinary": config.WithNornicParser, "ANTLR": config.WithANTLRParser} {
 			t.Run(name+"/"+test.statement, func(t *testing.T) {
@@ -124,7 +129,13 @@ func TestLimitReturnsEveryRowThereIs(t *testing.T) {
 		{"MATCH (a:A) OPTIONAL MATCH (n:L) WHERE n.q > $last RETURN a.id, n.key SKIP 3 LIMIT 5", 1},
 		{"OPTIONAL MATCH (n:L) RETURN n.key LIMIT $zero", 0},
 		{"OPTIONAL MATCH (n:L) RETURN count(n) LIMIT 5", 1},
+		{"MATCH (n:L) WITH n LIMIT 5 WHERE n.q > $none RETURN n.key", 0},
+		{"MATCH (n:L) WITH n ORDER BY n.q LIMIT 5 WHERE n.q > 3 RETURN n.key", 2},
+		{"MATCH (n:L) WITH n ORDER BY n.q DESC SKIP 1 LIMIT 5 WHERE n.q > $last RETURN n.key", 1},
 		{"MATCH (n:L) WITH n WHERE n.q > $last RETURN n.key LIMIT 5", 2},
+		{"MATCH (n:L) WITH count(n) AS c LIMIT 5 WHERE c = 60 RETURN c", 1},
+		{"MATCH (n:L) WITH DISTINCT n.s AS s LIMIT 5 WHERE s = 'w' RETURN s", 1},
+		{"MATCH (n:L) WITH n LIMIT $zero WHERE n.q > 0 RETURN n.key", 0},
 	} {
 		t.Run(test.statement, func(t *testing.T) {
 			exec := limitedReadStore(t)
@@ -137,7 +148,8 @@ func TestLimitReturnsEveryRowThereIs(t *testing.T) {
 	}
 	exec := limitedReadStore(t)
 	for statement, passed := range map[string]func(q int64) bool{
-		"MATCH (n:L) WHERE n.q > $y RETURN n.q AS q LIMIT 30": func(q int64) bool { return q > 20 },
+		"MATCH (n:L) WITH n LIMIT 30 WHERE n.q % 2 = 0 RETURN n.q AS q": func(q int64) bool { return q%2 == 0 },
+		"MATCH (n:L) WHERE n.q > $y RETURN n.q AS q LIMIT 30":           func(q int64) bool { return q > 20 },
 	} {
 		result, err := exec.Execute(t.Context(), statement, params)
 		require.NoError(t, err)
