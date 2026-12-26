@@ -1249,7 +1249,7 @@ func (r *labelExpressionRewriter) expression(start, end int) error {
 			if close < 0 {
 				return nil
 			}
-			if r.opensSubquery(i) {
+			if opensSubquery(q, i) {
 				if err := r.subquery(i+1, close); err != nil {
 					return err
 				}
@@ -1489,12 +1489,11 @@ func (r *labelExpressionRewriter) isLabeledTest(wordStart, wordEnd, afterIs, end
 	return true
 }
 
-// opensSubquery reports whether the { at query[brace] opens a subquery body:
+// opensSubquery reports whether the { at q[brace] opens a subquery body:
 // EXISTS {, COUNT {, COLLECT {, CALL { or CALL (…) {. The word may be the
 // clause keyword before the scanned body (CALL).
-func (r *labelExpressionRewriter) opensSubquery(brace int) bool {
-	q, start := r.query, 0
-	i := brace - 1
+func opensSubquery(q string, brace int) bool {
+	start, i := 0, brace-1
 	for i >= start && cyphertext.IsWhitespaceAt(q, i) {
 		i--
 	}

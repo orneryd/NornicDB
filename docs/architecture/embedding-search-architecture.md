@@ -45,7 +45,7 @@ Implementation:
 
 - Core: `pkg/search/search.go`
 - Indexing: `(*search.Service).IndexNode()`
-- **Result cache:** `Search()` results are cached by query + options (LRU, TTL 5m); cache is invalidated on `IndexNode`/`RemoveNode`. All call paths (HTTP, Cypher, MCP) share this cache so repeated identical searches are fast.
+- **Result cache:** `Search()` results are cached by query + options (LRU, TTL 5m); cache is invalidated on `IndexNode`/`RemoveNode`, and after any other write to the database the hits of a cached answer are read and filtered again. All call paths (HTTP, Cypher, MCP) share this cache so repeated identical searches are fast.
 
 Index entry IDs:
 

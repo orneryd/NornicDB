@@ -40,7 +40,7 @@ func (e *StorageExecutor) headerSource(ctx context.Context, query string, stage 
 	if source.Err != nil {
 		return ctx, source, source.Err
 	}
-	if stage != RawSource || (!cypher25 && indexASCIIFold(source.Text, "cypher") < 0) || !mayUseQueryStructure(ctx, source.Text) {
+	if stage != RawSource || (!cypher25 && indexASCIIFold(source.Text, "cypher") < 0) || !mayUseQueryStructure(source.Text) {
 		return ctx, source, nil
 	}
 	view, text := trimSourceText(cyphertext.WithSourceView(ctx, source), source.Text, trimSourceLeadingTrivia)

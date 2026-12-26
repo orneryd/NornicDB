@@ -178,7 +178,9 @@ func sequentialHybridReference(
 		return sequentialHybridReferenceResult{}, err
 	}
 	fusedResults := svc.fuseRRF(vectorResults, bm25Results, opts)
-	results, err := svc.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	results, err := answerOf(ctx, svc, opts, func(ctx context.Context) *ranking {
+		return svc.rankFused(ctx, fusedResults, opts, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	})
 	if err != nil {
 		return sequentialHybridReferenceResult{}, err
 	}

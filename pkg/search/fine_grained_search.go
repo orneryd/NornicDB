@@ -144,6 +144,19 @@ func visibleBM25(ctx context.Context, index bm25Index, read func(context.Context
 	return view, nil
 }
 
+// withNodeBM25 returns ctx with the word index as this principal sees it, when that is
+// not the shared one (visibleNodeBM25Key). A nil scope limits nothing.
+func (scope *indexedSearchScope) withNodeBM25(ctx context.Context) (context.Context, error) {
+	if scope == nil || !scope.keywordRestricted(false) {
+		return ctx, nil
+	}
+	view, err := scope.nodeBM25(ctx, scope.service.fulltext())
+	if err != nil || view == nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, visibleNodeBM25Key{}, view), nil
+}
+
 func (scope *indexedSearchScope) nodeBM25(ctx context.Context, index bm25Index) (bm25Ranker, error) {
 	if shared, ok := index.(*FulltextIndexV2); ok {
 		view, err := scope.service.visibleCorpus(ctx, scope, shared, false)

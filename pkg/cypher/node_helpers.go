@@ -94,13 +94,51 @@ func (e *StorageExecutor) readHitNode(ctx context.Context, id storage.NodeID, pr
 	})
 }
 
+// readHitNodes reads the nodes of the hits of a search procedure, in their order,
+// together and only as far as demand asks: nil for one that is gone or hidden. A
+// statement that needs whole images with their vectors gets those.
+func (e *StorageExecutor) readHitNodes(ctx context.Context, ids []storage.NodeID, demand procedureNodeDemand) ([]*storage.Node, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	reader := e.queryNodeReader(ctx, e.storage)
+	if metadata, readOnly := statementReadsMetadata(ctx); metadata && readOnly || reader != nil {
+		if nodes, answered, err := search.ReadHitNodes(ctx, e.storage, ids, demand.read, demand.properties); answered || err != nil {
+			return nodes, err
+		}
+	}
+	if reader == nil {
+		return e.readHitImages(ctx, ids)
+	}
+	// This store reads nodes without their vectors only one by one.
+	return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+		return e.getQueryNode(ctx, e.storage, id, demand.projection())
+	})
+}
+
+// readHitImages is readHitNodes for whole nodes with their vectors.
+func (e *StorageExecutor) readHitImages(ctx context.Context, ids []storage.NodeID) ([]*storage.Node, error) {
+	images, err := search.ReadHits(ctx, ids, e.storage.BatchGetNodes)
+	if len(ids) > 0 {
+		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(int64(len(images)), 1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*storage.Node, len(ids))
+	for index, id := range ids {
+		nodes[index] = images[id]
+	}
+	return nodes, nil
+}
+
 // queryNodeReader is the shared read decision for point reads and MATCH scans.
 func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Engine) storage.QueryNodeReader {
-	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
-	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+	metadata, readOnly := statementReadsMetadata(ctx)
+	if !metadata {
 		return nil
 	}
-	if !statement.nodeImages.readOnly {
+	if !readOnly {
 		// Only native staging reconciles a metadata image against stored vectors.
 		if _, transactional := store.(*transactionStorageWrapper); !transactional {
 			return nil
@@ -108,6 +146,16 @@ func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Eng
 	}
 	reader, _ := store.(storage.QueryNodeReader)
 	return reader
+}
+
+// statementReadsMetadata reports whether the statement's nodes are read without
+// their vectors, and whether it only reads.
+func statementReadsMetadata(ctx context.Context) (metadata, readOnly bool) {
+	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
+	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+		return false, false
+	}
+	return true, statement.nodeImages.readOnly
 }
 
 // streamQueryNodes carries the query-node read contract to storage. Each

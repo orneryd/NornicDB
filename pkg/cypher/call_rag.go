@@ -249,7 +249,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 			}
 			opts.Where, opts.RelationshipWhere = e.compileRetainedWhere(ctx, where, opts.Graph || opts.Relationships)
 			if continuationRequested && (mode == "" || mode == search.SearchContinuationRanked) {
-				opts.Where = e.memoizeRankedWhere(ctx, where, opts.Where)
+				opts.WhereHolds = e.rankedWhereHolds(ctx, where)
 			}
 		}
 	}
@@ -291,9 +291,13 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		if procedure == "" {
 			return executeSearchContinuationPage(page, database)
 		}
-		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) (err error) {
-			m["kind"], m["node"], m["relationship"], m["start"], m["end"], err = e.graphSearchEntity(ctx, r)
-			return err
+		endpoints, err := e.hitEndpoints(ctx, page.Results)
+		if err != nil {
+			return nil, err
+		}
+		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) error {
+			m["kind"], m["node"], m["relationship"], m["start"], m["end"] = e.graphSearchEntity(r, endpoints)
+			return nil
 		})
 	}
 	continuationRequest := search.SearchContinuationRequest{
@@ -336,7 +340,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	if procedure == "" && !continuationRequested {
 		// Matches nobody yields are not looked for: that needs the whole text.
 		opts.SkipMatches = opts.SkipMatches || !demand.yields("matches")
-		opts.HitNodes, opts.HitProperties = demand.read, demand.properties
+		opts.HitNodes, opts.HitProperties, opts.HitPage = demand.read, demand.properties, demand.page
 	}
 
 	var response *search.SearchResponse

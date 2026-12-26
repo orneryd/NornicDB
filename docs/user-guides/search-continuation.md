@@ -230,7 +230,9 @@ validated principal and canonical database. A different server instance cannot
 resume a process-local qid, so multi-instance deployments require affinity.
 
 Ranked streams preserve emitted membership, order, and score metadata while
-hydrating current node values. Complete `id` and `ranked_then_id` populations
+hydrating current node values. A hit that a write has changed so that the search's
+`filters`, `where` or labels no longer admit it is left out of the pages that follow,
+and the next hit takes its place. A deleted one invalidates the qid. Complete `id` and `ranked_then_id` populations
 also bind the graph mutation revision and continuation policy generation; a
 change invalidates the qid rather than returning an inexact eligible count.
 

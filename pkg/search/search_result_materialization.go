@@ -2,9 +2,9 @@ package search
 
 import (
 	"context"
+	"slices"
 	"unsafe"
 
-	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -41,190 +41,33 @@ func hitCancellation(ctx context.Context, index int) error {
 	return ctx.Err()
 }
 
-// enrichResults converts RRF results to SearchResult with full node data.
-func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
-	resultLimit := boundedResultLimit(len(rrfResults), opts.Limit)
-	if resultLimit == 0 {
-		return nil, nil
+// ScoredPage is how many of count hits a caller can use that takes the first limit
+// of them by score: all, when the scores are not in that order.
+func ScoredPage(limit, count int, score func(index int) float64) int {
+	if limit >= count {
+		return count
 	}
-	ids := make([]storage.NodeID, resultLimit)
-	for index := 0; index < resultLimit; index++ {
-		ids[index] = storage.NodeID(rrfResults[index].ID)
-	}
-	return s.hitResults(ctx, ids, nil, opts, seenOrphans, query, func(index int, result *SearchResult) {
-		rrf := rrfResults[index]
-		result.Score = rrf.RRFScore
-		result.Similarity = rrf.OriginalScore
-		result.RRFScore = rrf.RRFScore
-		result.VectorRank = rrf.VectorRank
-		result.BM25Rank = rrf.BM25Rank
-	})
-}
-
-// hitResults is the results of the hits ids that exist and are visible, in the
-// order of ids: score sets each one's scores and ranks before its matches are
-// looked for. slots are the hits' slots in the word index, when it found them.
-func (s *Service) hitResults(ctx context.Context, ids []storage.NodeID, slots []uint32, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery, score func(index int, result *SearchResult)) ([]SearchResult, error) {
-	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, s.searchReadEngine(ctx))
-	defer release()
-	if opts.hitNodeRead() == HitNodeIdentity {
-		present, err := s.presentHits(ctx, ids, slots, seenOrphans)
-		if err != nil {
-			return nil, err
-		}
-		if present != nil {
-			results := make([]SearchResult, 0, len(ids))
-			for index, id := range ids {
-				if err := hitCancellation(ctx, index); err != nil {
-					return nil, err
-				}
-				if present[index] {
-					results = append(results, SearchResult{ID: string(id), NodeID: id})
-					score(index, &results[len(results)-1])
-				}
-			}
-			return results, ctx.Err()
+	for index := 1; index < count; index++ {
+		if score(index) > score(index-1) {
+			return count
 		}
 	}
-	nodes, err := s.hitNodes(ctx, ids, opts, seenOrphans)
-	if err != nil {
-		return nil, err
-	}
-	projection := newResultPropertyProjection(opts.IncludeProperties, opts.ExcludeProperties)
-	results := make([]SearchResult, 0, len(ids))
-	found := make([]*storage.Node, 0, len(ids))
-	for index, node := range nodes {
-		if err := hitCancellation(ctx, index); err != nil {
-			return nil, err
-		}
-		node = visible.Node(node)
-		if node == nil {
-			continue
-		}
-		results = append(results, searchResultFromNode(string(ids[index]), node, projection))
-		score(index, &results[len(results)-1])
-		found = append(found, node)
-	}
-	if err := s.attachSearchMatches(ctx, results, found, query, opts); err != nil {
-		return nil, err
-	}
-	if s.indexedScope(ctx) != nil || visible.Enabled() {
-		for i := range results {
-			results[i].Matches = visibleSearchMatches(results[i].Matches, found[i].Properties)
-		}
-	}
-	return results, ctx.Err()
-}
-
-// enrichRankedDocuments is enrichIndexResults for one ranking of the word index,
-// which names each document once.
-func (s *Service) enrichRankedDocuments(ctx context.Context, ranked []indexResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
-	resultLimit := boundedResultLimit(len(ranked), opts.Limit)
-	if resultLimit == 0 {
-		return nil, nil
-	}
-	ids, slots := make([]storage.NodeID, resultLimit), make([]uint32, resultLimit)
-	for index := range ids {
-		ids[index], slots[index] = storage.NodeID(ranked[index].ID), ranked[index].slot
-	}
-	return s.hitResults(ctx, ids, slots, opts, seenOrphans, query, func(index int, result *SearchResult) {
-		result.Score = ranked[index].Score
-		result.Similarity = ranked[index].Score
-	})
-}
-
-// enrichIndexResults converts raw index results to SearchResult.
-// Every result ID is already an owning node ID: vector results were decoded
-// once at collapse, and fulltext document IDs are node IDs. Nothing here decodes.
-func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
-	resultLimit := boundedResultLimit(len(indexResults), opts.Limit)
-	if resultLimit == 0 {
-		return nil, nil
-	}
-	ids := make([]storage.NodeID, 0, resultLimit)
-	scores := make([]float64, 0, resultLimit)
-	var seen map[string]struct{}
-	for _, ir := range indexResults {
-		if len(ids) >= resultLimit {
-			break
-		}
-
-		nodeIDStr := ir.ID
-		if seen != nil {
-			if _, exists := seen[nodeIDStr]; exists {
-				continue
-			}
-			seen[nodeIDStr] = struct{}{}
-		} else {
-			duplicate := false
-			for _, id := range ids {
-				if string(id) == nodeIDStr {
-					duplicate = true
-					break
-				}
-			}
-			if duplicate {
-				continue
-			}
-			if len(ids) >= 64 {
-				seen = make(map[string]struct{}, len(ids)+1)
-				for _, id := range ids {
-					seen[string(id)] = struct{}{}
-				}
-				seen[nodeIDStr] = struct{}{}
-			}
-		}
-		ids = append(ids, storage.NodeID(nodeIDStr))
-		scores = append(scores, ir.Score)
-	}
-	return s.hitResults(ctx, ids, nil, opts, seenOrphans, query, func(index int, result *SearchResult) {
-		result.Score = scores[index]
-		result.Similarity = scores[index]
-	})
-}
-
-// readHitSelection is selectHits for the nodes of the search's hits, or of the
-// candidates of a filter. The profile counts the nodes storage returned, as for a
-// batch of whole nodes: not those only remembered from an earlier read, and none
-// of a read that failed.
-func (s *Service) readHitSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node)) (answered bool, err error) {
-	var remembered []bool
-	if recheck := selection.Recheck; recheck != nil {
-		selection.Recheck = func(known []bool) {
-			recheck(known)
-			remembered = known
-		}
-	}
-	read := int64(0)
-	answered, err = selectHits(ctx, selection, func(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
-		return storage.ReadNodeSelectionThrough(ctx, s.searchReadEngine(ctx), selection, visit)
-	}, func(position int, node *storage.Node) {
-		if remembered == nil || !remembered[position] {
-			read++
-		}
-		visit(position, node)
-	})
-	if err != nil {
-		read = 0
-	}
-	if answered && len(selection.IDs) > 0 {
-		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(read, 1)
-	}
-	return answered, err
+	return limit
 }
 
 // presentHits reports which of the hits ids still exist and are visible. A hit
 // that is not is handled as an orphaned embedding, as hitNodes does. It returns
 // nil when the engine cannot select, and the caller then reads whole nodes.
 func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots []uint32, seenOrphans map[string]bool) ([]bool, error) {
-	present := make([]bool, len(ids))
-	selection := storage.NodeSelection{IDs: ids, Presence: true}
+	// Those the filter has read are there.
+	if candidates := candidatesOf(ctx); candidates.used() && !slices.ContainsFunc(ids, func(id storage.NodeID) bool { return candidates.admitted(id) == nil }) {
+		return slices.Repeat([]bool{true}, len(ids)), ctx.Err()
+	}
+	selection := storage.NodeSelection{IDs: ids}
 	if s.indexedScope(ctx) == nil {
 		selection = s.presenceSelection(ids, slots)
 	}
-	answered, err := s.readHitSelection(ctx, selection, func(position int, _ *storage.Node) {
-		present[position] = true
-	})
+	present, answered, err := hitsPresent(ctx, s.searchReadEngine(ctx), selection)
 	if !answered || err != nil {
 		return nil, err
 	}
@@ -240,57 +83,48 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 }
 
 // hitNodes reads the nodes of the hits ids, without their embeddings: whole, or
-// with only the properties opts asks for. A missing node is nil, and handled as
-// an orphan; a failed read invalidates the entire ranking.
-func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, seenOrphans map[string]bool) ([]*storage.Node, error) {
-	nodes := make([]*storage.Node, len(ids))
-	if opts.hitNodeRead() == HitNodeProperties {
-		properties := opts.HitProperties
-		if properties == nil {
-			properties = []string{}
-		}
-		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
-			nodes[position] = node
-		})
-		if err != nil {
-			return nil, err
-		}
-		if answered {
-			for index, id := range ids {
-				if nodes[index] == nil {
-					if err := ctx.Err(); err != nil {
-						return nil, err
-					}
-					_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
-				}
-			}
-			return nodes, nil
-		}
+// with only properties. What the search has read whole already is not read again. A
+// missing node is nil, and handled as an orphan; a failed read invalidates the
+// entire ranking.
+func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, read HitNodeRead, properties []string, seenOrphans map[string]bool) ([]*storage.Node, error) {
+	if read == HitNodeIdentity {
+		read = HitNodeWhole // an engine that cannot tell whether a node exists without reading it
 	}
-	if s.supportsBatchNodesWithoutEmbeddings() {
-		batch, err := ReadHits(ctx, ids, s.batchGetNodesWithoutEmbeddings)
-		if err != nil {
-			return nil, err
-		}
+	// Without a candidate read before, missing is ids, and what is read is the answer.
+	var nodes []*storage.Node
+	var positions []int
+	missing := ids
+	if candidates := candidatesOf(ctx); candidates.used() {
+		nodes, positions, missing = make([]*storage.Node, len(ids)), make([]int, 0, len(ids)), make([]storage.NodeID, 0, len(ids))
+		selected := append([]string{}, properties...)
 		for index, id := range ids {
-			if nodes[index] = batch[id]; nodes[index] == nil {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
+			if decision := candidates.admitted(id); decision == nil || decision.node == nil {
+				positions, missing = append(positions, index), append(missing, id)
+			} else if nodes[index] = decision.node; read == HitNodeProperties {
+				nodes[index] = selectedNodeCopy(decision.node, selected)
 			}
 		}
-		return nodes, nil
-	}
-	for index, id := range ids {
-		node, err := s.readHitNode(ctx, id)
-		if err != nil {
-			return nil, err
+		if len(missing) == 0 {
+			return nodes, ctx.Err()
 		}
-		if node == nil {
+	}
+	stored, err := s.readNodes(ctx, missing, read, properties)
+	if err != nil {
+		return nil, err
+	}
+	for index, id := range missing {
+		if nodes != nil {
+			nodes[positions[index]] = stored[index]
+		}
+		if stored[index] == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
 		}
-		nodes[index] = node
+	}
+	if nodes == nil {
+		nodes = stored
 	}
 	return nodes, nil
 }

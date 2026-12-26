@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,32 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
+
+// rememberedWhere asks evaluate about a node again only when its answer no longer
+// holds, as a ranked cursor does.
+func rememberedWhere(e *StorageExecutor, ctx context.Context, where string, evaluate func(context.Context, *storage.Node) (bool, error)) func(context.Context, *storage.Node) (bool, error) {
+	holds := e.rankedWhereHolds(ctx, where)
+	var mu sync.Mutex
+	decided := map[storage.NodeID]bool{}
+	return func(asking context.Context, node *storage.Node) (bool, error) {
+		if err := asking.Err(); err != nil {
+			return false, err
+		}
+		mu.Lock()
+		admitted, known := decided[node.ID]
+		mu.Unlock()
+		if known && holds != nil && holds(asking) {
+			return admitted, nil
+		}
+		admitted, err := evaluate(asking, node)
+		if err == nil && holds != nil && holds(asking) {
+			mu.Lock()
+			decided[node.ID] = admitted
+			mu.Unlock()
+		}
+		return admitted, err
+	}
+}
 
 func TestRankedWhereMemoBoundaries(t *testing.T) {
 	e := newRetainedWhereFixture(t)
@@ -26,7 +51,7 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 			var answer atomic.Bool
 			answer.Store(initial)
 			evaluate := func(context.Context, *storage.Node) (bool, error) { calls.Add(1); return answer.Load(), nil }
-			read := e.memoizeRankedWhere(ctx, where, evaluate)
+			read := rememberedWhere(e, ctx, where, evaluate)
 			got, err := read(ctx, candidate)
 			require.NoError(t, err)
 			require.Equal(t, initial, got)
@@ -71,7 +96,7 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 		loaded := false
 		PluginFunctionLookup = checkedTestLookup(func(name string) (any, bool) { return nil, loaded && name == "toString" })
 		calls := 0
-		read := e.memoizeRankedWhere(ctx, where+" AND toString(node.slot) = '1'", func(context.Context, *storage.Node) (bool, error) {
+		read := rememberedWhere(e, ctx, where+" AND toString(node.slot) = '1'", func(context.Context, *storage.Node) (bool, error) {
 			calls++
 			return !loaded, nil
 		})
@@ -89,7 +114,7 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 	})
 	t.Run("changed search index", func(t *testing.T) {
 		calls := 0
-		read := e.memoizeRankedWhere(ctx, where, func(context.Context, *storage.Node) (bool, error) {
+		read := rememberedWhere(e, ctx, where, func(context.Context, *storage.Node) (bool, error) {
 			calls++
 			return calls == 1, nil
 		})
@@ -107,29 +132,9 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 		require.False(t, ok)
 		require.Equal(t, 2, calls)
 	})
-	t.Run("key byte limit", func(t *testing.T) {
-		calls := 0
-		read := e.memoizeRankedWhere(ctx, where, func(context.Context, *storage.Node) (bool, error) {
-			calls++
-			return true, nil
-		})
-		const keys = rankedWhereMaxKeyBytes / 256
-		for i := range keys {
-			node := &storage.Node{ID: storage.NodeID(fmt.Sprintf("%0256d", i))}
-			for range 2 {
-				_, err := read(ctx, node)
-				require.NoError(t, err)
-			}
-		}
-		for range 2 {
-			_, err := read(ctx, candidate)
-			require.NoError(t, err)
-		}
-		require.Equal(t, keys+2, calls)
-	})
 	t.Run("names containing keywords", func(t *testing.T) {
 		calls := 0
-		read := e.memoizeRankedWhere(ctx, where+" AND node.user = 'CALL'", func(context.Context, *storage.Node) (bool, error) {
+		read := rememberedWhere(e, ctx, where+" AND node.user = 'CALL'", func(context.Context, *storage.Node) (bool, error) {
 			calls++
 			return true, nil
 		})
@@ -142,7 +147,7 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 	t.Run("errors never cached", func(t *testing.T) {
 		sentinel := errors.New("cannot evaluate")
 		calls := 0
-		read := e.memoizeRankedWhere(ctx, where, func(context.Context, *storage.Node) (bool, error) {
+		read := rememberedWhere(e, ctx, where, func(context.Context, *storage.Node) (bool, error) {
 			calls++
 			if calls == 1 {
 				return false, sentinel
@@ -156,31 +161,16 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 		require.True(t, got)
 	})
 	t.Run("bypass", func(t *testing.T) {
-		for _, expr := range []string{where + " AND rand() < 0.5", where + " AND node.n = $n", "node.n = 1",
+		for _, expr := range []string{where + " AND rand() < 0.5", where + " AND node.n = $n",
 			"NOT (EXISTS { USE other MATCH (n) })", "EXISTS { CALL db.labels() YIELD label RETURN label }"} {
 			calls := 0
-			read := e.memoizeRankedWhere(ctx, expr, func(context.Context, *storage.Node) (bool, error) { calls++; return true, nil })
+			read := rememberedWhere(e, ctx, expr, func(context.Context, *storage.Node) (bool, error) { calls++; return true, nil })
 			for range 2 {
 				_, err := read(ctx, candidate)
 				require.NoError(t, err)
 			}
 			require.Equal(t, 2, calls, expr)
 		}
-	})
-	t.Run("bounded identities", func(t *testing.T) {
-		calls := 0
-		read := e.memoizeRankedWhere(ctx, where, func(context.Context, *storage.Node) (bool, error) { calls++; return true, nil })
-		for i := range rankedWhereMaxIDs {
-			_, err := read(ctx, &storage.Node{ID: storage.NodeID(fmt.Sprintf("%d", i))})
-			require.NoError(t, err)
-		}
-		for range 2 {
-			_, err := read(ctx, candidate)
-			require.NoError(t, err)
-			_, err = read(ctx, &storage.Node{ID: storage.NodeID(strings.Repeat("x", 257))})
-			require.NoError(t, err)
-		}
-		require.Equal(t, rankedWhereMaxIDs+4, calls)
 	})
 }
 

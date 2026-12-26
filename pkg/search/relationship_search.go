@@ -823,6 +823,84 @@ type authorizedRelationshipHit struct {
 	vector bool
 }
 
+// relationshipAdmission reads relationships and says which of them a search admits.
+type relationshipAdmission struct {
+	opts   *SearchOptions
+	engine storage.Engine
+	types  map[string]bool
+	// The point reads of a search: one relationship image per candidate, and both
+	// endpoint images of every candidate a filter examines. A PROFILE statement resolves
+	// one counter for each before the first read, so one record owns every attempt; a
+	// statement nobody profiles resolves none and adds nothing.
+	edges, endpoints *queryprofile.ReadCounter
+}
+
+// newRelationshipAdmission is the admission by types and the filter of opts. reads is
+// whether there is anything to read.
+func newRelationshipAdmission(ctx context.Context, opts *SearchOptions, types []string, engine storage.Engine, reads bool) *relationshipAdmission {
+	admission := &relationshipAdmission{opts: opts, engine: engine, types: make(map[string]bool, len(types))}
+	for _, relType := range types {
+		admission.types[relType] = true
+	}
+	if reads {
+		admission.edges = queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, "")
+		if opts.RelationshipWhere != nil {
+			admission.endpoints = queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
+		}
+	}
+	return admission
+}
+
+// read is the relationship id, nil when it is deleted, or hidden from reads.
+func (a *relationshipAdmission) read(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
+	edge, err := ReadHit(ctx, id, a.engine.GetEdge)
+	queryprofile.EntityReadResult(a.edges, edge, err)
+	return edge, err
+}
+
+// admits reports whether edge is there and admitted.
+//
+// The endpoint read stays the full point read: a filter is a native predicate, which may
+// read the vectors a node carries outside its properties, so it is never narrowed to an
+// embedding-metadata image.
+func (a *relationshipAdmission) admits(ctx context.Context, edge *storage.Edge) (bool, error) {
+	if edge == nil || len(a.types) > 0 && !a.types[edge.Type] {
+		return false, nil
+	}
+	if a.opts.RelationshipWhere == nil {
+		return true, nil
+	}
+	start, err := ReadHit(ctx, edge.StartNode, a.engine.GetNode)
+	queryprofile.EntityReadResult(a.endpoints, start, err)
+	if err != nil {
+		return false, err
+	}
+	end, err := ReadHit(ctx, edge.EndNode, a.engine.GetNode)
+	queryprofile.EntityReadResult(a.endpoints, end, err)
+	if err != nil {
+		return false, err
+	}
+	return a.opts.relationshipWhere(ctx, edge, start, end)
+}
+
+// admittedRelationship is the relationship id as it is now, and nil when it is no hit of a
+// search with opts any more. excluded is whether it is there still.
+func (s *Service) admittedRelationship(ctx context.Context, opts *SearchOptions, id storage.EdgeID) (edge *storage.Edge, excluded bool, err error) {
+	types := opts.Types
+	if !opts.Relationships {
+		types = opts.RelationshipTypes // Types are those of the nodes
+	}
+	admission := newRelationshipAdmission(ctx, opts, types, s.searchReadEngine(ctx), true)
+	if edge, err = admission.read(ctx, id); err != nil || edge == nil {
+		return nil, false, err
+	}
+	admits, err := admission.admits(ctx, edge)
+	if err != nil || !admits {
+		return nil, err == nil, err
+	}
+	return edge, false, nil
+}
+
 // SearchRelationships ranks relationships by keyword and, with an
 // embedding, vector similarity, fused by reciprocal rank as node search is.
 // Each result names the relationship, its type and both endpoints, with its
@@ -846,6 +924,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			}
 		}(ctx)
 	}
+	graph := graphStateOf(s.engine)
 	readEngine := s.searchReadEngine(ctx)
 	rs := s.relationshipSearch()
 	if rs == nil {
@@ -1072,72 +1151,34 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		}
 		return ordered[i].id < ordered[j].id
 	})
-	types := make(map[string]bool, len(opts.Types))
-	for _, relType := range opts.Types {
-		types[relType] = true
-	}
+	admission := newRelationshipAdmission(ctx, opts, opts.Types, readEngine, len(ordered) > 0)
 	projection := newResultPropertyProjection(opts.IncludeProperties, opts.ExcludeProperties)
 	type admittedRelationship struct {
 		edge      *storage.Edge
 		candidate *relationshipCandidate
 	}
-	// The loop below makes this search's point reads: one relationship image
-	// per candidate, and both endpoint images of every candidate a filter
-	// examines. A PROFILE statement resolves one counter for each read before
-	// the loop, so one record owns every attempt the loop performs; a
-	// statement nobody profiles resolves none and adds nothing.
-	var edgeCounter *queryprofile.ReadCounter
-	if len(ordered) > 0 {
-		edgeCounter = queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, "")
-	}
-	// The endpoint read stays the full point read: a filter is a native
-	// predicate, which may read the vectors a node carries outside its
-	// properties, so it is never narrowed to an embedding-metadata image.
-	var endpointCounter *queryprofile.ReadCounter
-	if opts.RelationshipWhere != nil && len(ordered) > 0 {
-		endpointCounter = queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
-	}
 	admitted := make([]admittedRelationship, 0, min(limit, len(ordered)))
-	for _, c := range ordered {
-		if len(admitted) >= limit {
-			break
-		}
-		var edge *storage.Edge
-		if scope != nil {
-			edge = scopedEdges[c.id].edge
-		} else {
-			edge, err = ReadHit(ctx, storage.EdgeID(c.id), readEngine.GetEdge)
-			queryprofile.EntityReadResult(edgeCounter, edge, err)
+	if err := AnswerHits(func(int) (RankedPage, error) {
+		return RankedPage{Hits: len(ordered), Page: limit}, nil
+	}, func(start, end int) (kept, gone int, err error) {
+		for _, c := range ordered[start:end] {
+			var edge *storage.Edge
+			if scope != nil {
+				edge = scopedEdges[c.id].edge
+			} else if edge, err = admission.read(ctx, storage.EdgeID(c.id)); err != nil {
+				return 0, 0, err
+			}
+			passes, err := admission.admits(ctx, edge)
 			if err != nil {
-				return nil, err
+				return 0, 0, err
 			}
-			if edge == nil {
-				continue // deleted, or hidden from reads
-			}
-		}
-		if len(types) > 0 && !types[edge.Type] {
-			continue
-		}
-		if opts.RelationshipWhere != nil {
-			start, err := ReadHit(ctx, edge.StartNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, start, err)
-			if err != nil {
-				return nil, err
-			}
-			end, err := ReadHit(ctx, edge.EndNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, end, err)
-			if err != nil {
-				return nil, err
-			}
-			passes, err := opts.relationshipWhere(ctx, edge, start, end)
-			if err != nil {
-				return nil, err
-			}
-			if !passes {
-				continue
+			if passes {
+				admitted, kept = append(admitted, admittedRelationship{edge, c}), kept+1
 			}
 		}
-		admitted = append(admitted, admittedRelationship{edge, c})
+		return kept, 0, nil // the index names the others again
+	}); err != nil {
+		return nil, err
 	}
 	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, readEngine)
 	defer release()
@@ -1187,6 +1228,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		method = "relationship_vector"
 	}
 	return &SearchResponse{
+		origin:          resultOrigin{service: s, graph: graph},
 		Status:          "success",
 		Query:           query,
 		Results:         results,

@@ -104,7 +104,6 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 		return nil
 	}
 	var vectorHits []int
-	scoped := s.indexedScope(ctx) != nil
 	var terms map[string]*queryTerm
 	analyzer := normalizeAnalyzer(s.bm25Analyzer)
 	var fulltextProperties []string
@@ -120,7 +119,7 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 		if nodes[index] == nil {
 			continue
 		}
-		if len(query.embedding) > 0 && (!scoped || len(nodes[index].ChunkEmbeddings) > 0) && (!query.hybrid || results[index].VectorRank > 0) {
+		if len(query.embedding) > 0 && (!query.hybrid || results[index].VectorRank > 0) {
 			vectorHits = append(vectorHits, index)
 		}
 		if len(terms) > 0 && (!query.hybrid || results[index].BM25Rank > 0) {
@@ -156,13 +155,37 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 	vectors, fileStore := s.vectorIndex, s.vectorFileStore
 	s.mu.RUnlock()
 	s.indexMu.RUnlock()
-	if len(candidates) == 0 || (vectors == nil && fileStore == nil) {
+	if vectors == nil && fileStore == nil {
+		return nil
+	}
+	if s.indexedScope(ctx) != nil {
+		// A client with limited rights sees the chunks whose vectors it may search.
+		entries := make([]indexResult, len(candidates))
+		for index, candidate := range candidates {
+			owner, _ := vectorEntryOwner(candidate.ID)
+			entries[index] = indexResult{ID: owner, MatchID: candidate.ID}
+		}
+		entries, err := s.filterIndexedVectors(ctx, entries)
+		if err != nil {
+			return err
+		}
+		candidates = candidates[:0]
+		for _, entry := range entries {
+			candidates = append(candidates, Candidate{ID: entry.MatchID})
+		}
+	}
+	if len(candidates) == 0 {
 		return nil
 	}
 	scored, err := s.resolveVectorExactScorer(vectors, fileStore).ScoreCandidates(ctx, embedding, candidates)
 	if err != nil {
 		return nil
 	}
+	// Equal scores in the order of a node's chunks, whatever was scored beside them: the
+	// key of a higher chunk is longer, or greater at the same length.
+	slices.SortStableFunc(scored, func(left, right ScoredCandidate) int {
+		return cmp.Or(cmp.Compare(right.Score, left.Score), cmp.Compare(len(left.ID), len(right.ID)), cmp.Compare(left.ID, right.ID))
+	})
 	chunkScores := make(map[int][]ScoredCandidate, len(hits))
 	for _, candidate := range scored { // best first
 		nodeID, ok := vectorEntryOwner(candidate.ID)

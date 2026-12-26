@@ -62,7 +62,7 @@ type regionalColumner interface {
 // rewritten (see above) and the rewrite that maps the result back, or query
 // and nil when it has none. columns names a query's result columns.
 func desugarQueryStructure(ctx context.Context, query string, columns statementColumner) (string, *queryRewrite, error) {
-	if !mayUseQueryStructure(ctx, query) {
+	if !mayUseQueryStructure(query) {
 		return query, nil, nil
 	}
 	r := &structureRewriter{ctx: ctx, query: query, columns: columns, selected: -1}
@@ -78,15 +78,14 @@ func desugarQueryStructure(ctx context.Context, query string, columns statementC
 
 // mayUseQueryStructure is desugarQueryStructure's quick check: NEXT or WHEN
 // appear, or a brace starts the statement or follows UNION.
-func mayUseQueryStructure(ctx context.Context, query string) bool {
+func mayUseQueryStructure(query string) bool {
 	if strings.Contains(query, "{") {
-		opener := &labelExpressionRewriter{ctx: ctx, query: query}
 		for index := 0; index < len(query); index++ {
 			if isCypherQuoteByte(query[index]) {
 				index = skipCypherQuotedText(query, index, query[index]) - 1
 				continue
 			}
-			if query[index] == '{' && opener.opensSubquery(index) {
+			if query[index] == '{' && opensSubquery(query, index) {
 				if next := skipSpaces(query, index+1); next < len(query) && query[next] == '{' {
 					return true
 				}
@@ -323,13 +322,12 @@ func (r *structureRewriter) hasDistinctUnion(start, end int) bool {
 
 // subqueries rewrites the subquery bodies in q[start:end].
 func (r *structureRewriter) subqueries(start, end int) error {
-	opener := &labelExpressionRewriter{ctx: r.ctx, query: r.query}
 	for i := start; i < end; i++ {
 		switch c := r.query[i]; cypherLexicalByte(c) {
 		case cypherQuoteClass:
 			i = skipCypherQuotedText(r.query[:end], i, c) - 1
 		case '{':
-			if !opener.opensSubquery(i) {
+			if !opensSubquery(r.query, i) {
 				continue
 			}
 			close := cyphertext.FindMatchingDelimiter(r.query[:end], i, '{', '}', cyphertext.OpeningDelimiter)

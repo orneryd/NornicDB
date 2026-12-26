@@ -44,6 +44,9 @@ type hitReads struct {
 	late   bool   // a selection returns its first node before it fails
 	onFail func() // called before the read fails
 	gone   string
+
+	change   func() // called before the read changeAt, from 1
+	changeAt int
 }
 
 func (r *hitReads) GetInnerEngine() storage.Engine { return r.NamespacedEngine }
@@ -56,6 +59,9 @@ func (r *hitReads) read(kind string) error {
 		return nil
 	}
 	r.seen = append(r.seen, kind)
+	if r.change != nil && len(r.seen) == r.changeAt {
+		r.change()
+	}
 	if len(r.seen) != r.fail {
 		return nil
 	}
@@ -299,22 +305,20 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		query     string
 		embedding []float32
 		change    func(*SearchOptions)
-		filters   int // the reads of its filter
+		filtered  bool // by a property
 	}{
 		"keyword":                 {query: "common"},
 		"one label":               {query: "common", change: func(o *SearchOptions) { o.Types = []string{"Article"} }},
-		"property filter":         {query: "common", change: grouped, filters: 1},
+		"property filter":         {query: "common", change: grouped, filtered: true},
 		"vector":                  {embedding: vector},
 		"hybrid":                  {query: "common", embedding: vector},
-		"hybrid, property filter": {query: "common", embedding: vector, change: grouped, filters: 2},
+		"hybrid, property filter": {query: "common", embedding: vector, change: grouped, filtered: true},
 	} {
 		for form, hits := range map[string]HitNodeRead{"whole": HitNodeWhole, "named properties": HitNodeProperties, "number or score": HitNodeIdentity} {
-			reads := fmt.Sprintf("selection %d", one.filters+1)
-			if hits == HitNodeWhole {
-				reads = "bodies 1"
-				if one.filters > 0 {
-					reads += fmt.Sprintf(", selection %d", one.filters)
-				}
+			// The filter reads each candidate once and knows then that it is there.
+			reads := map[HitNodeRead]string{HitNodeWhole: "bodies 1", HitNodeProperties: "selection 1", HitNodeIdentity: "selection 1"}[hits]
+			if one.filtered && hits != HitNodeIdentity {
+				reads = map[HitNodeRead]string{HitNodeWhole: "bodies 1, selection 1", HitNodeProperties: "selection 2"}[hits]
 			}
 			rows[name+", "+form] = row{reads: reads, ask: search(one.query, one.embedding, func(o *SearchOptions) {
 				o.HitNodes, o.HitProperties = hits, []string{"title"}
@@ -327,17 +331,17 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 	for name, one := range map[string]row{
 		"single reads":                  {reads: "body 4", single: true, ask: search("common", nil, nil)},
 		"single reads, property filter": {reads: "body 8", single: true, ask: search("common", nil, grouped)},
-		"where":                         {reads: "bodies 2", ask: search("common", nil, admitAll)},
-		"hybrid, where":                 {reads: "bodies 3", ask: search("common", vector, admitAll)},
-		"vector, where":                 {reads: "bodies 2", ask: search("", vector, admitAll)},
-		"single reads, where":           {reads: "body 8", single: true, ask: search("common", nil, admitAll)},
+		"where":                         {reads: "bodies 1", ask: search("common", nil, admitAll)},
+		"hybrid, where":                 {reads: "bodies 1", ask: search("common", vector, admitAll)},
+		"vector, where":                 {reads: "bodies 1", ask: search("", vector, admitAll)},
+		"single reads, where":           {reads: "body 4", single: true, ask: search("common", nil, admitAll)},
 		"hybrid, MMR":                   {reads: "bodies 1, node 4", ask: search("common", vector, func(o *SearchOptions) { o.MMREnabled, o.MMRLambda = true, 0.5 })},
-		"hybrid, reranker":              {reads: "bodies 1, body 4, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"hybrid, reranker":              {reads: "bodies 1, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"vector, matches":               {reads: "bodies 1, metadata 4", ask: search("", vector, func(o *SearchOptions) { o.SkipMatches = false })},
 
-		"sees everything, keyword":   {reads: "node 8", user: "everything", ask: search("common", nil, nil)},
-		"sees everything, one label": {reads: "node 8, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
-		"sees everything, vector":    {reads: "node 8", user: "everything", ask: search("", vector, nil)},
+		"sees everything, keyword":   {reads: "bodies 2", user: "everything", ask: search("common", nil, nil)},
+		"sees everything, one label": {reads: "bodies 2, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
+		"sees everything, vector":    {reads: "bodies 1, node 4", user: "everything", ask: search("", vector, nil)},
 		// No public search asks for several vectors of one node, so this one asks the reader.
 		"sees everything, many vectors a node": {reads: "nodes 1", user: "everything", vectors: 6, left: 18, ask: func(ctx context.Context, service *Service) ([]string, error) {
 			ctx, _, err := service.withIndexedSearchScope(ctx)
@@ -358,10 +362,10 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			}
 			return found, err
 		}},
-		"sees everything, hybrid":              {reads: "node 12", user: "everything", ask: search("common", vector, nil)},
-		"sees everything, hybrid, reranker":    {reads: "node 20", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
-		"sees some properties, keyword":        {reads: "node 4, nodes 1", user: "some properties", ask: search("common", nil, nil)},
-		"sees some properties, unknown fields": {reads: "node 4, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
+		"sees everything, hybrid":              {reads: "bodies 2, node 4", user: "everything", ask: search("common", vector, nil)},
+		"sees everything, hybrid, reranker":    {reads: "bodies 2, node 4", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"sees some properties, keyword":        {reads: "bodies 1, nodes 1", user: "some properties", ask: search("common", nil, nil)},
+		"sees some properties, unknown fields": {reads: "bodies 1, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
 
 		"candidates": {reads: "bodies 1", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			candidates, err := service.VectorSearchCandidates(ctx, vector, hitReadOptions(admitAll))
@@ -412,11 +416,11 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"sees some properties, relationships, unknown fields": {reads: "node 14, relationship 7", user: "some properties", gone: "r0", ask: search("common", nil, relationships), prepare: func(s *Service) {
 			clear(s.relationshipSearch().fulltext.(*FulltextIndexV2).fieldDocuments)
 		}},
-		"nodes and relationships, reranker": {reads: "bodies 1, body 4, relationship 6", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
+		"nodes and relationships, reranker": {reads: "bodies 1, relationship 6, selection 1", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
 
 		"page":                  {reads: "bodies 2", ask: page(nil, HitNodeWhole, nil)},
-		"page of relationships": {reads: "bodies 1, relationship 6", gone: "r0", ask: page(relationships, HitNodeWhole, nil)},
-		"page, reranker": {reads: "bodies 1, body 4, selection 1", ask: page(func(o *SearchOptions) { o.RerankEnabled = true }, HitNodeIdentity,
+		"page of relationships": {reads: "relationship 6", gone: "r0", ask: page(relationships, HitNodeWhole, nil)},
+		"page, reranker": {reads: "bodies 2, selection 1", ask: page(func(o *SearchOptions) { o.RerankEnabled = true }, HitNodeIdentity,
 			func(context.Context, string) ([]float32, error) { return vector, nil })},
 	} {
 		rows[name] = one
@@ -494,6 +498,46 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			if one.left == len(complete)-1 {
 				require.NotContains(t, found, one.gone)
 			}
+		})
+	}
+}
+
+// A client with limited rights sees where a vector hit matched when it may read the
+// vectors, and does not otherwise, although its hits are read without them.
+func TestMatchedChunksFollowTheRightToTheVectors(t *testing.T) {
+	users := hitReadUsers(t)
+	for name, change := range map[string]func(*SearchOptions){
+		"hits only": nil,
+		"where": func(o *SearchOptions) {
+			o.Where = func(context.Context, *storage.Node) (bool, error) { return true, nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, service := newHitReads(t, false, 3)
+			chunks := func(ctx context.Context) (chunks []int) {
+				response, err := service.Search(ctx, "common", []float32{1, 1}, hitReadOptions(func(o *SearchOptions) {
+					o.SkipMatches = false
+					if change != nil {
+						change(o)
+					}
+				}))
+				require.NoError(t, err)
+				require.Len(t, response.Results, hitReadNodes)
+				for _, result := range response.Results {
+					count := 0
+					for _, match := range result.Matches {
+						if match.Kind == SearchMatchChunk {
+							count++
+						}
+					}
+					chunks = append(chunks, count)
+				}
+				return chunks
+			}
+			unlimited := chunks(t.Context())
+			require.NotContains(t, unlimited, 0)
+			require.Equal(t, unlimited, chunks(auth.WithFineGrainedRequest(t.Context(), users["everything"])))
+			require.Equal(t, []int{0, 0, 0, 0}, chunks(auth.WithFineGrainedRequest(t.Context(), users["some properties"])))
 		})
 	}
 }

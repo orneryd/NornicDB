@@ -36,33 +36,50 @@ func (e *StorageExecutor) runGraphSearchRequest(ctx context.Context, procedure s
 // or a relationship with its start and end nodes (null when not visible). Its
 // endpoints are read through the statement's admitted point read, as the row
 // node is materialized for the statement it belongs to.
-func (e *StorageExecutor) graphSearchEntity(ctx context.Context, result *search.SearchResult) (kind string, node, relationship, start, end interface{}, err error) {
+func (e *StorageExecutor) graphSearchEntity(result *search.SearchResult, endpoints func(*storage.Edge) (start, end interface{})) (kind string, node, relationship, start, end interface{}) {
 	if result.Relationship == nil {
-		return "node", result.MaterializedNode(storage.DatabaseOf(e.storage)), nil, nil, nil, nil
+		return "node", result.MaterializedNode(storage.DatabaseOf(e.storage)), nil, nil, nil
 	}
-	if start, end, err = e.hitEndpoints(ctx, result.Relationship); err != nil {
-		return "", nil, nil, nil, nil, err
-	}
-	return "relationship", nil, result.Relationship, start, end, nil
+	start, end = endpoints(result.Relationship)
+	return "relationship", nil, result.Relationship, start, end
 }
 
-// hitEndpoints is the start and end nodes of a relationship a search found, each
-// null when it is gone or hidden.
-func (e *StorageExecutor) hitEndpoints(ctx context.Context, relationship *storage.Edge) (start, end interface{}, err error) {
-	endpoint := func(id storage.NodeID) (interface{}, error) {
-		node, err := e.readHitNode(ctx, id)
-		if err != nil || node == nil {
-			return nil, err
+// hitEndpoints reads the start and end nodes of the relationships among results,
+// together, and returns those of one of them: each null when it is gone or hidden.
+func (e *StorageExecutor) hitEndpoints(ctx context.Context, results []search.SearchResult) (func(relationship *storage.Edge) (start, end interface{}), error) {
+	var ids []storage.NodeID
+	uses := make(map[storage.NodeID]int)
+	for index := range results {
+		if relationship := results[index].Relationship; relationship != nil {
+			for _, id := range []storage.NodeID{relationship.StartNode, relationship.EndNode} {
+				if uses[id]++; uses[id] == 1 {
+					ids = append(ids, id)
+				}
+			}
 		}
-		return node, nil
 	}
-	if start, err = endpoint(relationship.StartNode); err != nil {
-		return nil, nil, err
+	read, err := e.readHitNodes(ctx, ids, procedureNodeDemand{})
+	if err != nil {
+		return nil, err
 	}
-	if end, err = endpoint(relationship.EndNode); err != nil {
-		return nil, nil, err
+	nodes := make(map[storage.NodeID]*storage.Node, len(ids))
+	for index, id := range ids {
+		nodes[id] = read[index]
 	}
-	return start, end, nil
+	endpoint := func(id storage.NodeID) interface{} {
+		node := nodes[id]
+		if node == nil {
+			return nil
+		}
+		if uses[id]--; uses[id] > 0 {
+			return storage.CopyNode(node) // each row has a node of its own
+		}
+		return node
+	}
+	return func(relationship *storage.Edge) (start, end interface{}) {
+		start = endpoint(relationship.StartNode)
+		return start, endpoint(relationship.EndNode)
+	}, nil
 }
 
 // graphSearchResult is a graph search's rows (db.retrieveGraph's columns),
@@ -74,12 +91,13 @@ func (e *StorageExecutor) graphSearchResult(ctx context.Context, response *searc
 		Rows:    make([][]interface{}, 0, len(response.Results)),
 	}
 	chunksSearched, chunksTotal := int64(response.QueryChunksSearched), int64(response.QueryChunksTotal)
+	endpoints, err := e.hitEndpoints(ctx, response.Results)
+	if err != nil {
+		return nil, err
+	}
 	for index := range response.Results {
 		r := &response.Results[index]
-		kind, node, relationship, start, end, err := e.graphSearchEntity(ctx, r)
-		if err != nil {
-			return nil, err
-		}
+		kind, node, relationship, start, end := e.graphSearchEntity(r, endpoints)
 		result.Rows = append(result.Rows, []interface{}{
 			kind, node, relationship, start, end,
 			r.Score, r.RRFScore, r.VectorRank, r.BM25Rank,
@@ -97,12 +115,13 @@ func (e *StorageExecutor) graphSearchResult(ctx context.Context, response *searc
 // no qid: there is nothing to continue.
 func (e *StorageExecutor) graphSearchPage(ctx context.Context, response *search.SearchResponse) (*ExecuteResult, error) {
 	results := make([]interface{}, 0, len(response.Results))
+	endpoints, err := e.hitEndpoints(ctx, response.Results)
+	if err != nil {
+		return nil, err
+	}
 	for index := range response.Results {
 		r := &response.Results[index]
-		kind, node, relationship, start, end, err := e.graphSearchEntity(ctx, r)
-		if err != nil {
-			return nil, err
-		}
+		kind, node, relationship, start, end := e.graphSearchEntity(r, endpoints)
 		results = append(results, map[string]interface{}{
 			"kind": kind, "node": node, "relationship": relationship, "start": start, "end": end,
 			"score": r.Score, "rrf_score": r.RRFScore,

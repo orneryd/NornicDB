@@ -576,7 +576,7 @@ func (s *catalogContinuationStream) Pull(ctx context.Context, position uint64, n
 		metadata[key] = value
 	}
 
-	results, err := hydrateContinuationResultsContext(ctx, s.engine, compact, s.authorizeNode, s.projection)
+	results, err := hydrateContinuationResultsContext(ctx, s.engine, compact, s.authorizeNode, s.projection, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -593,37 +593,25 @@ func (s *catalogContinuationStream) Pull(ctx context.Context, position uint64, n
 }
 
 func hydrateContinuationResults(engine storage.Engine, compact []SearchResult, authorizeNode NodeAuthorizationFunc, projection resultPropertyProjection) ([]SearchResult, error) {
-	return hydrateContinuationResultsContext(context.Background(), engine, compact, authorizeNode, projection)
+	return hydrateContinuationResultsContext(context.Background(), engine, compact, authorizeNode, projection, nil)
 }
 
-func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engine, compact []SearchResult, authorizeNode NodeAuthorizationFunc, projection resultPropertyProjection) ([]SearchResult, error) {
-	idCount := 0
-	for index := range compact {
-		if len(compact[index].Passages) > 0 {
-			idCount += len(compact[index].Passages)
-		} else {
-			idCount++
+// continuationImages are nodes and relationships that were read for a page, by their IDs.
+type continuationImages struct {
+	nodes map[storage.NodeID]*storage.Node
+	edges map[string]*storage.Edge
+}
+
+// hydrateContinuationResultsContext completes compact with the nodes and relationships they
+// name: those in images, when it is given, and otherwise as engine has them.
+func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engine, compact []SearchResult, authorizeNode NodeAuthorizationFunc, projection resultPropertyProjection, images *continuationImages) ([]SearchResult, error) {
+	var err error
+	if images == nil {
+		if images, err = readContinuationImages(ctx, engine, compact); err != nil {
+			return nil, err
 		}
 	}
-	ids := make([]storage.NodeID, 0, idCount)
-	for index := range compact {
-		if compact[index].relationshipHit {
-			continue
-		}
-		if len(compact[index].Passages) == 0 {
-			ids = append(ids, compact[index].NodeID)
-			continue
-		}
-		for passageIndex := range compact[index].Passages {
-			ids = append(ids, compact[index].Passages[passageIndex].NodeID)
-		}
-	}
-	nodes, err := ReadHits(ctx, ids, func(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-		return batchContinuationNodesWithoutEmbeddings(ctx, engine, ids)
-	})
-	if err != nil {
-		return nil, err
-	}
+	nodes := images.nodes
 	if authorizeNode != nil {
 		for _, node := range nodes {
 			authorized, authorizeErr := authorizeContinuationNode(ctx, authorizeNode, node)
@@ -640,10 +628,7 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 	results := make([]SearchResult, len(compact))
 	for index := range compact {
 		if compact[index].relationshipHit {
-			edge, err := ReadHit(ctx, storage.EdgeID(compact[index].ID), engine.GetEdge)
-			if err != nil {
-				return nil, err
-			}
+			edge := images.edges[compact[index].ID]
 			if edge == nil {
 				return nil, resultstream.ErrInvalidated
 			}
@@ -701,15 +686,67 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 	return results, nil
 }
 
+// readContinuationImages reads the nodes and relationships that compact names.
+func readContinuationImages(ctx context.Context, engine storage.Engine, compact []SearchResult) (*continuationImages, error) {
+	idCount := 0
+	for index := range compact {
+		if len(compact[index].Passages) > 0 {
+			idCount += len(compact[index].Passages)
+		} else {
+			idCount++
+		}
+	}
+	ids := make([]storage.NodeID, 0, idCount)
+	for index := range compact {
+		if compact[index].relationshipHit {
+			continue
+		}
+		if len(compact[index].Passages) == 0 {
+			ids = append(ids, compact[index].NodeID)
+			continue
+		}
+		for passageIndex := range compact[index].Passages {
+			ids = append(ids, compact[index].Passages[passageIndex].NodeID)
+		}
+	}
+	nodes, err := ReadHits(ctx, ids, func(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+		return batchContinuationNodesWithoutEmbeddings(ctx, engine, ids)
+	})
+	if err != nil {
+		return nil, err
+	}
+	images := &continuationImages{nodes: nodes}
+	for index := range compact {
+		if !compact[index].relationshipHit {
+			continue
+		}
+		edge, err := ReadHit(ctx, storage.EdgeID(compact[index].ID), engine.GetEdge)
+		if err != nil {
+			return nil, err
+		}
+		if images.edges == nil {
+			images.edges = make(map[string]*storage.Edge)
+		}
+		images.edges[compact[index].ID] = edge
+	}
+	return images, nil
+}
+
 // batchContinuationNodesWithoutEmbeddings hydrates a continuation page through
 // the shared optional-capability owner, then falls back to this caller's own
 // contract: the engine's bulk node read. That fallback is not the point-read
-// fallback Service.batchGetNodesWithoutEmbeddings uses, and neither replaces
+// fallback Service.readNodes uses, and neither replaces
 // the other.
 func batchContinuationNodesWithoutEmbeddings(ctx context.Context, engine storage.Engine, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	nodes, answered, err := optionalBatchNodesWithoutEmbeddings(ctx, engine, ids)
+	read, answered, err := ReadHitNodes(ctx, engine, ids, HitNodeWhole, nil)
 	if err != nil {
 		return nil, err
+	}
+	nodes := make(map[storage.NodeID]*storage.Node, len(ids))
+	for index, node := range read {
+		if node != nil {
+			nodes[ids[index]] = node
+		}
 	}
 	if answered {
 		return nodes, nil

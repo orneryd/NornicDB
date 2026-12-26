@@ -1152,7 +1152,7 @@ func TestSearchFilterByTypeBranches(t *testing.T) {
 
 // TestSearchEnrichResultsBranches owns search-result enrichment: both cases
 // read the enriched population, the property/preview projection and orphan
-// handling through the same enrichResults entry point.
+// handling through the end every search has (endSearch).
 func TestSearchEnrichResultsBranches(t *testing.T) {
 	t.Run("projection, limit and orphan branches", func(t *testing.T) {
 		engine := storage.NewNamespacedEngine(newNamespacedEngine(t), "test")
@@ -1186,8 +1186,15 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 			{ID: "missing", RRFScore: 0.5, OriginalScore: 0.3},
 		}
 
-		seenOrphans := map[string]bool{}
-		out, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 3}, seenOrphans, hitMatchQuery{})
+		var ranked *ranking
+		answer := func(limit int) ([]SearchResult, error) {
+			opts := &SearchOptions{Limit: limit}
+			return answerOf(t.Context(), svc, opts, func(ctx context.Context) *ranking {
+				ranked = svc.rankFused(ctx, input, opts, hitMatchQuery{})
+				return ranked
+			})
+		}
+		out, err := answer(3)
 		require.NoError(t, err)
 		require.Len(t, out, 2)
 
@@ -1200,10 +1207,10 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 
 		require.Equal(t, "e2", out[1].ID)
 		require.Equal(t, "text-fallback", out[1].ContentPreview)
-		require.True(t, seenOrphans["missing"])
+		require.EqualValues(t, 1, ranked.candidates.gone.Load(), "the missing node has left the index")
 
 		// limit branch: only the first input item should be considered.
-		limited, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 1}, map[string]bool{}, hitMatchQuery{})
+		limited, err := answer(1)
 		require.NoError(t, err)
 		require.Len(t, limited, 1)
 		require.Equal(t, "e1", limited[0].ID)

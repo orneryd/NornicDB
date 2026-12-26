@@ -68,6 +68,7 @@ func TestKalmanSearchAdapterPreservesCanonicalRerankOrder(t *testing.T) {
 	response := &SearchResponse{
 		Status: "success", Query: query, Results: results, Returned: len(results),
 		SearchMethod: "rrf_hybrid+rerank", rerankApplied: true, rerankOrderOwned: true,
+		origin: resultOrigin{service: service, graph: graphStateOf(service.engine)},
 	}
 	options.MinSimilarity = service.resolveMinSimilarity(options)
 	service.resultCache = newSearchResultCache(4, time.Minute)
@@ -121,6 +122,7 @@ func TestKalmanSearchAdapterPreservesCanonicalFallbackOrderAfterStabilityHistory
 
 	service.resultCache = newSearchResultCache(4, time.Minute)
 	cacheResponse := func(query string, response *SearchResponse) {
+		response.origin = resultOrigin{service: service, graph: graphStateOf(service.engine)}
 		resolved := *options
 		resolved.MinSimilarity = service.resolveMinSimilarity(&resolved)
 		key := service.cacheNamespace + "\x00" + strconv.FormatUint(service.IndexRevision(), 10) + "\x00" + searchCacheKey(query, nil, &resolved)

@@ -87,8 +87,10 @@ func TestRetrieveGraphRequestErrorsAndMissingEndpoint(t *testing.T) {
 	_, err = exec.Execute(ctx, "CALL db.retrieveGraph({query: 'alpha', failClosed: true, limit: 1.5})", nil)
 	require.ErrorContains(t, err, "invalid limit value")
 
-	kind, node, relationship, start, end, err := exec.graphSearchEntity(t.Context(), &search.SearchResult{Relationship: &storage.Edge{ID: "r", Type: "R", StartNode: "gone", EndNode: "gone too"}})
+	hits := []search.SearchResult{{Relationship: &storage.Edge{ID: "r", Type: "R", StartNode: "gone", EndNode: "gone too"}}}
+	endpoints, err := exec.hitEndpoints(t.Context(), hits)
 	require.NoError(t, err)
+	kind, node, relationship, start, end := exec.graphSearchEntity(&hits[0], endpoints)
 	require.Equal(t, "relationship", kind)
 	require.Nil(t, node)
 	require.NotNil(t, relationship)

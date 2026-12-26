@@ -1365,15 +1365,87 @@ func (c *CompositeEngine) BulkDeleteEdges(ctx context.Context, ids []EdgeID) err
 // BatchGetNodes retrieves multiple nodes from all constituents.
 func (c *CompositeEngine) BatchGetNodes(ctx context.Context, ids []NodeID) (map[NodeID]*Node, error) {
 	result := make(map[NodeID]*Node)
+	err := c.eachNodeSource(ids, func(alias string, engine Engine, requests []NodeID, positions [][]int) error {
+		nodes, err := engine.BatchGetNodes(ctx, requests)
+		if err != nil {
+			return err
+		}
+		for index, id := range requests {
+			if node := nodes[id]; node != nil {
+				for _, position := range positions[index] {
+					result[ids[position]] = c.sourceNode(alias, engine, node)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ReadNodeSelection asks each constituent for its part of the selection. As for
+// BatchGetNodes, the last constituent that holds an unqualified ID answers it.
+func (c *CompositeEngine) ReadNodeSelection(ctx context.Context, selection NodeSelection, visit func(position int, node *Node) error) error {
+	if visit == nil {
+		return ErrInvalidData
+	}
+	nodes, found := make([]*Node, len(selection.IDs)), make([]bool, len(selection.IDs))
+	err := c.eachNodeSource(selection.IDs, func(alias string, engine Engine, requests []NodeID, positions [][]int) error {
+		answer := func(index int, node *Node) error {
+			for _, position := range positions[index] {
+				found[position] = true
+				if nodes[position] = nil; !selection.Presence {
+					nodes[position] = c.sourceNode(alias, engine, node)
+				}
+			}
+			return nil
+		}
+		err := ReadNodeSelectionThrough(ctx, engine, NodeSelection{IDs: requests, Presence: selection.Presence, Properties: selection.Properties}, answer)
+		if !errors.Is(err, ErrNotImplemented) {
+			return err
+		}
+		batch, err := engine.BatchGetNodes(ctx, requests)
+		if err != nil {
+			return err
+		}
+		for index, id := range requests {
+			if node := batch[id]; node != nil {
+				_ = answer(index, projectCachedNodeForRead(node, selection.Properties, true))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for position := range found {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if found[position] {
+			if err := visit(position, nodes[position]); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+// eachNodeSource hands each readable constituent the IDs it can hold, under the
+// names it knows them by and once each, with their positions in ids.
+func (c *CompositeEngine) eachNodeSource(ids []NodeID, read func(alias string, engine Engine, requests []NodeID, positions [][]int) error) error {
 	for _, alias := range c.getConstituentsForRead() {
 		engine, err := c.getConstituent(alias)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		database := c.constituentDatabase(alias, engine)
 		requests := make([]NodeID, 0, len(ids))
-		originals := make(map[NodeID][]NodeID, len(ids))
-		for _, id := range ids {
+		positions := make([][]int, 0, len(ids))
+		known := make(map[NodeID]int, len(ids))
+		for position, id := range ids {
 			kind, source, local, qualified := ParseElementID(string(id))
 			if qualified {
 				if kind != "4" || source != database {
@@ -1382,26 +1454,22 @@ func (c *CompositeEngine) BatchGetNodes(ctx context.Context, ids []NodeID) (map[
 			} else {
 				local = string(id)
 			}
-			key := NodeID(local)
-			if _, requested := originals[key]; !requested {
-				requests = append(requests, key)
+			index, requested := known[NodeID(local)]
+			if !requested {
+				index = len(requests)
+				known[NodeID(local)] = index
+				requests, positions = append(requests, NodeID(local)), append(positions, nil)
 			}
-			originals[key] = append(originals[key], id)
+			positions[index] = append(positions[index], position)
 		}
 		if len(requests) == 0 {
 			continue
 		}
-		nodes, err := engine.BatchGetNodes(ctx, requests)
-		if err != nil {
-			return nil, localizedError(localization.StorageCompositeConstituentQueryFailed(alias, err), err)
-		}
-		for id, node := range nodes {
-			for _, original := range originals[id] {
-				result[original] = c.sourceNode(alias, engine, node)
-			}
+		if err := read(alias, engine, requests, positions); err != nil {
+			return localizedError(localization.StorageCompositeConstituentQueryFailed(alias, err), err)
 		}
 	}
-	return result, nil
+	return nil
 }
 
 // ============================================================================

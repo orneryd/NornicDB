@@ -355,7 +355,19 @@ func (g *fineGrainedGraph) AllNodes(ctx context.Context) ([]*storage.Node, error
 }
 
 func (g *fineGrainedGraph) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	nodes, err := g.engine.BatchGetNodes(ctx, ids)
+	return g.visibleBatch(g.engine.BatchGetNodes(ctx, ids))
+}
+
+// BatchGetNodesWithoutEmbeddings is BatchGetNodes with the vectors left in storage.
+func (g *fineGrainedGraph) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	reader, ok := g.engine.(storage.BatchNodeWithoutEmbeddingsReader)
+	if !ok {
+		return nil, storage.ErrNotImplemented
+	}
+	return g.visibleBatch(reader.BatchGetNodesWithoutEmbeddings(ctx, ids))
+}
+
+func (g *fineGrainedGraph) visibleBatch(nodes map[storage.NodeID]*storage.Node, err error) (map[storage.NodeID]*storage.Node, error) {
 	if err != nil {
 		return nil, err
 	}

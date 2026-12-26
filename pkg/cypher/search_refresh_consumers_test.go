@@ -54,6 +54,20 @@ func (b *consumerObservationBarrier) GetNode(ctx context.Context, id storage.Nod
 	return node, err
 }
 
+// ReadNodeSelection pauses after a selection that misses a node, if a missing node
+// is what the barrier waits for.
+func (b *consumerObservationBarrier) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
+	found := 0
+	err := storage.ReadNodeSelectionThrough(ctx, b.Engine, selection, func(position int, node *storage.Node) error {
+		found++
+		return visit(position, node)
+	})
+	if err == nil && found < len(selection.IDs) && b.Armed.Load() && b.observed(nil, storage.ErrNotFound) {
+		b.Pause(b.Armed, b.Entered)
+	}
+	return err
+}
+
 // consumerSuppressionBarrier also unwraps for reveal() and suppression. Only the
 // unsuppress probe uses it: an unwrappable engine lets the executor bypass
 // the barrier for ordinary reads.

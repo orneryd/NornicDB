@@ -500,6 +500,44 @@ func (w *transactionStorageWrapper) GetNodeProjected(ctx context.Context, id sto
 	return w.toUserNode(node), nil
 }
 
+// ReadNodeSelection implements storage.NodeSelectionReader with the transaction's own
+// point reads, so that each node is what MATCH would read of it: at the
+// transaction's snapshot, with its writes and locks.
+func (w *transactionStorageWrapper) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
+	if visit == nil {
+		return storage.ErrInvalidData
+	}
+	properties := selection.Properties
+	if selection.Presence {
+		properties = []string{}
+	}
+	for position, id := range selection.IDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var node *storage.Node
+		var err error
+		if properties == nil {
+			node, err = w.GetQueryNode(ctx, id)
+		} else {
+			node, err = w.GetNodeProjected(ctx, id, properties)
+		}
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if selection.Presence {
+			node = nil
+		}
+		if err := visit(position, node); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 // RelationshipEndpointVisible answers for the transaction, in its namespace.
 func (w *transactionStorageWrapper) RelationshipEndpointVisible(id storage.NodeID) (visible, answered bool) {
 	return w.tx.RelationshipEndpointVisible(w.prefixNodeID(id))

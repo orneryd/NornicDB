@@ -447,10 +447,12 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 		return c.compileFunction(ctx, part, name, callFacts1)
 	}
 	var buffer [8]string
-	if plan := planLogicalExpression(expr, buffer[:0]); plan.kind != logicalNone {
+	switch operation := splitRowOperation(ctx, expr, buffer[:0]); operation.kind {
+	case rowLogicalOperation:
 		if c.origins {
 			return c.textValue(part)
 		}
+		plan := operation.logical
 		plan.operands = append([]string(nil), plan.operands...)
 		parts := make([]rowValueNode, len(plan.operands))
 		infos := make([]rowValueInfo, len(plan.operands))
@@ -464,14 +466,11 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 		info := combineRowValueInfo(infos...)
 		c.compose(info, parts, infos)
 		return bound(expr, &rowLogicalNode{plan: plan, operands: parts}, info)
-	}
-	if _, _, regex := splitByOperatorOutsideCase(expr, "=~", false, true); regex {
-		return c.textValue(part)
-	}
-	if scan, comparison := scanComparisonChain(expr); comparison {
+	case rowComparisonOperation:
 		if c.origins {
 			return c.textValue(part)
 		}
+		scan := operation.comparison
 		parts := make([]rowValueNode, scan.count+1)
 		infos := make([]rowValueInfo, scan.count+1)
 		for i := 0; i <= scan.count; i++ {
@@ -482,75 +481,35 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 		info := combineRowValueInfo(infos...)
 		c.compose(info, parts, infos)
 		return bound(expr, &rowComparisonNode{text: expr, scan: scan, operands: parts, normalizeIdentity: comparisonChainHasIdentity(expr, &scan)}, info)
-	}
-	if _, _, _, isTypePredicate, _ := splitTypePredicate(expr); isTypePredicate {
-		return c.textValue(part)
-	}
-	if _, _, _, isNormalization := splitNormalizationPredicate(expr); isNormalization {
-		return c.textValue(part)
-	}
-	for _, predicate := range []struct {
-		suffix  string
-		notNull bool
-	}{{suffix: " IS NOT NULL", notNull: true}, {suffix: " IS NULL"}} {
-		if operand, nullTest := nullPredicateOperand(ctx, expr, strings.TrimSpace(predicate.suffix)); nullTest {
-			if c.origins {
-				return c.textValue(part)
-			}
-			property := compileNullTestProperty(ctx, operand)
-			operand, info := c.compile(ctx, expressionPart(operand))
-			parts, infos := []rowValueNode{operand}, []rowValueInfo{info}
-			c.compose(info, parts, infos)
-			return bound(expr, &rowNullTestNode{operand: parts[0], notNull: predicate.notNull, property: property}, info)
-		}
-	}
-	for _, membership := range []struct {
-		operator string
-		negated  bool
-	}{{operator: " NOT IN ", negated: true}, {operator: " IN "}} {
-		if left, right, ok := splitByOperatorOutsideCase(expr, membership.operator, true, true); ok {
-			leftNode, leftInfo := c.compile(ctx, expressionFragment{text: left, start: part.start})
-			rightNode, rightInfo := c.compile(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
-			parts, infos := []rowValueNode{leftNode, rightNode}, []rowValueInfo{leftInfo, rightInfo}
-			info := combineRowValueInfo(infos...)
-			c.compose(info, parts, infos)
-			return bound(expr, &rowMembershipNode{needle: parts[0], haystack: parts[1], identity: isRowIdentityExpression(left), negated: membership.negated}, info)
-		}
-	}
-	for _, predicate := range []struct {
-		operator string
-		match    func(string, string) bool
-	}{
-		{operator: " STARTS WITH ", match: strings.HasPrefix},
-		{operator: " ENDS WITH ", match: strings.HasSuffix},
-		{operator: " CONTAINS ", match: strings.Contains},
-	} {
-		if left, right, ok := splitByOperatorOutsideCase(expr, predicate.operator, true, true); ok {
-			leftNode, leftInfo := c.compile(ctx, expressionFragment{text: left, start: part.start})
-			rightNode, rightInfo := c.compile(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
-			parts, infos := []rowValueNode{leftNode, rightNode}, []rowValueInfo{leftInfo, rightInfo}
-			info := combineRowValueInfo(infos...)
-			c.compose(info, parts, infos)
-			return bound(expr, &rowStringPredicateNode{left: parts[0], right: parts[1], match: predicate.match}, info)
-		}
-	}
-	if open := rowSubscriptStart(expr); open > 0 {
+	case rowNullTestOperation:
 		if c.origins {
 			return c.textValue(part)
 		}
-		return bound(expr, prepareRowSubscript(expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1])), impureRowValue())
-	}
-	for _, tier := range []string{"+-", "*/%"} {
-		if left, right, operator, ok := splitRowArithmeticTier(expr, tier); ok {
-			leftNode, leftInfo := c.compile(ctx, expressionFragment{text: left, start: part.start})
-			rightNode, rightInfo := c.compile(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
-			parts, infos := []rowValueNode{leftNode, rightNode}, []rowValueInfo{leftInfo, rightInfo}
-			info := combineRowValueInfo(infos...)
-			c.compose(info, parts, infos)
-			return bound(expr, &rowArithmeticNode{left: parts[0], right: parts[1], leftText: left, rightText: right, operator: operator}, info)
+		property := compileNullTestProperty(ctx, operation.left)
+		operand, info := c.compile(ctx, expressionPart(operation.left))
+		parts, infos := []rowValueNode{operand}, []rowValueInfo{info}
+		c.compose(info, parts, infos)
+		return bound(expr, &rowNullTestNode{operand: parts[0], notNull: operation.negated, property: property}, info)
+	case rowMembershipOperation, rowStringOperation, rowArithmeticOperation:
+		left, right := operation.left, operation.right
+		leftNode, leftInfo := c.compile(ctx, expressionFragment{text: left, start: part.start})
+		rightNode, rightInfo := c.compile(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
+		parts, infos := []rowValueNode{leftNode, rightNode}, []rowValueInfo{leftInfo, rightInfo}
+		info := combineRowValueInfo(infos...)
+		c.compose(info, parts, infos)
+		switch operation.kind {
+		case rowMembershipOperation:
+			return bound(expr, &rowMembershipNode{needle: parts[0], haystack: parts[1], identity: isRowIdentityExpression(left), negated: operation.negated}, info)
+		case rowStringOperation:
+			return bound(expr, &rowStringPredicateNode{left: parts[0], right: parts[1], match: operation.match}, info)
 		}
-	}
-	if _, _, _, ok := splitRowArithmeticTier(expr, "^"); ok {
+		return bound(expr, &rowArithmeticNode{left: parts[0], right: parts[1], leftText: left, rightText: right, operator: operation.operator}, info)
+	case rowSubscriptOperation:
+		if c.origins {
+			return c.textValue(part)
+		}
+		return bound(expr, prepareRowSubscript(operation.left, operation.right), impureRowValue())
+	case rowTextOperation:
 		return c.textValue(part)
 	}
 	if len(expr) > 1 && (expr[0] == '-' || expr[0] == '+') {

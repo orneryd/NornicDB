@@ -152,43 +152,89 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 		return result, nil
 	}
 
-	hits, err := svc.VectorQueryNodes(ctx, queryVector, search.VectorQuerySpec{
+	spec := search.VectorQuerySpec{
 		IndexName:  indexName,
 		Label:      targetLabel,
 		Property:   targetProperty,
 		Similarity: similarityFunc,
 		Limit:      k,
+	}
+	rows, err := e.readVectorHits(ctx, svc, queryVector, spec, demand, func(ids []storage.NodeID) ([]*storage.Node, error) {
+		return e.readHitNodes(ctx, ids, demand)
+	})
+	for _, row := range rows {
+		result.Rows = append(result.Rows, []interface{}{row.entity, row.hit.Score})
+	}
+	return result, err
+}
+
+// readVectorHits asks the vector index for the hits of spec and reads their nodes with
+// read, as many as demand has use for.
+func (e *StorageExecutor) readVectorHits(ctx context.Context, svc *search.Service, vector []float32, spec search.VectorQuerySpec, demand procedureNodeDemand, read func(ids []storage.NodeID) ([]*storage.Node, error)) ([]rankedHit[search.VectorQueryHit, storage.Node], error) {
+	return readRankedHits(spec.Limit, func() ([]search.VectorQueryHit, int, error) {
+		hits, err := svc.VectorQueryNodes(ctx, vector, spec)
+		return hits, demand.pagedHits(len(hits), func(index int) float64 { return hits[index].Score }), err
+	}, func(hits []search.VectorQueryHit) ([]*storage.Node, error) {
+		ids := make([]storage.NodeID, len(hits))
+		for index, hit := range hits {
+			ids[index] = storage.NodeID(hit.ID)
+		}
+		return read(ids)
+	}, func(hit search.VectorQueryHit) bool {
+		if e.fineGrainedGraph != nil {
+			return false // it may only be hidden
+		}
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
+		// Unless the node was stored again after this read.
+		err := svc.RefreshNode(ctx, storage.NodeID(hit.ID))
+		if err != nil {
+			e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, err))
+		}
+		return err == nil
+	})
+}
+
+// rankedHit is a hit of an index with the node or relationship it names.
+type rankedHit[Hit, Entity any] struct {
+	hit    Hit
+	entity *Entity
+}
+
+// readRankedHits reads the hits that rank names, best first, until it has the page of them
+// that the statement needs. One that is gone or hidden makes room for the next. forget
+// takes one that is gone out of the index and reports whether it could: when the hits have
+// run out before the page is full, rank then names others in their place, unless it has
+// already named fewer than limit.
+func readRankedHits[Hit comparable, Entity any](limit int, rank func() (hits []Hit, page int, err error), read func(hits []Hit) ([]*Entity, error), forget func(hit Hit) bool) (rows []rankedHit[Hit, Entity], err error) {
+	gone := make(map[Hit]bool)
+	var hits []Hit
+	err = search.AnswerHits(func(int) (search.RankedPage, error) {
+		var page int
+		var err error
+		if hits, page, err = rank(); err != nil {
+			return search.RankedPage{}, err
+		}
+		rows = make([]rankedHit[Hit, Entity], 0, page)
+		return search.RankedPage{Hits: len(hits), Page: page, More: len(hits) >= limit}, nil
+	}, func(start, end int) (kept, left int, err error) {
+		window := hits[start:end]
+		entities, err := read(window)
+		if err != nil {
+			return 0, 0, err
+		}
+		for index, hit := range window {
+			if entities[index] != nil {
+				rows, kept = append(rows, rankedHit[Hit, Entity]{hit: hit, entity: entities[index]}), kept+1
+			} else if !gone[hit] && forget(hit) {
+				gone[hit], left = true, left+1
+			}
+		}
+		return kept, left, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	seenOrphans := make(map[string]bool)
-	for _, hit := range hits {
-		node, err := e.readHitNode(ctx, storage.NodeID(hit.ID), demand.projection())
-		if err != nil {
-			return nil, err
-		}
-		if node == nil {
-			if e.fineGrainedGraph == nil {
-				if !seenOrphans[hit.ID] {
-					e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
-					// Unless the node was stored again after this read.
-					if removeErr := svc.RefreshNode(ctx, storage.NodeID(hit.ID)); removeErr != nil {
-						e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
-					}
-					seenOrphans[hit.ID] = true
-				}
-			}
-			continue
-		}
-		result.Rows = append(result.Rows, []interface{}{
-			node,
-			hit.Score,
-		})
-	}
-
-	return result, nil
+	return rows, nil
 }
 
 // storageHasManagedNodeEmbeddings reports whether any stored node has a named

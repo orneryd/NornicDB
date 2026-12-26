@@ -24,9 +24,27 @@ func (c nodeReadCounter) GetNode(ctx context.Context, id storage.NodeID) (*stora
 	return c.Engine.GetNode(ctx, id)
 }
 
+// batchReadCounter counts a read of many nodes as one. gone is a node that it does not find.
+type batchReadCounter struct {
+	nodeReadCounter
+	gone storage.NodeID
+}
+
+func (c batchReadCounter) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
+	c.reads.Add(1)
+	return c.Engine.(storage.NodeSelectionReader).ReadNodeSelection(ctx, selection, func(position int, node *storage.Node) error {
+		if selection.IDs[position] == c.gone {
+			return nil
+		}
+		return visit(position, node)
+	})
+}
+
 type countingCollections struct {
 	CollectionStore
-	reads atomic.Int64
+	single bool // the store reads nodes one by one only
+	gone   storage.NodeID
+	reads  atomic.Int64
 }
 
 func (c *countingCollections) Open(ctx context.Context, name string) (storage.Engine, *CollectionMeta, error) {
@@ -34,12 +52,23 @@ func (c *countingCollections) Open(ctx context.Context, name string) (storage.En
 	if err != nil {
 		return nil, nil, err
 	}
-	return nodeReadCounter{Engine: engine, reads: &c.reads}, meta, nil
+	counter := nodeReadCounter{Engine: engine, reads: &c.reads}
+	if c.single {
+		return counter, meta, nil
+	}
+	return batchReadCounter{counter, c.gone}, meta, nil
 }
 
 // A search reads the node of a hit only when the request asks for something of it.
-// The official client sends both selectors with every request, also to say no.
+// The official client sends both selectors with every request, also to say no. The nodes
+// of all hits are read together when only their payload is wanted.
 func TestSearchReadsNodesOnlyForAWantedPayloadOrVector(t *testing.T) {
+	for name, single := range map[string]bool{"together": false, "one by one": true} {
+		t.Run(name, func(t *testing.T) { testSearchReadsNodesOnlyForAWantedPayloadOrVector(t, single) })
+	}
+}
+
+func testSearchReadsNodesOnlyForAWantedPayloadOrVector(t *testing.T, single bool) {
 	ctx := t.Context()
 	be, err := runtimeFixtureOwner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
 	require.NoError(t, err)
@@ -48,7 +77,7 @@ func TestSearchReadsNodesOnlyForAWantedPayloadOrVector(t *testing.T) {
 	require.NoError(t, err)
 	stored, err := NewDatabaseCollectionStore(dbm, nil)
 	require.NoError(t, err)
-	collections := &countingCollections{CollectionStore: stored}
+	collections := &countingCollections{CollectionStore: stored, single: single}
 	require.NoError(t, collections.Create(ctx, "c", 2, qpb.Distance_Cosine))
 	engine, _, err := stored.Open(ctx, "c")
 	require.NoError(t, err)
@@ -133,7 +162,11 @@ func TestSearchReadsNodesOnlyForAWantedPayloadOrVector(t *testing.T) {
 			t.Run(name+"/"+call, func(t *testing.T) {
 				hits, reads := count(run)
 				require.Len(t, hits, 4)
-				require.Equal(t, test.reads, reads)
+				want := test.reads
+				if want > 0 && !single && !test.vector {
+					want = 1
+				}
+				require.Equal(t, want, reads)
 				for _, hit := range hits {
 					require.NotZero(t, hit.Score)
 					require.Equal(t, test.vector, hit.Vectors != nil)
@@ -165,6 +198,41 @@ func TestSearchReadsNodesOnlyForAWantedPayloadOrVector(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A hit that the read of many does not find is gone. It is not asked for again by itself,
+// which could find a newer node than the others were read with.
+func TestSearchReadsAHitThatIsGoneOnce(t *testing.T) {
+	ctx := t.Context()
+	be, err := runtimeFixtureOwner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	defer be.Close()
+	dbm, err := multidb.NewDatabaseManager(ctx, be, nil)
+	require.NoError(t, err)
+	stored, err := NewDatabaseCollectionStore(dbm, nil)
+	require.NoError(t, err)
+	collections := &countingCollections{CollectionStore: stored}
+	require.NoError(t, collections.Create(ctx, "c", 2, qpb.Distance_Cosine))
+	engine, _, err := stored.Open(ctx, "c")
+	require.NoError(t, err)
+	for i := range 3 {
+		_, err = engine.CreateNode(ctx, &storage.Node{ID: storage.NodeID(fmt.Sprintf("qdrant:point:%d", i+1)), Labels: []string{QdrantPointLabel},
+			Properties: map[string]any{"a": "x"}, NamedEmbeddings: map[string][]float32{"default": {1, float32(i)}}})
+		require.NoError(t, err)
+	}
+	service := NewPointsService(DefaultConfig(), collections, sharedSearchProvider(), nil)
+	request := &qpb.SearchPoints{CollectionName: "c", Vector: []float32{1, 0}, Limit: 10, WithPayload: qpb.NewWithPayload(true)}
+	_, err = service.Search(ctx, request) // builds the index
+	require.NoError(t, err)
+	collections.gone = "qdrant:point:2"
+	collections.reads.Store(0)
+	found, err := service.Search(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, found.Result, 3)
+	for _, point := range found.Result {
+		require.Equal(t, point.Id.GetNum() == 2, len(point.Payload) == 0, "%s", point)
+	}
+	require.EqualValues(t, 1, collections.reads.Load())
 }
 
 // A hit whose node is gone by the time the answer is built has its ID and score,
@@ -344,7 +412,11 @@ func TestSearchPageReadsItsOwnNodes(t *testing.T) {
 			for i, point := range found {
 				require.Equal(t, want[i], point.Payload["n"].GetIntegerValue())
 			}
-			require.EqualValues(t, len(want), collections.reads.Load(), "exact %v, offset %d", exact, offset)
+			reads := len(want)
+			if !exact {
+				reads = min(reads, 1) // together
+			}
+			require.EqualValues(t, reads, collections.reads.Load(), "exact %v, offset %d", exact, offset)
 		}
 	}
 }
