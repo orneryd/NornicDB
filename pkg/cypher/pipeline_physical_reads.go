@@ -115,7 +115,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// (collectPipelineIndexedNodeCandidates, NOR-414), which may prefer the
 	// pattern's own unique lookup. Every candidate is held to the whole
 	// pattern and to the WHERE.
-	if _, orIn, err := e.planPropertyIndexInOrParam(ctx, nodePattern, whereClause, params); err != nil {
+	if _, orIn, err := e.planPropertyIndexInOrParam(ctx, nodePattern, nodeSeekPlanFor(ctx, whereClause, nodePattern.variable), params); err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	} else if orIn {
 		candidates, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{})

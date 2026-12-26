@@ -155,7 +155,7 @@ func addPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, 
 	// publish a partial analysis from a canceled context into the plan.
 	if keyword == "OPTIONAL MATCH" && ctx.Err() == nil {
 		if plan := pipelineClausePlanFor(ctx, clause); plan != nil {
-			bindings := plannedAnalysis(plan, clauseAnalysisPatternBindingsOptionalMatch, clause, func(text string) map[string]struct{} {
+			bindings := plannedAnalysis(ctx, plan, clauseAnalysisPatternBindingsOptionalMatch, clause, func(text string) map[string]struct{} {
 				parsed := make(map[string]struct{})
 				readPipelinePatternBindings(context.WithoutCancel(ctx), executor, parsed, text, keyword)
 				return parsed

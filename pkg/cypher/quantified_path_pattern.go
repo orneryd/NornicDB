@@ -590,7 +590,7 @@ func matchPatternStructure(ctx context.Context, body string) string {
 	if plan == nil || ctx.Err() != nil {
 		return parseMatchPatternStructure(ctx, body)
 	}
-	return plannedAnalysis(plan, clauseAnalysisPatternStructure, body, func(text string) string {
+	return plannedAnalysis(ctx, plan, clauseAnalysisPatternStructure, body, func(text string) string {
 		return parseMatchPatternStructure(context.WithoutCancel(ctx), text)
 	})
 }

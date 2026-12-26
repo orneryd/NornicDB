@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
+
 ## [1.5.6]
 
 ### Added

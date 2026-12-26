@@ -230,7 +230,7 @@ func executeComponentStatement(t testing.TB, exec *StorageExecutor, ctx context.
 	query = strings.TrimSpace(query)
 	ctx = withParams(ctx, params)
 	ctx = withExpressionFailureSlot(ctx)
-	ctx = withStatementClausePlans(ctx, query)
+	ctx = withPipelineClausePlans(ctx)
 	result, err := exec.executeRequiredPipeline(ctx, query)
 	require.NoError(t, err, "component statement: %s", query)
 	return result

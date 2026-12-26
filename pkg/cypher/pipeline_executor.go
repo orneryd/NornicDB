@@ -241,7 +241,28 @@ func pipelineScanDemand(ctx context.Context, variable, whereClause string, inlin
 // read of variable: these properties, and of its header what the second result
 // says. It is complete only when the third result is true, or, with no
 // property named, when only the names of the properties are read (keys).
+//
+// The predicate and the clauses are the same for every row, so the statement's
+// clause plans keep what they read; only the inline map's names are added to it.
 func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, nodeHeaderDemand, bool) {
+	demand := nodeDemandFor(ctx, variable, whereClause, readTail)
+	if !demand.complete {
+		demand.header.keys = demand.header.keys && len(inline) == 0
+		return nil, demand.header, false
+	}
+	properties := make([]string, 0, len(demand.properties)+len(inline))
+	properties = append(properties, demand.properties...)
+	for property := range inline {
+		properties = append(properties, property)
+	}
+	if len(inline) > 0 {
+		sort.Strings(properties)
+		properties = slices.Compact(properties)
+	}
+	return properties, demand.header, true
+}
+
+func readPipelineNodeDemand(ctx context.Context, variable, whereClause string, readTail []pipelineClause) ([]string, nodeHeaderDemand, bool) {
 	consumers := make([]string, 0, len(readTail)+1)
 	consumers = append(consumers, whereClause)
 	for _, clause := range readTail {
@@ -254,7 +275,7 @@ func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inlin
 		return nil, nodeHeaderDemand{}, false
 	}
 	var predicate, header nodeHeaderDemand
-	properties := nodePropertyDemand(variable, whereClause, inline, &predicate)
+	properties := nodePropertyDemand(variable, whereClause, nil, &predicate)
 	if properties == nil || predicate.keys {
 		return nil, nodeHeaderDemand{}, false
 	}
@@ -1914,6 +1935,31 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 	}
 	candidateCache := make(map[string]initialCandidates)
 	template := e.pipelineNodeMatchTemplateFor(ctx, clause)
+	whereReads := textReferencesFor(ctx, whereClause)
+	// The path can expose the node through nodes(path), beyond demand on the
+	// node variable. Keep its complete image when the path is read as a value;
+	// unrelated named paths retain projected scans. A WHERE that reads the path
+	// is tested where the path is bound; the candidates are collected without it.
+	rowHint, candidateWhere, whereReadsPath := hint, whereClause, false
+	if pathVariable != "" {
+		_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
+		if whereReadsPath = whereReads.has(pathVariable); whereReadsPath {
+			candidateWhere = ""
+		}
+		if !pathDemandComplete || whereReadsPath {
+			rowHint.readTail = nil
+		}
+	}
+	// The predicate is prepared once for the clause's rows and candidates.
+	predicateParams := getParamsFromContext(ctx)
+	var predicatePlan *rowPredicatePlan
+	var membership compiledRowMemberships
+	if whereClause != "" {
+		if planned := planRowPredicate(whereClause); planned != nil && planned.complete {
+			predicatePlan = planned
+			membership.prepareStable(ctx, &planned.root, compiledRowScope{parameters: predicateParams})
+		}
+	}
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		materializedWhere := whereClause
@@ -1923,19 +1969,13 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		if parseErr != nil {
 			return nil, true, parseErr
 		}
-		var cacheKey string
-		if templated {
-			if propsKey, keyed := pipelinePropertiesKey(nodePattern.properties); keyed {
-				cacheKey = "\x03" + propsKey + "\x00" + materializedWhere
-			}
-		} else {
+		if !templated {
 			rowCtx := withValueBindings(ctx, row)
 			materializedPattern := pattern
 			nodePattern, parseErr = e.parseNodePattern(rowCtx, materializedPattern)
 			if parseErr != nil {
 				return nil, true, parseErr
 			}
-			cacheKey = ""
 		}
 		if bound, exists := row[nodePattern.variable]; exists {
 			node, isNode := bound.(*storage.Node)
@@ -1949,29 +1989,21 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			}
 			continue
 		}
-		candidateHint := hint
-		if pathVariable != "" {
-			// The path can expose the node through nodes(path), beyond demand
-			// on the node variable. Keep its complete image when the path is
-			// read as a value; unrelated named paths retain projected scans.
-			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
-			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
-				candidateHint.readTail = nil
-			}
-		}
+		// Only a later row can ask for the same candidates again, and only while
+		// nothing but the pattern's properties tells the rows apart.
+		candidateHint, reusable := rowHint, templated && len(rows) > 1 && !whereReadsPath
 		for name := range row {
-			if name != nodePattern.variable && referencesVariable(whereClause, name) {
-				cacheKey = ""
+			if name != nodePattern.variable && whereReads.has(name) {
+				reusable = false
 				candidateHint.earlyLimit = -1
 				break
 			}
 		}
-		// A WHERE that reads the path is tested below, where the path is
-		// bound; the candidates are collected without it.
-		candidateWhere := materializedWhere
-		if pathVariable != "" && referencesVariable(whereClause, pathVariable) {
-			candidateWhere = ""
-			cacheKey = ""
+		cacheKey := ""
+		if reusable {
+			if propsKey, keyed := pipelinePropertiesKey(nodePattern.properties); keyed {
+				cacheKey = "\x03" + propsKey
+			}
 		}
 		candidates, cached := candidateCache[cacheKey]
 		if cacheKey == "" || !cached {
@@ -1988,18 +2020,8 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			materializedWhere = ""
 		}
 		// The predicate is tested on one row reused for every candidate; a
-		// row is built only for a candidate that passes. A predicate with a
-		// complete plan is planned once for the row's candidates.
+		// row is built only for a candidate that passes.
 		var probe pipelineRow
-		var plan *rowPredicatePlan
-		var membership compiledRowMemberships
-		predicateParams := getParamsFromContext(ctx)
-		if materializedWhere != "" {
-			if planned := planRowPredicate(materializedWhere); planned != nil && planned.complete {
-				plan = planned
-				membership.prepareStable(ctx, &plan.root, compiledRowScope{parameters: predicateParams})
-			}
-		}
 		for _, node := range candidates.nodes {
 			// An index seek or scan only discovers candidates: the pattern
 			// decides which of them a row may carry, so nodes hidden by query
@@ -2022,8 +2044,8 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 				if pathVariable != "" {
 					probe[pathVariable] = path
 				}
-				if plan != nil {
-					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
+				if predicatePlan != nil {
+					if !e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
 						continue
 					}
 				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
@@ -2102,10 +2124,7 @@ func replaceQualifiedReferenceOutsideQuotesUnless(input, reference, replacement 
 // <variable>.<property> IN <parameter or literal list>, the form the IN-list
 // plan answers completely.
 func (e *StorageExecutor) whereIsSimpleIndexedIn(ctx context.Context, variable, whereClause string, params map[string]interface{}) bool {
-	if _, _, ok := e.parseSimpleIndexedInParam(ctx, variable, whereClause, params); ok {
-		return true
-	}
-	_, _, ok := e.parseSimpleIndexedInLiteral(ctx, variable, whereClause)
+	_, ok := e.inSeekValues(ctx, nodeSeekPlanFor(ctx, whereClause, variable).wholeIn(ctx), params)
 	return ok
 }
 

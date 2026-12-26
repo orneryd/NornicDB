@@ -127,19 +127,19 @@ func TestPlanPropertyIndexOrEqualityBranches(t *testing.T) {
 	}
 
 	pattern := nodePatternInfo{variable: "n", labels: []string{"Person"}}
-	seek, planned, err := exec.planPropertyIndexOrEquality(ctx, pattern, "n.name = 'Alice' OR n.code = 'X2'")
+	seek, planned, err := exec.orEqualitySeekOfText(ctx, pattern, "n.name = 'Alice' OR n.code = 'X2'")
 	nodes, handled, err := planCandidateSeekNodes(exec, ctx, seek, planned, err)
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Len(t, nodes, 2)
 
-	seek, planned, err = exec.planPropertyIndexOrEquality(ctx, pattern, "n.name = 'Alice'")
+	seek, planned, err = exec.orEqualitySeekOfText(ctx, pattern, "n.name = 'Alice'")
 	nodes, handled, err = planCandidateSeekNodes(exec, ctx, seek, planned, err)
 	require.NoError(t, err)
 	require.False(t, handled)
 	require.Nil(t, nodes)
 
-	seek, planned, err = exec.planPropertyIndexOrEquality(ctx, pattern, "n.name > 'Alice' OR n.code = 'X2'")
+	seek, planned, err = exec.orEqualitySeekOfText(ctx, pattern, "n.name > 'Alice' OR n.code = 'X2'")
 	nodes, handled, err = planCandidateSeekNodes(exec, ctx, seek, planned, err)
 	require.NoError(t, err)
 	require.False(t, handled)

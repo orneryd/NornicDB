@@ -598,7 +598,7 @@ func TestNodeSeedChoiceTransactionEstimate(t *testing.T) {
 	require.NotNil(t, wrapper)
 	txe := NewStorageExecutor(wrapper, QueryCachePolicy{MaxEntries: 0, TTL: 0})
 	np := nodePatternInfo{variable: "n", labels: []string{"R1771TxnCost"}, properties: map[string]interface{}{"id": "target"}}
-	where, ok, err := txe.planPropertyIndexEquality(ctx, np, "n.k='hot'", nil)
+	where, ok, err := txe.equalitySeekOfText(ctx, np, "n.k='hot'", nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	estimate, err := where.estimate(ctx, unknownIndexSeekEstimate)

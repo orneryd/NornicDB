@@ -101,7 +101,7 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 			continue
 		}
 		if len(terms) != 0 && (bindingNames == nil || len(row) != len(bindingNames) || !pipelineGuardBindingsHeld(row, bindingNames)) {
-			physicalWhere, residualWhere = pipelineTraversalPredicates(terms, row, variables)
+			physicalWhere, residualWhere = pipelineTraversalPredicates(ctx, terms, row, variables)
 			rowWhere = nil
 			if residualWhere != "" {
 				rowWhere = prepareRowPredicate(residualWhere)
@@ -197,7 +197,7 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 }
 
 // Each WHERE conjunct runs once, at traversal or after the outer-row join.
-func pipelineTraversalPredicates(terms []string, row pipelineRow, localVariables []string) (string, string) {
+func pipelineTraversalPredicates(ctx context.Context, terms []string, row pipelineRow, localVariables []string) (string, string) {
 	local := make(map[string]struct{}, len(localVariables))
 	for _, variable := range localVariables {
 		local[variable] = struct{}{}
@@ -209,12 +209,13 @@ func pipelineTraversalPredicates(terms []string, row pipelineRow, localVariables
 		if term == "" {
 			continue
 		}
+		reads := textReferencesFor(ctx, term)
 		dependsOnOuterBinding := false
 		for name := range row {
 			if _, isLocal := local[name]; isLocal || strings.HasPrefix(name, "$") {
 				continue
 			}
-			if referencesVariable(term, name) {
+			if reads.has(name) {
 				dependsOnOuterBinding = true
 				break
 			}

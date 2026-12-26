@@ -93,7 +93,7 @@ func TestN152928MixedLabelDisjunctionKeepsIndexedCandidates(t *testing.T) {
 	})
 	_, err := exec.Execute(ctx, "CREATE INDEX l_p FOR (n:L) ON (n.p)", nil)
 	require.NoError(t, err)
-	seek, planned, err := exec.planPropertyIndexEquality(ctx, nodePatternInfo{variable: "n"}, "n.p = 'hit'", []string{"L", "M"})
+	seek, planned, err := exec.equalitySeekOfText(ctx, nodePatternInfo{variable: "n"}, "n.p = 'hit'", []string{"L", "M"})
 	require.NoError(t, err)
 	require.True(t, planned, "the L posting plus M's label scan cover the disjunction")
 	ids, used, err := exec.resolveNodeIndexSeekCandidates(ctx, &seek)

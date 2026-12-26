@@ -43,7 +43,7 @@ func TestExistsSubqueryEvaluationOwnerPlanReuse(t *testing.T) {
 // A statement may have concurrent readers. All readers publish and use one
 // parsed shape, and separate statements never share mutable plan state.
 func TestExistsSubqueryEvaluationOwnerConcurrentPlan(t *testing.T) {
-	ctx := withStatementClausePlans(context.Background(), "RETURN EXISTS { MATCH (s:Source {id:key}) }")
+	ctx := withPipelineClausePlans(context.Background())
 	var parses atomic.Int64
 	var readers sync.WaitGroup
 	for i := 0; i < 16; i++ {

@@ -127,7 +127,7 @@ func (e *StorageExecutor) compileRetainedWhere(ctx context.Context, where string
 	node func(context.Context, *storage.Node) (bool, error),
 	relationship func(context.Context, *storage.Edge, *storage.Node, *storage.Node) (bool, error),
 ) {
-	compiling := withStatementClausePlans(e.withRetainedBindings(ctx), where)
+	compiling := withPipelineClausePlans(e.withRetainedBindings(ctx))
 	committed := e.committedView()
 	nodeCompiling := compiling
 	if relationships {
