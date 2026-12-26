@@ -20,12 +20,12 @@ func (m *model) projectRecurrentInputs(prefix string, xs [][]float32) ([3][][]fl
 		count := len(xs)
 		input := make([]float32, len(names)*count*width)
 		scales := make([]float32, len(names)*count)
-		for i, name := range names {
-			for t, x := range xs {
+		norms := [3][]float32{m.norms[names[0]+".norm"], m.norms[names[1]+".norm"], m.norms[names[2]+".norm"]}
+		for t, x := range xs {
+			denominator := projectionDenominator(x)
+			for i, weights := range norms {
 				row := i*count + t
-				a, scale := quantizedInput(x, m.norms[name+".norm"])
-				copy(input[row*width:], a)
-				scales[row] = scale
+				scales[row] = quantizeInputInto(input[row*width:(row+1)*width], x, weights, denominator)
 			}
 		}
 		y, err := backend.MultiplyRecurrentInputs(names, input, count)
@@ -71,10 +71,9 @@ func (m *model) projectBatch(name string, xs [][]float32) ([][]float32, error) {
 	cols, rows := len(xs[0]), m.rows[name]
 	input := make([]float32, cols*len(xs))
 	scales := make([]float32, len(xs))
+	weights := m.norms[name+".norm"]
 	for i, x := range xs {
-		a, scale := quantizedInput(x, m.norms[name+".norm"])
-		copy(input[i*cols:], a)
-		scales[i] = scale
+		scales[i] = quantizeInputInto(input[i*cols:(i+1)*cols], x, weights, projectionDenominator(x))
 	}
 	y, err := b.MultiplyFixedBatch(name, input, cols, rows)
 	if err != nil {

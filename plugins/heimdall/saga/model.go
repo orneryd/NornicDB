@@ -135,19 +135,29 @@ func (h head) choose(x []float32) string {
 }
 
 func quantizedInput(x, w []float32) ([]float32, float32) {
-	a := norm(x, w, 1e-8)
+	a := make([]float32, len(x))
+	return a, quantizeInputInto(a, x, w, projectionDenominator(x))
+}
+
+func projectionDenominator(x []float32) float32 {
+	return float32(math.Sqrt(magnitude(x)/float64(len(x)) + 1e-8))
+}
+
+func quantizeInputInto(a, x, w []float32, denominator float32) float32 {
 	var peak float32
-	for _, v := range a {
+	for j, v := range x {
+		v = v * w[j] / denominator
+		a[j] = v
 		peak = max(peak, v, -v)
 	}
 	if peak == 0 {
-		return a, 0
+		return 0
 	}
 	scale := 127 / peak
 	for j, v := range a {
 		a[j] = float32(math.RoundToEven(float64(v * scale)))
 	}
-	return a, peak / 127
+	return peak / 127
 }
 func (m *model) project(name string, x []float32) ([]float32, error) {
 	a, scale := quantizedInput(x, m.norms[name+".norm"])

@@ -147,10 +147,15 @@ func elrLinear(weights, x []float32) []float32 {
 
 func elrLinearInto(y, weights, x []float32) {
 	for i := range y {
-		for j, value := range weights[i*len(x) : (i+1)*len(x)] {
-			y[i] += value * x[j]
-		}
+		y[i] = elrDot(y[i], weights[i*len(x):(i+1)*len(x)], x)
 	}
+}
+
+func elrDot(sum float32, weights, x []float32) float32 {
+	for j, value := range weights {
+		sum += value * x[j]
+	}
+	return sum
 }
 
 // The dense beta gate has independent rows. Keep the summation order within
@@ -185,13 +190,16 @@ func (f *elrFiLM) input(z []float32) {
 	for i := range z {
 		z[i] = (1+f.scale[i])*z[i] + f.shift[i]
 	}
-	low := elrLinear(f.down, z)
+	var low [elrRank]float32
+	elrLinearInto(low[:], f.down, z)
 	for i := range low {
 		low[i] *= f.gate[i]
 	}
-	delta := elrLinear(f.up, low)
 	for i := range z {
-		z[i] += delta[i]
+		start := i * elrRank
+		row := (*[elrRank]float32)(f.up[start : start+elrRank])
+		// Add the residual only after accumulating the projection from zero.
+		z[i] += elrDot(0, row[:], low[:])
 	}
 }
 
