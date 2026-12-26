@@ -537,6 +537,7 @@ var nodeIndexFills atomic.Uint64
 // markFilled lets seeks use the index, now that it lists every stored node.
 func (idx *CompositeIndex) markFilled() {
 	idx.filledAt.Store(nodeIndexFills.Add(1))
+	idx.uniqueValuesComplete.Store(true)
 	idx.unfilled.Store(false)
 }
 

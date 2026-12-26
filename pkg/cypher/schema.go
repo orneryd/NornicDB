@@ -1223,9 +1223,6 @@ func (e *StorageExecutor) addSchemaConstraint(ctx context.Context, constraint st
 		_ = schema.DropConstraint(constraint.Name)
 		return err
 	}
-	if constraint.Type == storage.ConstraintUnique && constraint.EntityType != storage.ConstraintEntityRelationship && len(constraint.Properties) == 1 {
-		return storage.RefreshUniqueConstraintValuesForConstraintsForEngine(ctx, e.storage, schema, []storage.Constraint{constraint})
-	}
 	return nil
 }
 

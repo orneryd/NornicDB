@@ -80,7 +80,7 @@ func (b *BadgerEngine) createNodeWithWriteContext(ctx context.Context, node *Nod
 	}
 	var publicationFrame commitFrame
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(dbName, schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpCreateNode, Node: image}}
@@ -561,7 +561,7 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 	}
 	var publicationFrame commitFrame
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(dbName, schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpUpdateNode, Node: image, OldNode: existingNode, nodeAnchorEligible: true}}
@@ -838,7 +838,7 @@ func (b *BadgerEngine) DeleteNode(ctx context.Context, id NodeID) error {
 		return preparationErr
 	}
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(namespaceForNodeID(id), schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{result.operation(id)}

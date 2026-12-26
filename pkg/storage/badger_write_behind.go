@@ -331,11 +331,8 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		tx.handover, tx.buffered = nil, true
 		// Acknowledged: the commit's version is published to every later cut.
 		tx.retireCommitVersionLocked()
-		// Claims follow logical visibility, not the later materialization of
-		// historical images. Entity/value authority remains held until return.
-		// A concurrent flusher never republishes these normal ACK-time claims.
-		schema := tx.engine.GetSchemaForNamespace(tx.namespace)
-		tx.engine.publishUniqueValues(schema, states, ValidatedUniqueClaim)
+		// The pending value overlay is the authority until the physical
+		// equality postings move with the generation that flushes it.
 		// Acknowledged relationships are visible to every later read through the
 		// buffer overlay, so retained relationship equality indexes must see the
 		// same frame at acknowledgement, not only when the generation flushes.
@@ -683,7 +680,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 	cw.publish = func(images *commitCacheImages) {
 		// All frames land at one physical boundary. Publish its endpoints,
 		// never historical intermediate operations or acknowledged frames.
-		for namespace, schema := range schemas {
+		for namespace := range schemas {
 			var frames, recoveryFrames [][]Operation
 			for _, c := range commits {
 				if c.namespace == namespace {
@@ -699,10 +696,9 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 			if len(recoveryFrames) > 0 {
 				claims := states
 				if len(recoveryFrames) != len(frames) {
-					// Normal frames already published their claims at ACK.
+					// Normal frames already published relationship membership at ACK.
 					claims, _ = newCommitStates(accepted, recoveryFrames...)
 				}
-				b.publishUniqueValues(schema, claims, RecoveredUniqueClaim)
 				// Normal buffered frames published relationship membership at
 				// acknowledgement. Replaying an older generation after a newer
 				// acknowledgement must not replace the newer posting.
@@ -817,18 +813,13 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 
 // publishCommitOperations publishes only derived memory state. The commit
 // writer orders it by entity and UNIQUE value; listeners run after retirement.
-// A nil schema explicitly excludes UNIQUE claims already published at logical
-// buffered ACK. Cache/count/revision publication retains its existing timing.
-// frame is the caller's prepared commit frame: its states serve the claims, the
+// Cache/count/revision publication retains its existing timing.
+// frame is the caller's prepared commit frame: its states serve the
 // index membership and the cache images, and its operations the counts and
 // notifications, so publication reads one fold of those operations instead of
 // folding them again.
-func (b *BadgerEngine) publishCommitOperations(namespace string, schema *SchemaManager, frame commitFrame, publishCounts bool, publishRevision bool, images *commitCacheImages) {
-	if namespace == "" {
-		schema = nil
-	}
+func (b *BadgerEngine) publishCommitOperations(frame commitFrame, publishCounts bool, publishRevision bool, images *commitCacheImages) {
 	frame.states.version = images.version
-	b.publishUniqueValues(schema, frame.states, ValidatedUniqueClaim)
 	b.publishIndexMembership(frame.states)
 	images.acceptStates(frame.states)
 	b.publishCommitEffects(frame.ops, publishCounts, publishRevision)

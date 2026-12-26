@@ -126,9 +126,6 @@ func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, sche
 	if engine == nil || schema == nil {
 		return nil
 	}
-	if err := RefreshUniqueConstraintValuesForEngine(ctx, engine, schema); err != nil {
-		return err
-	}
 	if err := StreamStoredNodes(ctx, engine, StreamNodesOptions{}, func(node *Node) error {
 		// The stream yields a namespace view's user-visible ID, while index
 		// postings name stored entities the way later writes and validation

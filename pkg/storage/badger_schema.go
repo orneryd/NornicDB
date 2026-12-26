@@ -180,10 +180,6 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	sm.mu.RLock()
 	hasUnique := len(sm.uniqueConstraints) > 0
 	hasCompositeIndexes := len(sm.compositeIndexes) > 0
-	uniqueConstraints := make([]*UniqueConstraint, 0, len(sm.uniqueConstraints))
-	for _, uc := range sm.uniqueConstraints {
-		uniqueConstraints = append(uniqueConstraints, uc)
-	}
 	compositeIndexes := make([]*CompositeIndex, 0, len(sm.compositeIndexes))
 	for _, idx := range sm.compositeIndexes {
 		compositeIndexes = append(compositeIndexes, idx)
@@ -194,15 +190,12 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	}
 
 	// Reset all in-memory derived caches first.
-	for _, uc := range uniqueConstraints {
-		uc.mu.Lock()
-		uc.values = make(map[interface{}]NodeID)
-		uc.valuesCacheComplete = false
-		uc.mu.Unlock()
-	}
 	for _, idx := range compositeIndexes {
 		idx.mu.Lock()
 		idx.values = make(map[interface{}][]NodeID)
+		idx.uniqueValuesComplete.Store(false)
+		idx.unfilled.Store(true)
+		idx.incompleteValues = nil
 		idx.sharedValues, idx.sharedFull, idx.sharedPrefixes = nil, nil, nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
@@ -247,9 +240,6 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 						if err := sm.CheckUniqueConstraint(b.work.Context(), label, propName, propValue, node.ID); err != nil {
 							return fmt.Errorf("schema: rebuild unique values: namespace=%q: %w", namespace, err)
 						}
-						if err := sm.ApplyUniqueValue(b.work.Context(), label, propName, propValue, node.ID, ValidatedUniqueClaim); err != nil {
-							return err
-						}
 					}
 				}
 			}
@@ -276,11 +266,6 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 		return err
 	}
 
-	for _, uc := range uniqueConstraints {
-		uc.mu.Lock()
-		uc.valuesCacheComplete = true
-		uc.mu.Unlock()
-	}
 	for _, idx := range compositeIndexes {
 		idx.markFilled()
 	}

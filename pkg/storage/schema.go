@@ -373,16 +373,8 @@ func (sm *SchemaManager) applyConstraintLocked(ctx context.Context, c Constraint
 		panic(fmt.Sprintf("storage: non-cancellable DDL constraint-index discovery failed: %v", err))
 	}
 
-	if c.Type == ConstraintUnique && c.EffectiveEntityType() == ConstraintEntityNode && len(c.Properties) == 1 {
-		uniqueKey := nodePropertyKey{label: c.Label, property: c.Properties[0]}
-		if _, exists := sm.uniqueConstraints[uniqueKey]; !exists {
-			sm.uniqueConstraints[uniqueKey] = &UniqueConstraint{
-				Name:     c.Name,
-				Label:    c.Label,
-				Property: c.Properties[0],
-				values:   make(map[interface{}]NodeID),
-			}
-		}
+	if err := sm.bindSingleUniqueIndexLocked(ctx, c); err != nil {
+		panic(fmt.Sprintf("storage: non-cancellable UNIQUE backing-index discovery failed: %v", err))
 	}
 }
 
@@ -650,10 +642,7 @@ type UniqueConstraint struct {
 	Name     string
 	Label    string
 	Property string
-	values   map[interface{}]NodeID // Track unique values
-	// valuesCacheComplete is true once the values cache has been rebuilt from storage.
-	valuesCacheComplete bool
-	mu                  contextRWMutex
+	index    *PropertyIndex
 }
 
 // PropertyIndex is the arity-1 form of a CompositeIndex. It is a type alias
@@ -687,8 +676,9 @@ type CompositeIndex struct {
 	// fill (BackfillPropertyIndex / BackfillCompositeIndex, the startup
 	// rebuild or MarkPropertyIndexesFilled) clears it; until then they scan,
 	// as they did before the index existed.
-	unfilled atomic.Bool
-	filledAt atomic.Uint64 // the fill that made it complete (nodeIndexFills)
+	unfilled             atomic.Bool
+	filledAt             atomic.Uint64 // the fill that made it complete (nodeIndexFills)
+	uniqueValuesComplete atomic.Bool
 	// history holds what the index no longer says, once there is any, for
 	// older transactions. dropped is set when the index leaves the schema.
 	history atomic.Pointer[nodeIndexHistory]
@@ -1858,10 +1848,12 @@ func (sm *SchemaManager) DropIndex(name string) error {
 	var oldVector *VectorIndex
 	var oldRange *RangeIndex
 
+	var promotedFrom, promotedTo *UniqueConstraint
 	switch d.kind {
 	case "composite":
 		oldComposite = sm.compositeIndexes[d.key]
 		delete(sm.compositeIndexes, d.key)
+		promotedFrom, promotedTo = sm.replaceDroppedSharedUniqueIndexLocked(oldComposite)
 	case "fulltext":
 		oldFulltext = sm.fulltextIndexes[d.key]
 		delete(sm.fulltextIndexes, d.key)
@@ -1882,6 +1874,10 @@ func (sm *SchemaManager) DropIndex(name string) error {
 			// Rollback in-memory delete.
 			switch d.kind {
 			case "composite":
+				if promotedFrom != nil {
+					delete(sm.compositeIndexes, promotedTo.index.Name)
+					sm.uniqueConstraints[nodePropertyKey{label: promotedFrom.Label, property: promotedFrom.Property}] = promotedFrom
+				}
 				sm.compositeIndexes[d.key] = oldComposite
 			case "fulltext":
 				sm.fulltextIndexes[d.key] = oldFulltext
@@ -1894,6 +1890,9 @@ func (sm *SchemaManager) DropIndex(name string) error {
 		}
 	}
 
+	if promotedFrom != nil {
+		moveUniqueIndexPopulation(promotedFrom.index, promotedTo.index)
+	}
 	oldComposite.leaveSchema()
 	return nil
 }
