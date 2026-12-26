@@ -169,7 +169,7 @@
   },
   "pkg/cypher/gds_projection.go:gdsJavaValueText": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",
-    "sha256": "c9048d31d99b42b8516c850af02809d3408563f5aeb4beed984168153745d157"
+    "sha256": "afe2580fe07834abb78df0964e7861a0731f510b10d8fc9f62d41fe2fabd83df"
   },
   "pkg/cypher/json_values.go:JSONNumbers": {
     "reason": "Serialization/decoding owns a fixed wire or internal key representation; it does not narrow runtime list coordinates.",

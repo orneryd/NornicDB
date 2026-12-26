@@ -792,6 +792,34 @@ func ensureBuiltInProceduresRegistered() {
 		}, func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
 			return e.callGdsGraphProject(ctx, args)
 		}, cypherfn.CanonicalReads)
+		// The algorithm streams over a projection read the catalog entry their
+		// graphName names, as one lookup, and compute over it; a node filter's
+		// string id is a point read. gds.nodeSimilarity.rows.stream reads nothing:
+		// its rows are the statement's own.
+		for _, stream := range []struct {
+			name, arguments string
+			columns         []ProcedureColumn
+			run             ProcedureHandler
+		}{
+			{"gds.louvain.stream", "graphName :: STRING", gdsLouvainStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsLouvainStream(ctx, args)
+			}},
+			{"gds.nodeSimilarity.stream", "graphName :: STRING", gdsNodeSimilarityStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsNodeSimilarityStream(ctx, args, false)
+			}},
+			{"gds.nodeSimilarity.filtered.stream", "graphName :: STRING", gdsNodeSimilarityStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsNodeSimilarityStream(ctx, args, true)
+			}},
+			{"gds.nodeSimilarity.rows.stream", "rows :: LIST<MAP>", gdsNodeSimilarityRowsStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return callGdsNodeSimilarityRowsStream(ctx, e.databaseName(), args)
+			}},
+		} {
+			description := localization.CypherProcedureMetadata(stream.name)
+			registerProcedure(ProcedureSpec{
+				Name: stream.name, Signature: procedureReturnSignature(stream.name+"("+stream.arguments+", configuration = {} :: MAP)", stream.columns),
+				Description: description.Fallback, DescriptionMessage: description, Mode: ProcedureModeRead, MinArgs: 1, MaxArgs: 2,
+			}, stream.run, cypherfn.CanonicalReads)
+		}
 		// gds.fastRP.stream and gds.fastRP.stats read only the projection their
 		// graphName names, as one catalog lookup, and then compute the embeddings on
 		// the CPU over that retained projection: each reports the one request it

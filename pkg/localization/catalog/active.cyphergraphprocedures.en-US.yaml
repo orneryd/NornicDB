@@ -124,3 +124,114 @@
 - id: cyphergraphprocedures.unsafe_double_conversion
   description: GDS's message for a Long outside the Double import bound. Value untranslated.
   other: 'Cannot safely convert {{.Value}} into an double value'
+- id: cyphergraphprocedures.node_not_node_or_integer
+  description: GDS's message for a projected node that is neither a node nor an INTEGER. Type untranslated.
+  other: 'The node has to be either a NODE or an INTEGER, but got {{.Type}}'
+- id: cyphergraphprocedures.node_id_negative
+  description: GDS's message for a negative INTEGER node id in an aggregation projection. ID untranslated.
+  other: 'GDS expects node ids to be positive. But got a negative id of `{{.ID}}`.'
+- id: cyphergraphprocedures.config_key_missing_pair
+  description: GDS's message for a source or target setting given without its pair. Missing, Provided untranslated.
+  other: 'The configuration key ''{{.Missing}}'' is missing, but ''{{.Provided}}'' is provided. If you really meant to only provide `{{.Provided}}` with no value for `{{.Missing}}`, you can set `{{.Missing}}` to `NULL`.'
+- id: cyphergraphprocedures.relationship_type_not_string
+  description: GDS's message for a relationshipType that isn't a string. Type untranslated.
+  other: 'The value of `relationshipType` must be `String`, but was `{{.Type}}`.'
+- id: cyphergraphprocedures.undirected_types_not_projected
+  description: GDS's message for undirected types the projection has none of. Types, Projected untranslated.
+  other: 'Specified undirectedRelationshipTypes `{{.Types}}` were not projected in the graph. Projected types are: `{{.Projected}}`.'
+- id: cyphergraphprocedures.labels_true_deprecated
+  description: GDS's message for node labels given as true. Key, Variable untranslated.
+  other: 'Using `true` to load all labels is deprecated, use `{ {{.Key}}: labels({{.Variable}}) }` instead'
+- id: cyphergraphprocedures.unsupported_concurrency
+  description: GDS's message for a concurrency that isn't an integer. Type untranslated.
+  other: 'Unsupported Concurrency input of type {{.Type}}'
+- id: cyphergraphprocedures.config_parameters_merged
+  description: GDS's message for a sixth gds.graph.project argument.
+  other: 'The parameters for `nodesConfig` and `relationshipsConfig` have been merged. Update your query by merging the 4th and 5th parameter into one parameter.'
+- id: cyphergraphprocedures.graph_exists_aggregation
+  description: GDS's message for the Cypher aggregation projection of a graph name in use. Graph untranslated.
+  other: 'Graph {{.Graph}} already exists'
+- id: cyphergraphprocedures.relationship_type_empty
+  description: GDS's message for an empty relationshipType.
+  other: 'Relationship type cannot be empty'
+- id: cyphergraphprocedures.inverse_types_not_projected
+  description: GDS's message for inverseIndexedRelationshipTypes the aggregation didn't project. Types, Projected untranslated.
+  other: 'Specified inverseIndexedRelationshipTypes `{{.Types}}` were not projected in the graph. Projected types are: `{{.Projected}}`.'
+- id: cyphergraphprocedures.concurrency_below_one
+  description: GDS's message for a readConcurrency below 1. Value untranslated.
+  other: 'Valid values for Concurrency are int[1..], Value provided was `{{.Value}}`.'
+- id: cyphergraphprocedures.property_type_unknown
+  description: GDS cannot infer a projected property type from only null values.
+  other: 'Cannot infer type of property'
+- id: cyphergraphprocedures.project_distinct
+  description: DISTINCT on the GDS projection function.
+  other: "Invalid use of DISTINCT with function 'project'"
+- id: cyphergraphprocedures.graph_name_blank
+  description: GDS's message for a graph name that is empty or only whitespace. Name untranslated.
+  other: '`graphName` can not be null or blank, but it was `{{.Name}}`'
+- id: cyphergraphprocedures.graph_name_whitespace
+  description: GDS's message for a graph name with whitespace at an end. Name untranslated.
+  other: '`graphName` must not end or begin with whitespace characters, but got `{{.Name}}`.'
+- id: cyphergraphprocedures.node_label_empty
+  description: GDS's message for an empty node label.
+  other: 'Node label cannot be empty'
+- id: cyphergraphprocedures.undirected_inverse_indexed
+  description: GDS's message for a relationship type that is both undirected and inverse indexed. Type untranslated.
+  other: 'Relationship projection `{{.Type}}` cannot be UNDIRECTED and inverse indexed. Indexing the inverse orientation is only allowed for NATURAL and REVERSE.'
+- id: cyphergraphprocedures.louvain_intermediate_consecutive
+  description: GDS's message for Louvain's includeIntermediateCommunities with consecutiveIds.
+  other: '`includeIntermediateResults` and the `consecutiveIds` option cannot be used at the same time.'
+- id: cyphergraphprocedures.louvain_seeding_consecutive
+  description: GDS's message for Louvain's seedProperty with consecutiveIds.
+  other: 'Seeding and the `consecutiveIds` option cannot be used at the same time.'
+- id: cyphergraphprocedures.seed_property_not_found
+  description: GDS's message for a seedProperty the graph doesn't hold. Property, Available untranslated.
+  other: 'Seed property `{{.Property}}` not found in graph with node properties: {{.Available}}'
+- id: cyphergraphprocedures.seed_property_not_long
+  description: GDS's message for a seedProperty not holding exclusively Integer values. Property untranslated.
+  other: 'Provided seeding property `{{.Property}}` does not comprise exclusively of long values'
+- id: cyphergraphprocedures.seed_negative
+  description: GDS's message for a negative seed value.
+  other: 'Seeded values should be non-negative'
+- id: cyphergraphprocedures.upper_degree_below_degree
+  description: GDS's message for an upperDegreeCutoff below degreeCutoff.
+  other: 'The value of upperDegreeCutoff cannot be smaller than degreeCutoff'
+- id: cyphergraphprocedures.invalid_parameter_combination
+  description: GDS's message for two settings that can't be combined. First, Second untranslated.
+  other: 'Invalid parameter combination: {{.First}} combined with {{.Second}}'
+- id: cyphergraphprocedures.invalid_similarity_metric
+  description: GDS's message for an unknown similarity metric. Metric untranslated.
+  other: '{{.Metric}} is not a valid metric. Available metrics include Jaccard and Overlap'
+- id: cyphergraphprocedures.invalid_scalar_type
+  description: GDS's message for a node filter value that is neither a node nor an id. Type untranslated.
+  other: 'Invalid scalar type. Expected Long or Node but found: {{.Type}}'
+- id: cyphergraphprocedures.label_not_in_graph
+  description: GDS's message for a node filter label the graph doesn't hold. Label untranslated.
+  other: 'The label `{{.Label}}` does not exist in the graph'
+- id: cyphergraphprocedures.component_property_not_found
+  description: GDS's message for a useComponents property the graph doesn't hold. Property and Available untranslated.
+  other: 'Component property `{{.Property}}` not found in graph with node properties: {{.Available}}'
+- id: cyphergraphprocedures.invalid_list_types
+  description: GDS's message for a node filter list holding values that are neither nodes nor ids. Types untranslated.
+  other: 'Invalid types in list. Expected Longs or Nodes but found {{.Types}}'
+- id: cyphergraphprocedures.invalid_component_property
+  description: A blank component property.
+  other: 'Invalid component spec: expected a valid node property'
+- id: cyphergraphprocedures.invalid_component_spec
+  description: A component spec of the wrong type. Type, Value untranslated.
+  other: 'Invalid component spec: cannot parse type {{.Type}} with value {{.Value}}'
+- id: cyphergraphprocedures.invalid_row_similarity_metric
+  description: gds.nodeSimilarity.rows.stream's message for an unknown similarity metric. Metric untranslated.
+  other: '{{.Metric}} is not a valid metric. Available metrics are JACCARD, OVERLAP, COSINE and RESOURCE_ALLOCATION'
+- id: cyphergraphprocedures.similarity_row_not_map
+  description: gds.nodeSimilarity.rows.stream's message for an input row that is not a map. Position, Type untranslated.
+  other: 'Row {{.Position}} of the similarity rows must be a map with source and thing, but found: {{.Type}}'
+- id: cyphergraphprocedures.similarity_row_key
+  description: gds.nodeSimilarity.rows.stream's message for a row key other than source, thing and weight. Position, Key untranslated.
+  other: 'Row {{.Position}} of the similarity rows has the unexpected key `{{.Key}}`; rows take source, thing and weight'
+- id: cyphergraphprocedures.similarity_row_node
+  description: gds.nodeSimilarity.rows.stream's message for a row's source or thing that is not a node or node id. Position, Key, Type untranslated.
+  other: 'Row {{.Position}} of the similarity rows needs a node or node id for `{{.Key}}`, but found: {{.Type}}'
+- id: cyphergraphprocedures.similarity_row_weight
+  description: gds.nodeSimilarity.rows.stream's message for a row weight that is not a finite number of at least 0. Position, Weight untranslated.
+  other: 'Row {{.Position}} of the similarity rows has the weight {{.Weight}}; a weight must be a finite number of at least 0'

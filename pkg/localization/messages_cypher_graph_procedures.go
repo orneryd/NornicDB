@@ -45,7 +45,44 @@ const (
 
 	MessageCypherGraphProceduresRelationshipValueType MessageID = "cyphergraphprocedures.relationship_value_type"
 
-	MessageCypherGraphProceduresPropertyReadType MessageID = "cyphergraphprocedures.property_read_type"
+	MessageCypherGraphProceduresPropertyReadType               MessageID = "cyphergraphprocedures.property_read_type"
+	MessageCypherGraphProceduresNodeNotNodeOrInteger           MessageID = "cyphergraphprocedures.node_not_node_or_integer"
+	MessageCypherGraphProceduresNodeIDNegative                 MessageID = "cyphergraphprocedures.node_id_negative"
+	MessageCypherGraphProceduresConfigKeyMissingPair           MessageID = "cyphergraphprocedures.config_key_missing_pair"
+	MessageCypherGraphProceduresRelationshipTypeNotString      MessageID = "cyphergraphprocedures.relationship_type_not_string"
+	MessageCypherGraphProceduresUndirectedTypesNotProjected    MessageID = "cyphergraphprocedures.undirected_types_not_projected"
+	MessageCypherGraphProceduresLabelsTrueDeprecated           MessageID = "cyphergraphprocedures.labels_true_deprecated"
+	MessageCypherGraphProceduresUnsupportedConcurrency         MessageID = "cyphergraphprocedures.unsupported_concurrency"
+	MessageCypherGraphProceduresConfigParametersMerged         MessageID = "cyphergraphprocedures.config_parameters_merged"
+	MessageCypherGraphProceduresGraphExistsAggregation         MessageID = "cyphergraphprocedures.graph_exists_aggregation"
+	MessageCypherGraphProceduresRelationshipTypeEmpty          MessageID = "cyphergraphprocedures.relationship_type_empty"
+	MessageCypherGraphProceduresInverseTypesNotProjected       MessageID = "cyphergraphprocedures.inverse_types_not_projected"
+	MessageCypherGraphProceduresConcurrencyBelowOne            MessageID = "cyphergraphprocedures.concurrency_below_one"
+	MessageCypherGraphProceduresPropertyTypeUnknown            MessageID = "cyphergraphprocedures.property_type_unknown"
+	MessageCypherGraphProceduresProjectDistinct                MessageID = "cyphergraphprocedures.project_distinct"
+	MessageCypherGraphProceduresGraphNameBlank                 MessageID = "cyphergraphprocedures.graph_name_blank"
+	MessageCypherGraphProceduresGraphNameWhitespace            MessageID = "cyphergraphprocedures.graph_name_whitespace"
+	MessageCypherGraphProceduresNodeLabelEmpty                 MessageID = "cyphergraphprocedures.node_label_empty"
+	MessageCypherGraphProceduresUndirectedInverseIndexed       MessageID = "cyphergraphprocedures.undirected_inverse_indexed"
+	MessageCypherGraphProceduresLouvainIntermediateConsecutive MessageID = "cyphergraphprocedures.louvain_intermediate_consecutive"
+	MessageCypherGraphProceduresLouvainSeedingConsecutive      MessageID = "cyphergraphprocedures.louvain_seeding_consecutive"
+	MessageCypherGraphProceduresSeedPropertyNotFound           MessageID = "cyphergraphprocedures.seed_property_not_found"
+	MessageCypherGraphProceduresSeedPropertyNotLong            MessageID = "cyphergraphprocedures.seed_property_not_long"
+	MessageCypherGraphProceduresSeedNegative                   MessageID = "cyphergraphprocedures.seed_negative"
+	MessageCypherGraphProceduresUpperDegreeBelowDegree         MessageID = "cyphergraphprocedures.upper_degree_below_degree"
+	MessageCypherGraphProceduresInvalidParameterCombination    MessageID = "cyphergraphprocedures.invalid_parameter_combination"
+	MessageCypherGraphProceduresInvalidSimilarityMetric        MessageID = "cyphergraphprocedures.invalid_similarity_metric"
+	MessageCypherGraphProceduresInvalidScalarType              MessageID = "cyphergraphprocedures.invalid_scalar_type"
+	MessageCypherGraphProceduresLabelNotInGraph                MessageID = "cyphergraphprocedures.label_not_in_graph"
+	MessageCypherGraphProceduresComponentPropertyNotFound      MessageID = "cyphergraphprocedures.component_property_not_found"
+	MessageCypherGraphProceduresInvalidListTypes               MessageID = "cyphergraphprocedures.invalid_list_types"
+	MessageCypherGraphProceduresInvalidComponentProperty       MessageID = "cyphergraphprocedures.invalid_component_property"
+	MessageCypherGraphProceduresInvalidComponentSpec           MessageID = "cyphergraphprocedures.invalid_component_spec"
+	MessageCypherGraphProceduresInvalidRowSimilarityMetric     MessageID = "cyphergraphprocedures.invalid_row_similarity_metric"
+	MessageCypherGraphProceduresSimilarityRowNotMap            MessageID = "cyphergraphprocedures.similarity_row_not_map"
+	MessageCypherGraphProceduresSimilarityRowKey               MessageID = "cyphergraphprocedures.similarity_row_key"
+	MessageCypherGraphProceduresSimilarityRowNode              MessageID = "cyphergraphprocedures.similarity_row_node"
+	MessageCypherGraphProceduresSimilarityRowWeight            MessageID = "cyphergraphprocedures.similarity_row_weight"
 )
 
 // CypherGraphProceduresStreamNodesFailed identifies a wrapped projection node-stream failure.
@@ -261,4 +298,191 @@ func CypherGraphProceduresDefaultPropertyType(expected, actual string) Message {
 // CypherGraphProceduresUnsafeDoubleConversion reports a Long outside GDS import bounds.
 func CypherGraphProceduresUnsafeDoubleConversion(value string) Message {
 	return Message{ID: MessageCypherGraphProceduresUnsafeDoubleConversion, Fallback: "Cannot safely convert " + value + " into an double value", Data: map[string]any{"Value": value}}
+}
+
+// CypherGraphProceduresNodeNotNodeOrInteger is GDS's message for a projected node that is neither a node nor an INTEGER.
+func CypherGraphProceduresNodeNotNodeOrInteger(typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresNodeNotNodeOrInteger, Fallback: "The node has to be either a NODE or an INTEGER, but got " + typeName, Data: map[string]any{"Type": typeName}}
+}
+
+// CypherGraphProceduresNodeIDNegative is GDS's message for a negative INTEGER node id in an aggregation projection.
+func CypherGraphProceduresNodeIDNegative(id string) Message {
+	return Message{ID: MessageCypherGraphProceduresNodeIDNegative, Fallback: "GDS expects node ids to be positive. But got a negative id of `" + id + "`.", Data: map[string]any{"ID": id}}
+}
+
+// CypherGraphProceduresConfigKeyMissingPair is GDS's message for a source or target setting given without its pair.
+func CypherGraphProceduresConfigKeyMissingPair(missing, provided string) Message {
+	return Message{ID: MessageCypherGraphProceduresConfigKeyMissingPair, Fallback: "The configuration key '" + missing + "' is missing, but '" + provided + "' is provided. If you really meant to only provide `" + provided + "` with no value for `" + missing + "`, you can set `" + missing + "` to `NULL`.", Data: map[string]any{"Missing": missing, "Provided": provided}}
+}
+
+// CypherGraphProceduresRelationshipTypeNotString is GDS's message for a relationshipType that isn't a string.
+func CypherGraphProceduresRelationshipTypeNotString(typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresRelationshipTypeNotString, Fallback: "The value of `relationshipType` must be `String`, but was `" + typeName + "`.", Data: map[string]any{"Type": typeName}}
+}
+
+// CypherGraphProceduresUndirectedTypesNotProjected is GDS's message for undirected types the projection has none of.
+func CypherGraphProceduresUndirectedTypesNotProjected(types, projected string) Message {
+	return Message{ID: MessageCypherGraphProceduresUndirectedTypesNotProjected, Fallback: "Specified undirectedRelationshipTypes `" + types + "` were not projected in the graph. Projected types are: `" + projected + "`.", Data: map[string]any{"Types": types, "Projected": projected}}
+}
+
+// CypherGraphProceduresLabelsTrueDeprecated is GDS's message for node labels given as true.
+func CypherGraphProceduresLabelsTrueDeprecated(key, variable string) Message {
+	return Message{ID: MessageCypherGraphProceduresLabelsTrueDeprecated, Fallback: "Using `true` to load all labels is deprecated, use `{ " + key + ": labels(" + variable + ") }` instead", Data: map[string]any{"Key": key, "Variable": variable}}
+}
+
+// CypherGraphProceduresUnsupportedConcurrency is GDS's message for a concurrency that isn't an integer.
+func CypherGraphProceduresUnsupportedConcurrency(typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresUnsupportedConcurrency, Fallback: "Unsupported Concurrency input of type " + typeName, Data: map[string]any{"Type": typeName}}
+}
+
+// CypherGraphProceduresConfigParametersMerged is GDS's message for a sixth gds.graph.project argument.
+func CypherGraphProceduresConfigParametersMerged() Message {
+	return Message{ID: MessageCypherGraphProceduresConfigParametersMerged, Fallback: "The parameters for `nodesConfig` and `relationshipsConfig` have been merged. Update your query by merging the 4th and 5th parameter into one parameter."}
+}
+
+// CypherGraphProceduresGraphExistsAggregation is GDS's message for the Cypher aggregation projection of a graph name in use.
+func CypherGraphProceduresGraphExistsAggregation(graph string) Message {
+	return Message{ID: MessageCypherGraphProceduresGraphExistsAggregation, Fallback: "Graph " + graph + " already exists", Data: map[string]any{"Graph": graph}}
+}
+
+// CypherGraphProceduresRelationshipTypeEmpty is GDS's message for an empty relationshipType.
+func CypherGraphProceduresRelationshipTypeEmpty() Message {
+	return Message{ID: MessageCypherGraphProceduresRelationshipTypeEmpty, Fallback: "Relationship type cannot be empty"}
+}
+
+// CypherGraphProceduresInverseTypesNotProjected is GDS's message for inverseIndexedRelationshipTypes the aggregation didn't project.
+func CypherGraphProceduresInverseTypesNotProjected(types, projected string) Message {
+	return Message{ID: MessageCypherGraphProceduresInverseTypesNotProjected, Fallback: "Specified inverseIndexedRelationshipTypes `" + types + "` were not projected in the graph. Projected types are: `" + projected + "`.", Data: map[string]any{"Types": types, "Projected": projected}}
+}
+
+// CypherGraphProceduresConcurrencyBelowOne is GDS's message for a readConcurrency below 1.
+func CypherGraphProceduresConcurrencyBelowOne(value string) Message {
+	return Message{ID: MessageCypherGraphProceduresConcurrencyBelowOne, Fallback: "Valid values for Concurrency are int[1..], Value provided was `" + value + "`.", Data: map[string]any{"Value": value}}
+}
+
+// CypherGraphProceduresPropertyTypeUnknown identifies a projected key without
+// any non-null value from which GDS can infer its storage type.
+func CypherGraphProceduresPropertyTypeUnknown() Message {
+	return Message{ID: MessageCypherGraphProceduresPropertyTypeUnknown, Fallback: "Cannot infer type of property"}
+}
+
+// CypherGraphProceduresProjectDistinct reports DISTINCT on the projection function.
+func CypherGraphProceduresProjectDistinct() Message {
+	return Message{ID: MessageCypherGraphProceduresProjectDistinct, Fallback: "Invalid use of DISTINCT with function 'project'"}
+}
+
+// CypherGraphProceduresGraphNameBlank is GDS's message for a graph name that is empty or only whitespace.
+func CypherGraphProceduresGraphNameBlank(name string) Message {
+	return Message{ID: MessageCypherGraphProceduresGraphNameBlank, Fallback: "`graphName` can not be null or blank, but it was `" + name + "`", Data: map[string]any{"Name": name}}
+}
+
+// CypherGraphProceduresGraphNameWhitespace is GDS's message for a graph name with whitespace at an end.
+func CypherGraphProceduresGraphNameWhitespace(name string) Message {
+	return Message{ID: MessageCypherGraphProceduresGraphNameWhitespace, Fallback: "`graphName` must not end or begin with whitespace characters, but got `" + name + "`.", Data: map[string]any{"Name": name}}
+}
+
+// CypherGraphProceduresNodeLabelEmpty is GDS's message for an empty node label.
+func CypherGraphProceduresNodeLabelEmpty() Message {
+	return Message{ID: MessageCypherGraphProceduresNodeLabelEmpty, Fallback: "Node label cannot be empty"}
+}
+
+// CypherGraphProceduresUndirectedInverseIndexed is GDS's message for a relationship type that is both undirected and inverse indexed.
+func CypherGraphProceduresUndirectedInverseIndexed(relationshipType string) Message {
+	return Message{ID: MessageCypherGraphProceduresUndirectedInverseIndexed, Fallback: "Relationship projection `" + relationshipType + "` cannot be UNDIRECTED and inverse indexed. Indexing the inverse orientation is only allowed for NATURAL and REVERSE.", Data: map[string]any{"Type": relationshipType}}
+}
+
+// CypherGraphProceduresLouvainIntermediateConsecutive is GDS's message for Louvain's includeIntermediateCommunities with consecutiveIds.
+func CypherGraphProceduresLouvainIntermediateConsecutive() Message {
+	return Message{ID: MessageCypherGraphProceduresLouvainIntermediateConsecutive, Fallback: "`includeIntermediateResults` and the `consecutiveIds` option cannot be used at the same time."}
+}
+
+// CypherGraphProceduresLouvainSeedingConsecutive is GDS's message for Louvain's seedProperty with consecutiveIds.
+func CypherGraphProceduresLouvainSeedingConsecutive() Message {
+	return Message{ID: MessageCypherGraphProceduresLouvainSeedingConsecutive, Fallback: "Seeding and the `consecutiveIds` option cannot be used at the same time."}
+}
+
+// CypherGraphProceduresSeedPropertyNotFound is GDS's message for a seedProperty the graph doesn't hold.
+func CypherGraphProceduresSeedPropertyNotFound(property, available string) Message {
+	return Message{ID: MessageCypherGraphProceduresSeedPropertyNotFound, Fallback: "Seed property `" + property + "` not found in graph with node properties: " + available, Data: map[string]any{"Property": property, "Available": available}}
+}
+
+// CypherGraphProceduresSeedPropertyNotLong is GDS's message for a seedProperty not holding exclusively Integer values.
+func CypherGraphProceduresSeedPropertyNotLong(property string) Message {
+	return Message{ID: MessageCypherGraphProceduresSeedPropertyNotLong, Fallback: "Provided seeding property `" + property + "` does not comprise exclusively of long values", Data: map[string]any{"Property": property}}
+}
+
+// CypherGraphProceduresSeedNegative is GDS's message for a negative seed value.
+func CypherGraphProceduresSeedNegative() Message {
+	return Message{ID: MessageCypherGraphProceduresSeedNegative, Fallback: "Seeded values should be non-negative"}
+}
+
+// CypherGraphProceduresUpperDegreeBelowDegree is GDS's message for an upperDegreeCutoff below degreeCutoff.
+func CypherGraphProceduresUpperDegreeBelowDegree() Message {
+	return Message{ID: MessageCypherGraphProceduresUpperDegreeBelowDegree, Fallback: "The value of upperDegreeCutoff cannot be smaller than degreeCutoff"}
+}
+
+// CypherGraphProceduresInvalidParameterCombination is GDS's message for two settings that can't be combined.
+func CypherGraphProceduresInvalidParameterCombination(first, second string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidParameterCombination, Fallback: "Invalid parameter combination: " + first + " combined with " + second, Data: map[string]any{"First": first, "Second": second}}
+}
+
+// CypherGraphProceduresInvalidSimilarityMetric is GDS's message for an unknown similarity metric.
+func CypherGraphProceduresInvalidSimilarityMetric(metric string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidSimilarityMetric, Fallback: metric + " is not a valid metric. Available metrics include Jaccard and Overlap", Data: map[string]any{"Metric": metric}}
+}
+
+// CypherGraphProceduresInvalidScalarType is GDS's message for a node filter value that is neither a node nor an id.
+func CypherGraphProceduresInvalidScalarType(typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidScalarType, Fallback: "Invalid scalar type. Expected Long or Node but found: " + typeName, Data: map[string]any{"Type": typeName}}
+}
+
+// CypherGraphProceduresLabelNotInGraph is GDS's message for a node filter label the graph doesn't hold.
+func CypherGraphProceduresLabelNotInGraph(label string) Message {
+	return Message{ID: MessageCypherGraphProceduresLabelNotInGraph, Fallback: "The label `" + label + "` does not exist in the graph", Data: map[string]any{"Label": label}}
+}
+
+// CypherGraphProceduresComponentPropertyNotFound is GDS's message for a
+// useComponents property the graph doesn't hold.
+func CypherGraphProceduresComponentPropertyNotFound(property, available string) Message {
+	return Message{ID: MessageCypherGraphProceduresComponentPropertyNotFound, Fallback: "Component property `" + property + "` not found in graph with node properties: " + available, Data: map[string]any{"Property": property, "Available": available}}
+}
+
+// CypherGraphProceduresInvalidListTypes is GDS's message for a node filter list holding values that are neither nodes nor ids.
+func CypherGraphProceduresInvalidListTypes(types string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidListTypes, Fallback: "Invalid types in list. Expected Longs or Nodes but found " + types, Data: map[string]any{"Types": types}}
+}
+
+// CypherGraphProceduresInvalidComponentProperty reports a blank component property.
+func CypherGraphProceduresInvalidComponentProperty() Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidComponentProperty, Fallback: "Invalid component spec: expected a valid node property"}
+}
+
+// CypherGraphProceduresInvalidComponentSpec reports a component spec of the wrong type.
+func CypherGraphProceduresInvalidComponentSpec(kind, value string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidComponentSpec, Fallback: "Invalid component spec: cannot parse type " + kind + " with value " + value, Data: map[string]any{"Type": kind, "Value": value}}
+}
+
+// CypherGraphProceduresInvalidRowSimilarityMetric is gds.nodeSimilarity.rows.stream's message for an unknown similarity metric.
+func CypherGraphProceduresInvalidRowSimilarityMetric(metric string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidRowSimilarityMetric, Fallback: metric + " is not a valid metric. Available metrics are JACCARD, OVERLAP, COSINE and RESOURCE_ALLOCATION", Data: map[string]any{"Metric": metric}}
+}
+
+// CypherGraphProceduresSimilarityRowNotMap is gds.nodeSimilarity.rows.stream's message for an input row that is not a map.
+func CypherGraphProceduresSimilarityRowNotMap(position, typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresSimilarityRowNotMap, Fallback: "Row " + position + " of the similarity rows must be a map with source and thing, but found: " + typeName, Data: map[string]any{"Position": position, "Type": typeName}}
+}
+
+// CypherGraphProceduresSimilarityRowKey is gds.nodeSimilarity.rows.stream's message for a row key other than source, thing and weight.
+func CypherGraphProceduresSimilarityRowKey(position, key string) Message {
+	return Message{ID: MessageCypherGraphProceduresSimilarityRowKey, Fallback: "Row " + position + " of the similarity rows has the unexpected key `" + key + "`; rows take source, thing and weight", Data: map[string]any{"Key": key, "Position": position}}
+}
+
+// CypherGraphProceduresSimilarityRowNode is gds.nodeSimilarity.rows.stream's message for a row's source or thing that is not a node or node id.
+func CypherGraphProceduresSimilarityRowNode(position, key, typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresSimilarityRowNode, Fallback: "Row " + position + " of the similarity rows needs a node or node id for `" + key + "`, but found: " + typeName, Data: map[string]any{"Key": key, "Position": position, "Type": typeName}}
+}
+
+// CypherGraphProceduresSimilarityRowWeight is gds.nodeSimilarity.rows.stream's message for a row weight that is not a finite number of at least 0.
+func CypherGraphProceduresSimilarityRowWeight(position, weight string) Message {
+	return Message{ID: MessageCypherGraphProceduresSimilarityRowWeight, Fallback: "Row " + position + " of the similarity rows has the weight " + weight + "; a weight must be a finite number of at least 0", Data: map[string]any{"Position": position, "Weight": weight}}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"slices"
 	"sort"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -348,13 +349,34 @@ func algorithmWorkFor(ctx context.Context) algorithmWork {
 
 // charge counts one unit of algorithm work and returns the caller's error once
 // the stride is spent.
-func (w *algorithmWork) charge() error {
-	w.left--
+func (w *algorithmWork) charge() error { return w.chargeUnits(1) }
+
+// chargeUnits counts units of work that one step does without a look in
+// between, such as the comparison of two adjacency lists.
+func (w *algorithmWork) chargeUnits(units int) error {
+	w.left -= units
 	if w.left > 0 {
 		return nil
 	}
 	w.left = pipelineMaterializedCancelCheck
 	return w.ctx.Err()
+}
+
+// sortAlgorithmWork sorts items stably and counts each comparison as work, so a
+// caller that cancels doesn't wait for the sort of a very long adjacency list.
+// After an error the items are in no particular order.
+func sortAlgorithmWork[T any](work *algorithmWork, items []T, compare func(a, b T) int) error {
+	var stopped error
+	slices.SortStableFunc(items, func(a, b T) int {
+		if stopped == nil {
+			stopped = work.charge()
+		}
+		if stopped != nil {
+			return 0
+		}
+		return compare(a, b)
+	})
+	return stopped
 }
 
 // computePageRank ranks the given nodes over the relationships between

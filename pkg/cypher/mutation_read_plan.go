@@ -210,10 +210,7 @@ func syntaxAggregates(items cypherantlr.SyntaxNode) (aggregates bool) {
 		case cypherantlr.CypherParserRULE_countAll:
 			aggregates = true
 		case cypherantlr.CypherParserRULE_functionInvocation:
-			switch syntaxCallName(node) {
-			case "count", "sum", "avg", "min", "max", "collect", "stdev", "stdevp", "percentilecont", "percentiledisc":
-				aggregates = true
-			}
+			aggregates = aggregates || aggregateCallName(syntaxCallName(node))
 		}
 		return nil
 	})

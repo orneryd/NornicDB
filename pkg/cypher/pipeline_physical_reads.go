@@ -442,7 +442,9 @@ var pipelineStructuralReads = map[string]pipelineStructuralRead{
 func pipelineCallInputOf(name string) pipelineCallInput {
 	// Aggregates own their arguments independently of scalar registrations.
 	// count(entity) consumes existence/identity, not the entity's property body.
-	if name == "count" {
+	// So does gds.graph.project(…) of its nodes; what its other arguments read
+	// they name themselves.
+	if name == "count" || name == gdsProjectAggregate {
 		return pipelineCallHeader
 	}
 	if image, registered := cypherfn.InputImageOf(name); registered {
@@ -471,7 +473,7 @@ func pipelineHeaderRead(name string, everyRow bool) pipelineNodeObservation {
 			return pipelineNodeExistence
 		}
 		return pipelineNodeIdentity
-	case "id", "elementid":
+	case "id", "elementid", gdsProjectAggregate:
 		return pipelineNodeIdentity
 	case "type":
 		return pipelineNodeType
