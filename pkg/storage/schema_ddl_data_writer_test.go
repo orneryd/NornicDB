@@ -27,6 +27,7 @@ package storage
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -493,4 +494,82 @@ func TestSchemaDDLFirstTokenPublication(t *testing.T) {
 			require.Equal(t, published, indexed)
 		})
 	}
+}
+
+func TestOnlineNodeIndexReconcilesPublicationTail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	fixture := newSchemaDDLFixture(t, "online_tail")
+	fixture.seed(t, "keep", "delete")
+
+	ddl, view := fixture.beginStagedDDL(t)
+	require.NoError(t, view.AddCompositeIndex("w_v", "W", []string{"v"}))
+	online, err := ddl.BuildOnlineNodeIndex(ctx, "w_v")
+	require.NoError(t, err)
+	require.True(t, online)
+	require.NoError(t, ddl.StageSchemaChanges())
+	fixture.writeThroughEngine(t, "early", "early")
+	require.NoError(t, ddl.PrepareOnlineSchemaCommit(ctx))
+
+	lateID := NodeID(fixture.namespace + ":late")
+	_, err = fixture.engine.CreateNode(ctx, &Node{
+		ID:         lateID,
+		Labels:     []string{"W"},
+		Properties: map[string]interface{}{"v": "late"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, fixture.engine.DeleteNode(ctx, NodeID(fixture.namespace+":seed-delete")))
+	_, published := fixture.schema.GetCompositeIndex("w_v")
+	require.False(t, published)
+
+	require.NoError(t, ddl.CommitContext(ctx))
+	for _, value := range []string{"keep", "early", "late"} {
+		ids, err := fixture.schema.PropertyIndexLookup(ctx, "W", "v", value)
+		require.NoError(t, err)
+		require.Len(t, ids, 1, value)
+	}
+	ids, err := fixture.schema.PropertyIndexLookup(ctx, "W", "v", "delete")
+	require.NoError(t, err)
+	require.Empty(t, ids)
+}
+
+// A racing large publication must neither leave a partial index nor keep the
+// writer gate held for another full pass. Retrying can build the same index
+// from a newer snapshot and include the successful peer's writes.
+func TestOnlineNodeIndexRejectsOversizedPublicationTail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	fixture := newSchemaDDLFixture(t, "online_large_tail")
+	fixture.seed(t, "seed")
+	begin := func() *BadgerTransaction {
+		ddl, view := fixture.beginStagedDDL(t)
+		require.NoError(t, view.AddCompositeIndex("w_v", "W", []string{"v"}))
+		online, err := ddl.BuildOnlineNodeIndex(ctx, "w_v")
+		require.NoError(t, err)
+		require.True(t, online)
+		require.NoError(t, ddl.StageSchemaChanges())
+		require.NoError(t, ddl.PrepareOnlineSchemaCommit(ctx))
+		return ddl
+	}
+	ddl := begin()
+
+	batch := make([]*Node, maxOnlineNodeIndexPublicationChanges+1)
+	for index := range batch {
+		batch[index] = &Node{
+			ID:         NodeID(fixture.namespace + ":bulk-" + strconv.Itoa(index)),
+			Labels:     []string{"W"},
+			Properties: map[string]interface{}{"v": "bulk"},
+		}
+	}
+	require.NoError(t, fixture.engine.BulkCreateNodes(ctx, batch))
+	err := ddl.CommitContext(ctx)
+	require.ErrorIs(t, err, ErrConflict)
+	require.ErrorContains(t, err, "too many writes overlapped index publication")
+	_, published := fixture.schema.GetCompositeIndex("w_v")
+	require.False(t, published)
+
+	require.NoError(t, begin().CommitContext(ctx))
+	ids, err := fixture.schema.PropertyIndexLookup(ctx, "W", "v", "bulk")
+	require.NoError(t, err)
+	require.Len(t, ids, len(batch))
 }

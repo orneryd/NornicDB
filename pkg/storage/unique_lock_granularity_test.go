@@ -302,7 +302,11 @@ func acquireLocksForTest(sm *SchemaManager, keys []uniqueConstraintLockKey) func
 
 // lockNodesForTest projects node values for a fresh registry owner.
 func lockNodesForTest(sm *SchemaManager, nodes ...*Node) func() {
-	keys, err := sm.appendConstraintValueKeys(context.Background(), nil, nodes, nil)
+	images := make([]nodeValueImage, len(nodes))
+	for i, node := range nodes {
+		images[i].node = node
+	}
+	keys, err := sm.appendConstraintValueKeys(context.Background(), nil, images, nil)
 	if err != nil {
 		panic(err)
 	}

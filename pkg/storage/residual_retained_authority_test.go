@@ -28,7 +28,7 @@ func TestResidualRetainedAuthorityAdmission(t *testing.T) {
 	prepared, err := tx.PrepareEntityCommit(ctx, EntityCommitRequest{LogicalID: "retained-context"})
 	require.NoError(t, err)
 	t.Cleanup(prepared.Abort)
-	keys, keyErr := schema.appendConstraintValueKeys(ctx, nil, []*Node{before}, nil)
+	keys, keyErr := schema.appendConstraintValueKeys(ctx, nil, []nodeValueImage{{node: before}}, nil)
 	require.NoError(t, keyErr)
 	require.NotEmpty(t, keys)
 	releasePeer, err := schema.acquireUniqueConstraintCommitLocks(context.Background(), "peer", keys)

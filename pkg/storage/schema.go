@@ -1078,6 +1078,17 @@ func (sm *SchemaManager) SeekableCompositeIndexesForLabel(ctx context.Context, l
 // fill never marks an unfilled index ready; the DDL owner discards a canceled
 // staged declaration before it becomes visible.
 func (sm *SchemaManager) BackfillCompositeIndex(ctx context.Context, name string, entries map[NodeID]map[string]interface{}) error {
+	return sm.backfillCompositeIndex(ctx, name, func(_ *CompositeIndex, visit func(NodeID, map[string]interface{}) error) error {
+		for nodeID, props := range entries {
+			if err := visit(nodeID, props); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (sm *SchemaManager) backfillCompositeIndex(ctx context.Context, name string, stream func(*CompositeIndex, func(NodeID, map[string]interface{}) error) error) error {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return err
 	}
@@ -1102,16 +1113,16 @@ func (sm *SchemaManager) BackfillCompositeIndex(ctx context.Context, name string
 		return err
 	}
 	defer endPendingRead(source)
-	for nodeID, props := range entries {
+	if err := stream(idx, func(nodeID NodeID, props map[string]interface{}) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !view.keep(nodeID) {
-			continue
+			return nil
 		}
-		if err := idx.IndexNode(ctx, nodeID, props); err != nil {
-			return err
-		}
+		return idx.IndexNode(ctx, nodeID, props)
+	}); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err

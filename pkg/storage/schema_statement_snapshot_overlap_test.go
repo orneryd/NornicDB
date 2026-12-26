@@ -46,13 +46,9 @@ func stageSchemaIndex(t *testing.T, tx *BadgerTransaction, namespace, name strin
 	require.NoError(t, tx.StageSchemaChanges())
 }
 
-// startSnapshot runs an automatic snapshot and reports which admission the
-// snapshot blocks on first: the WAL engine's mutation admission (the schema
-// statement's own admission is holding it back, which is the order this issue
-// requires) or the engine's write barrier (the snapshot reached the
-// write-behind flush while the statement holds that barrier exclusively, which
-// is the inversion S58 reports).
-func startSnapshot(t *testing.T, owner *WALEngine, engine *BadgerEngine, run func() error) (<-chan error, <-chan any) {
+// startJournalAdmissionProbe runs an operation and reports which of the
+// journal mutation or storage lifecycle admissions it waits on first.
+func startJournalAdmissionProbe(t *testing.T, owner *WALEngine, engine *BadgerEngine, run func() error) (<-chan error, <-chan any) {
 	t.Helper()
 	blocked := make(chan any, 4)
 	restore := setAdmissionWaitObserver(func(blockedBy any, _ context.Context) {
@@ -154,7 +150,7 @@ func TestSchemaStatementSnapshotOverlapDoesNotDeadlock(t *testing.T) {
 	require.NoError(t, err)
 	stageSchemaIndex(t, tx, "s58", "s58_snapshot_overlap")
 
-	snapshotDone, blocked := startSnapshot(t, owner, engine, func() error {
+	snapshotDone, blocked := startJournalAdmissionProbe(t, owner, engine, func() error {
 		return owner.createSnapshotAndCompact(ctx, saveCompactionSnapshot)
 	})
 	require.Equal(t, any(&owner.mutationMu), awaitSnapshotAdmission(t, snapshotDone, blocked),
@@ -182,7 +178,7 @@ func TestSchemaStatementSnapshotOverlapRollbackDoesNotDeadlock(t *testing.T) {
 	require.NoError(t, err)
 	stageSchemaIndex(t, tx, "s58", "s58_snapshot_rollback")
 
-	snapshotDone, blocked := startSnapshot(t, owner, engine, func() error {
+	snapshotDone, blocked := startJournalAdmissionProbe(t, owner, engine, func() error {
 		return owner.createSnapshotAndCompact(ctx, saveCompactionSnapshot)
 	})
 	require.Equal(t, any(&owner.mutationMu), awaitSnapshotAdmission(t, snapshotDone, blocked),
@@ -244,4 +240,52 @@ func TestSchemaStatementWaitsForDurablePublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Managed committers call PublishCommit directly. An online build must be
+// able to release its WAL lease and later take it before the write barrier,
+// even when exclusive WAL maintenance gets the gate in between.
+func TestOnlineNodeIndexReacquiresWALBeforeWriteBarrier(t *testing.T) {
+	owner, engine := newSchemaSnapshotOwner(t)
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	schema := owner.GetSchemaForNamespace("s58")
+	_, err := owner.CreateNode(ctx, &Node{
+		ID: "s58:indexed", Labels: []string{"Item"},
+		Properties: map[string]any{"k": int64(2)},
+	})
+	require.NoError(t, err)
+	tx, err := schema.BeginSchemaTransaction(ctx, owner.BeginTransaction)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("s58"))
+	view, err := tx.Schema(OrdinarySchemaChanges)
+	require.NoError(t, err)
+	require.NoError(t, view.AddCompositeIndex("online_item", "Item", []string{"k"}))
+	online, err := tx.BuildOnlineNodeIndex(ctx, "online_item")
+	require.NoError(t, err)
+	require.True(t, online)
+	require.NoError(t, tx.StageSchemaChanges())
+	require.NoError(t, tx.PrepareOnlineSchemaCommit(ctx))
+
+	before := owner.wal.sequence.Load()
+	require.True(t, owner.mutationMu.TryLock(), "the build must release journal admission")
+	holdingWAL := true
+	defer func() {
+		if holdingWAL {
+			owner.mutationMu.Unlock()
+		}
+	}()
+	done, blocked := startJournalAdmissionProbe(t, owner, engine, func() error { return tx.CommitContext(ctx) })
+	require.Equal(t, any(&owner.mutationMu), awaitSnapshotAdmission(t, done, blocked))
+	require.True(t, engine.writeBarrier.TryLock(), "online publication must not hold the storage gate while waiting for WAL")
+	engine.writeBarrier.Unlock()
+	owner.mutationMu.Unlock()
+	holdingWAL = false
+	awaitSnapshotCompletion(t, done)
+
+	require.Greater(t, owner.wal.sequence.Load(), before, "the direct commit must journal the definition")
+	ids, err := schema.PropertyIndexLookup(ctx, "Item", "k", int64(2))
+	require.NoError(t, err)
+	require.Equal(t, []NodeID{"s58:indexed"}, ids)
 }
