@@ -1762,5 +1762,15 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	if projection, safe, _ := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint); safe {
 		plan.projection = projection
 	}
+	if hint.earlyLimit > 0 && plan.candidateCount() > hint.earlyLimit {
+		plan.limit = hint.earlyLimit
+		holds := func(*storage.Node) bool { return true }
+		if whereClause != "" {
+			holds = e.compileNodeWhereFilter(ctx, nodePattern.variable, whereClause)
+		}
+		plan.admits = func(node *storage.Node) bool {
+			return e.pipelineNodeMatchesPattern(ctx, node, nodePattern) && holds(node)
+		}
+	}
 	return e.readNodeIndexCandidatePlan(ctx, plan)
 }

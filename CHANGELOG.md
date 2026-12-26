@@ -413,6 +413,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every path.
 - `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the
   `MATCH` before it read the whole label.
+- `LIMIT` ends the read behind an index too (N152-1145). A condition that an index
+  answers read the node of every match before it kept the first five, which could
+  make a statement slower with an index than without one.
 
 ## [1.5.6]
 

@@ -102,6 +102,12 @@ type nodeIndexCandidatePlan struct {
 	pattern nodePatternInfo
 	where   string
 	params  map[string]interface{}
+
+	// limit, when positive, is how many nodes are enough. Only a node that admits
+	// lets through counts: it tests the whole pattern and WHERE, and nothing tests
+	// them again.
+	limit  int
+	admits func(*storage.Node) bool
 }
 
 // canUseNodePropertyIndexForFGAC checks permission before reading a posting or
@@ -282,16 +288,20 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			labels:     plan.pattern.labels,
 			properties: plan.pattern.properties,
 			projection: plan.projection,
+			limit:      plan.limit,
+			admits:     plan.admits,
 		}, nil)
 		if err != nil {
 			return nil, false, false, err
 		}
-		return nodes, plan.whereApplied, true, nil
+		return nodes, plan.whereApplied || plan.limit > 0, true, nil
 	case nodeCandidateIndexedProperty:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIndexedProperty,
 			labels:     plan.pattern.labels,
 			projection: plan.projection,
+			limit:      plan.limit,
+			admits:     plan.admits,
 		}, nil)
 		if err != nil {
 			return nil, false, false, err
@@ -303,6 +313,8 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadInline,
 			projection: plan.projection,
+			limit:      plan.limit,
+			admits:     plan.admits,
 		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
@@ -311,6 +323,8 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadSeek,
 			projection: plan.projection,
+			limit:      plan.limit,
+			admits:     plan.admits,
 		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
@@ -322,7 +336,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	// WHERE, so the pattern's own inline properties are the residual filter
 	// they were after the index read. A point seek (and the inline seek) builds
 	// its own slice; a range or IS NOT NULL read fills its candidate slice.
-	if len(plan.pattern.properties) > 0 {
+	if len(plan.pattern.properties) > 0 && plan.limit <= 0 {
 		if plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
 			nodes = e.filterOwnedNodesByProperties(nodes, plan.pattern.properties)
 		} else {
@@ -335,7 +349,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	// against the whole list again (quadratic in the list for a list that
 	// names every node). Checked only once the index answered, so a read that
 	// takes another route doesn't parse its WHERE for it.
-	exact := plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
+	exact := plan.limit > 0 || plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
 	return nodes, exact, true, nil
 }
 
@@ -377,6 +391,11 @@ type nodeCandidateRead struct {
 	// the properties the identity route admits both.
 	labels     []string
 	properties map[string]interface{}
+
+	// limit and admits are the plan's: the read ends when limit nodes have passed
+	// both the policy and admits.
+	limit  int
+	admits func(*storage.Node) bool
 }
 
 // readNodeCandidates hydrates one route's listed candidates: it reads each ID's
@@ -400,7 +419,11 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		// without a read.
 		return []*storage.Node{}, nil
 	}
-	nodes := make([]*storage.Node, 0, len(ids))
+	enough := len(ids)
+	if req.limit > 0 {
+		enough = min(enough, req.limit)
+	}
+	nodes := make([]*storage.Node, 0, enough)
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -436,7 +459,12 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		}
-		nodes = append(nodes, node)
+		if req.limit > 0 && !req.admits(node) {
+			continue
+		}
+		if nodes = append(nodes, node); len(nodes) == enough {
+			break
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

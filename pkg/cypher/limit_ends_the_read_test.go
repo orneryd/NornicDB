@@ -2,6 +2,8 @@ package cypher
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -184,4 +186,89 @@ func TestOrderedLimitReturnsEveryRowThereIs(t *testing.T) {
 		require.NoError(t, err, statement)
 		require.Equal(t, [][]interface{}{{int64(21)}, {int64(22)}}, result.Rows, statement)
 	}
+}
+
+// indexedReadStore is limitedReadStore with an index on q and on s, nodes with both of two
+// labels that are indexed, and values that several nodes share (g).
+func indexedReadStore(t *testing.T) *StorageExecutor {
+	exec := limitedReadStore(t)
+	for _, statement := range []string{
+		"MATCH (n:L) SET n.g = n.q % 4", "MATCH (n:L) WHERE n.q > 30 SET n:M",
+		"CREATE INDEX FOR (n:L) ON (n.q)", "CREATE INDEX FOR (n:L) ON (n.s)", "CREATE INDEX FOR (n:L) ON (n.g)", "CREATE INDEX FOR (n:M) ON (n.g)",
+	} {
+		_, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+	}
+	return exec
+}
+
+func (r *readCounters) sought() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if counter := r.counters[queryprofile.KindNodeByIDSeek]; counter != nil {
+		_, hits := counter.Values()
+		return hits
+	}
+	return 0
+}
+
+// A LIMIT ends the read of the nodes that an index lists. What a residual condition refuses
+// does not count, so every row there is comes back.
+func TestLimitEndsTheReadBehindAnIndex(t *testing.T) {
+	params := map[string]interface{}{"x": int64(0), "last": int64(58), "w": "w", "p": 0.5, "ids": []interface{}{int64(1), int64(2)}, "g": []interface{}{int64(1), int64(1), int64(2)}}
+	for _, test := range []struct {
+		statement string
+		rows      int
+		read      int64 // at most
+	}{
+		{"MATCH (n:L) WHERE n.q > 0 RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L {s: 'w'}) RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.s = $w RETURN n.key SKIP 2 LIMIT 5", 5, 7},
+		{"MATCH (n:L) WHERE n.q IS NOT NULL RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.g IN $g RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 SET n.done = 1 RETURN n.key", 5, 10},
+		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 WHERE n.s = $w RETURN n.key", 5, 5},
+		{"OPTIONAL MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.s = $w AND n.key = 'k60' RETURN n.key LIMIT 5", 1, 60},
+		{"MATCH (n:L) WHERE n.q > $x AND n.key = 'k60' RETURN n.key LIMIT 5", 1, 60},
+		{"MATCH (n:L) WHERE n.s = $w AND rand() < $p RETURN n.key LIMIT 5", 5, 60},
+		{"MATCH p = (n:L) WHERE n.s = $w AND length(p) = 0 AND n.q > $last RETURN n.key LIMIT 5", 2, 60},
+		{"MATCH (n:L {s: 'w'}) WHERE n.q % 30 = 0 RETURN n.key LIMIT 5", 2, 60},
+		{"MATCH (n:L:M) WHERE n.g = 1 RETURN n.key LIMIT 5", 5, 15},
+		{"MATCH (n:L:M {g: 1}) RETURN n.key LIMIT 50", 7, 60},
+		{"UNWIND $ids AS i MATCH (n:L) WHERE n.g = i RETURN i, n.key LIMIT 20", 20, 60},
+		{"UNWIND $ids AS i MATCH (n:L) WHERE n.s = $w RETURN i, n.key LIMIT 8", 8, 16},
+	} {
+		t.Run(test.statement, func(t *testing.T) {
+			exec := indexedReadStore(t)
+			reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+			result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), test.statement, params)
+			require.NoError(t, err)
+			require.Len(t, result.Rows, test.rows)
+			require.LessOrEqual(t, reads.sought()+reads.scanned(), test.read, "nodes read for the LIMIT")
+			seen := map[string]bool{}
+			for _, row := range result.Rows {
+				seen[fmt.Sprint(row)] = true
+			}
+			require.Len(t, seen, test.rows, "a node came twice: %v", result.Rows)
+		})
+	}
+}
+
+// A node that an index lists and that is gone when it is read does not count.
+func TestLimitDoesNotCountANodeThatIsGone(t *testing.T) {
+	exec := limitedReadStore(t)
+	result, err := exec.Execute(t.Context(), "MATCH (n:L) WHERE n.q > 57 RETURN elementId(n)", nil)
+	require.NoError(t, err)
+	ids := []storage.NodeID{"gone"}
+	for _, row := range result.Rows {
+		id := row[0].(string)
+		ids = append(ids, storage.NodeID(id[strings.LastIndex(id, ":")+1:]), "gone")
+	}
+	nodes, err := exec.readNodeCandidates(t.Context(), exec.storage, ids, nodeCandidateRead{
+		policy: nodeCandidateReadIndexedProperty, labels: []string{"L"}, limit: 2, admits: func(*storage.Node) bool { return true },
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, nodes, 2)
 }

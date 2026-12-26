@@ -118,7 +118,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	if _, orIn, err := e.planPropertyIndexInOrParam(ctx, nodePattern, nodeSeekPlanFor(ctx, whereClause, nodePattern.variable), params); err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	} else if orIn {
-		candidates, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{})
+		candidates, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 		if err != nil {
 			return newPipelineDispatchOutcome(nil, true, err)
 		}

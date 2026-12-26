@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -119,5 +120,22 @@ func TestOrderedReadNamesTheMatchedNode(t *testing.T) {
 			continue
 		}
 		require.Equal(t, test.rows, result.Rows, test.statement)
+	}
+}
+
+// An OR over an index and an EXISTS that one node answers read no more nodes than they need.
+func TestLimitReachesEveryIndexRead(t *testing.T) {
+	exec := finalReadStore(t)
+	for statement, read := range map[string]int64{
+		"MATCH (n:V) WHERE n.g IN $a OR n.q IN $b RETURN n.q LIMIT 3":        60, // of the 400 listed about half pass
+		"MATCH (n:V) WHERE n.g IN $a OR n.q IN $b RETURN n.q SKIP 2 LIMIT 3": 60,
+		"RETURN EXISTS { (n:V {g: 1}) } AS found":                            1,
+		"MATCH (e:E {q: -1}) WHERE EXISTS { (n:V {g: 1}) } RETURN e.q":       1,
+	} {
+		reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+		result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), statement, map[string]interface{}{"a": []interface{}{int64(0)}, "b": []interface{}{int64(1)}})
+		require.NoError(t, err, statement)
+		require.NotEmpty(t, result.Rows, statement)
+		require.LessOrEqual(t, reads.sought(), read, statement)
 	}
 }
