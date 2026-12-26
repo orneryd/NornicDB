@@ -768,6 +768,7 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 		if recorded := getExpressionFailure(ctx); recorded != nil && outcome.err == nil {
 			outcome = newPipelineDispatchOutcome(nil, true, recorded)
 		}
+		outcome = outcome.unlessStopped(ctx)
 	}()
 	hasCallSubquery := firstTopLevelCallSubquery(ctx, cypher) >= 0
 	clauses, ok := canExecuteAsPipeline(ctx, cypher)

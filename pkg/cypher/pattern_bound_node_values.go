@@ -24,7 +24,7 @@ func validateBoundPatternNodes(ctx context.Context, rows []pipelineRow, body str
 	variables, cached := patternNodeVariables.get(body)
 	if !cached {
 		variables = extractNodeVariables(matchPatternStructure(ctx, body))
-		patternNodeVariables.put(body, variables)
+		patternNodeVariables.keep(ctx, body, variables)
 	}
 	for _, row := range rows {
 		for _, variable := range variables {

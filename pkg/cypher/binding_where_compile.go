@@ -234,7 +234,7 @@ func (e *StorageExecutor) getCompiledBindingWhere(ctx context.Context, whereClau
 		return predicate
 	}
 	if predicate, ok := e.tryCompileBindingWhere(ctx, key); ok {
-		compiledBindingWhereCache.put(key, predicate)
+		compiledBindingWhereCache.keep(ctx, key, predicate)
 		return predicate
 	}
 	// Generic predicates may consult this executor's graph (for example, a
@@ -339,7 +339,7 @@ func (e *StorageExecutor) getCompiledBindingWhereIfSupported(ctx context.Context
 	}
 	predicate, ok := e.tryCompileBindingWhere(ctx, key)
 	if ok {
-		compiledSupportedBindingWhereCache.put(key, predicate)
+		compiledSupportedBindingWhereCache.keep(ctx, key, predicate)
 	}
 	return predicate, ok
 }
@@ -351,7 +351,7 @@ func (e *StorageExecutor) getCompiledBindingWhereTruthIfSupported(ctx context.Co
 	}
 	truth, ok := e.tryCompileBindingWhereTruth(ctx, key)
 	if ok {
-		compiledSupportedBindingWhereTruthCache.put(key, truth)
+		compiledSupportedBindingWhereTruthCache.keep(ctx, key, truth)
 	}
 	return truth, ok
 }

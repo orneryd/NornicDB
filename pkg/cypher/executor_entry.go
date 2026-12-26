@@ -741,7 +741,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration, statement.embedders.used()...)
+			e.keepResult(ctx, fabricResultCacheKey, result, cypher, HotPathTrace{}, embeddingGeneration, statement.embedders)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -1216,7 +1216,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
+		e.keepResult(ctx, resultCacheKey, result, cypher, e.LastHotPathTrace(), embeddingGeneration, statement.embedders)
 	}
 
 	e.invalidateCachesForQuery(ctx, info)
@@ -1233,6 +1233,16 @@ func (e *StorageExecutor) armClientStream(stream *ResultStream, delivery resultD
 	stream.borrows = delivery == transportDelivery
 	stream.statement, stream.owner, stream.rewrite = statement, e, rewrite
 	stream.armed = true
+}
+
+// keepResult puts the answer of a statement into the result cache; no route does it by
+// itself. Once ctx is done the statement was stopped: its rows may be a part of the
+// answer, and nobody else gets them (N152-1266).
+func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, embedders *statementEmbedders) {
+	if ctx.Err() != nil {
+		return
+	}
+	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, embedders.used()...)
 }
 
 // maxResults is the database's result-row limit (0 for none): the result of

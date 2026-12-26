@@ -283,6 +283,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store that lists the IDs of a label but does not stream its nodes, a hidden node ended
   the statement with "not found", and a node that had just lost the label took the place
   of another. The server's own stores stream them (N152-1171).
+- A statement that is cancelled or runs into its timeout answers with that, and
+  with nothing else (N152-1266). Before, a traversal that was stopped before it
+  had found a row ended the statement as if there were none: its caller got the
+  error, but the empty answer went into the result cache, and everyone who sent
+  the same text within the next five minutes got it. A text read half way could
+  be called invalid, or be kept that way for the whole process.
 - **A transaction no longer keeps every node of a label it has read (N152-704).** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label

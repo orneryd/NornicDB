@@ -51,7 +51,7 @@ func parsePipelineRowWith(ctx context.Context, clause pipelineClause) (pipelineR
 		return parsed.plan, parsed.supported
 	}
 	plan, supported := compilePipelineRowWith(ctx, clause, false)
-	pipelineRowWithPlans.put(clause.text, pipelineRowWithParse{plan: plan, supported: supported})
+	pipelineRowWithPlans.keep(ctx, clause.text, pipelineRowWithParse{plan: plan, supported: supported})
 	return plan, supported
 }
 
@@ -325,7 +325,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourcePlanFor(ctx context.Context, cl
 		return plan
 	}
 	plan := e.compilePipelineNodeMatchSource(ctx, clause)
-	pipelineNodeMatchSourcePlans.put(clause, plan)
+	pipelineNodeMatchSourcePlans.keep(ctx, clause, plan)
 	return plan
 }
 
@@ -861,6 +861,6 @@ parse:
 		}
 		break
 	}
-	projectionExpressionCache.put(key, expressions)
+	projectionExpressionCache.keep(ctx, key, expressions)
 	return expressions
 }
