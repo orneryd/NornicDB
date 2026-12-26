@@ -191,10 +191,10 @@ what the event may change. It is the same for HTTP and Bolt:
 | The event | By default | With `strict_durability: true` or `wal_sync_mode: immediate` |
 |-----------|------------|------------------------------------------------------------------|
 | Sign-ins and refused sign-ins, sign-outs, `ACCESS_DENIED`, tokens, passkeys, erasure, export, consent, deletions by the retention manager, and every event that raises an alert (`AlertOnEvents` of the Go package) | before the answer | before the answer |
-| Statements that have changed users, roles, rights, databases, aliases, stored procedures or policies, or have terminated a transaction | before the answer | before the answer |
+| Statements that have changed users, roles, rights, databases, aliases, stored procedures or policies, have paused or resumed automatic embedding, or have terminated a transaction | before the answer | before the answer |
 | Statements that have changed data, indexes, constraints or types | within about 100 ms | before the answer |
 | Statements that have changed nothing | within about 100 ms | within about 100 ms |
-| Requests that may change users, roles, rights, databases, settings, retention, profiles, policies or backups, and requests that can run tools or statements without a line for each: `/mcp`, `/mcp/tools/call`, also with a database in the path, `/graphql`, `/api/bifrost/chat/completions`, `/v1/chat/completions` | before the answer | before the answer |
+| Requests that may change users, roles, rights, databases, settings, retention, profiles, policies, backups or the pause of automatic embedding, and requests that can run tools or statements without a line for each: `/mcp`, `/mcp/tools/call`, also with a database in the path, `/graphql`, `/api/bifrost/chat/completions`, `/v1/chat/completions` | before the answer | before the answer |
 | Other requests that may change data, for example `/api/bifrost/workspace` and `/api/bifrost/conversations` | within about 100 ms | before the answer |
 | Requests that read, for example the lists of tools and models, `/api/bifrost/status`, `/api/bifrost/autocomplete` and `/graphql/playground`, and requests that run statements (each statement has its own line) | within about 100 ms | within about 100 ms |
 

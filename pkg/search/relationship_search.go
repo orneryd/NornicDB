@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/providerbatch"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
@@ -127,6 +128,7 @@ type relationshipSearch struct {
 	workingModel func(load bool) (string, error)
 	model        uint64
 	unconfirmed  map[string]*relationshipEntry
+	admits       func() bool // SetRelationshipEmbeddingAdmission
 	wake         chan struct{}
 	loaded       lifecycle.OnceCompletion // the startup load has completed
 	start        sync.Once
@@ -380,6 +382,29 @@ func (s *Service) SetRelationshipModel(working func(load bool) (string, error)) 
 	})
 }
 
+// SetRelationshipEmbeddingAdmission sets admits, which reports whether the relationships
+// of this database are embedded now. While they are not, they stay pending; what was
+// embedded before is saved and found. Whoever turns the answer to yes calls
+// WakeRelationshipEmbedding. Set it before the relationship index starts.
+func (s *Service) SetRelationshipEmbeddingAdmission(admits func() bool) {
+	rs := s.relationshipSearch()
+	if rs == nil {
+		return
+	}
+	s.orderWithBuild(func() {
+		rs.mu.Lock()
+		rs.admits = admits
+		rs.mu.Unlock()
+	})
+}
+
+func (rs *relationshipSearch) admitsEmbedding() bool {
+	rs.mu.RLock()
+	admits := rs.admits
+	rs.mu.RUnlock()
+	return admits == nil || admits()
+}
+
 func relationshipModelHash(name string) uint64 {
 	if name == "" {
 		return 0
@@ -508,6 +533,9 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 		return false, true
 	}
 	rs.dropStagedOfOthers()
+	if !rs.admitsEmbedding() {
+		return false, false // every write wakes the worker: collect no batch for each
+	}
 	// A batch must finish even while writes keep arriving, otherwise its
 	// staged results would never reach persistence or become searchable.
 	// New writes leave a wake queued for the next batch.
@@ -516,7 +544,7 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 	rs.mu.RUnlock()
 	again := false
 	for _, id := range batch {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !rs.admitsEmbedding() {
 			break
 		}
 		rs.mu.Lock()
@@ -551,8 +579,22 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 				continue
 			}
 		}
-		embedding, err := rs.embed(ctx, edge)
+		// Before each request it is read once more: it can be deleted or written meanwhile.
+		superseded := false
+		asking := providerbatch.WithQuestion(ctx, func() error {
+			stored, err := storage.ReadEdgeForEmbedding(ctx, s.engine, storage.EdgeID(id), selection)
+			if err == nil && rs.source(stored) == entry.Source {
+				return nil
+			}
+			superseded = true
+			return errors.Join(providerbatch.ErrNotSent, err)
+		})
+		embedding, err := rs.embed(asking, edge)
 		vectors := embedding.Vectors
+		if superseded {
+			again = true // the entry or the read is behind the other
+			continue
+		}
 		if err != nil {
 			return changed, true
 		}

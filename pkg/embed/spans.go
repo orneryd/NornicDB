@@ -65,6 +65,9 @@ func (t *TracedEmbedder) EmbedWithInputType(ctx context.Context, text, inputType
 }
 
 func (t *TracedEmbedder) EmbedBatchWithInputType(ctx context.Context, texts []string, inputType string) ([][]float32, error) {
+	if err := askFor(ctx, t.inner); err != nil {
+		return nil, err
+	}
 	if typed, ok := t.inner.(TypedEmbedder); ok {
 		return typed.EmbedBatchWithInputType(ctx, texts, inputType)
 	}

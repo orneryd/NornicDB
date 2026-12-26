@@ -3,6 +3,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -471,32 +472,73 @@ func (b *BadgerEngine) EstimateSize(prefix []byte) (keys, values uint64) {
 // and cleanup preparation. An actual storage error is returned, while no
 // eligible candidate is (nil, nil).
 func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, error) {
-	return b.findNodeNeedingEmbedding(ctx, nil)
+	return b.findNodeNeedingEmbedding(ctx, nil, nil)
 }
 
 // FindEmbeddingCandidate locates work for a subsequent, separately versioned
 // input read. The eligibility filter only inspects labels, embedding metadata,
 // named vector presence, and the embedding_skipped property.
 func FindEmbeddingCandidate(ctx context.Context, engine Engine) (*Node, error) {
-	switch e := engine.(type) {
+	return FindAdmittedEmbeddingCandidate(ctx, engine, nil)
+}
+
+// FindAdmittedEmbeddingCandidate is FindEmbeddingCandidate without the databases that
+// admits refuses now. Their nodes stay in the pending index. admits is asked with one ID
+// of a database for all of them.
+func FindAdmittedEmbeddingCandidate(ctx context.Context, engine Engine, admits func(NodeID) bool) (*Node, error) {
+	switch e := ConcreteEngine(engine).(type) {
 	case *BadgerEngine:
-		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields, admits)
 	case *MemoryEngine:
-		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields, admits)
 	case *WALEngine:
-		return FindEmbeddingCandidate(ctx, e.engine)
+		return FindAdmittedEmbeddingCandidate(ctx, e.engine, admits)
 	case interface {
-		FindNodeNeedingEmbedding(context.Context) (*Node, error)
+		FindAdmittedEmbeddingCandidate(context.Context, func(NodeID) bool) (*Node, error)
 	}:
-		return e.FindNodeNeedingEmbedding(ctx)
-	default:
-		return FindNodeNeedingEmbedding(ctx, engine)
+		return e.FindAdmittedEmbeddingCandidate(ctx, admits)
 	}
+	// These offer one node. If it is not admitted now, they have no other to offer.
+	var node *Node
+	var err error
+	if finder, ok := engine.(interface {
+		FindNodeNeedingEmbedding(context.Context) (*Node, error)
+	}); ok {
+		node, err = finder.FindNodeNeedingEmbedding(ctx)
+	} else {
+		node, err = FindNodeNeedingEmbedding(ctx, engine)
+	}
+	if node != nil && admits != nil && !admits(node.ID) {
+		return nil, err
+	}
+	return node, err
+}
+
+// RefreshPendingEmbeddings refreshes the pending index of engine and reports a failure.
+// An engine that has only RefreshPendingEmbeddingsIndex can't report one. A view of an
+// engine passes the call on. An engine without an index is an error, as nothing was looked
+// through.
+func RefreshPendingEmbeddings(ctx context.Context, engine Engine) (int, error) {
+	switch e := ConcreteEngine(engine).(type) {
+	case interface {
+		RefreshPendingEmbeddings(context.Context) (int, error)
+	}:
+		return e.RefreshPendingEmbeddings(ctx)
+	case *WALEngine:
+		return RefreshPendingEmbeddings(ctx, e.engine)
+	case interface{ RefreshPendingEmbeddingsIndex() int }:
+		return e.RefreshPendingEmbeddingsIndex(), nil
+	case EngineUnwrapper:
+		if inner := e.GetInnerEngine(); inner != nil && inner != engine {
+			return RefreshPendingEmbeddings(ctx, inner)
+		}
+	}
+	return 0, fmt.Errorf("%T has no index of pending embeddings", engine)
 }
 
 var pendingEmbeddingFields = map[string]struct{}{"embedding_skipped": {}}
 
-func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map[string]struct{}) (*Node, error) {
+func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map[string]struct{}, admits func(NodeID) bool) (*Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -512,6 +554,8 @@ func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map
 		return nil, err
 	}
 	defer p.mu.Unlock()
+	p.admits = admits
+	defer func() { p.admits = nil }()
 	// Hints can be lost: an empty catalog cannot prove an empty durable
 	// index. Reconcile at the empty boundary; a previously verified empty
 	// snapshot is reusable until storage publishes another commit. Live
@@ -525,8 +569,8 @@ func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map
 	}
 
 	var found *Node
-	removedStale := 0
-	removedNoLongerNeeds := 0
+	var unreadable error
+	removed := 0
 
 	for len(p.ids) > 0 {
 		// Cleanup deletions are committed one Badger batch at a time: a
@@ -539,13 +583,17 @@ func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map
 					return err
 				}
 				nodeID := p.ids[0]
+				if admits != nil && !admits(nodeID) {
+					p.removeFirst() // its marker stays, and the next load asks again
+					continue
+				}
 				if _, err := txn.Get(pendingEmbedKey(nodeID)); err == badger.ErrKeyNotFound {
 					p.removeFirst()
 					continue
 				} else if err != nil {
 					return err
 				}
-				remove := func(counter *int) error {
+				remove := func() error {
 					if err := txn.Delete(pendingEmbedKey(nodeID)); errors.Is(err, badger.ErrTxnTooBig) {
 						// Commit the deletions that fit; this marker stays
 						// first and is revalidated in the next batch.
@@ -555,41 +603,20 @@ func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map
 						return err
 					}
 					p.removeFirst()
-					*counter++
+					removed++
 					return nil
 				}
 
-				// Never embed the system database; remove any stale/system entries.
-				if isSystemNamespaceID(string(nodeID)) {
-					if err := remove(&removedNoLongerNeeds); err != nil {
-						return err
-					}
-					continue
-				}
-
-				// Verify node exists in the same transaction for consistency.
-				item, err := txn.Get(nodeKey(nodeID))
-				if err == badger.ErrKeyNotFound {
-					if err := remove(&removedStale); err != nil {
-						return err
-					}
-					continue
-				}
+				// Verify the node in the same transaction for consistency.
+				node, err := b.readPendingNode(txn, nil, nodeID, include, nil)
 				if err != nil {
-					return err
-				}
-
-				node, err := b.readSelectedEmbeddingState(txn, item, nodeID, include, nil, nil)
-				if err != nil || node == nil {
-					if err := remove(&removedStale); err != nil {
-						return err
-					}
+					// Its marker stays for the next load, and the nodes behind it go on.
+					unreadable = cmp.Or(unreadable, err)
+					p.removeFirst()
 					continue
 				}
-
-				// If node no longer needs embedding, remove it from the pending index.
-				if !b.shouldIndexPendingEmbed(node) {
-					if err := remove(&removedNoLongerNeeds); err != nil {
+				if node == nil {
+					if err := remove(); err != nil {
 						return err
 					}
 					continue
@@ -620,15 +647,17 @@ func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map
 		}
 	}
 	// Log at most once per call (avoid per-entry spam on large stale indexes).
-	if removedStale > 0 || removedNoLongerNeeds > 0 {
+	if removed > 0 {
 		b.log.Info("pending embeddings cleanup",
 			"subsystem", "embeddings_index",
-			"removed_stale", removedStale,
-			"removed_no_longer_needed", removedNoLongerNeeds,
+			"removed_stale", removed,
 		)
 	}
 
-	return found, nil
+	if found != nil {
+		return found, nil
+	}
+	return nil, unreadable
 }
 
 // MarkNodeEmbedded removes a node from the pending embeddings index.
@@ -642,7 +671,17 @@ func (b *BadgerEngine) MarkNodeEmbedded(nodeID NodeID) {
 // AddToPendingEmbeddings adds a node to the pending embeddings index.
 // Call this when creating a node that needs embedding.
 func (b *BadgerEngine) AddToPendingEmbeddings(nodeID NodeID) {
-	_ = b.withPublishingUpdate(context.Background(), func(txn *badger.Txn) error {
+	err := b.addToPendingEmbeddings(nodeID)
+	for budget := newChunkBudget(1); err != nil && budget.retry(err); {
+		err = b.addToPendingEmbeddings(nodeID)
+	}
+	if err != nil {
+		b.log.Warn("add to the pending embeddings index failed", "subsystem", "embeddings_index", "node_id", string(nodeID), slog.Any("error", err))
+	}
+}
+
+func (b *BadgerEngine) addToPendingEmbeddings(nodeID NodeID) error {
+	return b.withPublishingUpdate(context.Background(), func(txn *badger.Txn) error {
 		item, err := txn.Get(nodeKey(nodeID))
 		if err == nil {
 			// Explicit requeue only needs the namespace and labels.
@@ -656,6 +695,7 @@ func (b *BadgerEngine) AddToPendingEmbeddings(nodeID NodeID) {
 		} else if err != badger.ErrKeyNotFound {
 			return err
 		}
+		maintenancePause(pausePendingMarkers)
 		return b.setPendingEmbeddingInTxn(txn, nodeID)
 	}, nil, func(context.Context) ([]any, error) { return []any{namespaceWriteKey(namespaceForNodeID(nodeID))}, nil }, nil, nil)
 }
@@ -673,128 +713,33 @@ func (b *BadgerEngine) InvalidatePendingEmbeddingsIndex() {
 	b.pendingCandidatesGeneration.Add(1)
 }
 
-// RefreshPendingEmbeddingsIndex rebuilds the pending embeddings index.
-// This scans all nodes and adds any missing ones to the index.
-// It also removes stale entries for nodes that no longer exist or already have embeddings.
-// Use this on startup or after bulk imports. Its caller context is erased by
-// the exported optional interface, so this entry passes its own explicit
-// unbounded lifetime for the index rebuild's writes.
+// RefreshPendingEmbeddingsIndex is RefreshPendingEmbeddings for the exported optional
+// interface, which has neither a context nor an error: this entry passes its own
+// explicit unbounded lifetime, and logs a failure.
 func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
-	b.InvalidatePendingEmbeddingsIndex()
-	added := 0
-	removed := 0
-
-	// First pass: Clean up stale entries in the pending index
-	// Remove entries for nodes that don't exist or already have embeddings
-	cleanupErr := b.withUpdate(context.Background(), updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
-		pendingPrefix := []byte{prefixPendingEmbed}
-		it := txn.NewIterator(badgerPrefixIteratorOptions(pendingPrefix))
-		defer it.Close()
-		tokens := projectedTokenResolver{b: b, txn: txn}
-
-		for it.Rewind(); it.Valid(); it.Next() {
-			key := it.Item().KeyCopy(nil)
-			// Extract nodeID from key (skip prefix byte)
-			if len(key) <= 1 {
-				continue
-			}
-			nodeID := NodeID(key[1:])
-
-			// Never embed the system database; remove from pending index if present.
-			if isSystemNamespaceID(string(nodeID)) {
-				txn.Delete(key)
-				removed++
-				continue
-			}
-
-			// Check if node exists and still needs embedding
-			// ALL node IDs must be prefixed - no unprefixed IDs allowed
-			keyToCheck := nodeKey(nodeID)
-			item, err := txn.Get(keyToCheck)
-
-			if err == badger.ErrKeyNotFound {
-				// Node doesn't exist - remove from pending index
-				// This is a stale entry - log it for debugging.
-				// Cap the per-call log volume so a corrupted/oversized
-				// pending index does not flood the log pipeline.
-				if removed < 10 {
-					b.log.Debug("refresh pending embeddings: removing stale entry",
-						"subsystem", "embeddings_index",
-						"reason", "node_not_found",
-						"node_id", string(nodeID),
-					)
-				}
-				txn.Delete(key)
-				removed++
-				continue
-			}
-			if err != nil {
-				// Error reading - mark as stale.
-				if removed < 10 {
-					b.log.Debug("refresh pending embeddings: removing corrupted entry",
-						"subsystem", "embeddings_index",
-						"reason", "read_error",
-						"node_id", string(nodeID),
-						slog.Any("error", err),
-					)
-				}
-				txn.Delete(key)
-				removed++
-				continue
-			}
-
-			node, err := b.readSelectedEmbeddingState(txn, item, nodeID, pendingEmbeddingFields, nil, &tokens)
-			if err != nil {
-				// Can't decode - remove stale entry
-				txn.Delete(key)
-				removed++
-				continue
-			}
-
-			// Remove from index if node no longer qualifies for managed embedding.
-			if !b.shouldIndexPendingEmbed(node) {
-				txn.Delete(key)
-				removed++
-			}
-		}
-		return nil
-	})
-	if cleanupErr != nil {
-		b.log.Warn("refresh pending embeddings: cleanup failed", slog.Any("error", cleanupErr))
+	added, err := b.RefreshPendingEmbeddings(context.Background())
+	if err != nil {
+		b.log.Warn("refresh of the pending embeddings index failed", "subsystem", "embeddings_index", slog.Any("error", err))
 	}
+	return added
+}
 
-	// Second pass: Add missing nodes to the index
-	_ = b.withUpdate(context.Background(), updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
-		prefix := []byte{prefixNode}
-		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-		defer it.Close()
-		tokens := projectedTokenResolver{b: b, txn: txn}
-
-		for it.Rewind(); it.Valid(); it.Next() {
-			item := it.Item()
-			// Extract nodeID from key (skip prefix byte)
-			key := item.Key()
-			if len(key) <= 1 {
-				continue
-			}
-			nodeID := NodeID(key[1:])
-			if isSystemNamespaceID(string(nodeID)) {
-				continue
-			}
-
-			node, err := b.readSelectedEmbeddingState(txn, item, nodeID, pendingEmbeddingFields, nil, &tokens)
-			if err != nil || !b.shouldIndexPendingEmbed(node) {
-				continue
-			}
-			if _, err := txn.Get(pendingEmbedKey(node.ID)); err == badger.ErrKeyNotFound {
-				b.setPendingEmbeddingInTxn(txn, node.ID)
-				added++
-			}
-		}
-		return nil
-	})
-
-	// Always log if there were changes, or if we're cleaning up stale entries.
+// RefreshPendingEmbeddings rebuilds the pending embeddings index: it adds the marker of
+// every node that needs an embedding and has none, and removes the markers of nodes that
+// no longer exist or need none. Use this on startup, after bulk imports, or when a
+// database is switched on. It returns how many markers it has added. After an error some
+// may still be missing.
+//
+// It runs beside writes. So it looks for the wrong markers in a read-only snapshot, and
+// corrects them in transactions that read these nodes only: a write to any other node
+// can't conflict with them.
+func (b *BadgerEngine) RefreshPendingEmbeddings(ctx context.Context) (int, error) {
+	b.InvalidatePendingEmbeddingsIndex()
+	wrong, unreadable := b.wrongPendingMarkers(ctx)
+	if unreadable != nil && !errors.Is(unreadable, ErrPendingNodeUnreadable) {
+		return 0, unreadable
+	}
+	added, removed, err := b.correctPendingMarkers(ctx, wrong)
 	if added > 0 || removed > 0 {
 		b.log.Info("pending embeddings index refreshed",
 			"subsystem", "embeddings_index",
@@ -802,9 +747,150 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 			"removed_stale", removed,
 		)
 	}
-	// No changes case: previously a commented-out verbose-mode print; left
-	// silent so steady-state refreshes do not contribute log volume.
-	return added
+	return added, cmp.Or(err, unreadable)
+}
+
+// wrongPendingMarkers returns the nodes whose marker is missing or stale in one snapshot.
+// With ErrPendingNodeUnreadable it has looked at all others.
+func (b *BadgerEngine) wrongPendingMarkers(ctx context.Context) ([]NodeID, error) {
+	var wrong []NodeID
+	var unreadable error
+	err := b.withView(func(txn *badger.Txn) error {
+		tokens := projectedTokenResolver{b: b, txn: txn}
+		scan := func(prefix byte, isWrong func(item *badger.Item, id NodeID) (bool, error)) error {
+			it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefix}))
+			defer it.Close()
+			for it.Rewind(); it.Valid(); it.Next() {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				key := it.Item().Key()
+				if len(key) <= 1 {
+					continue
+				}
+				id := NodeID(key[1:])
+				if found, err := isWrong(it.Item(), id); errors.Is(err, ErrPendingNodeUnreadable) {
+					unreadable = cmp.Or(unreadable, err)
+				} else if err != nil {
+					return err
+				} else if found {
+					wrong = append(wrong, id)
+				}
+			}
+			return ctx.Err()
+		}
+		if err := scan(prefixPendingEmbed, func(_ *badger.Item, id NodeID) (bool, error) {
+			node, err := b.readPendingNode(txn, nil, id, pendingEmbeddingFields, &tokens)
+			return node == nil && err == nil, err
+		}); err != nil {
+			return err
+		}
+		return scan(prefixNode, func(item *badger.Item, id NodeID) (bool, error) {
+			if node, err := b.readPendingNode(txn, item, id, pendingEmbeddingFields, &tokens); err != nil || node == nil {
+				return false, err
+			}
+			_, err := txn.Get(pendingEmbedKey(id))
+			if errors.Is(err, badger.ErrKeyNotFound) {
+				return true, nil
+			}
+			return false, err
+		})
+	})
+	return wrong, cmp.Or(err, unreadable)
+}
+
+// ErrPendingNodeUnreadable: a node that may wait for an embedding can't be read now. Its
+// place in the pending index stays as it is, and it is read again later.
+var ErrPendingNodeUnreadable = errors.New("a node that may need an embedding can't be read")
+
+// readPendingNode returns a stored node if it belongs in the pending index (AdmitsEmbedding),
+// and nil if it does not. A node that is gone does not belong there, nor one whose record
+// does not decode, as nothing could ever embed it. If it can't be read now, that says
+// nothing about the node: ErrPendingNodeUnreadable. item is its body if the caller has it.
+// Where the whole database is not embedded, no node is read.
+func (b *BadgerEngine) readPendingNode(txn *badger.Txn, item *badger.Item, id NodeID, include map[string]struct{}, tokens *projectedTokenResolver) (node *Node, err error) {
+	if !b.embeddingsEnabled.Load() || b.AdmitsEmbedding(namespaceForNodeID(id), nil) != EmbeddingAdmitted {
+		return nil, nil
+	}
+	if item == nil {
+		if item, err = txn.Get(nodeKey(id)); errors.Is(err, badger.ErrKeyNotFound) {
+			return nil, nil
+		}
+	}
+	if err == nil {
+		node, err = b.readSelectedEmbeddingState(txn, item, id, include, nil, tokens)
+	}
+	var undecodable *storedBodyDecodeError
+	switch {
+	case errors.As(err, &undecodable), errors.Is(err, ErrInvalidData):
+		b.log.Debug("a node is not embedded, because its record does not decode",
+			"subsystem", "embeddings_index", "node_id", string(id), slog.Any("error", err))
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%w: %s: %w", ErrPendingNodeUnreadable, id, err)
+	case !b.shouldIndexPendingEmbed(node):
+		return nil, nil
+	}
+	return node, nil
+}
+
+// pendingMarkerChunk bounds the markers that one transaction of a refresh corrects.
+const pendingMarkerChunk = 1000
+
+// correctPendingMarkers adds or removes the marker of each node, as the node needs it
+// when the transaction reads it.
+func (b *BadgerEngine) correctPendingMarkers(ctx context.Context, ids []NodeID) (added, removed int, err error) {
+	var unreadable error
+	for budget := newChunkBudget(pendingMarkerChunk); len(ids) > 0; {
+		if err := ctx.Err(); err != nil {
+			return added, removed, err
+		}
+		budget.size = min(budget.size, len(ids))
+		chunk := ids[:budget.size]
+		var adds, removes int
+		err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+			tokens := projectedTokenResolver{b: b, txn: txn}
+			for _, id := range chunk {
+				_, err := txn.Get(pendingEmbedKey(id))
+				if err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
+					return err
+				}
+				marked := err == nil
+				node, err := b.readPendingNode(txn, nil, id, pendingEmbeddingFields, &tokens)
+				if errors.Is(err, ErrPendingNodeUnreadable) {
+					unreadable = cmp.Or(unreadable, err)
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				needed := node != nil
+				switch {
+				case needed && !marked:
+					adds++
+					err = b.setPendingEmbeddingInTxn(txn, id)
+				case marked && !needed:
+					removes++
+					err = txn.Delete(pendingEmbedKey(id))
+				}
+				if err != nil {
+					return err
+				}
+			}
+			maintenancePause(pausePendingMarkers)
+			return nil
+		})
+		if err != nil {
+			if budget.retry(err) {
+				continue
+			}
+			return added, removed, err
+		}
+		budget.next()
+		ids = ids[len(chunk):]
+		added, removed = added+adds, removed+removes
+	}
+	return added, removed, unreadable
 }
 
 // IterateNodes iterates through all nodes one at a time without loading all into memory.

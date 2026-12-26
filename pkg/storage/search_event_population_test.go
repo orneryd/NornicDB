@@ -269,8 +269,6 @@ var storageMutatorClassification = map[string]string{
 	"BadgerEngine.RestoreLegacyFrom":                    "explicit offline salvage loads an unproven legacy stream into a private destination; search indexes are rebuilt when the restored store opens",
 	"BadgerEngine.RunOnStartMigrations":                 "manual entry rejects pre-V4 stores before any migration writes; opening runs the ordered migration before search exists, and search builds from the migrated snapshot",
 	"BadgerEngine.ConsumeCleanShutdownMarker":           "a startup marker; no entity state",
-	"BadgerEngine.FindNodeNeedingEmbedding":             "maintains the pending-embedding work index; no entity state",
-	"BadgerEngine.RefreshPendingEmbeddingsIndex":        "maintains the pending-embedding work index; no entity state",
 	"BadgerEngine.GetSchema":                            "persists schema metadata; reads entities only",
 	"BadgerEngine.GetSchemaForNamespace":                "persists schema metadata; reads entities only",
 	"BadgerTransaction.ReconcileNodeIndexCandidates":    "looks a key up in an index of the namespace's schema (GetSchemaForNamespace); reads entities only",

@@ -529,6 +529,7 @@ type BadgerEngine struct {
 	// will consume it — saves one Badger Set per user node on hot-path writes.
 	embeddingsEnabled      atomic.Bool
 	embeddingLabelPolicies atomic.Pointer[embeddingLabelPolicies]
+	embeddingPolicyOwner   *BadgerEngine // ShareEmbeddingPolicies; nil: this engine
 	// embeddingTextPolicy says which properties and labels feed managed
 	// embedding text (SetEmbeddingTextPolicy, #963).
 	embeddingTextPolicy atomic.Pointer[EmbeddingTextPolicy]

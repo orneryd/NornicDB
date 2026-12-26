@@ -13,7 +13,7 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 		return nil, err
 	}
 	filtered := len(include) != 0 || len(exclude) != 0
-	switch e := engine.(type) {
+	switch e := ConcreteEngine(engine).(type) {
 	case *BadgerEngine:
 		if filtered {
 			return e.readEmbeddingInput(ctx, id, include, exclude)
@@ -56,6 +56,41 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 		return copyNode(node), nil
 	}
 	return selectedEmbeddingBody(node, embeddingInclude(include), propertyProjectionSet(exclude)), nil
+}
+
+// EmbeddingInputNow answers whether a node that ReadNodeForEmbedding has read is still what
+// is stored, so that its text may leave. It returns the node that counts now. Mostly that
+// is node itself: its body has the same version, which takes the lookup of one key. After a
+// write that did not concern the text it is the stored one, with its labels. Otherwise the
+// error is ErrEmbeddingSourceChanged, also if engine is another store by now, or
+// ErrNotFound. A change that is not committed does not count.
+//
+// A version belongs to its store: one that has been restored can give it to another body.
+// Whoever keeps nodes across a restore must drop those of that store.
+func EmbeddingInputNow(ctx context.Context, engine Engine, node *Node) (*Node, error) {
+	state := node.runtimeState()
+	store, id := state.embeddingOwner, state.embeddingOwnerID
+	if store == nil { // a foreign engine, which has no versions
+		stored, err := engine.GetNode(ctx, node.ID)
+		if err == nil && stored != nil && !EmbeddingSourceMatches(node, stored, defaultEmbeddingTextPolicy) {
+			return nil, ErrEmbeddingSourceChanged
+		}
+		return stored, err
+	}
+	if now, ok := UnwrapEngine(engine).(*BadgerEngine); ok && now != store {
+		return nil, ErrEmbeddingSourceChanged
+	}
+	if same, err := store.embeddingRevisionIsCurrent(ctx, id, state.embeddingRevision); err != nil || same {
+		return node, err
+	}
+	stored, err := store.getNodeSnapshot(ctx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if attempt := state.embeddingAttempt; attempt != nil && attempt.RequireExactBody || !store.sameEmbeddingSource(node, stored) {
+		return nil, ErrEmbeddingSourceChanged
+	}
+	return stored, nil
 }
 
 // Empty inclusion selects all properties except the explicit exclusions.

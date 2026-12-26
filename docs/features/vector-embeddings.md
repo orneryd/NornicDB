@@ -136,7 +136,7 @@ export NORNICDB_EMBEDDING_LABELS_INCLUDE=Document,Chunk
 export NORNICDB_EMBEDDING_LABELS_EXCLUDE=AuditLog,Job
 ```
 
-The YAML equivalents under `embedding_worker` are `eligible_labels: [Document, Chunk]` and `excluded_labels: [AuditLog, Job]`. At least one eligible label must match when the include list is nonempty; any excluded label blocks the node even if another label is eligible. An empty include list allows all labels, including unlabeled nodes. Filtering applies to new writes, explicit requeues, and startup pending-index refresh. Filtered nodes do not enter the provider queue or contribute to pending/processed counts.
+The YAML equivalents under `embedding_worker` are `eligible_labels: [Document, Chunk]` and `excluded_labels: [AuditLog, Job]`. At least one eligible label must match when the include list is nonempty; any excluded label blocks the node even if another label is eligible. An empty include list allows all labels, including unlabeled nodes. Filtering applies to every way by which a node comes to the queue, retries included, and is checked once more right before its text is sent. Filtered nodes do not enter the provider queue or contribute to pending/processed counts.
 
 Per-database overrides use `db.nornic.embedding.labels.include` and `db.nornic.embedding.labels.exclude` via `PUT /admin/databases/{db}/config`. They override the global lists independently and require a process restart to take effect; `pendingRestart` reports this state. Changing the filter removes disallowed *pending* markers on startup refresh, but does not remove vectors already stored on nodes. Rebuild or clear those embeddings explicitly if the existing vector index must reflect the new policy. `NORNICDB_EMBEDDING_INCLUDE_LABELS` is unrelated: it only controls whether labels appear in the text sent to the provider.
 
@@ -235,6 +235,90 @@ curl -X POST http://localhost:7474/nornicdb/embed/retry-failures \
   -H 'Content-Type: application/json' \
   -d '{"node_ids":["picture-123"]}'
 ```
+
+### Pause and Resume Automatic Embedding
+
+An administrator can pause automatic embedding while the databases stay in use, for
+example to stop the cost of a provider, for maintenance or while much is imported:
+
+```cypher
+CALL apoc.embedding.pause()  YIELD paused, pending
+CALL apoc.embedding.resume() YIELD paused, pending
+CALL apoc.embedding.status() YIELD paused, pending
+```
+
+```bash
+curl -X POST http://localhost:7474/nornicdb/embed/pause  -H "Authorization: Bearer $TOKEN"
+curl -X POST http://localhost:7474/nornicdb/embed/resume -H "Authorization: Bearer $TOKEN"
+curl http://localhost:7474/nornicdb/embed/status         -H "Authorization: Bearer $TOKEN"
+# {"paused": true, "pending": 42}
+```
+
+- **Names.** The three procedures are [NornicDB extensions](apoc-functions.md#nornicdb-extensions);
+  Neo4j has no such command. The [APOC configuration](apoc-functions.md) can switch them
+  off as any other `apoc.*` procedure, for example with `apoc.embedding.*: false`; the
+  HTTP routes stay. A plugin can't replace them.
+- **Scope.** The pause holds for all databases of the server. The calls can be made in
+  any database, `system` included; in a composite database they need a `USE` with one
+  of its constituents, as every `CALL` does. They need an administrator who may use all
+  databases. With fine-grained access control the actions `embedding.pause`,
+  `embedding.resume` and `embedding.status.read` decide instead: whoever has one for all
+  databases may use it, an administrator or not.
+- **While paused,** no request with the text of a node or relationship leaves the server.
+  That holds from the answer to the pause on, also for the rest of a long text or of a
+  batch that was being sent. A request that is with the provider already is finished, and
+  its vectors are saved. All others stay pending, and none is dropped or marked as failed.
+  Nodes that are written meanwhile join them. Relationships for relationship search wait
+  as well. A text that takes several requests starts anew after the resume. With OpenAI,
+  OrcaRouter or Ollama as the provider of the server, the parts that are still in the
+  embedding cache (`NORNICDB_EMBEDDING_CACHE_SIZE`) are not sent again.
+- `pending` counts the nodes that wait, those in work included, but not the
+  relationships. A number that stays the same does not mean that no node is in work: the
+  provider can be slow. `stats.in_flight` of `/nornicdb/embed/stats` shows that. With
+  write-behind (`NORNICDB_ASYNC_WRITES_ENABLED`) a failed node that is deleted leaves the
+  number when the deletion is written to the store.
+- **After the resume** all pending nodes are embedded. A node that the provider refuses
+  is tried again and then listed as failed, as always.
+- **One database only.** `db.nornic.embedding.enabled=false` in
+  `PATCH /admin/databases/<name>/config` switches automatic embedding of one database
+  off, without a restart, its relationships and the retries of its failed nodes
+  included. That also holds if the database is stopped at that moment. The nodes of a
+  database that is switched off are not in `pending`, because a resume does not embed
+  them. When it is switched on again they count as soon as the server has looked through
+  its nodes, also during a pause.
+- **A stopped database** (`STOP DATABASE`, with fine-grained access control) is not
+  embedded, neither its nodes nor its relationships, and they are not in `pending`. When
+  it is started they are taken up without a further step. The vectors of a request that
+  was with the provider when it was stopped are still saved.
+- **What counts is the moment of the request.** A text is sent only if its database is
+  switched on and started, no excluded label applies, and the server is not paused. The
+  server checks that before each request, with the node as it is stored then. So a node
+  that is deleted, gets an excluded label or loses its database while it waits for its
+  turn is not sent.
+- **The state is stored** in the `system` database. A server that was paused starts
+  paused, before anything is embedded, also with another provider or model. It takes
+  effect at once: in an explicit transaction, `ROLLBACK` does not undo it. A restore of
+  a backup changes neither a pause nor its absence. If the stored state cannot be read,
+  the server starts paused and logs it. It is stored like any other commit: with the
+  default write-ahead log settings, a power cut right after the answer can lose the
+  last change. See [Durability](../operations/durability.md).
+- **Not affected** are queries and searches, questions that are embedded for a search
+  (`db.retrieve`, `db.index.vector.embed`) and writes `WITH EMBEDDING`.
+- **Trigger, regeneration and retry** (`/nornicdb/embed/trigger`,
+  `/nornicdb/embed/retry-failures`, the GraphQL mutation `triggerEmbedding`) are
+  accepted while paused, and their nodes wait.
+  A regeneration is answered with `202` and removes the old vectors in the background, so
+  vector search does not find those nodes until they are embedded again after the resume.
+  With fine-grained access control the regeneration of one database and a retry are sent
+  with the rights of the caller. If the server is started again before those nodes are
+  embedded, they are listed as failed, and `/nornicdb/embed/retry-failures` takes them up.
+- **In a cluster** each server embeds its own copy of the data, a standby too. So each
+  server is paused and resumed by itself.
+- `/nornicdb/embed/stats` shows `stats.paused`, and the Embeddings page of the browser
+  the status "Paused". Where automatic embedding is not enabled there is no `stats`, and
+  the page shows "Disabled", also when the server is paused. That route gives the count
+  100 ms and answers `503` if it takes longer, which can happen when very many nodes
+  wait, for example 200,000; `/nornicdb/embed/status` counts to the end.
 
 ## Manual Embedding
 

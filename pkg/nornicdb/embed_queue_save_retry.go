@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type nodeEmbeddingRetry struct {
 
 func (ew *EmbedWorker) dropNodeEmbeddingRetryLocked(id storage.NodeID) {
 	delete(ew.nodeRetries, id)
+	ew.retryCount.Store(int64(len(ew.nodeRetries)))
 }
 
 func (ew *EmbedWorker) dropNodeEmbeddingRetry(id storage.NodeID) {
@@ -32,7 +34,11 @@ func (ew *EmbedWorker) dropNodeEmbeddingRetry(id storage.NodeID) {
 func (ew *EmbedWorker) validNodeClaimLocked(id storage.NodeID) bool {
 	ew.applyNodeUpdatesLocked()
 	attempt, claimed := ew.claimedNodes[string(id)]
-	return claimed && attempt.token.ProviderGeneration == ew.embeddingEpoch.Load() && !attempt.invalidated
+	return claimed && ew.currentAttemptLocked(attempt)
+}
+
+func (ew *EmbedWorker) currentAttemptLocked(attempt *nodeEmbeddingAttempt) bool {
+	return attempt.token.ProviderGeneration == ew.embeddingEpoch.Load() && !attempt.invalidated
 }
 
 // Enqueue only journals IDs; it never waits for a storage claim to finish.
@@ -49,7 +55,7 @@ func (ew *EmbedWorker) observeNodeRevisionLocked(node *storage.Node) bool {
 	if state := ew.nodeRetries[node.ID]; state != nil {
 		same, err := state.revision.MatchesNode(ew.ctx, node)
 		if err == nil && !same {
-			delete(ew.nodeRetries, node.ID)
+			ew.dropNodeEmbeddingRetryLocked(node.ID)
 			changed = true
 		}
 	}
@@ -64,6 +70,7 @@ func (ew *EmbedWorker) observeNodeRevisionLocked(node *storage.Node) bool {
 }
 
 func (ew *EmbedWorker) applyNodeUpdatesLocked() {
+	ew.applyNodeDeletionsLocked()
 	if !ew.nodeUpdatesPending.Load() {
 		return
 	}
@@ -105,7 +112,13 @@ func (ew *EmbedWorker) applyNodeUpdatesLocked() {
 			return
 		}
 		if ew.observeNodeRevisionLocked(node) {
-			if _, claimed := ew.claimedNodes[string(id)]; !claimed {
+			if _, claimed := ew.claimedNodes[string(id)]; claimed {
+				return
+			}
+			// It waits in the index from now on, if it still is to be embedded.
+			if ew.decide(id, node) == embeddingLeftOut {
+				ew.dropCallerAuthorityLocked(string(id))
+			} else {
 				ew.addNodeToPendingEmbeddings(id)
 			}
 		}
@@ -132,6 +145,128 @@ func (ew *EmbedWorker) applyNodeUpdatesLocked() {
 	}
 }
 
+// nodesGone tells the queue that the storage has deleted a node or, with prefix, every
+// node whose ID begins so. Unlike a write (Enqueue) that needs no read: the queue forgets
+// them. It is called from a commit and never waits for a claim. If one is in progress, the
+// deletion goes into the journal, which the next claim or count applies.
+func (ew *EmbedWorker) nodesGone(id string, prefix bool) {
+	if ew.claimMu.TryLock() {
+		defer ew.claimMu.Unlock()
+		ew.applyNodeDeletionsLocked()
+		ew.forgetNodesLocked(goneNodes(id, prefix))
+		return
+	}
+	ew.mu.Lock()
+	defer ew.mu.Unlock()
+	if ew.nodeDeletions == nil {
+		ew.nodeDeletions = make(map[string]bool)
+	}
+	ew.nodeDeletions[id] = prefix
+	ew.nodeDeletionsPending.Store(true)
+}
+
+// nodeWritten tells the queue that the storage has written a node, by whatever way. Only a
+// failed node matters: it waits for its next attempt, and the write can have settled
+// that. The next claim or count compares it with the stored one (applyNodeUpdatesLocked).
+// While no node has failed, a write costs one atomic read.
+func (ew *EmbedWorker) nodeWritten(id string) {
+	if ew.retryCount.Load() == 0 {
+		return
+	}
+	if ew.claimMu.TryLock() { // else a claim is in progress, and it is noted unseen
+		failed := ew.nodeRetries[storage.NodeID(id)] != nil
+		ew.claimMu.Unlock()
+		if !failed {
+			return
+		}
+	}
+	ew.noteNodeUpdate(id)
+}
+
+func (ew *EmbedWorker) noteNodeUpdate(id string) {
+	ew.mu.Lock()
+	defer ew.mu.Unlock()
+	if ew.nodeUpdates == nil {
+		ew.nodeUpdates = make(map[string]struct{})
+	}
+	ew.nodeUpdates[id] = struct{}{}
+	ew.nodeUpdatesPending.Store(true)
+}
+
+func (ew *EmbedWorker) applyNodeDeletionsLocked() {
+	if !ew.nodeDeletionsPending.Load() {
+		return
+	}
+	ew.mu.Lock()
+	deletions := ew.nodeDeletions
+	ew.nodeDeletions = nil
+	ew.nodeDeletionsPending.Store(false)
+	ew.mu.Unlock()
+	for id, prefix := range deletions {
+		ew.forgetNodesLocked(goneNodes(id, prefix))
+	}
+}
+
+func goneNodes(id string, prefix bool) embeddingNodes {
+	if prefix {
+		return nodesUnder(id)
+	}
+	return embeddingNodes{id: id}
+}
+
+func (ew *EmbedWorker) forgetNodesLocked(gone embeddingNodes) {
+	forEachOf(ew.nodeRetries, gone, ew.dropNodeEmbeddingRetryLocked)
+	forEachOf(ew.callerJobs, gone, ew.dropCallerAuthorityLocked)
+	forEachOf(ew.claimedNodes, gone, func(id string) { ew.claimedNodes[id].invalidated = true })
+	forEachOf(ew.writtenMeanwhile, gone, func(id storage.NodeID) { delete(ew.writtenMeanwhile, id) })
+	ew.forgetRecentEmbeddings(gone)
+}
+
+// forgetRecentEmbeddings tells the queue that vectors were removed, so that they are made
+// again, or are gone with their nodes. A node whose body is as before would otherwise
+// count as just embedded for 30 seconds, and hold up the nodes behind it as well.
+func (ew *EmbedWorker) forgetRecentEmbeddings(nodes embeddingNodes) {
+	ew.mu.Lock()
+	defer ew.mu.Unlock()
+	forEachOf(ew.recentlyProcessed, nodes, func(id string) { delete(ew.recentlyProcessed, id) })
+	forEachOf(ew.loggedSkip, nodes, func(id string) { delete(ew.loggedSkip, id) })
+}
+
+// storeReplaced forgets the nodes of a store that a restore has replaced: a restored node
+// can have the version of another body. The scan finds those of the restored one. Whoever
+// has replaced the store says which nodes were in it (DB.nodesIn).
+func (ew *EmbedWorker) storeReplaced(in func(id string) bool) {
+	ew.claimMu.Lock()
+	ew.applyNodeDeletionsLocked()
+	ew.forgetNodesLocked(embeddingNodes{in: in})
+	ew.claimMu.Unlock()
+	ew.pendingScanRequested.Store(true)
+}
+
+// embeddingNodes are the nodes that something has happened to: one, or all that in names.
+type embeddingNodes struct {
+	id string
+	in func(id string) bool
+}
+
+func nodesUnder(prefix string) embeddingNodes {
+	return embeddingNodes{in: func(id string) bool { return strings.HasPrefix(id, prefix) }}
+}
+
+func forEachOf[K ~string, V any](entries map[K]V, nodes embeddingNodes, visit func(K)) {
+	if nodes.in == nil {
+		if _, ok := entries[K(nodes.id)]; ok {
+			visit(K(nodes.id))
+		}
+		return
+	}
+	for id := range entries {
+		if nodes.in(string(id)) {
+			visit(id)
+		}
+	}
+}
+
 // All six provider dispatch routes and rejected saves converge on this owner.
 // MaxRetries counts DLQ retries after the initial attempt, never inline calls.
 func (ew *EmbedWorker) recordNodeFailureLocked(node *storage.Node, failure error) bool {
@@ -143,6 +278,7 @@ func (ew *EmbedWorker) recordNodeFailureLocked(node *storage.Node, failure error
 	if state == nil {
 		state = &nodeEmbeddingRetry{revision: node.EmbeddingRevision()}
 		ew.nodeRetries[node.ID] = state
+		ew.retryCount.Store(int64(len(ew.nodeRetries)))
 	}
 	state.failures++
 	limit := ew.config.MaxRetries
@@ -193,6 +329,23 @@ func (ew *EmbedWorker) failNodeEmbedding(node *storage.Node, failure error) bool
 	return firstFailure // A repeatedly rejected retry is not progress.
 }
 
+// failNodeReadLocked has a node that can't be read now wait for its next attempt, as one
+// that the provider has failed does, so that it holds up no other. It has no version until
+// it is read, and then it starts anew: it is never listed as failed for good.
+func (ew *EmbedWorker) failNodeReadLocked(id storage.NodeID, failure error) {
+	if ew.nodeRetries[id] == nil {
+		fmt.Printf("⚠️ Failed to read node %s for embedding, it will be tried again: %s\n", id, compactWorkerError(failure, 300))
+	}
+	ew.recordNodeFailureLocked(&storage.Node{ID: id}, failure)
+	ew.nodeRetries[id].revision = storage.EmbeddingBodyRevision{}
+	ew.markNodeEmbedded(id)
+}
+
+// storeUnusable tells an error that concerns every node from one of a single node.
+func (ew *EmbedWorker) storeUnusable(err error) bool {
+	return err != nil && (ew.ctx.Err() != nil || errors.Is(err, storage.ErrStorageClosed) || errors.Is(err, storage.ErrStorageRestoring))
+}
+
 func (ew *EmbedWorker) invalidateNodeEmbeddingRetries() {
 	ew.claimMu.Lock()
 	defer ew.claimMu.Unlock()
@@ -207,6 +360,7 @@ func (ew *EmbedWorker) clearNodeEmbeddingRetriesLocked() {
 		ew.addNodeToPendingEmbeddings(id)
 	}
 	ew.nodeRetries = nil
+	ew.retryCount.Store(0)
 	// Resets retire active caller bindings. Durable markers keep those
 	// attempts parked until a caller authorizes another retry.
 	ew.clearCallerAuthoritiesLocked()
@@ -219,10 +373,20 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (storag
 	// MAIN is the storage pending index. A body update restores a DLQ ID to
 	// that index; detect it even when the update did not call Enqueue.
 	blockedMain := false
+	var unreadable error
 	var skipped storage.NodeID
-	for attempts, bound := 0, len(ew.nodeRetries)+len(ew.claimedNodes)+1; attempts < bound; attempts++ {
+	var written []storage.NodeID
+	defer func() {
+		ew.writtenMeanwhile = nil // each is passed over once
+		for _, id := range written {
+			ew.addNodeToPendingEmbeddings(id)
+		}
+	}()
+	for attempts, bound := 0, len(ew.nodeRetries)+len(ew.claimedNodes)+len(ew.writtenMeanwhile)+1; attempts < bound; attempts++ {
 		pending, err := ew.findNodeWithoutEmbedding(ew.ctx)
-		if err != nil {
+		if errors.Is(err, storage.ErrPendingNodeUnreadable) {
+			unreadable = err // reported if there is nothing else to do
+		} else if err != nil {
 			return "", err
 		}
 		if pending == nil {
@@ -232,11 +396,19 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (storag
 			blockedMain = true
 			break
 		} // Index deletion did not advance.
+		if _, again := ew.writtenMeanwhile[pending.ID]; again {
+			// It was written before its text could leave. The next other node comes
+			// first: written all the time, it would hold up all behind it.
+			written = append(written, pending.ID)
+			skipped = pending.ID
+			ew.markNodeEmbedded(pending.ID)
+			continue
+		}
 		if state := ew.nodeRetries[pending.ID]; state != nil {
 			// Finder projections need only identify the node. Retry metadata
 			// compares the authoritative body, never a partial index projection.
 			body, err := ew.embeddingSnapshot(pending.ID)
-			if err != nil && !nodeGone(body, err) {
+			if ew.storeUnusable(err) {
 				return "", err
 			}
 			if err == nil && body != nil && ew.observeNodeRevisionLocked(body) {
@@ -261,22 +433,20 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (storag
 	if _, indexed := ew.storage.(EmbeddingIndexManager); (blockedMain || !indexed) && len(ew.nodeRetries)+len(ew.claimedNodes) > 0 {
 		var fresh storage.NodeID
 		scanErr := ew.storage.StreamNodesWithOptions(ew.ctx, storage.StreamNodesOptions{WithEmbeddings: true}, func(node *storage.Node) error {
-			state := ew.nodeRetries[node.ID]
-			_, claimed := ew.claimedNodes[string(node.ID)]
-			if state != nil {
+			if _, claimed := ew.claimedNodes[string(node.ID)]; claimed || ew.decide(node.ID, node) != embeddingSend {
+				return nil
+			}
+			if ew.nodeRetries[node.ID] != nil {
 				snapshot, err := ew.embeddingSnapshot(node.ID)
-				if err != nil && !nodeGone(snapshot, err) {
+				if ew.storeUnusable(err) {
 					return err
 				}
-				if err == nil && snapshot != nil && ew.observeNodeRevisionLocked(snapshot) {
-					state = nil
+				if err != nil || snapshot == nil || !ew.observeNodeRevisionLocked(snapshot) {
+					return nil
 				}
 			}
-			if state == nil && !claimed && ew.admitsEmbedding(node.ID) && storage.NodeNeedsEmbedding(node) {
-				fresh = node.ID
-				return storage.ErrIterationStopped
-			}
-			return nil
+			fresh = node.ID
+			return storage.ErrIterationStopped
 		})
 		if scanErr != nil && !errors.Is(scanErr, storage.ErrIterationStopped) {
 			return "", scanErr
@@ -285,6 +455,9 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (storag
 			return fresh, nil
 		}
 	}
+	if len(written) > 0 { // there is no other
+		return written[0], nil
+	}
 	if mainOnly {
 		return "", nil
 	}
@@ -292,9 +465,12 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (storag
 	var order uint64
 	for id, state := range ew.nodeRetries {
 		_, claimed := ew.claimedNodes[string(id)]
-		if !claimed && ew.admitsEmbedding(id) && !now.Before(state.retryAt) && (due == "" || state.order < order) {
+		if !claimed && ew.decide(id, nil) == embeddingSend && !now.Before(state.retryAt) && (due == "" || state.order < order) {
 			due, order = id, state.order
 		}
+	}
+	if due == "" {
+		return "", unreadable
 	}
 	return due, nil
 }
@@ -305,7 +481,7 @@ func (ew *EmbedWorker) nodeEmbeddingRetryDelay(delay time.Duration) time.Duratio
 	defer ew.claimMu.Unlock()
 	ew.applyNodeUpdatesLocked()
 	for id, state := range ew.nodeRetries {
-		if _, claimed := ew.claimedNodes[string(id)]; claimed || !ew.admitsEmbedding(id) {
+		if _, claimed := ew.claimedNodes[string(id)]; claimed || ew.decide(id, nil) != embeddingSend {
 			continue
 		}
 		remaining := time.Until(state.retryAt)
@@ -335,14 +511,7 @@ func (ew *EmbedWorker) claimNodeBatch(limit int, selections ...embeddingSelectio
 		node, advanced, err := ew.claimNextNodeResultFrom(len(nodes) > 0, ew.embeddingSelection(selections))
 		if err != nil {
 			for _, claimed := range nodes {
-				// No provider owns this claim yet: preserve its existing
-				// invalidated-claim requeue path after a later poll failed.
-				ew.claimMu.Lock()
-				if attempt := ew.claimedNodes[string(claimed.ID)]; attempt != nil {
-					attempt.invalidated = true
-				}
-				ew.claimMu.Unlock()
-				ew.releaseNodeClaim(claimed.ID)
+				ew.handBack(claimed.ID, false) // no provider owns this claim yet
 			}
 			return nil, progressed, err
 		}

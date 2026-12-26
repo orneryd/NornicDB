@@ -64,6 +64,9 @@
 - id: server.embedding_worker_triggered
   description: HTTP confirmation after triggering background embedding work.
   other: Embedding worker triggered - processing nodes in background
+- id: server.embedding_paused
+  description: HTTP answer to an embedding trigger or regeneration while an administrator has paused automatic embedding.
+  other: Automatic embedding is paused - pending nodes are embedded after it is resumed
 - id: server.retention_policy_deleted
   description: HTTP confirmation after deleting a retention policy.
   other: deleted

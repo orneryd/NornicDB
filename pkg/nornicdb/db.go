@@ -214,6 +214,7 @@ type DB struct {
 	embedStoreCatalog atomic.Pointer[multidb.DatabaseManager]
 	embedWorkerConfig *EmbedWorkerConfig // Configurable via ENV vars
 	embedQueueYieldFn func() bool
+	embeddingPause    embeddingPause
 
 	// K-means clustering timer (runs on schedule instead of trigger)
 	clusterTicker           *time.Ticker
@@ -1186,6 +1187,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	db.cypherExecutor = cypher.NewStorageExecutor(db.storage)
 	db.cypherExecutor.QueryEmbedderBinding().SetLifetime(db.beginProviderUse)
 	db.cypherExecutor.QueryEmbedderBinding().SetDatabaseEmbedder(db.databaseQueryEmbedder)
+	db.cypherExecutor.QueryEmbedderBinding().SetAutomaticEmbedding(db)
 	// The base executor is shared by every embedded caller of DB.Cypher /
 	// ExecuteCypher: a statement must never leave it inside a transaction.
 	// Embedded callers that want explicit transactions create their own
@@ -1353,6 +1355,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		config.EmbeddingWorker.ChunkOverlap,
 		config.EmbeddingWorker.ChunkOverlapSet,
 	)
+	db.loadEmbeddingPause(db.LifetimeContext())
 	db.embedWorkerConfig = &EmbedWorkerConfig{
 		NumWorkers:              config.EmbeddingWorker.NumWorkers,
 		ScanInterval:            config.EmbeddingWorker.ScanInterval,
@@ -1388,13 +1391,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if config.Memory.EmbeddingEnabled && db.baseStorage != nil && db.embedWorkerConfig != nil {
 		workerCfg := *db.embedWorkerConfig
 		workerCfg.DeferWorkerStart = true
-		db.embedQueue = NewEmbedQueue(nil, db.embeddingQueueStorage(), &workerCfg)
-		if db.embedQueueYieldFn != nil {
-			db.embedQueue.SetShouldYield(db.embedQueueYieldFn)
-		}
-		db.embedQueue.SetOnEmbedded(func(node *storage.Node) {
-			db.onNodeEmbedded(node)
-		})
+		db.embedQueue = db.newEmbedQueue(nil, &workerCfg)
 		if db.cypherExecutor != nil {
 			db.cypherExecutor.SetNodeMutatedCallback(func(nodeID string) {
 				if db.embedQueue != nil {
@@ -1933,20 +1930,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 		return true
 	}
 
-	// The queue processes fully qualified node IDs across the physical stores.
-	queue = NewEmbedQueue(embedder, db.embeddingQueueStorage(), db.embedWorkerConfig)
-	queue.setEmbeddingAdmission(db.managedEmbeddingAllowed)
-	if db.embedQueueYieldFn != nil {
-		queue.SetShouldYield(db.embedQueueYieldFn)
-	}
-
-	// Set callback to update search index after embedding and run inference.
-	// Note: IndexNode is idempotent (uses map keyed by node ID), so if the storage
-	// OnNodeUpdated callback also calls IndexNode, no double-counting occurs.
-	queue.SetOnEmbedded(func(node *storage.Node) {
-		db.onNodeEmbedded(node)
-	})
-
+	queue = db.newEmbedQueue(embedder, db.embedWorkerConfig)
 	db.embedQueueMu.Lock()
 	db.embedQueue = queue
 	db.embedQueueMu.Unlock()
@@ -2397,8 +2381,9 @@ func (db *DB) RetryEmbeddingFailures(ctx context.Context, ids []storage.NodeID) 
 // ReadPendingEmbeddingsCount returns durable queued work plus nodes currently
 // claimed by embedding workers, or the error that prevented a complete count.
 func (db *DB) ReadPendingEmbeddingsCount(ctx context.Context) (int, error) {
-	if db.embedQueue != nil {
-		return db.embedQueue.readPendingEmbeddingsCount(ctx)
+	// Read once: StopEmbedQueue can take the queue away meanwhile.
+	if queue := db.GetEmbedQueue(); queue != nil {
+		return queue.readPendingEmbeddingsCount(ctx)
 	}
 	return storage.ReadEmbeddingCount(db.baseStorage)
 }
@@ -2815,10 +2800,14 @@ func unwrapToBadgerEngine(eng storage.Engine) *storage.BadgerEngine {
 	return badger
 }
 
-// SetEmbeddingLabelPolicy configures managed-embedding admission for one database.
+// SetEmbeddingLabelPolicy configures managed-embedding admission for one database. When it
+// returns, no text of a node leaves any more that the new policy excludes.
 func (db *DB) SetEmbeddingLabelPolicy(dbName string, eligible, excluded []string) {
-	if badger := db.embeddingPolicyEngine(dbName); badger != nil {
+	if badger := db.embeddingPolicies(); badger != nil {
 		badger.SetEmbeddingLabelPolicy(dbName, eligible, excluded)
+	}
+	if queue := db.GetEmbedQueue(); queue != nil {
+		queue.awaitQuestions()
 	}
 }
 

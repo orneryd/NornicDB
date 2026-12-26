@@ -8,6 +8,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pause and resume automatic embedding without a restart: `CALL apoc.embedding.pause()`,
+  `apoc.embedding.resume()` and `apoc.embedding.status() YIELD paused, pending`, or
+  `POST /nornicdb/embed/pause`, `POST /nornicdb/embed/resume` and
+  `GET /nornicdb/embed/status`, for administrators (#1021). Neo4j has no such command,
+  so the procedures are NornicDB extensions under `apoc`. After the answer to a pause no
+  request with the text of a node or relationship leaves the server until the resume,
+  also after a restart, with another provider and after a restore; what is with the
+  provider already is finished and saved, and the rest stays pending. Where
+  fine-grained access control is already in use, grant the new actions
+  `embedding.pause` and `embedding.resume` first. See
+  [Pause and Resume Automatic Embedding](docs/features/vector-embeddings.md#pause-and-resume-automatic-embedding).
+
+### Changed
+
+- `db.nornic.embedding.enabled=false` now also holds back the relationships of the
+  database and the retries of its failed nodes. Until now only its other nodes were
+  held back. All of them are embedded when the setting is on again (#1021).
+
+### Fixed
+
+- A scan for nodes that need an embedding, for example after
+  `db.nornic.embedding.enabled` was switched on, found only as many nodes as fit into one
+  transaction, for example about 52,000 of 250,000, and none at all if an existing node was
+  updated meanwhile. The others stayed without an embedding until a later scan and were
+  not counted as pending.
+- `db.nornic.embedding.enabled` now takes effect when it is changed while a database with
+  a store of its own is stopped.
+- A stopped database (`STOP DATABASE`) was still embedded: its nodes if it is in the shared
+  store, its relationships in either store. Now nothing of it is sent, and its nodes are not
+  counted as pending. When it is started, they are taken up without a further step. That is
+  so on disk, in memory and in a cluster.
+- The text of a node was sent although the node had been deleted, had been given an excluded
+  label or had lost its database after the queue had taken it up. The setting, the labels
+  and the stored node are now checked before each request to the provider.
+- A node whose embedding had failed was given up when its database with a store of its own
+  was stopped before the next attempt. It is now embedded after the start.
+- Nodes with an excluded label were embedded after a node had failed and a scan had found
+  that one again.
+- A regeneration by a caller held up the queue for up to half a minute if it met a node
+  that had just been embedded.
+- A node that could not be read lost its place among the nodes that wait for an embedding,
+  or held up all others behind it. It now keeps its place, the others go on, the failure is
+  logged, and it is tried again after growing breaks.
+- Labels that are excluded for the whole server were embedded in a database after its
+  `db.nornic.embedding.enabled` had been switched off and on again.
+
 ## [1.5.6]
 
 ### Added

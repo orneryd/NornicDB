@@ -201,15 +201,15 @@
   },
   "pkg/embed/embed.go:OllamaEmbedder.Embed": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "82d8bbe9929cbd3867b13736e23024459cc23950bb1dca35d62debd700715ec6"
+    "sha256": "3f21b3065a64df69d0239df0451a470661ad3f01f189a6480089c77de22d16d6"
   },
   "pkg/embed/embed.go:OllamaEmbedder.EmbedBatch": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "6d5417fca3b2747a782815b5ce122a1c92cb03d94371d13491c121fa4427d3f1"
+    "sha256": "d9515104826e1d72ee14596546da9004527c86d40e7dfe1e437f146117de8672"
   },
   "pkg/embed/embed.go:OpenAIEmbedder.embedBatchRequest": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "63ee54be84b41bd798e96e24a6742b07f004dddfacb0773bf78639b936ee9a6a"
+    "sha256": "f728f32351b29deba682285d44aa019da9d5e9d83cc618fec197c6dccfa00de7"
   },
   "pkg/embeddingutil/helpers.go:BuildEmbedText": {
     "reason": "Narrative embedding text generation, not a property JSON round trip.",
@@ -341,7 +341,7 @@
   },
   "pkg/nornicdb/embed_queue.go:WorkerStats.MarshalJSON": {
     "reason": "WorkerStats custom JSON contains booleans and typed integer counters only.",
-    "sha256": "2d009edcc6cf729f3f47160c514e3ec71eed6029e5b29ca2bea8fe361d6224f6"
+    "sha256": "a8db66e3fcddb954fe56611ef74ed8cfbfa1e9f3037b6a76d7d5698e03027577"
   },
   "pkg/nornicdb/storage_recovery.go:readRecoveryManifest": {
     "reason": "Decodes the pending recovery intent or the saved manifest into RecoveryStatus with typed counters and timestamps.",

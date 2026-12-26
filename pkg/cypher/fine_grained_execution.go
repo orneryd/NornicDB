@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -34,6 +35,11 @@ func (e *StorageExecutor) bindFineGrainedGraph(ctx context.Context, query string
 		if action == "database.procedure.execute" {
 			execute, deny := request.Access.Decision("dbms.procedure.execute", auth.FineGrainedResource{Kind: auth.FineGrainedDBMS, Property: selector})
 			if !deny && (execute || request.AllowsDatabase(action, database, selector)) {
+				continue
+			}
+		} else if strings.HasPrefix(action, "embedding.") {
+			// The one worker embeds every database, wherever the call is made.
+			if request.Access.AllowsAllDatabases(action) {
 				continue
 			}
 		} else if request.AllowsDatabase(action, database, selector) {
@@ -89,6 +95,12 @@ func fineGrainedProcedureAction(procedure string) (string, string) {
 		return "database.history.read", ""
 	case "db.cdc.current", "db.cdc.earliest", "db.cdc.query":
 		return "database.cdc.read", ""
+	case "apoc.embedding.pause":
+		return "embedding.pause", ""
+	case "apoc.embedding.resume":
+		return "embedding.resume", ""
+	case "apoc.embedding.status":
+		return "embedding.status.read", ""
 	default:
 		return "database.procedure.execute", procedure
 	}

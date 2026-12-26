@@ -54,6 +54,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,7 +202,7 @@ func embedLocallyChunkedDocuments(
 		return results, nil
 	}
 	embeddings, usage, err := embedBatch(ctx, allChunks)
-	if err != nil {
+	if err != nil && len(answered(embeddings, err)) == 0 {
 		return nil, err
 	}
 	if len(embeddings) != len(allChunks) {
@@ -213,7 +214,14 @@ func embedLocallyChunkedDocuments(
 		offset += count
 	}
 	attributeDocumentUsage(results, usage)
-	return results, nil
+	if err != nil {
+		for i, result := range results {
+			if slices.ContainsFunc(result.Embeddings, func(vector []float32) bool { return vector == nil }) {
+				results[i] = nil
+			}
+		}
+	}
+	return results, err
 }
 
 // Config holds embedding provider configuration.
@@ -562,6 +570,9 @@ func (e *OllamaEmbedder) Embed(ctx context.Context, text string) (_ []float32, e
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
+	if err := providerbatch.Ask(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := e.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))
@@ -621,7 +632,7 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		for i, text := range texts {
 			vector, err := e.Embed(ctx, text)
 			if err != nil {
-				return nil, err
+				return answered(vectors, err), err
 			}
 			vectors[i] = vector
 		}
@@ -645,6 +656,9 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		return nil, fmt.Errorf("failed to create request: %w", observability.RedactError(err, credentials...))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if err := providerbatch.Ask(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := e.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))
@@ -983,7 +997,7 @@ func (e *OpenAIEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return answered(results, err), err
 	}
 	return results, nil
 }
@@ -1019,6 +1033,9 @@ func (e *OpenAIEmbedder) embedBatchRequest(ctx context.Context, texts []string) 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+e.config.APIKey)
 
+	if err := providerbatch.Ask(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := e.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))

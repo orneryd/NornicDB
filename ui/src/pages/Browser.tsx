@@ -28,6 +28,7 @@ interface EmbedStats {
   running: boolean;
   processed: number;
   failed: number;
+  paused?: boolean;
 }
 
 interface EmbedData {
@@ -304,7 +305,7 @@ export function Browser({maintenance = false}: {maintenance?: boolean}) {
           <summary className="cursor-pointer text-white">Server-wide worker statistics</summary>
           <p className="my-3 text-sm text-norse-silver">These totals cover all databases.</p>
         <dl className="grid grid-cols-2 gap-4 text-norse-silver">
-          <div><dt>Status</dt><dd>{embedData.stats?.running ? 'Processing' : embedData.enabled ? 'Idle' : 'Disabled'}</dd></div>
+          <div><dt>Status</dt><dd>{embedData.stats?.paused ? 'Paused' : embedData.stats?.running ? 'Processing' : embedData.enabled ? 'Idle' : 'Disabled'}</dd></div>
           <div><dt>Embeddings</dt><dd>{embedData.totalEmbeddings.toLocaleString()}</dd></div>
           <div><dt>Pending nodes</dt><dd>{embedData.pendingNodes.toLocaleString()}</dd></div>
           <div><dt>Current session</dt><dd>{embedData.stats?.processed ?? 0} processed · {embedData.stats?.failed ?? 0} failed</dd></div>

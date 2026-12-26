@@ -17,6 +17,7 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
@@ -100,7 +101,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	// Check if regenerate=true to clear existing embeddings first
 	if regenerate {
 		if principal := auth.FineGrainedRequestFromContext(r.Context()); principal != nil {
-			s.regenerateEmbeddingsForCaller(w, r, database, principal)
+			s.regenerateEmbeddingsForCaller(w, r, database, principal, embeddingRegenerationMessage(stats))
 			return
 		}
 		// Regenerating clears embeddings, which /nornicdb/embed/clear reserves for admins;
@@ -116,7 +117,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 		response := map[string]interface{}{
 			"accepted":   true,
 			"regenerate": true,
-			"message":    s.localizedText(w, r, localization.EmbeddingRegenerationStarted()),
+			"message":    s.localizedText(w, r, embeddingRegenerationMessage(stats)),
 		}
 		if database != "" {
 			response["database"] = database
@@ -171,7 +172,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Non-regenerate case: just trigger the worker (fast, synchronous is fine)
-	wasRunning := stats.Running
+	wasRunning, paused := stats.Running, stats.Paused
 
 	// Trigger (safe to call even if already running - just wakes up worker)
 	_, err := s.db.EmbedExisting(r.Context())
@@ -184,9 +185,12 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	stats = s.db.EmbedQueueStats()
 
 	var message localization.Message
-	if wasRunning {
+	switch {
+	case paused:
+		message = localization.EmbeddingPaused()
+	case wasRunning:
 		message = localization.EmbeddingWorkerAlreadyRunning()
-	} else {
+	default:
 		message = localization.EmbeddingWorkerTriggered()
 	}
 
@@ -198,6 +202,15 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 		"stats":          stats,
 	}
 	httpresponse.WritePropertyJSON(w, http.StatusOK, response)
+}
+
+// embeddingRegenerationMessage: a paused server clears the embeddings at once, but
+// makes the new ones only after the resume.
+func embeddingRegenerationMessage(stats *nornicdb.QueueStats) localization.Message {
+	if stats.Paused {
+		return localization.EmbeddingPaused()
+	}
+	return localization.EmbeddingRegenerationStarted()
 }
 
 func (s *Server) readEmbeddingMonitoringStats(ctx context.Context) *nornicdb.QueueStats {
@@ -416,7 +429,7 @@ func (s *Server) authorizeFineGrainedEmbeddingTargets(w http.ResponseWriter, r *
 	return true
 }
 
-func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Request, database string, principal *auth.FineGrainedRequest) {
+func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Request, database string, principal *auth.FineGrainedRequest, message localization.Message) {
 	selected := database
 	if selected == "" {
 		selected = s.dbManager.DefaultDatabaseName()
@@ -441,7 +454,7 @@ func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Re
 	}
 	response := map[string]any{
 		"accepted": true, "regenerate": true,
-		"message": s.localizedText(w, r, localization.EmbeddingRegenerationStarted()),
+		"message": s.localizedText(w, r, message),
 	}
 	if database != "" {
 		response["database"] = database
@@ -529,6 +542,47 @@ func (s *Server) handleEmbedClear(w http.ResponseWriter, r *http.Request) {
 		"message": fmt.Sprintf("Cleared embeddings from %d nodes - use /nornicdb/embed/trigger to regenerate", cleared),
 	}
 	httpresponse.WritePropertyJSON(w, http.StatusOK, response)
+}
+
+// handleEmbedPause pauses or resumes automatic embedding, as apoc.embedding.pause and
+// apoc.embedding.resume do (POST, administrators of all databases), and answers the
+// state in effect.
+func (s *Server) handleEmbedPause(w http.ResponseWriter, r *http.Request, paused bool) {
+	action := "embedding.resume"
+	if paused {
+		action = "embedding.pause"
+	}
+	if !s.authorizeFineGrainedDatabaseOperation(w, r, "", action, auth.PermAdmin) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		s.writeNeo4jPostRequired(w, r, "Neo.ClientError.Request.Invalid")
+		return
+	}
+	status, err := s.db.SetEmbeddingPaused(r.Context(), paused)
+	s.writeEmbeddingStatus(w, r, status, err)
+}
+
+// handleEmbedStatus answers as apoc.embedding.status does (GET, administrators of all
+// databases).
+func (s *Server) handleEmbedStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeFineGrainedDatabaseOperation(w, r, "", "embedding.status.read", auth.PermAdmin) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		s.writeNeo4jGetRequired(w, r, "Neo.ClientError.Request.Invalid")
+		return
+	}
+	status, err := s.db.EmbeddingStatus(r.Context())
+	s.writeEmbeddingStatus(w, r, status, err)
+}
+
+func (s *Server) writeEmbeddingStatus(w http.ResponseWriter, r *http.Request, status cypher.EmbeddingStatus, err error) {
+	if err != nil {
+		s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", err)
+		return
+	}
+	httpresponse.WritePropertyJSON(w, http.StatusOK, status)
 }
 
 // handleSearchRebuild rebuilds search indexes from all nodes in the specified database.

@@ -1477,6 +1477,25 @@ func UnwrapEngine(engine Engine) Engine {
 	}
 }
 
+// EngineAlias is a type that embeds an engine and is that engine in everything it
+// stores and reads. Only something around it differs, for example how it is closed.
+type EngineAlias interface {
+	AliasedEngine() Engine
+}
+
+// ConcreteEngine returns the engine that an alias stands for, and any other engine as it
+// is. An operation that chooses its way by the type of the engine asks it first; an alias
+// would otherwise get the way for unknown engines, without an error that says so.
+func ConcreteEngine(engine Engine) Engine {
+	for {
+		alias, ok := engine.(EngineAlias)
+		if !ok {
+			return engine
+		}
+		engine = alias.AliasedEngine()
+	}
+}
+
 // StreamChunkSize is the batch size of a streaming read.
 const StreamChunkSize = 1000
 

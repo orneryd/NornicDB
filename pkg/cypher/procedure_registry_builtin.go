@@ -704,6 +704,19 @@ func ensureBuiltInProceduresRegistered() {
 					return e.callApocCustomList(ctx)
 				}, cypherfn.CanonicalReads)
 		}
+		// NornicDB extensions: Neo4j has no such command, with APOC or without.
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.pause", "Pauses automatic embedding in all databases of this server, also after a restart. Nodes that wait for it stay pending."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.SetEmbeddingPaused(ctx, true) })
+			}, cypherfn.CanonicalReads)
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.resume", "Resumes automatic embedding in all databases of this server."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.SetEmbeddingPaused(ctx, false) })
+			}, cypherfn.CanonicalReads)
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.status", "Reports whether automatic embedding is paused and how many nodes wait for it."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.EmbeddingStatus(ctx) })
+			}, cypherfn.CanonicalReads)
 		registerStatementProcedureLiteral("apoc.cypher.run", procedureReturnSignature("apoc.cypher.run(statement :: STRING, params :: MAP)", valueMapColumns), "Runs dynamic Cypher", ProcedureModeRead, 1, 2, false,
 			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
 				return e.callApocCypherRun(ctx, "apoc.cypher.run", args)

@@ -23,6 +23,7 @@ package embed
 import (
 	"container/list"
 	"context"
+	"errors"
 	"hash/fnv"
 	"slices"
 	"strconv"
@@ -233,17 +234,23 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 
 	// Generate embeddings for cache misses
 	if len(missTexts) > 0 {
-		embeddings, err := embedMisses(missTexts)
-		if err != nil {
-			return nil, err
+		if err := askFor(ctx, c.base); err != nil {
+			return results, err
 		}
-		if err := CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions()); err != nil {
-			return nil, err
+		embeddings, failure := embedMisses(missTexts)
+		if failure == nil {
+			failure = CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions())
+		}
+		if failure != nil && !errors.Is(failure, ErrNotSent) {
+			return nil, failure
 		}
 
 		// Add to results and cache
 		c.mu.Lock()
 		for j, embedding := range embeddings {
+			if embedding == nil {
+				continue // its request did not leave
+			}
 			i := misses[j]
 			results[i] = slices.Clone(embedding)
 
@@ -259,6 +266,7 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 			}
 		}
 		c.mu.Unlock()
+		return results, failure
 	}
 
 	return results, nil

@@ -41,12 +41,12 @@ func (ew *EmbedWorker) embeddingSelection(selections []embeddingSelection) embed
 	return ew.selectEmbeddingProvider()
 }
 
-func (ew *EmbedWorker) resolveAttemptEmbedder(node *storage.Node) (embed.Embedder, error) {
+func (ew *EmbedWorker) resolveAttemptEmbedder(node *storage.Node) (embed.Background, error) {
 	ew.claimMu.Lock()
 	attempt := ew.claimedNodes[string(node.ID)]
 	ew.claimMu.Unlock()
 	if attempt == nil {
-		return nil, storage.ErrEmbeddingSourceChanged
+		return embed.Background{}, storage.ErrEmbeddingSourceChanged
 	}
 	return attempt.selection.resolve(node.ID)
 }
@@ -112,8 +112,9 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 		}
 		engine := ew.storage
 		if routed, ok := engine.(*embeddingQueueStorage); ok {
+			// The answer to a request that left before its database was stopped is kept.
 			var err error
-			engine, err = routed.storeForNode(node.ID)
+			engine, err = routed.openStoreForNode(node.ID)
 			if err != nil {
 				return err
 			}
@@ -129,6 +130,8 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 // PendingEmbeddingsCount is the canonical drain view: MAIN union active claims
 // union every nonterminal DLQ entry. The durable owner excludes IDs already
 // counted here, including updates that have put an active/DLQ ID back in MAIN.
+// It reads no node but a failed one that was written since: the storage tells the queue
+// which ones are gone (nodesGone) and which were written (nodeWritten).
 func (ew *EmbedWorker) PendingEmbeddingsCount() int {
 	if ew == nil {
 		return 0
@@ -151,16 +154,17 @@ func (ew *EmbedWorker) pendingEmbeddingsCountLocked(ctx context.Context) (int, e
 	ew.applyNodeUpdatesLocked()
 	count := len(ew.claimedNodes)
 	for id := range ew.nodeRetries {
-		if _, claimed := ew.claimedNodes[string(id)]; !claimed && ew.admitsEmbedding(id) {
+		if _, claimed := ew.claimedNodes[string(id)]; !claimed && ew.decide(id, nil).pending() {
 			count++
 		}
 	}
 	var accept func([]byte) bool
 	if len(ew.claimedNodes)+len(ew.nodeRetries) > 0 || ew.embeddingAdmission.Load() != nil {
+		databases := storage.EmbeddingDatabaseFilter{Admits: func(id storage.NodeID) bool { return ew.decide(id, nil).pending() }}
 		accept = func(id []byte) bool {
 			_, claimed := ew.claimedNodes[string(id)]
 			_, queued := ew.nodeRetries[storage.NodeID(id)]
-			return !claimed && !queued && ew.admitsEmbedding(storage.NodeID(id))
+			return !claimed && !queued && databases.Allows(id)
 		}
 	}
 	queued, err := storage.ReadPendingEmbeddingCount(ctx, ew.storage, accept)
@@ -183,14 +187,15 @@ func (ew *EmbedWorker) commitNodeReset(node *storage.Node, job *callerEmbeddingJ
 	ew.releaseNodeClaim(node.ID, job)
 	return err
 }
-func (selection embeddingSelection) resolve(id storage.NodeID) (embed.Embedder, error) {
+
+func (selection embeddingSelection) resolve(id storage.NodeID) (embed.Background, error) {
 	if selection.resolver != nil {
 		provider, err := selection.resolver(id)
 		if err != nil || provider != nil {
-			return provider, err
+			return embed.InBackground(provider), err
 		}
 	}
-	return selection.provider, nil
+	return embed.InBackground(selection.provider), nil
 }
 
 // Rejected outcomes invalidate their attempt; only release transfers its ID

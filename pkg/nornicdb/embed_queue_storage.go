@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -14,18 +15,22 @@ import (
 // readEmbeddingNode resolves the physical store before taking a versioned
 // projection. Full caller-authority images are scoped separately at dispatch.
 func (ew *EmbedWorker) readEmbeddingNode(ctx context.Context, id storage.NodeID, forAuthority bool) (*storage.Node, error) {
-	engine := ew.storage
-	if routed, ok := engine.(*embeddingQueueStorage); ok {
-		var err error
-		engine, err = routed.storeForNode(id)
-		if err != nil {
-			return nil, err
-		}
+	engine, err := ew.storeOf(id)
+	if err != nil {
+		return nil, err
 	}
 	if forAuthority || ew.config == nil {
 		return storage.ReadNodeForEmbedding(ctx, engine, id, nil, nil)
 	}
 	return storage.ReadNodeForEmbedding(ctx, engine, id, ew.config.PropertiesInclude, ew.config.PropertiesExclude)
+}
+
+// storeOf is the physical store of a node, for work on it.
+func (ew *EmbedWorker) storeOf(id storage.NodeID) (storage.Engine, error) {
+	if routed, ok := ew.storage.(*embeddingQueueStorage); ok {
+		return routed.storeForNode(id)
+	}
+	return ew.storage, nil
 }
 
 // providerProperties narrows a full caller-authority snapshot before a
@@ -44,10 +49,59 @@ func (ew *EmbedWorker) providerProperties(node *storage.Node) map[string]any {
 	return props
 }
 
-// SetEmbeddingStoreCatalog supplies the physical stores managed by the server.
+// SetEmbeddingStoreCatalog supplies the databases of the server: which exist, which are
+// started, and the store of each. Every server has it, also in memory and in a cluster.
 // The worker owns its existing claims, provider selection, and retry scheduler.
 func (db *DB) SetEmbeddingStoreCatalog(manager *multidb.DatabaseManager) {
 	db.embedStoreCatalog.Store(manager)
+	if manager != nil {
+		manager.OnStatusChange(db.databaseStatusChanged)
+	}
+}
+
+// newEmbedQueue is the one place that makes and wires the queue of this server, which
+// processes fully qualified node IDs across the physical stores. The workers start last:
+// none claims a node before it can ask for the pause and the setting of its database.
+func (db *DB) newEmbedQueue(embedder embed.Embedder, config *EmbedWorkerConfig) *EmbedQueue {
+	if config == nil {
+		config = DefaultEmbedWorkerConfig()
+	}
+	wired := *config
+	wired.DeferWorkerStart = true
+	wired.Paused = db.embeddingPause.paused.Load
+	queue := NewEmbedQueue(embedder, db.embeddingQueueStorage(), &wired)
+	queue.setEmbeddingDecision(db.decideNodeEmbedding)
+	if db.embedQueueYieldFn != nil {
+		queue.SetShouldYield(db.embedQueueYieldFn)
+	}
+	// Update the search index after embedding and run inference. IndexNode is idempotent
+	// (it uses a map keyed by node ID), so if the storage OnNodeUpdated callback also
+	// calls it, no double-counting occurs.
+	queue.SetOnEmbedded(db.onNodeEmbedded)
+	if !config.DeferWorkerStart {
+		queue.StartWorkers()
+	}
+	return queue
+}
+
+// embeddingNodesGone tells the queue of deleted nodes (EmbedWorker.nodesGone).
+func (db *DB) embeddingNodesGone(id string, prefix bool) {
+	if queue := db.GetEmbedQueue(); queue != nil {
+		queue.nodesGone(id, prefix)
+	}
+}
+
+// nodesIn tells the nodes of one physical store from those of the others.
+func (db *DB) nodesIn(store storage.Engine) func(id string) bool {
+	catalog, store := db.embedStoreCatalog.Load(), storage.UnwrapEngine(store)
+	return func(id string) bool {
+		if catalog == nil {
+			return true
+		}
+		database, _ := db.EmbeddingDatabaseOfNodeID(storage.NodeID(id))
+		engine, err := catalog.OpenGraphStore(database)
+		return err == nil && storage.UnwrapEngine(engine) == store
+	}
 }
 
 func (db *DB) embeddingQueueStorage() storage.Engine {
@@ -72,9 +126,18 @@ func (s *embeddingQueueStorage) storeForNode(id storage.NodeID) (storage.Engine,
 
 func (s *embeddingQueueStorage) storeForNamespace(name string) (storage.Engine, error) {
 	if manager := s.catalog.Load(); manager != nil && name != "" {
-		return manager.BackgroundGraphStore(name)
+		return s.shared(manager.BackgroundGraphStore(name))
 	}
 	return s.WALEngine, nil
+}
+
+// shared puts this server's WAL in the place of the shared store that the catalog has. In a
+// cluster that is the replicated one, which takes no vectors: each server makes its own.
+func (s *embeddingQueueStorage) shared(engine storage.Engine, err error) (storage.Engine, error) {
+	if err == nil && storage.UnwrapEngine(engine) == storage.UnwrapEngine(s.WALEngine) {
+		return s.WALEngine, nil
+	}
+	return engine, err
 }
 
 func (s *embeddingQueueStorage) stores() []storage.Engine {
@@ -104,22 +167,33 @@ func (s *embeddingQueueStorage) GetNodeWithoutEmbeddings(ctx context.Context, id
 }
 
 func (s *embeddingQueueStorage) FindNodeNeedingEmbedding(ctx context.Context) (*storage.Node, error) {
+	return s.FindAdmittedEmbeddingCandidate(ctx, nil)
+}
+
+// FindAdmittedEmbeddingCandidate looks through the stores in turn. One with a node that
+// can't be read now does not hold up the others.
+func (s *embeddingQueueStorage) FindAdmittedEmbeddingCandidate(ctx context.Context, admits func(storage.NodeID) bool) (*storage.Node, error) {
 	stores := s.stores()
 	start := 0
 	if len(stores) > 1 {
 		start = int((s.next.Add(1) - 1) % uint64(len(stores)))
 	}
+	var unreadable error
 	for offset := range stores {
 		engine := stores[(start+offset)%len(stores)]
-		node, err := storage.FindEmbeddingCandidate(ctx, engine)
+		node, err := storage.FindAdmittedEmbeddingCandidate(ctx, engine, admits)
 		if engine != s.WALEngine && errors.Is(err, storage.ErrStorageClosed) {
+			continue
+		}
+		if errors.Is(err, storage.ErrPendingNodeUnreadable) {
+			unreadable = err
 			continue
 		}
 		if node != nil || err != nil {
 			return node, err
 		}
 	}
-	return nil, nil
+	return nil, unreadable
 }
 
 func (s *embeddingQueueStorage) CountPendingEmbeddingIDs(ctx context.Context, accept func([]byte) bool) int {
@@ -139,8 +213,19 @@ func (s *embeddingQueueStorage) ReadPendingEmbeddingCount(ctx context.Context, a
 	return count, nil
 }
 
+// openStoreForNode is storeForNode for what is derived from the nodes: the pending index and
+// the vectors of an answer. That goes on while a database is stopped, so that nothing is
+// lost.
+func (s *embeddingQueueStorage) openStoreForNode(id storage.NodeID) (storage.Engine, error) {
+	name, _, _ := splitQualifiedID(string(id))
+	if manager := s.catalog.Load(); manager != nil && name != "" {
+		return s.shared(manager.OpenGraphStore(name))
+	}
+	return s.WALEngine, nil
+}
+
 func (s *embeddingQueueStorage) MarkNodeEmbedded(id storage.NodeID) {
-	engine, err := s.storeForNode(id)
+	engine, err := s.openStoreForNode(id)
 	if err == nil {
 		if index, ok := engine.(EmbeddingIndexManager); ok {
 			index.MarkNodeEmbedded(id)
@@ -149,7 +234,7 @@ func (s *embeddingQueueStorage) MarkNodeEmbedded(id storage.NodeID) {
 }
 
 func (s *embeddingQueueStorage) AddToPendingEmbeddings(id storage.NodeID) {
-	engine, err := s.storeForNode(id)
+	engine, err := s.openStoreForNode(id)
 	if err == nil {
 		if index, ok := engine.(interface{ AddToPendingEmbeddings(storage.NodeID) }); ok {
 			index.AddToPendingEmbeddings(id)
@@ -157,14 +242,25 @@ func (s *embeddingQueueStorage) AddToPendingEmbeddings(id storage.NodeID) {
 	}
 }
 
-func (s *embeddingQueueStorage) RefreshPendingEmbeddingsIndex() int {
-	count := 0
-	for _, engine := range s.stores() {
-		if index, ok := engine.(EmbeddingIndexManager); ok {
-			count += index.RefreshPendingEmbeddingsIndex()
-		}
+// RefreshPendingEmbeddings refreshes every open store, also after one has failed. That of
+// a stopped database is among them: its setting can change meanwhile, and nothing asks
+// for a scan when it is started again.
+func (s *embeddingQueueStorage) RefreshPendingEmbeddings(ctx context.Context) (int, error) {
+	stores := []storage.Engine{s.WALEngine}
+	if manager := s.catalog.Load(); manager != nil {
+		stores = append(stores, manager.OpenDedicatedGraphStores()...)
 	}
-	return count
+	count := 0
+	var failed error
+	for _, engine := range stores {
+		added, err := storage.RefreshPendingEmbeddings(ctx, engine)
+		count += added
+		if engine != s.WALEngine && errors.Is(err, storage.ErrStorageClosed) {
+			continue // its database has been dropped
+		}
+		failed = errors.Join(failed, err)
+	}
+	return count, failed
 }
 
 func (s *embeddingQueueStorage) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {

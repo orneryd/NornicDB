@@ -59,6 +59,7 @@ type DatabaseManager struct {
 	// cancels it. A manager built as a literal gets its own on first use.
 	work          atomic.Pointer[lifecycle.WorkLifetime]
 	mu            sync.RWMutex
+	statusChanged atomic.Pointer[func(name string, online bool)] // OnStatusChange
 	catalogGate   chan struct{}
 	preparedGate  chan struct{} // held by the one publication of a prepared database, outside catalogGate
 	dropAdmission writeAdmission
@@ -1037,7 +1038,7 @@ func (m *DatabaseManager) DefaultDatabaseName() string {
 
 // SetDatabaseStatus sets a database online/offline.
 func (m *DatabaseManager) SetDatabaseStatus(ctx context.Context, name, status string) error {
-	return m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(candidate *DatabaseManager) error {
+	err := m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(candidate *DatabaseManager) error {
 
 		info, exists := candidate.databases[name]
 		if !exists {
@@ -1062,6 +1063,18 @@ func (m *DatabaseManager) SetDatabaseStatus(ctx context.Context, name, status st
 		return nil
 
 	})
+	if changed := m.statusChanged.Load(); changed != nil && err == nil {
+		(*changed)(name, status == "online")
+	}
+	return err
+}
+
+// OnStatusChange sets what is called after a database was started or stopped, before the
+// change is answered: background work ends or goes on with it. For example:
+//
+//	manager.OnStatusChange(func(name string, online bool) { queue.Wake(name, online) })
+func (m *DatabaseManager) OnStatusChange(changed func(name string, online bool)) {
+	m.statusChanged.Store(&changed)
 }
 
 // Close releases resources.

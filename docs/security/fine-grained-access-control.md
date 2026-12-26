@@ -214,6 +214,9 @@ inside it can require another action.
 | `GET /nornicdb/embed/failures` | `embedding.failures.list` |
 | `POST /nornicdb/embed/trigger` | `embedding.trigger` |
 | `POST /nornicdb/embed/retry-failures` | `embedding.failures.retry` |
+| `POST /nornicdb/embed/pause`, `CALL apoc.embedding.pause()` | `embedding.pause` |
+| `POST /nornicdb/embed/resume`, `CALL apoc.embedding.resume()` | `embedding.resume` |
+| `GET /nornicdb/embed/status`, `CALL apoc.embedding.status()` | `embedding.status.read` |
 | `POST /graphql` | `dbms.api.graphql`; graph operations can need more |
 | `POST /mcp` | `dbms.api.mcp`; tools also need `mcp.invoke.<tool>` |
 | `POST /gdpr/export` or `POST /gdpr/{database}/export` | Access to the selected database and `dbms.gdpr.self.export` for your own data or `dbms.gdpr.user.export` for any subject |
@@ -221,9 +224,12 @@ inside it can require another action.
 | `GET /auth/entitlements` | `dbms.security.policy.manage` |
 
 `dbms.security.policy.manage` also permits policy changes, so do not grant it
-solely to read the entitlement list. The three embedding status/failure/trigger
-actions above are checked across databases; a database-scoped grant for just
-one database does not open those routes. For Heimdall routes, see the
+solely to read the entitlement list. The embedding status, failures, trigger,
+pause and resume actions above are checked across databases; a database-scoped
+grant for just one database does not open those routes and procedures. A catalog
+that v1.5.6 or an earlier version has stored does not contain `embedding.pause`
+and `embedding.resume`: grant them to a role, also to `admin`, before the first
+use. For Heimdall routes, see the
 `dbms.heimdall.*` actions returned by `GET /auth/fgac/catalog`.
 
 Caller-initiated embedding retries and regeneration use the caller's current
