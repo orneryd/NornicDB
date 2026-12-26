@@ -41,6 +41,20 @@ type Options struct {
 	// LoopWeights is an optional path to a native Go loop conditioning file
 	// (SAGALOOP v1). The base checkpoint is never modified.
 	LoopWeights string
+	// ELRWeights enables sinusoidal modulation and adaptive-delta recurrence.
+	// It is an alternative to the additive LoopWeights format.
+	ELRWeights string
+	// HybridWeights adds compressed latent attention and sparse ternary experts.
+	HybridWeights string
+	// ExpertTop selects the number of active experts (0 selects two).
+	// One is the single-expert routing control.
+	ExpertTop int
+	// RouteConsultMargin triggers the request's LoopHook before ambiguous
+	// hybrid routing. Zero leaves the unknown/untrained trigger alone.
+	RouteConsultMargin float32
+	// LoopDraft proposes up to this many tokens at one loop and verifies
+	// them at Loops. Hooked requests always use direct decoding.
+	LoopDraft int
 	// LoopCache selects "last_loop" (default, one recurrent state footprint)
 	// or "per_loop" (independent recurrent state per loop).
 	LoopCache string
@@ -84,15 +98,37 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	if o.Loops < 0 || o.Loops > 4 {
 		return nil, errors.New("SAGA loops must be 1..4 (0 selects the trained default)")
 	}
+	if o.ExpertTop < 0 || o.ExpertTop > sparseExperts || (o.ExpertTop != 0 && o.HybridWeights == "") {
+		return nil, errors.New("SAGA ExpertTop requires hybrid weights and a count from 1 to 4")
+	}
+	if !finite(o.RouteConsultMargin) || o.RouteConsultMargin < 0 || (o.RouteConsultMargin != 0 && o.HybridWeights == "") {
+		return nil, errors.New("SAGA routing consultation requires hybrid weights and a finite nonnegative margin")
+	}
+	if o.HybridWeights != "" && (o.ScienceExperts != "" || o.ProblemExperts != "" || o.ReasonNorms != "") {
+		return nil, errors.New("SAGA hybrid weights cannot be combined with legacy expert or projection overlays")
+	}
 	loops := o.Loops
 	if loops == 0 {
 		loops = 1
+	}
+	if o.LoopDraft < 0 || o.LoopDraft > 4 || (o.LoopDraft > 0 && (loops < 2 || o.ELRWeights == "")) {
+		return nil, errors.New("SAGA loop draft requires ELR weights, at least two loops, and a draft length from 1 to 4")
 	}
 	cacheMode, err := parseLoopCacheMode(o.LoopCache)
 	if err != nil {
 		return nil, err
 	}
 	var loopCond *loopConditioning
+	var elr *elasticRecurrence
+	if o.ELRWeights != "" {
+		if o.LoopWeights != "" || o.ProblemExperts != "" || o.ScienceExperts != "" {
+			return nil, errors.New("SAGA ELR weights cannot be combined with additive conditioning or request experts")
+		}
+		elr, err = loadELR(o.ELRWeights)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if o.LoopWeights != "" {
 		loopCond, err = loadLoopConditioning(o.LoopWeights)
 		if err != nil {
@@ -136,6 +172,20 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	}
 	m.loops = loops
 	m.loopCond = loopCond
+	m.elr = elr
+	m.loopDraft = o.LoopDraft
+	m.routeConsultMargin = o.RouteConsultMargin
+	if o.HybridWeights != "" {
+		top := o.ExpertTop
+		if top == 0 {
+			top = 2
+		}
+		m.hybrid, err = loadHybrid(ctx, o.HybridWeights, backend, top)
+		if err != nil {
+			backend.Release()
+			return nil, err
+		}
+	}
 	m.loopCache = cacheMode
 	m.untrainedToken = o.UntrainedToken
 	life, cancel := context.WithCancel(context.Background())
@@ -201,6 +251,8 @@ type LoopEvent struct {
 	Token              int
 	Piece              string
 	Unknown, Untrained bool
+	// Routing marks consultation before an ambiguous sparse expert decision.
+	Routing bool
 }
 
 // LoopDecision injects bounded retrieved knowledge into the recurrent
@@ -217,8 +269,8 @@ type LoopDecision struct {
 
 // LoopHook is synchronous, request-scoped, called under the generator gate
 // inside the recurrent loop, and must not reenter the generator. It runs only
-// for unknown or untrained tokens before each loop pass. An error discards
-// all output.
+// for unknown or untrained tokens before each loop pass, and at ambiguous
+// expert routes when RouteConsultMargin is configured. An error discards all output.
 type LoopHook func(context.Context, LoopEvent) (LoopDecision, error)
 
 // For softmax every exponent is nonpositive. Split into integer and
@@ -351,9 +403,21 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 	if err != nil {
 		return "", err
 	}
+	var draft *loopDrafter
+	if m.loopDraft != 0 && hook == nil && loopHook == nil && limit > 1 {
+		draft, err = newLoopDrafter(ctx, m, ids, limit)
+		if err != nil {
+			return "", err
+		}
+	}
 	var output, span []int
 	var quoted string
 	for i := 0; i < limit; i++ {
+		if draft != nil && len(draft.pending) == 0 && i+1 < limit {
+			if err := draft.propose(ctx, min(m.loopDraft, limit-i)); err != nil {
+				return "", err
+			}
+		}
 		scores, err := m.logits(x)
 		if err != nil {
 			return "", err
@@ -416,6 +480,11 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 			}
 		}
 		if i+1 < limit {
+			if draft != nil {
+				if err := draft.commit(ctx, token); err != nil {
+					return "", err
+				}
+			}
 			x, err = seq.advance(ctx, token, true)
 			if err != nil {
 				return "", err

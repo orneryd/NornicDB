@@ -7,7 +7,8 @@ import (
 )
 
 // The backbone uses one FP16 absmean scale per projection, repeated in
-// each T64 block. CPU and GPU both accumulate the scaled 64-element sums.
+// each T64 block. Accumulate quantized dot products before applying that
+// scale so different GPU reduction trees cannot change projection rounding.
 type cpu map[string][]byte
 
 func (c cpu) Upload(name string, data []byte) error { c[name] = data; return nil }
@@ -30,10 +31,10 @@ func (c cpu) Multiply(name string, x []float32, rows int) ([]float32, error) {
 					for j, b := range data[p+2 : p+18] {
 						dot += float32(int(b&3)-1)*x[i+j] + float32(int((b>>2)&3)-1)*x[i+j+16] + float32(int((b>>4)&3)-1)*x[i+j+32] + float32(int(b>>6)-1)*x[i+j+48]
 					}
-					sum += dot * scale
+					sum += dot
 					p += 18
 				}
-				out[row] = sum
+				out[row] = sum * scale
 			}
 		})
 	}

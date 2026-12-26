@@ -32,10 +32,11 @@ type heads struct {
 }
 type model struct {
 	// Only the fixed public header is shared. Generator.gate serializes access.
-	headerIDs   []int
-	headerState *[layers][width]float32
-	outputHead  func([]float32) ([]float32, error)
-	tokenStep   func([]float32, *[layers][width]float32) error
+	headerIDs    []int
+	headerState  *[layers][width]float32
+	headerReplay *prefixReplay
+	outputHead   func([]float32) ([]float32, error)
+	tokenStep    func([]float32, *[layers][width]float32) error
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -50,7 +51,11 @@ type model struct {
 	// Recurrence runs with Dory2.0-style loop conditioning when loaded.
 	loops int
 	// loopCond holds learned per-position/per-budget conditioning vectors.
-	loopCond *loopConditioning
+	loopCond           *loopConditioning
+	elr                *elasticRecurrence
+	hybrid             *hybridModel
+	loopDraft          int
+	routeConsultMargin float32
 	// loopCache selects last-loop (single state footprint) or per-loop state.
 	loopCache loopCacheMode
 	// layerStep is a test/ablation hook that replaces one backbone layer.
@@ -163,6 +168,8 @@ type sequence struct {
 	pos      int
 	// loopStates is allocated only for per-loop caching with loops > 1.
 	loopStates *[maxLoops][layers][width]float32
+	latents    *[hybridGroups]latentCache
+	loopLatent *[maxLoops]latentCache
 }
 
 func (s sequence) clone() sequence {
@@ -171,15 +178,48 @@ func (s sequence) clone() sequence {
 		*b = *s.loopStates
 		s.loopStates = b
 	}
+	if s.latents != nil {
+		value := *s.latents
+		for i := range value {
+			value[i] = value[i].fork()
+		}
+		s.latents = &value
+	}
+	if s.loopLatent != nil {
+		value := *s.loopLatent
+		for i := range value {
+			value[i] = value[i].fork()
+		}
+		s.loopLatent = &value
+	}
 	return s
 }
 
-func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, state *[layers][width]float32) error {
+func (s *sequence) fused() bool {
+	m := s.m
+	return m.tokenStep != nil && m.loops <= 1 && m.loopCond == nil && m.elr == nil && m.hybrid == nil && s.loopHook == nil && m.layerStep == nil
+}
+
+func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, state *[layers][width]float32, pass *elrPass, recurrent *latentCache, event LoopEvent) error {
 	for i := start; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.m.runLayer(i, x, state); err != nil {
+		var film *[2]elrFiLM
+		if pass != nil {
+			film = &pass.layers[i-loopInputLayers]
+		}
+		var hybrid *hybridGroup
+		var cache *latentCache
+		member := 0
+		if group, index := hybridLocation(i); s.latents != nil && group >= 0 {
+			hybrid, member = &s.m.hybrid.groups[group], index
+			cache = &s.latents[group]
+			if recurrent != nil {
+				cache = recurrent
+			}
+		}
+		if err := s.runLayer(ctx, i, x, state, film, hybrid, member, cache, event); err != nil {
 			return err
 		}
 	}
@@ -189,7 +229,8 @@ func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, st
 // runLayer executes one HGRNBit block using the shared projector interface.
 // The fused device tokenStep is only a single-pass fast path; Dory loops use
 // this per-layer path so blocks can be split into input, recurrent and output.
-func (m *model) runLayer(i int, x []float32, state *[layers][width]float32) error {
+func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[layers][width]float32, film *[2]elrFiLM, hybrid *hybridGroup, member int, cache *latentCache, event LoopEvent) error {
+	m := s.m
 	if state == nil {
 		return fmt.Errorf("SAGA layer %d requires host state", i)
 	}
@@ -198,36 +239,48 @@ func (m *model) runLayer(i int, x []float32, state *[layers][width]float32) erro
 	}
 	b := fmt.Sprintf("model.layers.%d.", i)
 	a := b + "attn."
+	var attnFilm, mlpFilm *elrFiLM
+	if film != nil {
+		attnFilm, mlpFilm = &film[0], &film[1]
+	}
 	z := norm(x, m.norms[b+"attn_norm"], 1e-6)
-	f, err := m.project(a+"f_proj", z)
+	attnFilm.input(z)
+	y, err := m.recurrentAttention(i, a, z, &state[i])
 	if err != nil {
 		return err
 	}
-	u, err := m.project(a+"i_proj", z)
-	if err != nil {
-		return err
+	if hybrid != nil {
+		latent, err := hybrid.attention(m.backend, member, z, cache)
+		if err != nil {
+			return err
+		}
+		for j, value := range latent {
+			y[j] += value
+		}
 	}
-	g, err := m.project(a+"g_proj", z)
-	if err != nil {
-		return err
-	}
-	g = norm(g, m.norms[a+"g_norm"], 1e-6)
-	st := &state[i]
-	for j := range x {
-		lo := m.bounds[i*width+j]
-		forget := lo + (1-lo)*sigmoid(f[j])
-		h := forget*st[j] + (1-forget)*u[j]*sigmoid(u[j])
-		st[j] = h
-		g[j] *= h * sigmoid(h)
-	}
-	y, err := m.project(a+"o_proj", g)
-	if err != nil {
-		return err
-	}
-	for j := range x {
-		x[j] += y[j]
-	}
+	attnFilm.add(x, y)
 	z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
+	mlpFilm.input(z)
+	var routes []float32
+	if hybrid != nil && member == 1 {
+		routes = elrLinear(hybrid.router, z)
+		if s.loopHook != nil && m.routeConsultMargin > 0 {
+			gap, err := routeMargin(routes)
+			if err != nil {
+				return err
+			}
+			if gap <= m.routeConsultMargin {
+				event.Routing = true
+				event.Piece, event.Unknown, event.Untrained = m.tokenStatus(event.Token)
+				if err := s.applyConsultation(ctx, event, x); err != nil {
+					return err
+				}
+				z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
+				mlpFilm.input(z)
+				routes = elrLinear(hybrid.router, z)
+			}
+		}
+	}
 	pair, err := m.project(b+"mlp.gate_proj", z)
 	if err != nil {
 		return err
@@ -240,10 +293,37 @@ func (m *model) runLayer(i int, x []float32, state *[layers][width]float32) erro
 	if err != nil {
 		return err
 	}
-	for j := range x {
-		x[j] += y[j]
+	if routes != nil {
+		if err := hybrid.moe(m.backend, z, y, routes, m.hybrid.top); err != nil {
+			return err
+		}
 	}
+	mlpFilm.add(x, y)
 	return nil
+}
+
+func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]float32) ([]float32, error) {
+	f, err := m.project(a+"f_proj", z)
+	if err != nil {
+		return nil, err
+	}
+	u, err := m.project(a+"i_proj", z)
+	if err != nil {
+		return nil, err
+	}
+	g, err := m.project(a+"g_proj", z)
+	if err != nil {
+		return nil, err
+	}
+	g = norm(g, m.norms[a+"g_norm"], 1e-6)
+	for j := range z {
+		lo := m.bounds[layer*width+j]
+		forget := lo + (1-lo)*sigmoid(f[j])
+		h := forget*st[j] + (1-forget)*u[j]*sigmoid(u[j])
+		st[j] = h
+		g[j] *= h * sigmoid(h)
+	}
+	return m.project(a+"o_proj", g)
 }
 
 func (s *sequence) step(ctx context.Context, id int) ([]float32, error) {
@@ -275,7 +355,7 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	// Preserve the exact original single-pass device path when no ELR
 	// conditioning or in-loop hook is active. The mathematical graph is the
 	// same 32 layers in order as input + one recurrent pass + output.
-	if m.tokenStep != nil && loops == 1 && m.loopCond == nil && s.loopHook == nil && m.layerStep == nil {
+	if s.fused() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -292,8 +372,15 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		return nil, err
 	}
 	state := &s.state
+	event := LoopEvent{Step: step, Loops: loops, Token: id}
+	if m.hybrid != nil && s.latents == nil {
+		s.latents = new([hybridGroups]latentCache)
+		if loops > 1 && m.loopCache == loopCachePerLoop {
+			s.loopLatent = new([maxLoops]latentCache)
+		}
+	}
 	// Input block (layers 0..7) produces h_in, the per-token anchor.
-	if err := s.runBlock(ctx, 0, loopRecurrentStart, x, state); err != nil {
+	if err := s.runBlock(ctx, 0, loopRecurrentStart, x, state, nil, nil, event); err != nil {
 		return nil, err
 	}
 	hIn := slices.Clone(x)
@@ -311,11 +398,22 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	// Shared recurrent block (layers 8..23), repeated once per loop. Each
 	// pass receives loop conditioning c_i; passes after the first also add
 	// back h_in. Unknown/untrained token consultation runs before each pass.
+	var pass *elrPass
+	var previous []float32
+	if m.elr != nil {
+		previous = make([]float32, width)
+	}
 	for turn := 0; turn < loops; turn++ {
+		event.Loop = turn
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if turn > 0 {
+		var gate []float32
+		if m.elr != nil {
+			pass = &m.elr.passes[loops-1][turn]
+			copy(previous, x)
+			gate = m.elr.begin(x, hIn, turn, pass)
+		} else if turn > 0 {
 			for j := range x {
 				x[j] += hIn[j]
 			}
@@ -326,8 +424,13 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 				x[j] += c[j]
 			}
 		}
-		if err := s.consult(ctx, id, step, turn, loops, x); err != nil {
-			return nil, err
+		if s.loopHook != nil {
+			event.Piece, event.Unknown, event.Untrained = m.tokenStatus(id)
+			if event.Unknown || event.Untrained {
+				if err := s.applyConsultation(ctx, event, x); err != nil {
+					return nil, err
+				}
+			}
 		}
 		loopState := state
 		if loops > 1 && m.loopCache == loopCacheLast {
@@ -339,28 +442,28 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		} else if loops > 1 && m.loopCache == loopCachePerLoop {
 			loopState = &s.loopStates[turn]
 		}
-		if err := s.runBlock(ctx, loopRecurrentStart, loopRecurrentEnd, x, loopState); err != nil {
+		var recurrent *latentCache
+		if s.loopLatent != nil {
+			recurrent = &s.loopLatent[turn]
+		} else if s.latents != nil && turn < loops-1 {
+			scratch := s.latents[1].fork()
+			recurrent = &scratch
+		}
+		if err := s.runBlock(ctx, loopRecurrentStart, loopRecurrentEnd, x, loopState, pass, recurrent, event); err != nil {
 			return nil, err
+		}
+		if pass != nil {
+			pass.finish(x, previous, gate, turn)
 		}
 	}
 	// Output block (layers 24..31) reads the final loop residual.
-	if err := s.runBlock(ctx, loopOutputStart, layers, x, state); err != nil {
+	if err := s.runBlock(ctx, loopOutputStart, layers, x, state, pass, nil, event); err != nil {
 		return nil, err
 	}
 	return norm(x, m.norms["model.norm"], 1e-6), nil
 }
 
-// consult invokes the loop hook only for unknown or untrained tokens and
-// applies its bounded knowledge injection before the recurrent pass.
-func (s *sequence) consult(ctx context.Context, id, step, turn, loops int, x []float32) error {
-	if s.loopHook == nil {
-		return nil
-	}
-	piece, unknown, untrained := s.m.tokenStatus(id)
-	if !unknown && !untrained {
-		return nil
-	}
-	event := LoopEvent{Step: step, Loop: turn, Loops: loops, Token: id, Piece: piece, Unknown: unknown, Untrained: untrained}
+func (s *sequence) applyConsultation(ctx context.Context, event LoopEvent, x []float32) error {
 	d, err := s.loopHook(ctx, event)
 	if err != nil {
 		return err
@@ -503,8 +606,11 @@ func (s *sequence) fill(ctx context.Context, ids []int, budget int, stream bool)
 	n := len(m.headerIDs)
 	// Per-loop caching owns multiple state banks; skip the single-state
 	// header optimization rather than risk sharing them across sequences.
-	cache := n > 0 && len(ids) > n && slices.Equal(ids[:n], m.headerIDs) &&
-		!(m.loopCache == loopCachePerLoop && m.loops > 1)
+	match := s.loopHook == nil && n > 0 && len(ids) > n && slices.Equal(ids[:n], m.headerIDs)
+	if match && m.hybrid != nil && n > latentWindow {
+		return s.prefillWithReplay(ctx, ids, n, stream)
+	}
+	cache := match && m.hybrid == nil && !(m.loopCache == loopCachePerLoop && m.loops > 1)
 	if cache && m.headerState != nil {
 		s.state = *m.headerState
 		s.pos = n
@@ -533,7 +639,7 @@ func (s *sequence) consume(ctx context.Context, ids []int, stream bool, visit fu
 			return nil, err
 		}
 		n := min(m.promptBatch, len(ids)-pos)
-		if m.loops > 1 || m.loopCond != nil || m.layerStep != nil || s.loopHook != nil || n < 2 || m.tokenStep == nil {
+		if n < 2 || !s.fused() {
 			var err error
 			x, err = s.advance(ctx, ids[pos], stream && pos > 0)
 			if err != nil {
@@ -569,6 +675,7 @@ func (s *sequence) consume(ctx context.Context, ids []int, stream bool, visit fu
 			}
 		}
 		pos += n
+		s.pos += n
 	}
 	return x, nil
 }

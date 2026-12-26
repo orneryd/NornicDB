@@ -8,10 +8,9 @@ kernel void saga_t64(device const uchar *w [[buffer(0)]],
                      constant uint &blocks [[buffer(3)]],
                      uint row [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_simdgroup]]) {
-    float total = 0;
+    int total = 0;
     for (uint b = lane; b < blocks; b += 32) {
         uint p = (row * blocks + b + 1) * 16;
-        half scale = as_type<half>(ushort(w[0] | (ushort(w[1]) << 8)));
         int sum = 0;
         for (uint j = 0; j < 16; ++j) {
             uint codes = w[p+j];
@@ -20,9 +19,10 @@ kernel void saga_t64(device const uchar *w [[buffer(0)]],
                 codes >>= 2;
             }
         }
-        total += float(sum)*float(scale);
+        total += sum;
     }
-    float result = simd_sum(total);
+    float scale = float(as_type<half>(ushort(w[0] | (ushort(w[1]) << 8))));
+    float result = float(simd_sum(total))*scale;
     if (lane == 0) y[row] = result;
 }
 

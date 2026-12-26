@@ -15,14 +15,15 @@ type gpu struct {
 
 func (g *gpu) Release() { g.Ternary.Release(); g.device.Release() }
 
+func (g *gpu) Multiply(key string, x []float32, rows int) ([]float32, error) {
+	return g.Ternary.MultiplyFixed(key, x, rows)
+}
+
 func (g *gpu) Upload(key string, data []byte) error {
 	if key == "lm_head" {
 		return g.Ternary.Upload(key, data)
 	}
-	if err := g.UploadSAGA(key, data); err != nil {
-		return err
-	}
-	return g.StoreFull(key, data)
+	return g.UploadSAGA(key, data)
 }
 
 func (g *gpu) prepareToken(m *model) error {

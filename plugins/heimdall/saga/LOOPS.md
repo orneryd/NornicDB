@@ -1,13 +1,122 @@
 # Recurrent passes and in-loop consultation
 
-This package implements the pretrained SAGA 2.7B HGRNBit gated recurrence:
+The default checkpoint is the pretrained SAGA 2.7B HGRNBit gated recurrence:
 32 layers of width 2560, packed T64 ternary projections, 2,048 positions and
 no attention KV cache. It is not a transformer or a DeepSeek-style
 compressed-MoE attention model. `Options.ProblemExperts` and
 `Options.ScienceExperts` swap a final-layer ternary down projection per
-request; they are not sparse MoE routing.
+request. The development sidecars below add token-level sparse MoE, latent
+attention and learned loop conditioning to the frozen backbone.
 
-## Dory2.0-style recurrent blocks
+## ELR and compressed MoE sidecars
+
+Pass `ELRWeights` and `HybridWeights` to `saga.New` or `saga.Open`. Both
+sidecars are optional and can be used independently:
+
+```go
+plugin, err := saga.New(ctx, saga.Options{
+    Directory:     modelDir,
+    ELRWeights:    filepath.Join(fitDir, "elr.bin"),
+    HybridWeights: filepath.Join(fitDir, "hybrid.bin"),
+    Loops:         2,
+    Vulkan:        true, // use Metal: true on macOS
+})
+```
+
+* `ELRWeights` applies the adaptive-delta update starting from `s₀ = h_in`,
+  with `2 h_in` entering the first recurrent pass. A sinusoidal MLP over
+  progress and budget produces FiLM input scale/shift, gated low-rank
+  adapters, and residual scales for both sublayers in each recurrent and
+  output layer. It drives entry modulation after the first pass and scales
+  the adaptive-delta exit. It is mutually exclusive with additive `LoopWeights`.
+* `HybridWeights` adds compressed multi-head latent attention at layers
+  6–7, 22–23 and 30–31 (zero-based). Each layer has its own 32-token local
+  window. The first layer of each pair pools evicted latents four at a
+  time, stores block-scaled E2M1 FP4 global latents, and selects up to 16
+  compressed entries for both layers. The reader uses its own main queries
+  and private window. At most 51 entries are expanded per attention call.
+  Both loop cache modes retain their commit semantics. When a matching
+  fixed public prefix exceeds 32 tokens, its in-memory prefix cache keeps
+  compressed global latents and replays only the last 32 prefix tokens to
+  reconstruct private windows. Early replay positions see a truncated
+  window, so reconstruction is approximate. The standard short header
+  does not need replay; requests with database hooks never reuse a prefix.
+  This is a CSA2-inspired branch without distributed CED or SSD caching.
+* Each pair's second layer adds a top-2-of-4 SwiGLU ternary expert residual
+  alongside the original shared MLP; `ExpertTop: 1` is the top-1 control.
+  Hybrid projections use the selected backend's packed T64 path. Routing,
+  attention reduction, cache management and ELR modulation run in Go on the host.
+* `LoopDraft: 2` proposes two tokens with one loop of the same checkpoint,
+  verifies at the requested budget, and discards the draft suffix on
+  disagreement. Greedy output and target state are preserved. This
+  reference verifier is serial and does not provide speculative throughput
+  gains. Hooked requests use direct decoding.
+* Set `RouteConsultMargin` with the authorized loop database options to
+  consult before a close top-two router decision. This event carries
+  `Routing: true`; the retrieved residual is applied before rescoring.
+  The unknown/untrained-token hook keeps the same authorization and
+  fail-closed behavior.
+
+### Fit the development sidecars
+
+The CPU reference fitter freezes the verified backbone and searches
+continuous ELR/router parameters and packed ternary codes through the
+native forward pass. It samples loop budgets 1–4, retains the best tuning
+candidate, and measures paired top-1, single-loop and no-hook controls.
+It is a small-scale coordinate search; it does not perform distributed
+mixed-depth backpropagation or full-backbone training.
+
+Use reviewed JSONL traces with disjoint `train` and `tune` prompts:
+
+```json
+{"split":"train","prompt":"Which shelf is the notebook on?","kind":"query","trace":"Look up the notebook by name.","observation":"The notebook record is indexed by name."}
+{"split":"tune","prompt":"There are two notebooks. Find mine.","kind":"clarify","trace":"What color is your notebook?","observation":"Two records share the same name."}
+```
+
+`kind` is `query`, `tool`, `reason` or `clarify`. An optional synthetic
+`observation` is injected during consultation and is never a target. Review
+the traces for tool intent, intermediate reasoning or clarification; leave
+direct scientific answers and verdicts out of supervised text. The loader
+validates the entire input before fitting; `-skip-malformed` excludes
+invalid rows and reports their line numbers. Existing labeled reasoning
+data is not used by default. The loss measures trace tokens, not live
+tool dispatch or argument correctness; tool execution stays with Heimdall.
+
+```bash
+CGO_ENABLED=0 go build -o ./saga-data ./plugins/heimdall/saga/cmd/saga-data
+./saga-data fit-architecture -model "$SAGA_MODEL" -examples reviewed-traces.jsonl \
+  -out candidate -steps 8 -report candidate-report.json
+```
+
+The run publishes `candidate/elr.bin` and `candidate/hybrid.bin` together.
+Use `-init candidate` and a new `-out` path to keep fitting. To verify,
+run `TestArchitectureCheckpoint` with `SAGA_MODEL` and the GPU environment
+as below. `TestLatentCacheSharingAndBound` tests FP4 global history and the
+attention bound. `TestArchitectureReplayCheckpoint` exercises GPU prefill
+and replay of a prefix that extends beyond the sliding window.
+`SAGA_ARCH_PROFILE=1` with `TestArchitectureThroughput` compares 32 steady
+decode steps against the original one-pass path, excluding load and prefill.
+
+With the verified backbone and seeded sidecars, the checkpoint and bounded
+replay tests passed on Metal (M2 Max) and Vulkan (Radeon VII). The short
+CPU/device parity probe selected the same token, with max logit differences
+of `8.59e-6` on Metal and `5.73e-6` on Vulkan. The 32-step profile measured:
+
+| Backend | Original one pass | Two-loop ELR and hybrid |
+|---|---:|---:|
+| Metal | 172.38 tokens/s | 6.91 tokens/s |
+| Vulkan (concurrent CPU fitting) | 154.77 tokens/s | 3.50 tokens/s |
+
+These are reference-path timings with untrained sidecars and drafting
+disabled. The Metal path does not meet the 364 tokens/s target.
+
+A one-step CPU smoke fit with one synthetic training trace and one
+synthetic tuning trace selected a candidate with tuning loss 6.698
+(initial 6.802; top-1 6.669; one loop 6.681; no hook 6.734). This
+exercises checkpoint output and the controls; it does not establish a
+quality gain over the simpler controls.
+
+## Additive-conditioning control
 
 The opt-in recurrent path follows the block structure of Dory2.0 / Elastic
 Latent Recurrence (arXiv:2610.12582) adapted to the fixed 32-layer SAGA
@@ -31,7 +140,7 @@ backbone:
 device token path on Metal and Vulkan, and the same 32 layers in order on CPU.
 Any other combination uses the shared per-layer projector interface.
 
-### Deviations from the paper
+### Differences from the ELR sidecar
 
 This is a bounded native-Go adaptation, not a full replica of Dory2.0:
 
@@ -42,8 +151,8 @@ This is a bounded native-Go adaptation, not a full replica of Dory2.0:
 * Conditioning is a direct additive vector per `(budget, loop)`, not the
   paper's sinusoidal MLP `c_i = MLP([φ(i/k); φ(k/K)])` producing per-layer
   FiLM scale/shift/low-rank modulation and exit gates.
-* There is no learned adaptive-delta gate `β_i`, conditional output-block
-  modulation, or self-speculative `loop_draft` decoding.
+* The additive control does not use the adaptive-delta gate, conditional
+  output block or loop draft.
 * The checkpoint was trained with one pass. No Dory2.0 conditioning, FiLM,
   gate or draft weights exist in the public release. Extra loops and any
   conditioning file are opt-in research controls until trained and measured
@@ -180,10 +289,10 @@ sudo -n -u tj -g render env SAGA_MODEL="$PWD/SAGA-Heimdall" SAGA_VULKAN=1 \
   -test.run '^(TestLoopsCheckpoint|TestLoopWeightsCheckpoint|TestLoopHookCheckpoint|TestLoopsBackendParity)$'
 ```
 
-On Vulkan the fused single-pass kernel keeps the stripped 16-byte-per-64
-weight layout; blockwise Dory loops also keep the original 18-byte T64 copy
-through `StoreFull`, so expert swaps update both copies and `Loops: 1` fused
-inference is unchanged.
+On Vulkan the fused single-pass and blockwise kernels now read the same
+16-byte-per-64 weight storage with one scale per matrix. SAGA no longer
+uploads a duplicate 18-byte-per-64 blockwise copy, removing 681 MiB of
+resident projection payload for the base checkpoint.
 
 ## Native dataset validation and fitting
 
@@ -226,6 +335,5 @@ Adam and a bounded norm. In an 8-step Vulkan smoke run (2 tuning examples,
 48 max tokens) evaluation loss moved from 5.324708 to 5.324435 while fixed
 training-probe loss worsened from 4.030230 to 4.059865. The selected nonzero
 conditioning differs only in a 0.00027-nat improvement on two examples and
-does not demonstrate a reasoning or quality gain. FiLM, adaptive-delta
-gates, loop drafts, attention/MLA compression and sparse token-level MoE are
-not implemented or trained.
+does not demonstrate a reasoning or quality gain. This earlier fit measured
+only additive conditioning.

@@ -66,11 +66,11 @@ type Ternary struct {
 	context *ComputeContext
 	x, y    *Buffer
 	weights map[string]*Buffer
-	// full keeps the original 18-byte-per-64 layout for blockwise Dory
-	// loops; weights keeps the stripped layout used by the fused 32-layer
-	// single-pass kernel.
+	// full is an optional explicit copy for callers of StoreFull.
+	// Both generic and fused kernels can read compact SAGA weights directly.
 	full      map[string]*Buffer
 	fullScale map[string][2]byte
+	compact   map[string]bool
 }
 
 // NewTernary allocates a dedicated compute pipeline and scratch buffers.
@@ -79,7 +79,7 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 		return nil, errors.New("invalid T64 dimensions")
 	}
 	ensureComputeFunctions()
-	pipeline, err := d.createPipeline(ternarySPV, 3, 4)
+	pipeline, err := d.createPipeline(ternarySPV, 3, 8)
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +91,7 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 		weights:   make(map[string]*Buffer),
 		full:      make(map[string]*Buffer),
 		fullScale: make(map[string][2]byte),
+		compact:   make(map[string]bool),
 	}
 	t.x, err = d.NewEmptyBuffer(uint64(cols))
 	if err == nil {
@@ -179,17 +180,33 @@ func (t *Ternary) StoreFull(key string, data []byte) error {
 
 // Multiply applies a resident matrix to integral, per-token quantized activations.
 func (t *Ternary) Multiply(key string, x []float32, rows int) ([]float32, error) {
+	return t.multiply(key, x, rows, 0)
+}
+
+// MultiplyFixed applies the shared binary16 scale once after accumulating
+// integral activations. The uploaded T64 matrix must use one scale.
+func (t *Ternary) MultiplyFixed(key string, x []float32, rows int) ([]float32, error) {
+	return t.multiply(key, x, rows, 1)
+}
+
+func (t *Ternary) multiply(key string, x []float32, rows int, layout uint32) ([]float32, error) {
 	w := t.weights[key]
+	blocks := len(x) / 64
+	size := rows * blocks * 18
 	if f := t.full[key]; f != nil {
 		w = f
+	} else if t.compact[key] {
+		layout = 2
+		size = 16 + rows*blocks*16
 	}
-	if w == nil || len(x) == 0 || len(x)%64 != 0 || rows <= 0 || rows > 65535 || uint64(rows*4) > t.y.size || uint64(rows*len(x)/64*18) != w.size {
+	if w == nil || len(x) == 0 || len(x)%64 != 0 || uint64(len(x)*4) > t.x.size ||
+		rows <= 0 || rows > 65535 || uint64(rows*4) > t.y.size || uint64(size) != w.size {
 		return nil, errors.New("T64 projection shape mismatch")
 	}
 	if err := t.x.writeFloat32(x); err != nil {
 		return nil, err
 	}
-	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(len(x) / 64)}, uint32(rows), 1, 1)
+	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(blocks), layout}, uint32(rows), 1, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +231,7 @@ func (t *Ternary) Release() {
 	}
 	clear(t.full)
 	clear(t.fullScale)
+	clear(t.compact)
 	if t.x != nil {
 		t.x.Release()
 	}

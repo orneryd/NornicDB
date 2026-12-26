@@ -125,7 +125,11 @@ func (t *Ternary) UploadSAGA(key string, data []byte) error {
 		}
 		copy(packed[j:j+16], data[i+2:i+18])
 	}
-	return t.uploadWords(key, packed)
+	if err := t.uploadWords(key, packed); err != nil {
+		return err
+	}
+	t.compact[key] = true
+	return nil
 }
 
 // PrepareSAGA records the fixed, verified 32-layer SAGA model's token step.

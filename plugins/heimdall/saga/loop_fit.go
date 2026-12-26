@@ -80,6 +80,8 @@ type loopExample struct {
 	Prompt string `json:"prompt"`
 	X      []int  `json:"x"`
 	Y      []int  `json:"y"`
+	// Optional synthetic observation for architecture training only.
+	knowledge string
 }
 
 // MalformedExamplePrompt reports whether a tokenized prompt contains a
@@ -202,6 +204,11 @@ func selectLoopExamples(rows []loopExample, split string, limit, maxTokens int) 
 
 func (m *model) loopFitLoss(ctx context.Context, ex loopExample) (float64, error) {
 	s := sequence{m: m}
+	if ex.knowledge != "" {
+		s.loopHook = func(context.Context, LoopEvent) (LoopDecision, error) {
+			return LoopDecision{Knowledge: ex.knowledge}, nil
+		}
+	}
 	seq := make([]int, 0, loopExampleTokens(ex))
 	seq = append(seq, ex.X...)
 	seq = append(seq, ex.Y[:len(ex.Y)-1]...)
@@ -227,6 +234,9 @@ func (m *model) loopFitLoss(ctx context.Context, ex loopExample) (float64, error
 			return 0, errors.New("invalid loop fit logits")
 		}
 		top := scores[0]
+		if !finite(top) {
+			return 0, errors.New("nonfinite loop fit logits")
+		}
 		for _, v := range scores[1:] {
 			if !finite(v) {
 				return 0, errors.New("nonfinite loop fit logits")

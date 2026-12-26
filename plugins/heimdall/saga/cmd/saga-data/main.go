@@ -11,7 +11,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: saga-data validate|fit-router|fit-loop [flags]")
+		fmt.Fprintln(os.Stderr, "usage: saga-data validate|fit-router|fit-loop|fit-architecture [flags]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -24,6 +24,8 @@ func main() {
 		err = runFitRouter(args)
 	case "fit-loop":
 		err = runFitLoop(args)
+	case "fit-architecture":
+		err = runFitArchitecture(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		os.Exit(2)
