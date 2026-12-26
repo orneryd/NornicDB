@@ -533,8 +533,11 @@ func ExportOKF(ctx context.Context, engine storage.Engine, opts OKFExportOptions
 	frontmatterName := okfPropertyName(OKFImportOptions{PropertyMap: opts.PropertyMap}, "_okf_frontmatter")
 	bodyName := okfPropertyName(OKFImportOptions{PropertyMap: opts.PropertyMap}, "_okf_body")
 
+	type sourceConcept struct {
+		path, frontmatter, body string
+	}
 	var reservedFiles map[string]string
-	concepts := make([]*storage.Node, 0, len(nodes))
+	concepts := make([]sourceConcept, 0, len(nodes))
 	for _, node := range nodes {
 		if raw, metadata := node.Properties[metadataName].(string); metadata {
 			if err := json.Unmarshal([]byte(raw), &reservedFiles); err != nil {
@@ -542,19 +545,8 @@ func ExportOKF(ctx context.Context, engine storage.Engine, opts OKFExportOptions
 			}
 			continue
 		}
-		if _, concept := node.Properties[conceptIDName].(string); concept {
-			concepts = append(concepts, node)
-		}
-	}
-	if len(concepts) == 0 {
-		return report, okfError("database does not contain an imported OKF bundle")
-	}
-	sort.Slice(concepts, func(i, j int) bool {
-		return concepts[i].Properties[pathName].(string) < concepts[j].Properties[pathName].(string)
-	})
-	for _, node := range concepts {
-		if err := ctx.Err(); err != nil {
-			return report, err
+		if _, concept := node.Properties[conceptIDName].(string); !concept {
+			continue
 		}
 		pathValue, pathOK := node.Properties[pathName].(string)
 		frontmatter, frontmatterOK := node.Properties[frontmatterName].(string)
@@ -562,7 +554,19 @@ func ExportOKF(ctx context.Context, engine storage.Engine, opts OKFExportOptions
 		if !pathOK || !frontmatterOK || !bodyOK {
 			return report, okfError("imported OKF concept is missing preserved source properties")
 		}
-		if err := writeOKFConcept(opts.ToPath, pathValue, frontmatter, body); err != nil {
+		concepts = append(concepts, sourceConcept{path: pathValue, frontmatter: frontmatter, body: body})
+	}
+	if len(concepts) == 0 {
+		return report, okfError("database does not contain an imported OKF bundle")
+	}
+	sort.Slice(concepts, func(i, j int) bool {
+		return concepts[i].path < concepts[j].path
+	})
+	for _, concept := range concepts {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		if err := writeOKFConcept(opts.ToPath, concept.path, concept.frontmatter, concept.body); err != nil {
 			return report, err
 		}
 		report.ConceptsExported++
@@ -595,7 +599,9 @@ func ensureEmptyOKFOutputDirectory(outputDir string) error {
 
 func writeOKFConcept(outputDir, relativePath, encodedFrontmatter, body string) error {
 	var frontmatter map[string]any
-	if err := json.Unmarshal([]byte(encodedFrontmatter), &frontmatter); err != nil {
+	// JSON is a subset of YAML. Decode with the YAML reader so integer values
+	// retain their precision when emitted again as frontmatter.
+	if err := yaml.Unmarshal([]byte(encodedFrontmatter), &frontmatter); err != nil {
 		return okfError("decode imported frontmatter: " + err.Error())
 	}
 	encoded, err := yaml.Marshal(frontmatter)
@@ -666,7 +672,7 @@ func okfEdge(source, target *okfConcept, link okfLink, ordinal int, opts OKFImpo
 		}
 	}
 	return &storage.Edge{
-		ID:         storage.EdgeID(fmt.Sprintf("okf-edge-%s-%06d", strings.ReplaceAll(source.ID, "/", "-"), ordinal+1)),
+		ID:         storage.EdgeID(fmt.Sprintf("okf-edge-%s-%06d", source.NodeID, ordinal+1)),
 		StartNode:  source.NodeID,
 		EndNode:    target.NodeID,
 		Type:       edgeType,
@@ -680,7 +686,7 @@ func okfEdge(source, target *okfConcept, link okfLink, ordinal int, opts OKFImpo
 func setMappedOKFProperty(properties map[string]any, opts OKFImportOptions, source string, value any) error {
 	destination := okfPropertyName(opts, source)
 	if _, exists := properties[destination]; exists {
-		return fmt.Errorf("property map maps multiple imported fields to %q", destination)
+		return okfError(fmt.Sprintf("property map maps multiple imported fields to %q", destination))
 	}
 	properties[destination] = value
 	return nil

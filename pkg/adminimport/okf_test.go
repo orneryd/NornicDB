@@ -208,6 +208,60 @@ func TestExportOKFDocumentationCorpusRoundTripsSourceBundle(t *testing.T) {
 	require.Contains(t, string(exportedConcept), "[A link in a code example](../operations/admin-import.md)")
 }
 
+func TestExportOKFRejectsMissingSourceProperties(t *testing.T) {
+	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	engine := storage.NewNamespacedEngine(base, "knowledge")
+	for _, id := range []storage.NodeID{"one", "two"} {
+		_, err := engine.CreateNode(t.Context(), &storage.Node{ID: id, Properties: map[string]any{"_okf_concept_id": string(id)}})
+		require.NoError(t, err)
+	}
+	output := t.TempDir()
+	_, err := ExportOKF(t.Context(), base, OKFExportOptions{DatabaseName: "knowledge", ToPath: output})
+	var exportErr *Error
+	require.ErrorAs(t, err, &exportErr)
+	require.Equal(t, ExitOKF, exportErr.ExitCode)
+	entries, err := os.ReadDir(output)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestImportOKFPropertyMapCollisionUsesOKFExitCode(t *testing.T) {
+	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	_, err := ImportOKF(t.Context(), base, OKFImportOptions{
+		DatabaseName: "knowledge",
+		FromPath:     okfDocumentationCorpusPath(t),
+		PropertyMap:  map[string]string{"type": "_okf_body"},
+	})
+	var importErr *Error
+	require.ErrorAs(t, err, &importErr)
+	require.Equal(t, ExitOKF, importErr.ExitCode)
+}
+
+func TestOKFRoundTripWithNestedAndHyphenatedLinkSources(t *testing.T) {
+	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	dir := t.TempDir()
+	require.NoError(t, writeOKFFixture(dir, "a/b.md", "---\ntype: concept\n---\n[Target](../target.md)\n"))
+	require.NoError(t, writeOKFFixture(dir, "a-b.md", "---\ntype: concept\n---\n[Target](target.md)\n"))
+	const target = "---\ntype: concept\ncount: 9007199254740993\n---\n"
+	require.NoError(t, writeOKFFixture(dir, "target.md", target))
+	report, err := ImportOKF(t.Context(), base, OKFImportOptions{DatabaseName: "knowledge", FromPath: dir})
+	require.NoError(t, err)
+	require.Equal(t, 2, report.RelationshipsImported)
+	edges, err := storage.NewNamespacedEngine(base, "knowledge").AllEdges(t.Context())
+	require.NoError(t, err)
+	require.Len(t, edges, 2)
+	require.NotEqual(t, edges[0].StartNode, edges[1].StartNode)
+	output := t.TempDir()
+	_, err = ExportOKF(t.Context(), base, OKFExportOptions{DatabaseName: "knowledge", ToPath: output})
+	require.NoError(t, err)
+	exported, err := os.ReadFile(filepath.Join(output, "target.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(exported), "count: 9007199254740993\n")
+}
+
 func TestLoadPropertyMap(t *testing.T) {
 	propertyMap, err := LoadPropertyMap(filepath.Join(okfDocumentationCorpusPath(t), "property-map.env"))
 	require.NoError(t, err)

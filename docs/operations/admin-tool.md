@@ -88,9 +88,9 @@ nornicdb-admin database import okf knowledge \
 
 Use `--profile=pgm-0.4-draft` when Markdown link titles contain Property Graph
 Markdown relationship mappings such as `"{type: DOCUMENTS, scope: import}"`.
-The current importer accepts directory input and `fail-if-exists`; merge,
-replace, archive input, and OKF export are intentionally rejected until their
-source-fidelity semantics are implemented.
+The current importer accepts directory input and `fail-if-exists`. Merge,
+replace, and archive input are not supported. The draft PGM option projects
+typed Markdown links; it does not implement portable PGM IDs or canonical PGM values.
 
 The optional `--property-map` points to an environment-style file of
 `source_property=storage_property` assignments. For example,

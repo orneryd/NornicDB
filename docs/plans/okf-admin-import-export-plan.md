@@ -1,6 +1,9 @@
 # OKF and Property Graph Markdown Admin Interchange Plan
 
-**Status:** Initial directory import/export implemented — revised after OKF 0.2 and Property Graph Markdown (PGM) review
+**Status:** Initial directory import/export implemented. The PGM Core and portable
+identity rules described below are future interoperability work. The initial
+`pgm-0.4-draft` adapter projects typed links and uses NornicDB-local relationship
+metadata and ordinary JSON; it does not claim PGM conformance.
 
 ## Decision
 
