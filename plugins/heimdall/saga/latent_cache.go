@@ -6,12 +6,13 @@ import (
 )
 
 const (
-	latentWidth  = 64
-	latentWindow = 32
-	latentStride = 4
-	latentTop    = 16
-	fp4Block     = 16
-	latentIndex  = 8
+	latentWidth      = 64
+	latentWindow     = 32
+	latentStride     = 4
+	latentTop        = 16
+	latentCandidates = latentTop + latentWindow + latentStride - 1
+	fp4Block         = 16
+	latentIndex      = 8
 )
 
 var fp4Magnitudes = [...]float32{0, .5, 1, 1.5, 2, 3, 4, 6}
@@ -156,9 +157,9 @@ func (c *latentCache) selectGlobal(query []float32) {
 	}
 }
 
-func (c *latentCache) candidates(member int) []latentCandidate {
+func (c *latentCache) candidates(member int, scratch *[latentCandidates]latentCandidate) []latentCandidate {
 	w := &c.local[member]
-	replay := make([]latentCandidate, 0, c.nSelect+latentWindow+latentStride-1)
+	replay := scratch[:0]
 	for _, index := range c.selected[:c.nSelect] {
 		replay = append(replay, latentCandidate{c.history[index].unpack(), w.count - (index+1)*latentStride})
 	}
@@ -178,7 +179,7 @@ func (c *latentCache) candidates(member int) []latentCandidate {
 }
 
 func attendLatents(query []float32, replay []latentCandidate, slope float32, out []float32) {
-	var scores [latentTop + latentWindow + latentStride - 1]float32
+	var scores [latentCandidates]float32
 	for i := range replay {
 		scores[i] = latentDot(query, &replay[i].kv)/8 - slope*float32(replay[i].age)
 	}

@@ -78,7 +78,7 @@ func (g *gpu) prepareToken(m *model) error {
 	return nil
 }
 
-func (g *gpu) prepareELR(m *model) error {
+func (g *gpu) prepareELR(m *model, betaFP16 bool) error {
 	m.layerInput = make([]float32, width)
 	enabled, err := g.PrepareSAGAMLP()
 	if err != nil {
@@ -99,7 +99,11 @@ func (g *gpu) prepareELR(m *model) error {
 	prepareOrderedFiLM(m.elr)
 	hostSIMD := simd.Info()
 	if enabled && hostSIMD.Implementation == simd.ImplAVX2 {
-		resident, err := g.PrepareSAGABeta(m.elr.beta)
+		prepareBeta := g.PrepareSAGABeta
+		if betaFP16 {
+			prepareBeta = g.PrepareSAGABetaFP16
+		}
+		resident, err := prepareBeta(m.elr.beta)
 		if err != nil {
 			return err
 		}
@@ -107,6 +111,9 @@ func (g *gpu) prepareELR(m *model) error {
 			m.elr.betaMul = func(y, _, x []float32) error { return g.SAGABeta(y, x) }
 			return nil
 		}
+	}
+	if betaFP16 {
+		return fmt.Errorf("SAGA VulkanBetaFP16 requires ordered Vulkan beta support and device-local storage")
 	}
 	if hostSIMD.Accelerated {
 		m.elr.betaMul = func(y, weights, x []float32) error {

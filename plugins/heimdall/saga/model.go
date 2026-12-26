@@ -47,6 +47,7 @@ type model struct {
 	recurrentStep       func(int, []float32, *[width]float32) ([]float32, error)
 	ordinaryBlockStep   func(int, int, []float32, *[layers][width]float32, *elrPass) (bool, error)
 	layerInput          []float32 // reusable only while holding the generator gate
+	hybridInput         []float32 // quantized projection staging under the same gate
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -356,12 +357,12 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	if hybrid != nil {
 		layer := hybrid.layers[member]
 		if attention[0] == nil {
-			attention, err = hybridProjectPair(m.backend, [2]string{layer.query, layer.kv}, [2][]float32{z}, hybridAttentionRows(member))
+			attention, err = m.hybridProjectPair([2]string{layer.query, layer.kv}, [2][]float32{z}, hybridAttentionRows(member))
 			if err != nil {
 				return err
 			}
 		}
-		latent, err := layer.attend(m.backend, member, attention, cache)
+		latent, err := layer.attend(m, member, attention, cache)
 		if err != nil {
 			return err
 		}
@@ -401,7 +402,7 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 		return err
 	}
 	if routes != nil {
-		if err := hybrid.moe(m.backend, z, y, routes, m.hybrid.top); err != nil {
+		if err := hybrid.moe(m, z, y, routes, m.hybrid.top); err != nil {
 			return err
 		}
 	}
@@ -502,7 +503,8 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		} else if err := m.tokenStep(x, &s.state); err != nil {
 			return nil, err
 		}
-		return norm(x, m.norms["model.norm"], 1e-6), nil
+		normInto(x, x, m.norms["model.norm"], 1e-6)
+		return x, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -514,7 +516,9 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	if err := s.runBlock(ctx, 0, loopRecurrentStart, x, state, nil, nil, event); err != nil {
 		return nil, err
 	}
-	hIn := slices.Clone(x)
+	var anchor [width]float32
+	hIn := anchor[:]
+	copy(hIn, x)
 	// Last-loop caching: all loop passes start from the same committed
 	// recurrent state; only the final pass retains its writes.
 	var backup *[loopRecurrentLayers][width]float32
@@ -528,10 +532,7 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	// pass receives loop conditioning c_i; passes after the first also add
 	// back h_in. Unknown/untrained token consultation runs before each pass.
 	var pass *elrPass
-	var previous []float32
-	if m.elr != nil {
-		previous = make([]float32, width)
-	}
+	var previous [width]float32
 	for turn := 0; turn < loops; turn++ {
 		event.Loop = turn
 		if err := ctx.Err(); err != nil {
@@ -540,7 +541,7 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		var gate []float32
 		if m.elr != nil {
 			pass = &m.elr.passes[loops-1][turn]
-			copy(previous, x)
+			copy(previous[:], x)
 			var err error
 			gate, err = m.elr.begin(x, hIn, turn, pass)
 			if err != nil {
@@ -586,14 +587,15 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 			return nil, err
 		}
 		if pass != nil {
-			pass.finish(x, previous, gate, turn)
+			pass.finish(x, previous[:], gate, turn)
 		}
 	}
 	// Output block (layers 24..31) reads the final loop residual.
 	if err := s.runBlock(ctx, loopOutputStart, layers, x, state, pass, nil, event); err != nil {
 		return nil, err
 	}
-	return norm(x, m.norms["model.norm"], 1e-6), nil
+	normInto(x, x, m.norms["model.norm"], 1e-6)
+	return x, nil
 }
 
 func (s *sequence) initLoopState(loops int) {

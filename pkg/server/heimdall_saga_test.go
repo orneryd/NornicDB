@@ -26,6 +26,9 @@ func TestNativeSagaServerStartup(t *testing.T) {
 	heimdall.ResetSubsystemManagerForTests()
 	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
 	options := map[string]any{"Directory": model, "Vulkan": os.Getenv("SAGA_VULKAN") == "1", "Metal": os.Getenv("SAGA_METAL") == "1", "ReadingDatabase": "nornic"}
+	if os.Getenv("SAGA_VULKAN_BETA_FP16") == "1" {
+		options["VulkanBetaFP16"] = true
+	}
 	if weights := os.Getenv("SAGA_SIDECARS"); weights != "" {
 		options["ELRWeights"] = filepath.Join(weights, "elr.bin")
 		options["HybridWeights"] = filepath.Join(weights, "hybrid.bin")

@@ -75,6 +75,9 @@ type Options struct {
 	// Unknown IDs and byte-fallback tokens are always flagged; BOS/EOS are not.
 	UntrainedToken func(int) bool
 	Vulkan         bool
+	// VulkanBetaFP16 allows lossy FP16 weight storage for the Vulkan ELR
+	// beta gate. Accumulation remains FP32. It may change generated tokens.
+	VulkanBetaFP16 bool
 	Metal          bool
 	Device         int
 }
@@ -100,6 +103,9 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	}
 	if o.Loops < 0 || o.Loops > 4 {
 		return nil, errors.New("SAGA loops must be 1..4 (0 selects the trained default)")
+	}
+	if o.VulkanBetaFP16 && (!o.Vulkan || o.ELRWeights == "") {
+		return nil, errors.New("SAGA VulkanBetaFP16 requires Vulkan and ELR weights")
 	}
 	if o.ExpertTop < 0 || o.ExpertTop > sparseExperts || (o.ExpertTop != 0 && o.HybridWeights == "") {
 		return nil, errors.New("SAGA ExpertTop requires hybrid weights and a count from 1 to 4")
@@ -197,11 +203,14 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 			backend.Release()
 			return nil, err
 		}
+		if o.Metal || o.Vulkan {
+			m.hybridInput = make([]float32, width)
+		}
 	}
 	m.loopCache = cacheMode
 	m.untrainedToken = o.UntrainedToken
-	if device, ok := backend.(interface{ prepareELR(*model) error }); ok && m.elr != nil {
-		if err := device.prepareELR(m); err != nil {
+	if device, ok := backend.(interface{ prepareELR(*model, bool) error }); ok && m.elr != nil {
+		if err := device.prepareELR(m, o.VulkanBetaFP16); err != nil {
 			backend.Release()
 			return nil, err
 		}

@@ -230,6 +230,41 @@ instrumented commands accounted for 11.3 ms/token on GPU and 17.6 ms/token
 in the encompassing submit-and-wait calls. These are diagnostic timings,
 separate from the interleaved decode medians.
 
+### Radeon VII FP16 beta experiment and shared hybrid staging
+
+To opt into FP16 storage of the dense ELR beta weights, set
+`"VulkanBetaFP16": true` in the native SAGA JSON alongside `"Vulkan": true`
+and the ELR sidecar path. The backend unpacks two weights per lane and
+accumulates in the original FP32 order. This halves the beta matrix from
+25 MiB to 12.5 MiB. It does not change the ternary backbone. Initialization
+rejects weights that become nonfinite in FP16, or a backend that cannot run
+this mode. The default still only uses FP16 if the weights round-trip
+exactly.
+
+Set `SAGA_VULKAN_BETA_FP16=1` for the Vulkan throughput command above to
+measure this mode. `TestSAGABetaParity` checks the kernel bit for bit against
+the SIMD reference with the same rounded weights. On the trained pilot,
+the first greedy token changed from `10983` to `11187`. With the FP32 token
+fed back at every step, 255 of 256 top tokens matched and the mean absolute
+logit difference was 0.0399 (maximum 0.544). This is a comparison on one
+fixed prefix and continuation, not a quality benchmark.
+
+Both backends now reuse the hybrid projection inputs, keep the bounded
+latent replay list and loop snapshots on the stack, and normalize the
+owned token activation in place. The default precision matched the prior
+256-step traces bit for bit on both GPUs.
+
+| Backend | Decode (tokens/s) | Go allocation (MB/token) | Go allocations/token |
+|---|---:|---:|---:|
+| Radeon VII, prior → shared changes, FP32 | 28.81 → 29.37 | 0.696 → 0.454 | 1,017 → 984 |
+| Radeon VII, shared changes with FP16 beta | 29.03 | 0.450 | 977 |
+| Apple M2 Max, prior → shared changes | 50.28 → 50.67 | 0.486 → 0.244 | 69 → 35 |
+
+Five interleaved 32-step runs per configuration used the same trained
+sidecars and the same single-stream workload, against `9ccf1be51`.
+Individual decode timings varied more than the difference between
+precision modes. The FP16 mode did not show an end-to-end speedup.
+
 ### Earlier decode and memory-bandwidth measurements
 
 A two-loop token applies 48 backbone layers and the vocabulary head. They

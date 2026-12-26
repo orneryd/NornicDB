@@ -115,7 +115,7 @@ func (p *metalProjector) prepareToken(m *model) error {
 	return nil
 }
 
-func (p *metalProjector) prepareELR(m *model) error {
+func (p *metalProjector) prepareELR(m *model, _ bool) error {
 	upload := func(data []float32) unsafe.Pointer {
 		return C.saga_upload_floats(p.device, unsafe.Pointer(&data[0]), C.size_t(4*len(data)))
 	}
@@ -210,7 +210,7 @@ func (p *metalProjector) prepareELR(m *model) error {
 	}
 	m.hybridAttentionStep = func(layer int, z []float32, state *[width]float32, hybrid hybridLayer, rows [2]int) ([]float32, [2][]float32, error) {
 		names := [2]string{hybrid.query, hybrid.kv}
-		a, scale, err := hybridInput(names[0], z)
+		a, scale, err := m.quantizedHybridInput(names[0], z)
 		if err != nil {
 			return nil, [2][]float32{}, err
 		}

@@ -8,7 +8,14 @@ import (
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/simd"
+	"github.com/x448/float16"
 )
+
+func TestSAGABetaHalfRejectsOverflow(t *testing.T) {
+	if _, err := packBetaHalf([]float32{65536}, true); err == nil {
+		t.Fatal("accepted a weight that rounds to infinity")
+	}
+}
 
 func TestSAGABetaParity(t *testing.T) {
 	if simd.Info().Implementation != simd.ImplAVX2 || !IsAvailable() {
@@ -32,11 +39,13 @@ func TestSAGABetaParity(t *testing.T) {
 		x[i] = float32(rng.NormFloat64())
 	}
 	for _, mode := range []struct {
-		name  string
-		bytes uint64
+		name        string
+		bytes       uint64
+		approximate bool
 	}{
-		{"lossless-fp16", 2 * sagaDim * sagaDim},
-		{"fp32", 4 * sagaDim * sagaDim},
+		{"lossless-fp16", 2 * sagaDim * sagaDim, false},
+		{"fp32", 4 * sagaDim * sagaDim, false},
+		{"rounded-fp16", 2 * sagaDim * sagaDim, true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			g, err := d.NewTernary(sagaDim, sagaDim)
@@ -44,10 +53,14 @@ func TestSAGABetaParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer g.Release()
-			if mode.bytes == 4*sagaDim*sagaDim {
-				weights[0] = math.Nextafter32(.125, 1)
+			prepare := g.PrepareSAGABeta
+			if mode.approximate {
+				prepare = g.PrepareSAGABetaFP16
 			}
-			ready, err := g.PrepareSAGABeta(weights)
+			if mode.name != "lossless-fp16" {
+				weights[0] = .1234567
+			}
+			ready, err := prepare(weights)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,8 +74,15 @@ func TestSAGABetaParity(t *testing.T) {
 			if err := g.SAGABeta(y[:], x[:]); err != nil {
 				t.Fatal(err)
 			}
+			reference := weights
+			if mode.approximate {
+				reference = make([]float32, len(weights))
+				for i, value := range weights {
+					reference[i] = float16.Fromfloat32(value).Float32()
+				}
+			}
 			for i, got := range y {
-				want := simd.DotProduct(weights[i*sagaDim:(i+1)*sagaDim], x[:])
+				want := simd.DotProduct(reference[i*sagaDim:(i+1)*sagaDim], x[:])
 				if math.Float32bits(got) != math.Float32bits(want) {
 					t.Fatalf("row %d: GPU got %g, SIMD reference %g", i, got, want)
 				}

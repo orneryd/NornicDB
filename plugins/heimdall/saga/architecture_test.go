@@ -30,7 +30,8 @@ func TestLatentCacheSharingAndBound(t *testing.T) {
 	q := make([]float32, latentIndex)
 	q[0] = 1
 	c.selectGlobal(q)
-	a, b := c.candidates(0), c.candidates(1)
+	var scratchA, scratchB [latentCandidates]latentCandidate
+	a, b := c.candidates(0, &scratchA), c.candidates(1, &scratchB)
 	if len(a) != latentTop+latentWindow+2 || len(a) != len(b) {
 		t.Fatalf("replay lengths: %d, %d", len(a), len(b))
 	}
@@ -66,7 +67,7 @@ func TestLatentCacheSharingAndBound(t *testing.T) {
 		t.Fatal("bounded replay wrote history or saw future global entries")
 	}
 	for member := range 2 {
-		if entries := replay.candidates(member); len(entries) != replay.nSelect+1 {
+		if entries := replay.candidates(member, &scratchA); len(entries) != replay.nSelect+1 {
 			t.Fatalf("member %d saw local latents before replay start", member)
 		}
 	}
@@ -204,6 +205,7 @@ func TestArchitectureCheckpoint(t *testing.T) {
 	// Both checkpoints load the same seeded sidecars via the public options.
 	gpu := o
 	gpu.Metal, gpu.Vulkan = metal, vulkan
+	gpu.VulkanBetaFP16 = os.Getenv("SAGA_VULKAN_BETA_FP16") == "1"
 	r := &loopRouter{rows: []map[string]any{{"value": "blue"}}}
 	gpu.LoopDatabase, gpu.LoopDatabaseName = r, "alias"
 	gpu.LoopQuery = "MATCH (n) WHERE n.text=$text RETURN n.value AS value LIMIT 4"
@@ -257,7 +259,7 @@ func TestArchitectureCheckpoint(t *testing.T) {
 			t.Fatalf("batched verifier diverged from token stepping at %d", i)
 		}
 	}
-	if metal || vulkan {
+	if (metal || vulkan) && !gpu.VulkanBetaFP16 {
 		cpu, err := Open(t.Context(), o)
 		if err != nil {
 			t.Fatal(err)
@@ -372,6 +374,7 @@ func TestArchitectureThroughput(t *testing.T) {
 		Vulkan: os.Getenv("SAGA_VULKAN") == "1"}
 	sidecars := base
 	sidecars.Loops, sidecars.LoopCache = 2, "per_loop"
+	sidecars.VulkanBetaFP16 = os.Getenv("SAGA_VULKAN_BETA_FP16") == "1"
 	if checkpoint := os.Getenv("SAGA_MLX_CHECKPOINT"); checkpoint != "" {
 		sidecars.ELRWeights = filepath.Join(checkpoint, "elr.bin")
 		sidecars.HybridWeights = filepath.Join(checkpoint, "hybrid.bin")

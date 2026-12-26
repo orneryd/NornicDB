@@ -11,24 +11,38 @@ layout(binding=1) readonly buffer Input { float x[]; };
 layout(binding=2) writeonly buffer Output { float y[]; };
 layout(push_constant) uniform Params { uint useHalf; };
 const uint D=2560;
-shared float partial[64];
+shared float partial[128];
 
 void main() {
     uint t=gl_LocalInvocationID.x;
-    uint base=t&32u, lane=t&31u, row=2*gl_WorkGroupID.x+base/32;
-    precise float value=0.0;
-    for(uint j=lane;j<D;j+=32) {
-        uint i=row*D+j;
-        float weight=useHalf!=0?unpackHalf2x16(w[i/2])[i&1u]:uintBitsToFloat(w[i]);
-        value=fma(weight,x[j],value);
+    uint lanes=useHalf!=0?16u:32u;
+    uint localRow=t/lanes, lane=t%lanes, base=32*localRow;
+    uint row=(64/lanes)*gl_WorkGroupID.x+localRow;
+    if(useHalf!=0) {
+        // Each lane unpacks an adjacent pair once. Keep the two original
+        // accumulators separate so the ordered FP32 reduction is identical.
+        precise float even=0.0, odd=0.0;
+        for(uint j=2*lane;j<D;j+=32) {
+            vec2 weight=unpackHalf2x16(w[(row*D+j)/2]);
+            even=fma(weight.x,x[j],even);
+            odd=fma(weight.y,x[j+1],odd);
+        }
+        partial[base+2*lane]=even;
+        partial[base+2*lane+1]=odd;
+    }else{
+        precise float value=0.0;
+        for(uint j=lane;j<D;j+=32) {
+            value=fma(uintBitsToFloat(w[row*D+j]),x[j],value);
+        }
+        partial[base+lane]=value;
     }
-    partial[t]=value;
     barrier();
     // Match the four eight-lane accumulators and horizontal reduction of
     // the x86 SIMD reference, including the order of its float32 adds.
     if(lane<8) {
-        precise float sum=partial[t]+partial[t+8]+partial[t+16]+partial[t+24];
-        partial[t]=sum;
+        uint i=base+lane;
+        precise float sum=partial[i]+partial[i+8]+partial[i+16]+partial[i+24];
+        partial[i]=sum;
     }
     barrier();
     if(lane==0) {
