@@ -32,6 +32,8 @@ type pendingNodeIndex struct {
 	// cheaper to build and read than a set. A private membership-only marker
 	// retains unkeyable nonnull values without treating them as equal. NaN is
 	// in byProperty only: it equals nothing, so no lookup asks for its holders.
+	// A value whose entry in a composite index has another key is listed under
+	// that one, too (compositeEntryKey).
 	byValue map[pendingValueKey][]NodeID
 	// byProperty: (label, property) → pending node ID → membership key, for the
 	// ordered and not-null scans of a property index.
@@ -98,6 +100,10 @@ func (p *pendingNodeIndex) addValue(node *Node, label, property string) {
 	changed := false
 	if valueIDs := p.byValue[key]; valueKey != (nanIndexKey{}) && !slices.Contains(valueIDs, node.ID) {
 		p.byValue[key] = append(valueIDs, node.ID)
+		if entry := compositeEntryKey(valueKey); entry != valueKey {
+			key.value = entry
+			p.byValue[key] = append(p.byValue[key], node.ID)
+		}
 		changed = true
 	}
 	pair := nodePropertyKey{label: label, property: property}
@@ -145,20 +151,10 @@ func (p *pendingNodeIndex) remove(node *Node) {
 				continue
 			}
 			key := pendingValueKey{label: label, property: property, value: valueKey}
-			valueIDs := p.byValue[key]
-			for index, id := range valueIDs {
-				if id != node.ID {
-					continue
-				}
-				last := len(valueIDs) - 1
-				valueIDs[index] = valueIDs[last]
-				valueIDs[last] = ""
-				if last == 0 {
-					delete(p.byValue, key)
-				} else {
-					p.byValue[key] = valueIDs[:last]
-				}
-				break
+			p.unlist(key, node.ID)
+			if entry := compositeEntryKey(valueKey); entry != valueKey {
+				key.value = entry
+				p.unlist(key, node.ID)
 			}
 			if propertyIDs := p.byProperty[pair]; propertyIDs != nil {
 				delete(propertyIDs, node.ID)
@@ -168,6 +164,23 @@ func (p *pendingNodeIndex) remove(node *Node) {
 			}
 			p.bumpPairRevision(pair)
 		}
+	}
+}
+
+// unlist takes id out of the nodes that byValue lists for key.
+func (p *pendingNodeIndex) unlist(key pendingValueKey, id NodeID) {
+	valueIDs := p.byValue[key]
+	index := slices.Index(valueIDs, id)
+	if index < 0 {
+		return
+	}
+	last := len(valueIDs) - 1
+	valueIDs[index] = valueIDs[last]
+	valueIDs[last] = ""
+	if last == 0 {
+		delete(p.byValue, key)
+	} else {
+		p.byValue[key] = valueIDs[:last]
 	}
 }
 
@@ -267,6 +280,10 @@ func (p *pendingNodeIndex) track(ctx context.Context, label, property string, ca
 		if value != (nanIndexKey{}) {
 			key := pendingValueKey{label: label, property: property, value: value}
 			values[key] = append(values[key], id)
+			if entry := compositeEntryKey(value); entry != value {
+				key.value = entry
+				values[key] = append(values[key], id)
+			}
 		}
 		propertyIDs[id] = value
 	}
@@ -369,7 +386,7 @@ func (v pendingWriteView) valueMatches(ctx context.Context, out []NodeID, label,
 // buckets of the leading properties for values. Each node that matches every
 // value is in it, so its length bounds the matches, and only it needs the
 // key check (compositeMember). canonical, when not nil, receives the values'
-// keys (len(values) of them). The bucket is nil when no pending node can
+// entry keys (len(values) of them). The bucket is nil when no pending node can
 // match: a value no index key holds, or an empty bucket. The properties must
 // be tracked (track). The slice is the index's: callers read it while the
 // index is locked and don't keep or change it.
@@ -389,6 +406,7 @@ func (p *pendingNodeIndex) compositeBucket(ctx context.Context, label string, pr
 		if !keyed {
 			return nil, nil
 		}
+		key = compositeEntryKey(key)
 		if canonical != nil {
 			canonical[i] = key
 		}
@@ -411,7 +429,7 @@ func (p *pendingNodeIndex) compositeMember(ctx context.Context, cancellation *bu
 			return false, err
 		}
 		value, exists := p.byProperty[nodePropertyKey{label: label, property: properties[i]}][id]
-		if !exists || value != key {
+		if !exists || compositeEntryKey(value) != key {
 			return false, nil
 		}
 	}

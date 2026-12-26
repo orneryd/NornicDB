@@ -670,7 +670,6 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			countCreatedEntity(result.Stats, node.Labels, node.Properties)
 		}
 	}
-	e.cacheMergeNode(labels, matchProps, node)
 
 	// Anonymous pattern nodes do not introduce a variable into scope.
 	if varName != "" {

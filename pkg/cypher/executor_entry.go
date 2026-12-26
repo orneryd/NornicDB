@@ -1212,7 +1212,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
 	}
 
-	e.invalidateCachesForQuery(ctx, info, cypher)
+	e.invalidateCachesForQuery(ctx, info)
 
 	return result, err
 }

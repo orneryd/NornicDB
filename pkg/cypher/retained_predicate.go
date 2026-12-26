@@ -3,7 +3,6 @@ package cypher
 import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -49,8 +48,7 @@ func retainedEvaluator(asking context.Context, committed *StorageExecutor) *Stor
 
 // committedView is e reading committed storage: e itself, unless e is bound to
 // a transaction's storage, when it is a clone over the storage under it that
-// owns nothing of the transaction: not its context, nor its node lookup cache,
-// which can map nodes only the transaction has.
+// does not own the transaction's context.
 func (e *StorageExecutor) committedView() *StorageExecutor {
 	wrapper, ok := e.storage.(*transactionStorageWrapper)
 	if !ok {
@@ -58,8 +56,6 @@ func (e *StorageExecutor) committedView() *StorageExecutor {
 	}
 	committed := e.cloneWithStorage(wrapper.underlying)
 	committed.txContext = nil
-	committed.nodeLookupCache = make(map[string]*storage.Node)
-	committed.nodeLookupCacheMu = &sync.RWMutex{}
 	return committed
 }
 

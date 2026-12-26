@@ -107,7 +107,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	// An earlier write in this transaction does not make the pinned snapshot
 	// current. Later keyed writes still need to discover peer-created targets;
 	// only the targets they lock enter the write-owned overlay.
-	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, latest, labels, props)
+	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, latest, labels, props, false)
 	if err != nil {
 		return err
 	}

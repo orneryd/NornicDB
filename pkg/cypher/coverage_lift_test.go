@@ -229,7 +229,6 @@ func TestCoverageLiftMergeCreateSubqueryAndOrderingHelpers(t *testing.T) {
 	assert.True(t, mergeCreateConflict(storage.ErrAlreadyExists))
 	assert.True(t, mergeCreateConflict(errors.New("node already exists")))
 	assert.False(t, mergeCreateConflict(errors.New("different failure")))
-	assert.Equal(t, mergeLookupCacheKey([]string{"A", "B"}, "id", 7), mergeLookupCacheKey([]string{"A", "B"}, "id", 7))
 
 	for _, tc := range []struct {
 		content string

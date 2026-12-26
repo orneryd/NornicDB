@@ -353,22 +353,6 @@ type StorageExecutor struct {
 	fabricPlanCache *fabric.PlanCache
 	analyzer        *QueryAnalyzer // Query analysis with AST caching
 
-	// Node lookup cache for MATCH patterns like (n:Label {prop: value})
-	// Key: "Label:{prop:value,...}", Value: *storage.Node
-	// This dramatically speeds up repeated MATCH lookups for the same pattern.
-	//
-	// Transaction scoping: cloneWithStorage gives transactional clones a
-	// FRESH cache + mutex so concurrent transactions can't see each other's
-	// uncommitted MERGE node-ID mappings. Without that scoping, two writers
-	// MERGE-ing on the same (label, prop, value) would each populate the
-	// shared cache pre-commit; the peer would then probe its own
-	// tx.badgerTx for the cached uncommitted node ID, taking the peer's
-	// node key into its read set, and Badger SSI would reject the loser
-	// with "Transaction Conflict" instead of the consumer-pinned
-	// commit-time UNIQUE shape.
-	nodeLookupCache   map[string]*storage.Node
-	nodeLookupCacheMu *sync.RWMutex
-
 	// deferFlush when true, writes are not auto-flushed (Bolt layer handles it)
 	deferFlush bool
 
@@ -553,30 +537,6 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 		e.shellParamsMu.RUnlock()
 		cloned.shellParamsByToken = cloneShellParamsByToken(e)
 	} else {
-		e.ensureNodeLookupCache()
-		// Transactional clones use the lookup cache pinned to the
-		// transactionStorageWrapper. Concurrent transactions hold distinct
-		// wrappers and therefore distinct caches — that isolation prevents
-		// a peer's uncommitted node-ID mapping from leaking into this
-		// transaction's tx.badgerTx read set (and corrupting Badger SSI
-		// conflict shapes). Re-entrant Execute calls within the same
-		// transaction reuse the wrapper, so the in-tx cache survives
-		// across clauses. On successful commit, callers promote the
-		// wrapper-scoped entries back into the parent executor via
-		// promoteNodeLookupCacheTo so subsequent Execute calls still
-		// benefit from the cross-query speedup.
-		lookupCache := e.nodeLookupCache
-		lookupCacheMu := e.nodeLookupCacheLock()
-		if txWrapper, isTxScoped := override.(*transactionStorageWrapper); isTxScoped {
-			// Seed the wrapper-scoped cache from the parent's committed
-			// entries on first clone so subsequent Execute calls retain
-			// the cross-query speedup. Concurrent transactions still hold
-			// distinct wrappers — the seeding is a one-shot copy, not a
-			// live alias, so peer-tx writes after this point cannot leak.
-			txWrapper.ensureNodeLookupCacheLocked(e)
-			lookupCache = txWrapper.txNodeLookupCache
-			lookupCacheMu = txWrapper.txNodeLookupCacheMu
-		}
 		cloned = &StorageExecutor{
 			parser:                       e.parser,
 			storage:                      override,
@@ -591,8 +551,6 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 			boundSemanticValidationCache: e.boundSemanticValidationCache,
 			mergeSemanticValidationCache: e.mergeSemanticValidationCache,
 			analyzer:                     e.analyzer,
-			nodeLookupCache:              lookupCache,
-			nodeLookupCacheMu:            lookupCacheMu,
 			searchService:                e.searchService,
 			searchResolver:               e.searchResolver,
 			searchDatabase:               e.searchDatabase,
@@ -615,8 +573,6 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 		// Historical views share syntax and callable declarations, but never current
 		// entity/result/index state. In particular they must not run the public
 		// constructor: that reloads the procedure catalog from the selected store.
-		cloned.nodeLookupCache = make(map[string]*storage.Node)
-		cloned.nodeLookupCacheMu = &sync.RWMutex{}
 		cloned.cache = nil
 		cloned.planCache = NewQueryPlanCache(500)
 		cloned.searchService = &atomic.Pointer[search.Service]{}
@@ -660,22 +616,6 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 	cloned.UseStatementCaches(e.StatementCaches())
 	cloned.statementCacheScope = e.statementCacheScope
 	return cloned
-}
-
-func (e *StorageExecutor) nodeLookupCacheLock() *sync.RWMutex {
-	if e.nodeLookupCacheMu == nil {
-		e.nodeLookupCacheMu = &sync.RWMutex{}
-	}
-	return e.nodeLookupCacheMu
-}
-
-func (e *StorageExecutor) ensureNodeLookupCache() {
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if e.nodeLookupCache == nil {
-		e.nodeLookupCache = make(map[string]*storage.Node, 1000)
-	}
 }
 
 type vectorEmbedInflight struct {
@@ -816,8 +756,6 @@ func NewStorageExecutor(store storage.Engine, cachePolicy ...QueryCachePolicy) *
 		mergeSemanticValidationCache: newSemanticValidationCache(500),
 		fabricPlanCache:              fabric.NewPlanCache(500), // Cache 500 Fabric fragment plans
 		analyzer:                     NewQueryAnalyzer(1000),   // Cache 1000 parsed query ASTs
-		nodeLookupCache:              make(map[string]*storage.Node, 1000),
-		nodeLookupCacheMu:            &sync.RWMutex{},
 		shellParams:                  make(map[string]interface{}),
 		searchService:                &atomic.Pointer[search.Service]{}, // Shared by views of this database runtime.
 		vectorRegistry:               vectorspace.NewIndexRegistry(),
@@ -928,14 +866,6 @@ func (e *StorageExecutor) ClearQueryCaches() {
 	if e.analyzer != nil {
 		e.analyzer.ClearCache()
 	}
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	if e.nodeLookupCache != nil {
-		clear(e.nodeLookupCache)
-	} else {
-		e.nodeLookupCache = make(map[string]*storage.Node)
-	}
-	cacheMu.Unlock()
 }
 
 // InvalidateCommittedWriteCaches evicts cached graph state after a write was
@@ -946,29 +876,14 @@ func (e *StorageExecutor) InvalidateCommittedWriteCaches() {
 	if e.cache != nil {
 		e.cache.Invalidate()
 	}
-	e.invalidateNodeLookupCache()
 }
 
-// InvalidateEntityCaches evicts targeted cache entries affected by a specific entity state change.
-func (e *StorageExecutor) InvalidateEntityCaches(entityID string, tokens []string) {
+// InvalidateEntityCaches evicts the cached results that read the labels or
+// types of an entity whose state changed. No cache is keyed by the entity.
+func (e *StorageExecutor) InvalidateEntityCaches(_ string, tokens []string) {
 	if e.cache != nil && len(tokens) > 0 {
 		e.cache.InvalidateLabels(tokens)
 	}
-	e.invalidateNodeLookupCacheForEntityID(storage.NodeID(entityID))
-}
-
-func (e *StorageExecutor) invalidateNodeLookupCacheForEntityID(entityID storage.NodeID) {
-	if entityID == "" {
-		return
-	}
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	for key, node := range e.nodeLookupCache {
-		if node != nil && node.ID == entityID {
-			delete(e.nodeLookupCache, key)
-		}
-	}
-	cacheMu.Unlock()
 }
 
 // SetLogger installs the structured slog.Logger used for slow-query and
@@ -1445,20 +1360,6 @@ func (e *StorageExecutor) SetDeferFlush(enabled bool) {
 	e.deferFlush = enabled
 }
 
-// queryDeletesNodes returns true if the query deletes nodes.
-// Returns false for relationship-only deletes (CREATE rel...DELETE rel pattern).
-func queryDeletesNodes(query string) bool {
-	// DETACH DELETE always deletes nodes
-	if strings.Contains(upperASCII(query), "DETACH DELETE") {
-		return true
-	}
-	// Relationship pattern (has -[...]-> or <-[...]-) with CREATE+DELETE = relationship delete only
-	if strings.Contains(query, "]->(") || strings.Contains(query, ")<-[") {
-		return false
-	}
-	return true
-}
-
 // trimTrailingStatementDelimiters removes one optional trailing Cypher statement
 // delimiter (';') and whitespace, leaving any additional semicolon for validation.
 // This mirrors Neo4j-compatible client behavior where a final semicolon is optional.
@@ -1663,7 +1564,7 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
-	tx.ReadIndexesAsCommitted() // its wrapper has no owner (readPropertyIndex)
+	tx.ReadIndexesAsCommitted() // its wrapper has no owner (readNodeIndex)
 	if start.schema != nil {
 		// Rejections before the native commit (including managed-owner rejection)
 		// still close the schema statement's snapshot and admission. Already
@@ -1726,7 +1627,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	if execErr != nil {
 		// Rollback on any error - prevents partial data corruption
 		tx.Rollback()
-		txExec.invalidateNodeLookupCache()
 		return result, bookkeeping.abort(ctx, execErr, execErr.Error())
 	}
 
@@ -1740,7 +1640,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	if inlineEmbeddingEnabled {
 		if err := txExec.completeInlineEmbedding(txCtx, txWrapper); err != nil {
 			tx.Rollback()
-			txExec.invalidateNodeLookupCache()
 			return nil, bookkeeping.abort(ctx, err, err.Error())
 		}
 	}
@@ -1748,7 +1647,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	// A statement TERMINATE TRANSACTIONS ended doesn't commit (#718).
 	if running, ok := ctx.Value(ctxKeyRunningTransaction{}).(*runningTransaction); ok && running.terminated.Load() {
 		tx.Rollback()
-		txExec.invalidateNodeLookupCache()
 		return nil, bookkeeping.abort(ctx, running.terminationError(), "terminated")
 	}
 
@@ -1758,7 +1656,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	commitCtx, admissionErr := txphase.CommitContext(ctx)
 	if admissionErr != nil {
 		_ = tx.Rollback()
-		txExec.invalidateNodeLookupCache()
 		// Author: Codex, NOR-180. Rejected admission retains the existing
 		// terminal owner's outcome after the same native rollback.
 		return nil, bookkeeping.rejectCommit(ctx, admissionErr, admissionErr.Error())
@@ -1766,7 +1663,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	txWrapper.beginVectorIndexPublications(txExec.search())
 	if err := e.commitStorageTransaction(commitCtx, tx); err != nil {
 		txWrapper.abortVectorIndexPublications()
-		txExec.invalidateNodeLookupCache()
 		err = bookkeeping.rejectCommit(ctx, err, err.Error())
 		// Wire contract: substring "commit failed" is matched by downstream Bolt classifiers.
 		// See docs/plans/consumer-pinned-error-contract-plan.md §2.1.
@@ -1787,12 +1683,6 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	})
 
 	attachNativeCommitMetadata(result, receipt, tx.AcknowledgedBuffered())
-
-	// Promote the tx-scoped MERGE lookup cache into the parent so
-	// subsequent Execute calls still benefit from the cross-query
-	// speedup. Tx isolation is preserved because each in-flight tx had
-	// its own clone; only post-commit entries graduate to the parent.
-	txExec.promoteNodeLookupCacheTo(e)
 
 	if bookkeepingErr != nil {
 		return nil, localizedError(localization.CypherCoreImplicitTransactionCommitFailed(bookkeepingErr), bookkeepingErr)
