@@ -154,6 +154,8 @@
   other: "Expected a string value for `string.join`, but got: {{.Value}}; consider converting it to a string with toString()."
 - id: cyphercore.replace_limit_negative
   other: "The limit needs to be greater than or equal to 0."
+- id: cyphercore.padded_text_too_long
+  other: "A string can't be longer than {{.Maximum}} characters, but a length of {{.Length}} was given"
 - id: cyphercore.format_template_value_count
   other: "format(): the template takes {{.Expected}} values but {{.Given}} were given"
 - id: cyphercore.format_template_value_type
