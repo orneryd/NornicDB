@@ -287,7 +287,7 @@ func (e *StorageExecutor) filterPipelineWindow(ctx context.Context, rows, scopes
 			start = end
 		}
 	}
-	if limit >= 0 && start+limit < end {
+	if limit >= 0 && limit < end-start {
 		end = start + limit
 	}
 	filtered := make([]pipelineRow, 0, end-start)

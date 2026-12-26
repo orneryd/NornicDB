@@ -72,23 +72,14 @@ func (r *queryResolver) queryAllNodes(ctx context.Context, labels []string, limi
 		label = labels[0]
 	}
 
-	nodes, err := r.listNodes(ctx, label, lim+off, 0)
+	nodes, err := r.listNodes(ctx, label, lim, off)
 	if err != nil {
 		return nil, err
 	}
 
-	start := off
-	end := off + lim
-	if start > len(nodes) {
-		start = len(nodes)
-	}
-	if end > len(nodes) {
-		end = len(nodes)
-	}
-
-	result := make([]models.Node, 0, end-start)
-	for i := start; i < end; i++ {
-		result = append(result, *dbNodeToModel(nodes[i]))
+	result := make([]models.Node, 0, len(nodes))
+	for _, node := range nodes {
+		result = append(result, *dbNodeToModel(node))
 	}
 	return result, nil
 }
@@ -158,23 +149,14 @@ func (r *queryResolver) queryAllRelationships(ctx context.Context, types []strin
 		relType = types[0]
 	}
 
-	edges, err := r.listEdges(ctx, relType, lim+off, 0)
+	edges, err := r.listEdges(ctx, relType, lim, off)
 	if err != nil {
 		return nil, err
 	}
 
-	start := off
-	end := off + lim
-	if start > len(edges) {
-		start = len(edges)
-	}
-	if end > len(edges) {
-		end = len(edges)
-	}
-
-	result := make([]models.Relationship, 0, end-start)
-	for i := start; i < end; i++ {
-		result = append(result, *dbEdgeToModel(edges[i]))
+	result := make([]models.Relationship, 0, len(edges))
+	for _, edge := range edges {
+		result = append(result, *dbEdgeToModel(edge))
 	}
 	return result, nil
 }

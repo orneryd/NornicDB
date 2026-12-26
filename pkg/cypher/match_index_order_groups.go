@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 func (e *StorageExecutor) indexedOrderRequiresNonNull(ctx context.Context, variable, property, where string) bool {
@@ -74,7 +75,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	if strings.TrimSpace(where) != "" {
 		filter = e.compileNodeWhereFilter(ctx, pattern.variable, where)
 	}
-	nodes := make([]*storage.Node, 0, limit)
+	nodes := make([]*storage.Node, 0, util.LimitCap(limit))
 	var accepted map[storage.NodeID]struct{}
 	var after storage.PropertyIndexGroupContinuation
 	visited := false

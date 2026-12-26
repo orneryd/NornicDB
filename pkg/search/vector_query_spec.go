@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	gomath "math"
 	"slices"
 	"sort"
 	"strings"
@@ -62,10 +61,7 @@ type VectorQuerySpec struct {
 
 // end is the place after the last result, among all hits.
 func (spec VectorQuerySpec) end() int {
-	if spec.Offset > gomath.MaxInt-spec.Limit {
-		return gomath.MaxInt
-	}
-	return spec.Limit + spec.Offset
+	return util.SaturatingAdd(spec.Limit, spec.Offset)
 }
 
 // reaches reports whether score passes MinScore.
@@ -324,7 +320,7 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 		id  string
 		vec []float32
 	}
-	candidates := make([]edgeMeta, 0, util.SafePreallocProduct(spec.Limit, 2))
+	candidates := make([]edgeMeta, 0, util.LimitCap(util.SaturatingAdd(spec.Limit, spec.Limit)))
 	// The node and relationship metadata is written under indexMu (index
 	// writes): lock order indexMu -> mu.
 	s.indexMu.RLock()

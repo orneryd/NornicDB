@@ -16,6 +16,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/util"
 	qpb "github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc/codes"
 )
@@ -401,13 +402,14 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantVectorDimensionMismatch(len(req.Vector), meta.Dimensions), grpcresponse.QdrantSourceFallback)
 	}
 
-	limit := int(req.Limit)
-	if limit <= 0 {
-		limit = 10
+	requested := req.Limit
+	if requested == 0 {
+		requested = 10
 	}
-	if limit > s.config.MaxTopK {
-		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantLimitTooLarge(uint64(limit), s.config.MaxTopK), grpcresponse.QdrantSourceFallback)
+	if requested > uint64(s.config.MaxTopK) {
+		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantLimitTooLarge(requested, s.config.MaxTopK), grpcresponse.QdrantSourceFallback)
 	}
+	limit := int(requested)
 
 	offset := 0
 	if req.Offset != nil {
@@ -1004,13 +1006,18 @@ func (s *PointsService) SearchGroups(ctx context.Context, req *qpb.SearchPointGr
 		groupSize = 10
 	}
 
-	// Oversample then group.
+	// Oversample then group. A product that does not fit is a limit that is too
+	// large, and Search says so.
+	points, fits := util.SafeIntProduct(groupLimit, groupSize)
+	if !fits {
+		points = math.MaxInt
+	}
 	searchResp, err := s.Search(ctx, &qpb.SearchPoints{
 		Params:         req.Params,
 		CollectionName: req.CollectionName,
 		Vector:         req.Vector,
 		Filter:         req.Filter,
-		Limit:          uint64(groupLimit * groupSize),
+		Limit:          uint64(points),
 		ScoreThreshold: req.ScoreThreshold,
 		VectorName:     req.VectorName,
 		WithPayload:    req.WithPayload,
@@ -1044,7 +1051,7 @@ func (s *PointsService) SearchGroups(ctx context.Context, req *qpb.SearchPointGr
 	}
 	sort.Strings(keys)
 
-	groups := make([]*qpb.PointGroup, 0, groupLimit)
+	groups := make([]*qpb.PointGroup, 0, min(groupLimit, len(keys)))
 	for _, k := range keys {
 		if len(groups) >= groupLimit {
 			break
@@ -1407,7 +1414,7 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 	if vectorName == "" {
 		vectorName = "default"
 	}
-	opts := &search.SearchOptions{HNSWEf: qdrantSearchEf(ef, limit+offset)}
+	opts := &search.SearchOptions{HNSWEf: qdrantSearchEf(ef, util.SaturatingAdd(limit, offset))}
 	if quantization != nil {
 		q := quantization
 		opts.QuantizationIgnore = q.GetIgnore()
