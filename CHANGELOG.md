@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A transaction no longer keeps every node of a label it has read (N152-704).** An
+  explicit transaction kept all whole nodes of each label it scanned until it ended,
+  so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
+  gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
+  of a larger label in the same transaction reads the same snapshot again.
+
 ## [1.5.6]
 
 ### Added

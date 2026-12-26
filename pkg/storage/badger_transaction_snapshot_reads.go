@@ -25,7 +25,47 @@ const (
 	// bytes, so 8K entries / 1 MiB is cheap per transaction.
 	maxSnapshotNodeLabelCacheNodes = 8192
 	maxSnapshotNodeLabelCacheBytes = 1 << 20
+	// maxSnapshotLabelPopulationBytes is what the label populations of one
+	// transaction hold together (snapshotLabelPopulation).
+	maxSnapshotLabelPopulationBytes = 32 << 20
 )
+
+// snapshotLabelPopulation collects the nodes of one label stream, whole or
+// projected, for the transaction's later streams of the same label with the same
+// properties. One population never has more nodes than the label cache holds;
+// all populations of the transaction together never have more bytes than
+// maxSnapshotLabelPopulationBytes. A stream beyond that is not kept: the next one
+// walks the same pinned snapshot again, and a write reads its node's old version
+// from there.
+type snapshotLabelPopulation struct {
+	nodes   []*Node
+	bytes   int64
+	refused bool
+}
+
+// add keeps node, or gives the whole population up. Caller holds tx.mu.
+func (p *snapshotLabelPopulation) add(tx *BadgerTransaction, node *Node) {
+	if p.refused {
+		return
+	}
+	p.bytes += EstimateNodeReadCacheBytes(node)
+	if len(p.nodes) >= maxSnapshotNodeLabelCacheNodes {
+		p.nodes, p.refused = nil, true
+	} else if p.fits(tx) {
+		p.nodes = append(p.nodes, node)
+	}
+}
+
+// fits reports whether the transaction still has room for the population, and
+// gives it up otherwise. It is asked for each node and once more when the
+// population is stored: a stream started by the visitor has stored its own by
+// then. Caller holds tx.mu.
+func (p *snapshotLabelPopulation) fits(tx *BadgerTransaction) bool {
+	if p.bytes > maxSnapshotLabelPopulationBytes-tx.snapshotLabelPopulationBytes {
+		p.nodes, p.refused = nil, true
+	}
+	return !p.refused
+}
 
 // storeSnapshotLabelPrefixLocked retains a stopped label stream for the rest
 // of this pinned snapshot, so the statement's next read of the same label

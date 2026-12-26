@@ -458,11 +458,13 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.pendingWrites":                {class: "transaction staging size"},
 	"pkg/storage.BadgerTransaction.snapshotEdgeBytes":            {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotEdgeBytesByID":        {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.snapshotLabelPopulationBytes": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotLabelPrefixBytes":     {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotLabelPrefixNodeBytes": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotNodeLabelBytes":       {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes":      {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID":  {class: "transaction read cache"},
+	"pkg/storage.snapshotLabelPopulation.bytes":                  {class: "transaction read cache"},
 	// The current label probe records only a lower bound on a label
 	// population that exceeded a candidate bound. The bound only selects
 	// between the complete label population and the complete changed-ID
