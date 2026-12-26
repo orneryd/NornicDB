@@ -467,17 +467,14 @@ func TestManagedVectorTailIncludesUnderstatedSegmentRange(t *testing.T) {
 	_, err = accessWALManifest(dir, walPublishManifest, manifest)
 	require.NoError(t, err)
 	require.NoError(t, wal.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate))
-	var sawAudit bool
-	wal.mu.Lock()
-	err = wal.visitManagedVectorTailLocked(t.Context(), 1, func(entry WALEntry) error {
-		if entry.Operation == OpUpdateEmbedding && entry.Sequence == 2 {
-			sawAudit = true
-		}
-		return nil
-	})
-	wal.mu.Unlock()
+	entries, err := ReadWALEntriesFromDir(t.Context(), dir)
 	require.NoError(t, err)
-	require.True(t, sawAudit, "the physical post-cut audit must remain visible to snapshot proof construction")
+	audit := entries[len(entries)-1]
+	require.Equal(t, OpUpdateEmbedding, audit.Operation)
+	identities, count, named := managedVectorAuditIdentities(&audit)
+	require.True(t, named)
+	require.Positive(t, count)
+	require.True(t, wal.managedVectorSnapshotDirty.contains(identities[0]), "the physical post-cut audit must remain visible to snapshot proof construction")
 }
 
 func TestRetainedPreSnapshotAnchorDoesNotBecomeAReopenProof(t *testing.T) {

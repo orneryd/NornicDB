@@ -476,12 +476,20 @@ type WAL struct {
 	appendAcks       walAppendAcks // guarded by mu
 	appendAckRunning bool          // guarded by mu
 
-	segmentFirstSeq  uint64
-	segmentEntries   int64
-	segmentBytes     int64
-	segmentCreatedAt time.Time
-	// Per-instance fault injection for the compaction replacement boundary.
-	truncateReplace func(string, string) error
+	// The journal's files (see walFile) and the last sequence that a snapshot
+	// has retired from them. Guarded by mu.
+	active      walFile
+	finished    []walFile
+	snapshotCut uint64
+	// activeClosed (mu) reports that a roll-over has closed the active file and
+	// could not open the next one yet.
+	activeClosed bool
+	// finishedMu is taken before mu. Only its holder replaces or deletes a
+	// finished file, so one that has been read outside mu stays as it was read.
+	finishedMu sync.Mutex
+	swept      bool // no retired file is left on the disk; guarded by finishedMu
+	// Per-instance fault injection at the steps that move or delete files.
+	atStep func(walStep) error
 	// Per-instance synchronization for the snapshot/close race regression.
 	beforeSnapshotLock func()
 
@@ -655,7 +663,6 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		return nil, err
 	}
 	w.sequence.Store(seq)
-	w.loadActiveSegmentState()
 
 	// Start batch sync if configured
 	if cfg.SyncMode == "batch" && cfg.BatchSyncInterval > 0 {
@@ -683,86 +690,68 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	// Older writers could seal a range through a refused, unwritten number.
 	// Preserve that durable range as a floor so a restart cannot reuse a
 	// snapshot-covered number for a newly acknowledged record.
-	last := max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough)
-	for _, segment := range manifest.Segments {
-		last = max(last, segment.LastSeq)
-	}
-	// A long uncheckpointed journal can exceed available RAM. Only the
-	// final sequence survives this scan, never the entries themselves.
-	var tail uint64
-	var incomplete bool
+	tail := walTailScan{cut: max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough)}
+	last := tail.cut
+	// A long uncheckpointed journal can exceed available RAM. Only what the
+	// files hold survives this scan, never the entries themselves.
+	//
+	// A retained record below the completed snapshot cut is still readable for
+	// CDC, but recovery starts at the snapshot and will not replay it. It cannot
+	// authorize a new vector reference.
+	//
+	// A file that only retention keeps is not read at all: its records are in
+	// the snapshot and in the store, so a damaged one is no reason to refuse.
+	complete := true
 	scan := w.frameReader().borrowing()
-	scan.incomplete = &incomplete
-	err = visitWALFiles(w.work.Context(), w.config.Dir, manifest, walPayloadBorrowed, scan, func(entry WALEntry) error {
-		tail = entry.Sequence
-		if entry.Sequence <= max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough) {
-			// A retained record below the completed snapshot cut is still
-			// readable for CDC, but recovery starts at the snapshot and will
-			// not replay it. It cannot authorize a new vector reference.
-			return nil
+	w.finished = make([]walFile, 0, len(manifest.Segments))
+	for _, segment := range manifest.Segments {
+		if segment.LastSeq <= tail.cut {
+			w.finished = append(w.finished, segment.file())
+			last = max(last, segment.LastSeq)
+			continue
 		}
-		switch entry.Operation {
-		case OpUpdateEmbedding:
-			identities, count, named := managedVectorAuditIdentities(&entry)
-			if !named {
-				w.managedVectorAnchors = walManagedAnchorCache{}
-				w.managedVectorSnapshotCandidate = false
-				w.managedVectorSnapshotDirty = nil
-				return nil
-			}
-			for i := 0; i < count; i++ {
-				w.managedVectorAnchors.invalidate(identities[i])
-				if entry.Sequence > w.managedVectorSnapshotSequence && w.managedVectorSnapshotCandidate {
-					if w.managedVectorSnapshotDirty == nil {
-						w.managedVectorSnapshotDirty = new(walManagedVectorDirtyFilter)
-					}
-					w.managedVectorSnapshotDirty.mark(identities[i])
-				}
-			}
-		case opManagedVectorAnchor:
-			w.managedVectorAnchors.retainProof(&entry)
+		file, gaps, err := readFinishedWALFile(w.work.Context(), w.config.Dir, segment, walPayloadBorrowed, scan, tail.visit)
+		if err != nil {
+			return 0, err
 		}
-		return nil
-	})
-	if err != nil {
+		w.finished = append(w.finished, file)
+		last, complete = max(last, file.last), complete && gaps == walReadGaps{}
+	}
+	w.active = walFile{}
+	if _, err := os.Stat(walActivePath(w.config.Dir)); err == nil {
+		file, gaps, err := readWALFile(w.work.Context(), walActivePath(w.config.Dir), walPayloadBorrowed, scan, tail.visit)
+		if err != nil {
+			return 0, err
+		}
+		w.active = file
+		last, complete = max(last, file.last), complete && gaps == walReadGaps{}
+	} else if !os.IsNotExist(err) {
 		return 0, err
 	}
-	if incomplete {
+	w.snapshotCut = tail.cut
+	w.managedVectorAnchors = tail.proofs
+	if !complete {
 		// An incomplete tail may contain an embedding audit that was not
 		// delivered to the visitor. Do not certify an older anchor or
 		// completed snapshot for a subsequent write after restart.
 		w.managedVectorAnchors = walManagedAnchorCache{}
-		w.managedVectorSnapshotCandidate = false
-		w.managedVectorSnapshotDirty = nil
+	}
+	w.managedVectorSnapshotCandidate = w.managedVectorSnapshotCandidate && complete && !tail.opaque
+	w.managedVectorSnapshotDirty = nil
+	if w.managedVectorSnapshotCandidate {
+		w.managedVectorSnapshotDirty = tail.dirty
 	}
 	// The scanned audit identities remain dirty when the completed snapshot
 	// is activated. Later appends update the same set under the WAL mutex.
-	return max(last, tail), nil
+	return last, nil
 }
 
-func (w *WAL) loadActiveSegmentState() {
-	activePath := walActivePath(w.config.Dir)
-	var count int64
-	var first uint64
-	var created time.Time
-	err := visitWALEntriesWithLogger(w.work.Context(), activePath, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
-		if count == 0 {
-			first, created = entry.Sequence, entry.Timestamp
-		}
-		count++
-		return nil
-	})
-	if err != nil || count == 0 {
-		return
+// loadActiveFile reads what the active file holds.
+func (w *WAL) loadActiveFile() {
+	w.active = walFile{}
+	if file, _, err := readWALFile(w.work.Context(), walActivePath(w.config.Dir), walPayloadBorrowed, w.frameReader().borrowing(), func(WALEntry) error { return nil }); err == nil {
+		w.active = file
 	}
-
-	info, err := os.Stat(activePath)
-	if err == nil {
-		w.segmentBytes = info.Size()
-	}
-	w.segmentEntries = count
-	w.segmentFirstSeq = first
-	w.segmentCreatedAt = created
 }
 
 // batchSyncLoop periodically syncs writes to disk.
@@ -896,6 +885,9 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	defer w.mu.Unlock()
 	if w.work.Closing() {
 		return 0, ErrWALClosed
+	}
+	if err := w.readyActiveLocked(); err != nil {
+		return 0, err
 	}
 	entry := w.nextEntryLocked(op, serialized, database)
 	payload, err := w.layoutNewRecord(entryBuf, &entry)
@@ -1152,6 +1144,9 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 // acknowledgment barrier. The waiting caller retains the encoded payload.
 func (w *WAL) appendBufferedRecordLocked(buf *bytes.Buffer, pending *walBufferedAppend) (uint64, error) {
 	data := pending.record
+	if err := w.readyActiveLocked(); err != nil {
+		return 0, err
+	}
 	entry, record, err := w.encodeNextRecordLocked(buf, OpBufferedCommit, data.data, data.checksum, data.timestamp, pending.database)
 	if err != nil {
 		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
@@ -1202,7 +1197,7 @@ func (w *WAL) Sync() error {
 
 	// Step 1: drain the userspace buffer under w.mu.
 	w.mu.Lock()
-	if err := w.flushWriterLocked(); err != nil {
+	if err := errors.Join(w.readyActiveLocked(), w.flushWriterLocked()); err != nil {
 		w.mu.Unlock()
 		return err
 	}
@@ -1340,12 +1335,8 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	w.bytes.Add(alignedRecordLen)
 	w.totalWrites.Add(1)
 	w.lastEntryTime.Store(time.Now().UnixNano())
-	if w.segmentEntries == 0 {
-		w.segmentFirstSeq = entry.Sequence
-		w.segmentCreatedAt = entry.Timestamp
-	}
-	w.segmentEntries++
-	w.segmentBytes += alignedRecordLen
+	w.active.add(entry)
+	w.active.bytes += alignedRecordLen
 	return nil
 }
 
@@ -1357,13 +1348,18 @@ func (w *WAL) maybeRotateLocked(lastSeq uint64) error {
 }
 
 func (w *WAL) shouldRotateLocked() bool {
-	return w.segmentEntries > 0 &&
-		((w.config.MaxFileSize > 0 && w.segmentBytes >= w.config.MaxFileSize) ||
-			(w.config.MaxEntries > 0 && w.segmentEntries >= w.config.MaxEntries))
+	return w.active.records > 0 &&
+		((w.config.MaxFileSize > 0 && w.active.bytes >= w.config.MaxFileSize) ||
+			(w.config.MaxEntries > 0 && w.active.records >= w.config.MaxEntries))
 }
 
+// rotateSegmentLocked seals the active file and starts a new one. The step that
+// counts is the manifest that lists the sealed file: a failure before it puts the
+// active file back, and after it there is only the way forward. If the new file
+// cannot be opened then, the next append tries again: every record so far is in
+// the sealed file, so the append that led here has not failed.
 func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
-	if w.segmentEntries == 0 {
+	if w.active.records == 0 {
 		return nil
 	}
 
@@ -1373,76 +1369,31 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
 	if err := w.file.Close(); err != nil {
 		return err
 	}
+	w.activeClosed = true
 
-	segmentDir := walSegmentsDir(w.config.Dir)
-	if err := os.MkdirAll(segmentDir, 0755); err != nil {
-		return err
+	name := fmt.Sprintf("seg-%020d-%020d.wal", w.active.first, lastSeq)
+	moved, err := w.moveToFinishedLocked(name, lastSeq)
+	if !moved {
+		return errors.Join(err, w.reopenWAL())
 	}
-
-	segmentName := fmt.Sprintf("seg-%020d-%020d.wal", w.segmentFirstSeq, lastSeq)
-	activePath := walActivePath(w.config.Dir)
-	segmentPath := filepath.Join(segmentDir, segmentName)
-	if err := os.Rename(activePath, segmentPath); err != nil {
-		return err
-	}
-	_ = syncDir(segmentDir)
-
-	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
-	if err != nil {
-		return err
-	}
-	info, err := os.Stat(segmentPath)
-	sizeBytes := int64(0)
-	if err == nil {
-		sizeBytes = info.Size()
-	}
-	segment := WALSegment{
-		FirstSeq:  w.segmentFirstSeq,
-		LastSeq:   lastSeq,
-		SizeBytes: sizeBytes,
-		CreatedAt: w.segmentCreatedAt,
-		Path:      segmentName,
-	}
-	listed := false
-	for i := range manifest.Segments {
-		if manifest.Segments[i].Path == segmentName {
-			manifest.Segments[i] = segment
-			listed = true
-			break
+	sealed := w.active
+	sealed.name, sealed.last = name, max(sealed.last, lastSeq)
+	w.finished = append(w.finished, sealed)
+	w.active = walFile{}
+	if openErr := w.reopenWAL(); openErr != nil {
+		err = errors.Join(err, openErr)
+	} else {
+		w.propertyEpochKnown, w.propertyEpochFormatChecked = true, true
+		if w.propertyEpoch != nil || w.propertyDictionary != nil {
+			epochErr := w.writePropertyEpochLocked(w.propertyEpoch)
+			if epochErr == nil {
+				epochErr = w.flushWriterLocked()
+			}
+			err = errors.Join(err, epochErr)
 		}
 	}
-	if !listed {
-		manifest.Segments = append(manifest.Segments, segment)
-	}
-	sort.Slice(manifest.Segments, func(i, j int) bool {
-		return manifest.Segments[i].FirstSeq < manifest.Segments[j].FirstSeq
-	})
-	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
-		return err
-	}
-
-	file, err := os.OpenFile(activePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		return err
-	}
-	if err := syncDir(w.config.Dir); err != nil {
-		file.Close()
-		return err
-	}
-
-	w.file = file
-	w.setWriterLocked(file)
-	w.segmentFirstSeq = 0
-	w.segmentEntries = 0
-	w.segmentBytes = 0
-	w.segmentCreatedAt = time.Time{}
-
-	w.propertyEpochKnown, w.propertyEpochFormatChecked = true, true
-	if w.propertyEpoch != nil || w.propertyDictionary != nil {
-		if err := w.writePropertyEpochLocked(w.propertyEpoch); err != nil {
-			return err
-		}
-		return w.flushWriterLocked()
+		w.walLog.Warn("wal roll-over not finished, the next append continues it", "sealed_file", name, slog.Any("error", err))
 	}
 	return nil
 }
@@ -1475,9 +1426,12 @@ func (w *WAL) Close() error {
 func (w *WAL) closeFile() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.handleReleased = true
+	if w.activeClosed {
+		return nil // every record is in a sealed file
+	}
 	syncErr := w.syncLocked()
 	closeErr := w.file.Close()
-	w.handleReleased = true
 	return compose.Outcomes(syncErr, closeErr)
 }
 
@@ -1995,359 +1949,6 @@ func (m WALSnapshotMode) String() string {
 	}
 }
 
-// ManageSnapshot is the single owner of post-snapshot WAL management. Call it
-// after SaveSnapshot succeeds. Both modes take w.mu once and report ErrWALClosed
-// on a closed WAL.
-//
-// WALSnapshotTruncate validates the WAL first. It is crash-safe:
-//  1. Validate and read the current WAL before closing it
-//  2. Write and sync a new WAL with only post-snapshot entries
-//  3. Atomically rename the new WAL over the old file
-//  4. Reopen the WAL for appends
-//
-// If the system crashes during truncation:
-//   - Old WAL remains intact (rename is atomic)
-//   - Recovery will replay full WAL (safe, just slower)
-//   - Retry truncation on next snapshot
-//
-// WALSnapshotRetention deletes sealed segments a snapshot covers that retention
-// no longer keeps. A zero snapshot sequence is a no-op.
-//
-// Example:
-//
-//	snapshot, _ := wal.CreateSnapshot(engine)
-//	SaveSnapshot(snapshot, "data/snapshot.json")
-//	wal.ManageSnapshot(ctx, snapshot.Sequence, WALSnapshotTruncate)  // Reclaim disk space
-//	wal.ManageSnapshot(ctx, snapshot.Sequence, WALSnapshotRetention) // Retention only
-func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSnapshotMode) error {
-	if w.work.Closing() {
-		return ErrWALClosed
-	}
-	if mode != WALSnapshotTruncate && mode != WALSnapshotRetention {
-		return fmt.Errorf("wal: invalid WAL snapshot mode %d", mode)
-	}
-	if w.beforeSnapshotLock != nil {
-		w.beforeSnapshotLock()
-	}
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	// Close publishes the closed state while holding the same lock. It may
-	// have won after the optimistic check above and before this acquisition.
-	if w.work.Closing() {
-		return ErrWALClosed
-	}
-
-	if mode != WALSnapshotTruncate {
-		return w.retainSealedSegmentsLocked(ctx, snapshotSeq, false)
-	}
-
-	// An encrypted payload visit already validates the version and opens
-	// each frame. Use that pass for a flushed journal under w.mu. Retention
-	// can remove files without visiting them, and a flush can change the
-	// active file, so both still need validation up front.
-	scan := w.frameReader().borrowing()
-	var incomplete bool
-	if scan.cipher != nil && !w.retainsSegments() && w.writer.Buffered() == 0 {
-		scan.incomplete = &incomplete
-	} else if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
-		return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
-	}
-
-	if w.retainsSegments() {
-		if err := w.rotateSegmentLocked(w.sequence.Load()); err != nil {
-			return fmt.Errorf("wal: failed to seal segment before retention: %w", err)
-		}
-		// Retirement can remove anchors from the old journal. Clear their
-		// volatile proofs even if segment cleanup fails partway through.
-		w.advanceManagedVectorGeneration()
-		if err := w.retainSealedSegmentsLocked(ctx, snapshotSeq, true); err != nil {
-			return err
-		}
-		if err := w.rebuildRetainedManagedVectorProofsLocked(ctx, snapshotSeq); err != nil {
-			return fmt.Errorf("wal: retain managed vector proofs: %w", err)
-		}
-		return w.sealPropertyEpochsLocked()
-	}
-
-	// Flush pending writes before truncation
-	if err := w.syncLocked(); err != nil {
-		return fmt.Errorf("wal: failed to flush before truncate: %w", err)
-	}
-
-	walPath := walActivePath(w.config.Dir)
-	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
-	if err != nil {
-		return fmt.Errorf("wal: cannot load segments for truncation: %w", err)
-	}
-
-	// A failed read may include entries newer than the snapshot. Rewriting the
-	// file from a best-effort subset would turn an observable failure into data
-	// loss, so leave the active handle and WAL intact for recovery.
-	//
-	// The preflight keeps one payload visitor pass per file: a sealed segment
-	// is counted and checked for entries newer than the snapshot without
-	// retaining its payloads, and the active file contributes only the entries
-	// the rewrite keeps. It finishes before the active file is closed or any
-	// retained file changes.
-	var retainedSegments, coveredSegments []WALSegment
-	var retainedSegmentBytes, retainedCount int64
-	// Preserve bounded proofs from records newer than this snapshot while the
-	// preflight already reads them. Retirement clears proofs of older anchors.
-	var retainedVectorProofs walManagedAnchorCache
-	// The replacement is private until the complete scan, flush and sync
-	// succeed. A late read or write error leaves the live handle untouched.
-	var tmpFile *os.File
-	var tmpPath string
-	defer func() {
-		if tmpFile != nil {
-			_ = tmpFile.Close()
-		}
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	var tmpWriter *bufio.Writer
-	var bytesWritten int64
-	var retainedEpoch *WALPropertyEpoch
-	var rewriteErr error
-	unreadableKind := "WAL"
-	preflightErr := func() error {
-		for _, segment := range manifest.Segments {
-			path, pathErr := resolveWALSegmentPath(w.config.Dir, segment.Path)
-			if pathErr != nil {
-				return pathErr
-			}
-			sawNewer := false
-			if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
-				if entry.Sequence > snapshotSeq {
-					sawNewer = true
-					retainedCount++
-					retainedVectorProofs.retainProof(&entry)
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			// Never discard a segment based solely on inaccurate range metadata.
-			if segment.LastSeq > snapshotSeq || sawNewer {
-				// Retained segments stay in place. Folding them into the new
-				// active file would duplicate their records if the process
-				// stopped before cleanup.
-				retainedSegments = append(retainedSegments, segment)
-				retainedSegmentBytes += segment.SizeBytes
-				continue
-			}
-			coveredSegments = append(coveredSegments, segment)
-		}
-		unreadableKind = "active WAL"
-		tmpFile, err = os.CreateTemp(w.config.Dir, ".wal-truncate-*")
-		if err != nil {
-			return fmt.Errorf("wal: failed to create temp WAL: %w", err)
-		}
-		tmpPath = tmpFile.Name()
-		tmpWriter = bufio.NewWriterSize(tmpFile, 64*1024)
-		entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-		defer putWALBuffer(entryBuf)
-		var frame []byte
-		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
-			if entry.Sequence <= snapshotSeq {
-				return nil
-			}
-			retainedVectorProofs.retainProof(&entry)
-			// Write before the next visit reuses the borrowed frame. Only the
-			// property authority and write scratch survive the callback.
-			var n int64
-			n, rewriteErr = w.writeRetainedPropertyEpochLocked(tmpWriter, &retainedEpoch, entry)
-			if rewriteErr != nil {
-				return fmt.Errorf("wal: retain property epoch: %w", rewriteErr)
-			}
-			bytesWritten += n
-			var record walRecordFrames
-			record, rewriteErr = encodeStoredRecord(entryBuf, &entry)
-			if rewriteErr != nil {
-				return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, rewriteErr)
-			}
-			record.batchScratch = &frame
-			n, rewriteErr = record.write(tmpWriter, w.cipher)
-			if rewriteErr != nil {
-				return fmt.Errorf("wal: failed to write entry seq %d: %w", entry.Sequence, rewriteErr)
-			}
-			bytesWritten += n
-			retainedCount++
-			return nil
-		})
-	}()
-	if rewriteErr != nil {
-		return preflightErr
-	}
-	// A torn trailer can stop the visitor before the frame is opened.
-	// Restore the full format check on incomplete scans and preserve the
-	// original error precedence before any corruption handling or rewrite.
-	if scan.incomplete != nil && (incomplete || preflightErr != nil) {
-		if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
-			return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
-		}
-	}
-	if preflightErr != nil {
-		if errors.Is(preflightErr, ErrWALCorrupted) || errors.Is(preflightErr, ErrWALChecksumFailed) {
-			diag := &CorruptionDiagnostics{
-				Timestamp:      time.Now(),
-				WALPath:        walPath,
-				BackupPath:     w.backupCorruptedWAL(walPath),
-				RecoveryAction: "truncate_refused",
-			}
-			if fi, err := os.Stat(walPath); err == nil {
-				diag.FileSize = fi.Size()
-			}
-			diag.diagnoseCause()
-			w.reportCorruption(diag, preflightErr)
-		}
-		return fmt.Errorf("wal: cannot truncate unreadable %s: %w", unreadableKind, preflightErr)
-	}
-
-	if err := tmpWriter.Flush(); err != nil {
-		return fmt.Errorf("wal: failed to flush temp WAL: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("wal: failed to sync temp WAL: %w", err)
-	}
-	err = tmpFile.Close()
-	tmpFile = nil
-	if err != nil {
-		return fmt.Errorf("wal: failed to close temp WAL: %w", err)
-	}
-	if err := w.file.Close(); err != nil {
-		return fmt.Errorf("wal: failed to close for truncate: %w", err)
-	}
-
-	// Atomically rename temp WAL over old WAL
-	replace := os.Rename
-	if w.truncateReplace != nil {
-		replace = w.truncateReplace
-	}
-	if err := replace(tmpPath, walPath); err != nil {
-		w.reopenWAL()
-		return fmt.Errorf("wal: failed to rename truncated WAL: %w", err)
-	}
-	// The old file is no longer the active journal after rename. Drop proofs
-	// of its anchors even if a later directory sync or manifest write fails.
-	w.advanceManagedVectorGeneration()
-
-	tmpPath = "" // The replacement now owns the active name.
-	// Sync directory to ensure rename is durable
-	if err := syncDir(w.config.Dir); err != nil {
-		w.reopenWAL()
-		return fmt.Errorf("wal: failed to sync directory: %w", err)
-	}
-
-	// Reopen WAL for appends
-	if err := w.reopenWAL(); err != nil {
-		return fmt.Errorf("wal: failed to reopen after truncate: %w", err)
-	}
-
-	// Publish the retained segment set only after the active replacement is
-	// durable. Removed segments contain no entries newer than the snapshot.
-	manifest.Segments = retainedSegments
-	if snapshotSeq > manifest.RetiredThrough {
-		manifest.RetiredThrough = snapshotSeq
-	}
-	manifest.ManagedVectorSnapshotSequence = 0
-	manifest.ManagedVectorSnapshotName = ""
-	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
-		return fmt.Errorf("wal: failed to publish truncated segments: %w", err)
-	}
-	for _, segment := range coveredSegments {
-		path, pathErr := resolveWALSegmentPath(w.config.Dir, segment.Path)
-		if pathErr != nil {
-			return pathErr
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("wal: failed to remove covered segment: %w", err)
-		}
-	}
-	if len(coveredSegments) > 0 {
-		if err := syncDir(walSegmentsDir(w.config.Dir)); err != nil {
-			return fmt.Errorf("wal: failed to sync truncated segments: %w", err)
-		}
-	}
-
-	// reopenWAL already loaded the replacement's active segment state.
-	// Publishing the manifest and removing sealed segments leave it intact.
-	w.entries.Store(retainedCount)
-	w.bytes.Store(bytesWritten + retainedSegmentBytes)
-	// Restore only proofs carried by records retained after the snapshot cut.
-	retainedVectorProofs.rebase(w.managedVectorAnchorCacheEpoch)
-	w.managedVectorAnchors = retainedVectorProofs
-
-	w.propertyEpoch, w.propertyEpochKnown, w.propertyEpochFormatChecked = retainedEpoch, true, true
-	return w.sealPropertyEpochsLocked()
-}
-
-// rebuildRetainedManagedVectorProofsLocked visits only post-cut segments and
-// the active tail after retention has published its manifest. It retains
-// fixed-size v2 proofs, never entity bodies or vectors. A failed scan leaves
-// the cache empty, which only causes a later complete anchor to be written.
-func (w *WAL) rebuildRetainedManagedVectorProofsLocked(ctx context.Context, snapshotSeq uint64) error {
-	if w.sequence.Load() <= snapshotSeq {
-		return nil
-	}
-	var proofs walManagedAnchorCache
-	if err := w.visitManagedVectorTailLocked(ctx, snapshotSeq, func(entry WALEntry) error {
-		proofs.retainProof(&entry)
-		return nil
-	}); err != nil {
-		return err
-	}
-	proofs.rebase(w.managedVectorAnchorCacheEpoch)
-	w.managedVectorAnchors = proofs
-	return nil
-}
-
-// visitManagedVectorTailLocked visits only the journal newer than a completed
-// snapshot. The caller owns w.mu, so no new acknowledgement or property edit
-// can race the observation. Retention may keep older segments on disk, but
-// their records do not contribute to this snapshot's proof.
-func (w *WAL) visitManagedVectorTailLocked(ctx context.Context, snapshotSeq uint64, visit func(WALEntry) error) error {
-	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
-	if err != nil {
-		return err
-	}
-	scan := w.frameReader().borrowing()
-	var incomplete bool
-	scan.incomplete = &incomplete
-	visitNewer := func(entry WALEntry) error {
-		if entry.Sequence <= snapshotSeq {
-			return nil
-		}
-		return visit(entry)
-	}
-	for _, segment := range manifest.Segments {
-		// LastSeq is advisory: older manifests can understate a segment's
-		// physical tail. Visit it and filter by each verified record's
-		// sequence so a post-cut audit cannot be hidden from the proof.
-		path, pathErr := resolveWALSegmentPath(w.config.Dir, segment.Path)
-		if pathErr != nil {
-			return pathErr
-		}
-		incomplete = false
-		if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, visitNewer); err != nil {
-			return err
-		}
-		if incomplete {
-			return fmt.Errorf("wal: incomplete retained segment %s cannot prove vector coverage: %w", segment.Path, ErrWALCorrupted)
-		}
-	}
-	incomplete = false
-	if err := visitWALEntriesWithLogger(ctx, walActivePath(w.config.Dir), nil, walPayloadBorrowed, scan, visitNewer); err != nil {
-		return err
-	}
-	if incomplete {
-		return fmt.Errorf("wal: incomplete active journal cannot prove vector coverage: %w", ErrWALCorrupted)
-	}
-	return nil
-}
-
 // retainsSegments reports whether WAL retention is configured: sealed
 // segments are then kept for their age or count after a snapshot instead of
 // being dropped by WALSnapshotTruncate.
@@ -2355,157 +1956,25 @@ func (w *WAL) retainsSegments() bool {
 	return w.config.RetentionMaxAge > 0 || w.config.RetentionMaxSegments > 0
 }
 
-// retainSealedSegmentsLocked deletes sealed segments that are safe to drop
-// after a snapshot. Segments are only deleted if their last sequence is
-// <= snapshotSeq, and the manifest is published before their files are removed.
-// Only segments already listed in the manifest are touched: the active WAL is
-// neither rotated nor rewritten and no property epoch is sealed. The caller
-// owns w.mu.
-func (w *WAL) retainSealedSegmentsLocked(ctx context.Context, snapshotSeq uint64, snapshotCovered bool) error {
-	if snapshotSeq == 0 {
-		return nil
-	}
-
-	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
-	if err != nil {
-		return err
-	}
-	if snapshotCovered {
-		manifest.ManagedVectorSnapshotSequence = 0
-		manifest.ManagedVectorSnapshotName = ""
-		if snapshotSeq > manifest.SnapshotCoveredThrough {
-			manifest.SnapshotCoveredThrough = snapshotSeq
-		}
-	}
-	if len(manifest.Segments) == 0 {
-		if snapshotCovered {
-			_, err = accessWALManifest(w.config.Dir, walPublishManifest, manifest)
-			return err
-		}
-		return nil
-	}
-
-	now := time.Now()
-	cutoff := now.Add(-w.config.RetentionMaxAge)
-
-	var candidates []WALSegment
-	var keep []WALSegment
-	for _, seg := range manifest.Segments {
-		if seg.LastSeq <= snapshotSeq {
-			candidates = append(candidates, seg)
-		} else {
-			keep = append(keep, seg)
-		}
-	}
-
-	if w.config.RetentionMaxAge > 0 {
-		var remaining []WALSegment
-		for _, seg := range candidates {
-			if seg.CreatedAt.After(cutoff) {
-				keep = append(keep, seg)
-			} else {
-				remaining = append(remaining, seg)
-			}
-		}
-		candidates = remaining
-	}
-
-	if w.config.RetentionMaxSegments > 0 && len(candidates) > 0 {
-		sort.Slice(candidates, func(i, j int) bool {
-			return candidates[i].LastSeq < candidates[j].LastSeq
-		})
-		keepCount := min(len(candidates), w.config.RetentionMaxSegments)
-		keep = append(keep, candidates[len(candidates)-keepCount:]...)
-		candidates = candidates[:len(candidates)-keepCount]
-	}
-
-	// Range metadata is advisory. Before publishing a deletion, verify each
-	// selected file's actual records. A segment that physically crosses the
-	// snapshot cut must remain available even when its LastSeq is understated.
-	// Refuse retirement on an unreadable file; removing a partial scan could
-	// lose a committed record needed by recovery.
-	safe := candidates[:0]
-	observedRetired := manifest.RetiredThrough
-	scan := w.frameReader().borrowing()
-	var incomplete bool
-	scan.incomplete = &incomplete
-	for _, segment := range candidates {
-		path, err := resolveWALSegmentPath(w.config.Dir, segment.Path)
-		if err != nil {
-			return err
-		}
-		var observedLast uint64
-		incomplete = false
-		err = visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
-			observedLast = max(observedLast, entry.Sequence)
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("wal: cannot validate retained segment %s before deletion: %w", segment.Path, err)
-		}
-		if incomplete {
-			return fmt.Errorf("wal: cannot delete incomplete retained segment %s: %w", segment.Path, ErrWALCorrupted)
-		}
-		if observedLast == 0 && segment.LastSeq != 0 {
-			return fmt.Errorf("wal: cannot delete empty retained segment %s with a recorded sequence range: %w", segment.Path, ErrWALCorrupted)
-		}
-		if observedLast > snapshotSeq {
-			keep = append(keep, segment)
-			continue
-		}
-		safe = append(safe, segment)
-		// An older writer could reserve a sequence without completing its
-		// record. Keep that published upper bound when the file is retired.
-		observedRetired = max(observedRetired, observedLast, segment.LastSeq)
-	}
-	candidates = safe
-
-	manifest.Segments = keep
-	if snapshotCovered && snapshotSeq > manifest.SnapshotCoveredThrough {
-		manifest.SnapshotCoveredThrough = snapshotSeq
-	}
-	manifest.RetiredThrough = observedRetired
-	sort.Slice(manifest.Segments, func(i, j int) bool {
-		return manifest.Segments[i].FirstSeq < manifest.Segments[j].FirstSeq
-	})
-
-	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
-		return err
-	}
-	if !snapshotCovered && len(candidates) > 0 {
-		// Standalone retention can retire the only durable copy of a cached
-		// anchor too. Discard volatile proofs as soon as that retirement is
-		// published, even if removing a file later returns an error.
-		w.advanceManagedVectorGeneration()
-	}
-	for _, seg := range candidates {
-		if err := os.Remove(filepath.Join(walSegmentsDir(w.config.Dir), seg.Path)); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("wal: remove retained segment: %w", err)
-		}
-	}
-	if len(candidates) > 0 {
-		return syncDir(walSegmentsDir(w.config.Dir))
-	}
-	return nil
-}
-
-// reopenWAL reopens the WAL file for appending.
-// Called after truncation or other operations that close the file.
+// reopenWAL opens the active file for appending, a new one if there is none.
+// Called after a roll-over or another operation that has closed the file.
 func (w *WAL) reopenWAL() error {
-	walPath := walActivePath(w.config.Dir)
-	file, err := os.OpenFile(walPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err := w.reached(walStepOpen); err != nil {
+		return fmt.Errorf("wal: failed to reopen: %w", err)
+	}
+	file, err := os.OpenFile(walActivePath(w.config.Dir), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return fmt.Errorf("wal: failed to reopen: %w", err)
 	}
+	if err := syncDir(w.config.Dir); err != nil {
+		file.Close()
+		return fmt.Errorf("wal: failed to sync directory: %w", err)
+	}
 
 	w.propertyEpochKnown, w.propertyEpochFormatChecked = false, false
-	w.file = file
+	w.file, w.activeClosed = file, false
 	w.setWriterLocked(file)
-	w.segmentFirstSeq = 0
-	w.segmentEntries = 0
-	w.segmentBytes = 0
-	w.segmentCreatedAt = time.Time{}
-	w.loadActiveSegmentState()
+	w.loadActiveFile()
 
 	return nil
 }
@@ -2787,10 +2256,10 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 	if spanned.open() || spanned.dropped > 0 {
 		partialWriteDetected = true
 	}
+	if frameReader.gaps != nil {
+		*frameReader.gaps = walReadGaps{stopped: partialWriteDetected, skipped: skippedEmbeddings > 0}
+	}
 	if partialWriteDetected {
-		if frameReader.incomplete != nil {
-			*frameReader.incomplete = true
-		}
 		logStorageEvent(ctx, logger, slog.LevelWarn, localization.StorageWALIncompleteWriteEvent())
 	}
 	if skippedEmbeddings > 0 {
@@ -3038,7 +2507,7 @@ func readWALEntriesAfter(ctx context.Context, path string, afterSeq uint64, scop
 	case WALReadFile:
 		all, err = readWALEntries(ctx, path, nil, frameReader)
 	case WALReadDirectory:
-		all, err = readWALEntriesFromDir(ctx, path, frameReader)
+		all, err = readWALEntriesFromDir(ctx, path, afterSeq, frameReader)
 	default:
 		return nil, fmt.Errorf("wal: invalid read scope %d", scope)
 	}
@@ -3080,12 +2549,20 @@ func ReplayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 	return nil
 }
 
+// isWALControlRecord reports the records that mark a boundary and do not change
+// graph state.
+func isWALControlRecord(op OperationType) bool {
+	switch op {
+	case OpCheckpoint, OpTxBegin, OpTxCommit, OpTxAbort:
+		return true
+	}
+	return false
+}
+
 // replayWALEntry applies a single WAL entry to the engine without completing
 // the derived counts its physical replay did not transport.
 func replayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
-	switch entry.Operation {
-	case OpCheckpoint, OpTxBegin, OpTxCommit, OpTxAbort:
-		// Control records do not change graph state.
+	if isWALControlRecord(entry.Operation) {
 		return nil
 	}
 	{
@@ -3582,7 +3059,7 @@ func recoverWithTransactions(ctx context.Context, walDir, snapshotPath string, f
 	}
 
 	// Read all WAL entries
-	entries, err := readWALEntriesFromDir(ctx, walDir, frameReader)
+	entries, err := readWALEntriesFromDir(ctx, walDir, result.SnapshotSeq, frameReader)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, result, fmt.Errorf("wal: failed to read WAL: %w", err)
 	}

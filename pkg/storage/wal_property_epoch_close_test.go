@@ -244,7 +244,7 @@ func TestWALPropertyEpochCleanProofInvalidatedByForeignRestore(t *testing.T) {
 	}
 }
 
-// Truncation after a snapshot drops the control that carried authority. A new
+// Truncation after a snapshot closes the control that carried authority. A new
 // foreign restore writes the unsealed marker before publishing its own control,
 // so a crash during restore cannot expose the previous clean span; the next
 // clean close seals that control in place.
@@ -259,11 +259,10 @@ func TestWALPropertyEpochRestoreRearmsAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, SaveSnapshot(snapshot, filepath.Join(t.TempDir(), "empty.snapshot")))
 	require.NoError(t, w.ManageSnapshot(t.Context(), snapshot.Sequence, WALSnapshotTruncate))
-	_, versions, controls := walEpochRawBodies(t, walActivePath(w.Config().Dir))
-	require.Zero(t, controls, "the truncated log retains no authority control")
+	require.NoFileExists(t, walPropertyEpochUnsealedPath(w.Config().Dir), "the truncated log retains no open authority control")
 	require.NoError(t, dest.beginSemanticPropertyRestore())
 	require.FileExists(t, walPropertyEpochUnsealedPath(w.Config().Dir), "a crash during restore must not expose the old clean log")
-	_, versions, controls = walEpochRawBodies(t, walActivePath(w.Config().Dir))
+	_, versions, controls := walEpochRawBodies(t, walActivePath(w.Config().Dir))
 	require.NotZero(t, controls, "the restore publishes its new authority in the current framing")
 	for _, version := range versions {
 		require.Equal(t, walFormatVersionCurrent, version)
@@ -291,7 +290,7 @@ func TestWALPropertyEpochFailedConversionKeepsOriginal(t *testing.T) {
 	// control to be sealed in place before complete validation succeeds.
 	raw = raw[:len(raw)-1]
 	require.NoError(t, os.WriteFile(path, raw, 0600))
-	require.Error(t, sealWALPropertyEpochFile(path))
+	require.Error(t, sealWALPropertyEpochFile(path, walFrameReader{}))
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, raw, after)
@@ -325,7 +324,7 @@ func TestWALPropertyEpochSealPlanVisitsEveryRecoveryFile(t *testing.T) {
 		plans, err := wal.planPropertyEpochSealLocked(func(entry WALEntry) error {
 			seen = append(seen, entry.Sequence)
 			return nil
-		})
+		}, nil)
 		wal.mu.Unlock()
 		require.ErrorIs(t, err, ErrWALUnsupportedVersion, "old framing in a recovery file stops the plan")
 		require.Nil(t, plans)
@@ -368,7 +367,7 @@ func TestWALPropertyEpochSealPlanVisitsEveryRecoveryFile(t *testing.T) {
 		plans, err := wal.planPropertyEpochSealLocked(func(entry WALEntry) error {
 			seen = append(seen, entry.Sequence)
 			return nil
-		})
+		}, nil)
 		wal.mu.Unlock()
 		require.NoError(t, err)
 		require.Equal(t, []uint64{3, 9}, seen, "the listed segment and the active file are visited once each")
@@ -380,7 +379,7 @@ func TestWALPropertyEpochSealPlanVisitsEveryRecoveryFile(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, activeRecord, after, "a plan without controls rewrites nothing")
 		wal.mu.Lock()
-		_, err = wal.planPropertyEpochSealLocked(func(WALEntry) error { return errors.New("veto") })
+		_, err = wal.planPropertyEpochSealLocked(func(WALEntry) error { return errors.New("veto") }, nil)
 		wal.mu.Unlock()
 		require.ErrorContains(t, err, "veto")
 
@@ -481,7 +480,7 @@ func TestWALPropertyEpochUnsealedMarker(t *testing.T) {
 				require.NoError(t, os.Remove(marker))
 				require.NoError(t, os.MkdirAll(filepath.Join(marker, "busy"), 0700))
 				w.mu.Lock()
-				err = w.sealPropertyEpochsLocked()
+				err = w.sealPropertyEpochsLocked(nil)
 				w.mu.Unlock()
 				require.Error(t, err)
 				require.True(t, w.propertyEpochUnsealed, "a marker that was not removed stays pending")
@@ -518,7 +517,7 @@ func TestWALPropertyEpochUnsealedMarker(t *testing.T) {
 				require.NoError(t, manifestErr)
 			}
 			w.mu.Lock()
-			require.NoError(t, w.sealPropertyEpochsLocked())
+			require.NoError(t, w.sealPropertyEpochsLocked(nil))
 			w.mu.Unlock()
 		})
 	}

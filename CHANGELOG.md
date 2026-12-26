@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
+  journal was shortened after a snapshot and one of its records could not be read, everything
+  behind that record was dropped without an error. Now nothing is removed, and the log names the
+  file and the record. The next snapshot covers the damaged file and frees the journal. A start
+  and a rebuild could also go on without the records behind such a damage in a finished journal
+  file. They now refuse it and name the file and the record.
+- **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
+  a recovery snapshot every record of the journal was read under the lock that each COMMIT needs.
+  With a long journal, or one of many small records, all writes stood still for seconds. Now only
+  what has come in meanwhile is read under that lock, as a rule at most 1 MiB, and the journal is
+  not rewritten any more. It is never more than 32 MiB: if the journal grows as fast as it can be
+  read, the log says so and the next check tries again.
+- A start checks a journal of many small records faster: it reads them in blocks instead of four
+  file operations for each record, twice.
+- A roll-over of the journal that fails before its new file is listed, for example on a full
+  disk, no longer leaves the journal closed until a restart.
+
 ## [1.5.6]
 
 ### Added

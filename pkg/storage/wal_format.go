@@ -57,7 +57,7 @@ func validateWALFormat(dir string, mode WALFormatValidation, records *v4UpgradeR
 			if _, err := planV4WALMigration(path, false, records, true); err != nil {
 				return err
 			}
-		} else if err := validateWALFileVersion(path, false, frameReader); err != nil {
+		} else if err := validateWALFrames(path, false, segment.LastSeq <= max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough), frameReader); err != nil {
 			return err
 		}
 	}
@@ -74,7 +74,44 @@ func validateWALFormat(dir string, mode WALFormatValidation, records *v4UpgradeR
 	return validateWALFileVersion(active, true, frameReader)
 }
 
+// walBlockReader serves the reads of one journal file from blocks: a check that
+// goes from record to record needs no system calls for each small one. A read
+// that is larger than its block goes to the file.
+type walBlockReader struct {
+	file  io.ReaderAt
+	at    int64
+	n     int
+	block []byte
+}
+
+func (b *walBlockReader) ReadAt(p []byte, offset int64) (int, error) {
+	if len(p) > len(b.block) {
+		return b.file.ReadAt(p, offset)
+	}
+	if offset < b.at || offset+int64(len(p)) > b.at+int64(b.n) {
+		n, err := b.file.ReadAt(b.block, offset)
+		if err != nil && err != io.EOF {
+			// What cannot be read may lie behind the bytes asked for.
+			b.n = 0
+			return b.file.ReadAt(p, offset)
+		}
+		b.at, b.n = offset, n
+	}
+	n := copy(p, b.block[offset-b.at:b.n])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
 func validateWALFileVersion(path string, optional bool, frameReader walFrameReader) error {
+	return validateWALFrames(path, optional, false, frameReader)
+}
+
+// validateWALFrames checks that this build can read the frames of one file. For
+// a file that only retention keeps, the first frame tells its format and key;
+// damage further on concerns only the readers of that history.
+func validateWALFrames(path string, optional, firstOnly bool, frameReader walFrameReader) error {
 	file, err := os.Open(path)
 	if optional && os.IsNotExist(err) {
 		return nil
@@ -86,8 +123,9 @@ func validateWALFileVersion(path string, optional bool, frameReader walFrameRead
 	frameReader = frameReader.borrowing()
 	var offset int64
 	var header [9]byte
+	records := walBlockReader{file: file, block: make([]byte, 16<<10)}
 	for {
-		n, err := file.ReadAt(header[:], offset)
+		n, err := records.ReadAt(header[:], offset)
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("wal: read %s: %w", path, err)
 		}
@@ -131,12 +169,15 @@ func validateWALFileVersion(path string, optional bool, frameReader walFrameRead
 			// frame the file does not hold completely is the repair owner's
 			// tail.
 			payload := frameReader.buffer(size)
-			if _, err := file.ReadAt(payload, offset+9); err != nil {
+			if _, err := records.ReadAt(payload, offset+9); err != nil {
 				return nil
 			}
 			if _, _, err := frameReader.plaintext(payload, version); err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
+		}
+		if firstOnly {
+			return nil
 		}
 		offset += alignUp(int64(9) + int64(size) + 4 + 8)
 	}

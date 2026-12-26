@@ -385,8 +385,7 @@ func TestWALTruncateAfterSnapshot(t *testing.T) {
 		require.NoError(t, err)
 
 		// Read remaining entries
-		walPath := filepath.Join(walDir, "wal.log")
-		entries, err := ReadWALEntries(t.Context(), walPath, nil)
+		entries, err := ReadWALEntriesAfter(t.Context(), walDir, snapshotSeq, WALReadDirectory)
 		require.NoError(t, err)
 
 		// Should have ~50 entries (from after snapshot)

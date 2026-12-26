@@ -34,8 +34,8 @@ type walPropertyEpochSealControl struct {
 // but cannot lend it to an older writer's subsequent appends. Both its byte
 // span and its last sequence are closed. Ordinary frames are copied verbatim.
 // An old reader understands the checkpoint and ignores its private payload.
-func sealWALPropertyEpochFile(path string) error {
-	plan, err := scanWALPropertyEpochFile(path, nil)
+func sealWALPropertyEpochFile(path string, frameReader walFrameReader) error {
+	plan, err := scanWALPropertyEpochFileWithReader(path, frameReader, nil)
 	if err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func (plan walPropertyEpochSealPlan) apply() error {
 		return err
 	}
 	defer source.Close()
-	// The caller holds w.mu from scan to replacement; a size change means the
+	// The caller holds w.mu or finishedMu from scan to replacement; a size change means the
 	// recorded control offsets no longer describe this file.
 	if info, err := source.Stat(); err != nil {
 		return err
@@ -236,12 +236,13 @@ func (plan walPropertyEpochSealPlan) apply() error {
 }
 
 // Caller owns w.mu and has established a durable native store or snapshot.
-// A log that never received a v4 control has nothing to convert.
-func (w *WAL) sealPropertyEpochsLocked() error {
+// A log that never received a v4 control has nothing to convert. The files that
+// closed names were converted before w.mu was taken.
+func (w *WAL) sealPropertyEpochsLocked(closed map[string]bool) error {
 	if !w.propertyEpochUnsealed {
 		return nil
 	}
-	plans, err := w.planPropertyEpochSealLocked(nil)
+	plans, err := w.planPropertyEpochSealLocked(nil, closed)
 	if err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func (w *WAL) sealPropertyEpochsLocked() error {
 
 // planPropertyEpochSealLocked reads every file once, the active file last.
 // Nothing is rewritten here, so a visitor can veto the whole conversion.
-func (w *WAL) planPropertyEpochSealLocked(visit func(WALEntry) error) ([]walPropertyEpochSealPlan, error) {
+func (w *WAL) planPropertyEpochSealLocked(visit func(WALEntry) error, closed map[string]bool) ([]walPropertyEpochSealPlan, error) {
 	if !w.handleReleased {
 		if err := w.syncLocked(); err != nil {
 			return nil, err
@@ -262,11 +263,17 @@ func (w *WAL) planPropertyEpochSealLocked(visit func(WALEntry) error) ([]walProp
 	}
 	plans := make([]walPropertyEpochSealPlan, 0, len(manifest.Segments)+1)
 	for _, segment := range manifest.Segments {
+		if closed[segment.Path] {
+			continue
+		}
 		path, err := resolveWALSegmentPath(w.config.Dir, segment.Path)
 		if err != nil {
 			return nil, err
 		}
 		plan, err := scanWALPropertyEpochFileWithReader(path, w.frameReader(), visit)
+		if err != nil && segment.LastSeq <= w.snapshotCut {
+			continue // damaged history: it stays as it is
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -323,6 +330,8 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 	// share this durability check and clean-downgrade sealing owner.
 	b.walPropertySource.Lock()
 	defer b.walPropertySource.Unlock()
+	w.finishedMu.Lock()
+	defer w.finishedMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Without an unsealed control or an owed clean proof there is nothing to
@@ -362,7 +371,7 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 				return fmt.Errorf("wal: cannot seal unapplied buffered commit %q: %w", data.TxID, err)
 			}
 			return nil
-		})
+		}, nil)
 		return err
 	}); err != nil {
 		return err

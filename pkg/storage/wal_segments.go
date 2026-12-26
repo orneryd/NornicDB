@@ -30,8 +30,9 @@ type WALManifest struct {
 	// a crash from being rediscovered and preserves sequence monotonicity.
 	RetiredThrough uint64 `json:"retired_through,omitempty"`
 	// SnapshotCoveredThrough records a successful snapshot boundary even when
-	// sealed segments remain on disk for retention. Recovery still uses
-	// RetiredThrough, so retained history remains available to its consumers.
+	// sealed segments remain on disk for retention. A start replays only what is
+	// behind it: the store was synced at that cut. The files before it are
+	// history for their own readers.
 	SnapshotCoveredThrough uint64 `json:"snapshot_covered_through,omitempty"`
 	// ManagedVectorSnapshotSequence and Name identify a completed recovery
 	// snapshot whose managed vectors can serve as predecessors for later WAL
@@ -94,12 +95,15 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 		// compaction and must not resurrect an intentionally retired segment.
 		listed := make(map[string]bool, len(manifest.Segments))
 		last := manifest.RetiredThrough
-		for _, segment := range manifest.Segments {
+		for i, segment := range manifest.Segments {
 			listed[segment.Path] = true
 			_, end, ok := parseSegmentFilename(segment.Path)
 			if !ok {
 				end = segment.LastSeq
 			}
+			// A manifest can name the range of a file too short. Its name has the
+			// whole range, and nobody may leave a file out that is still needed.
+			manifest.Segments[i].LastSeq = max(segment.LastSeq, end)
 			if end > last {
 				last = end
 			}
@@ -156,10 +160,9 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 		os.Remove(tmpPath)
 		return nil, err
 	}
-	if err := syncDir(segmentDir); err != nil {
-		return nil, err
-	}
-	return manifest, nil
+	// The manifest is visible now. It is returned with an error if it is not
+	// known to survive a power loss: the caller can only go forward from here.
+	return manifest, syncDir(segmentDir)
 }
 
 func scanSegmentsFromDir(walDir string) ([]WALSegment, error) {
@@ -242,12 +245,13 @@ func resolveWALSegmentPath(walDir, segmentName string) (string, error) {
 
 // ReadWALEntriesFromDir reads WAL entries across all segments and the active WAL file.
 func ReadWALEntriesFromDir(ctx context.Context, walDir string) ([]WALEntry, error) {
-	return readWALEntriesFromDir(ctx, walDir, walFrameReader{})
+	return readWALEntriesFromDir(ctx, walDir, 0, walFrameReader{})
 }
 
-// readWALEntriesFromDir reads the retained segments and the active file of one
-// journal directory in frameReader's format.
-func readWALEntriesFromDir(ctx context.Context, walDir string, frameReader walFrameReader) ([]WALEntry, error) {
+// readWALEntriesFromDir reads the entries after afterSeq, or all with zero, from
+// the retained segments and the active file of one journal directory in
+// frameReader's format.
+func readWALEntriesFromDir(ctx context.Context, walDir string, afterSeq uint64, frameReader walFrameReader) ([]WALEntry, error) {
 	info, err := os.Stat(walDir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -261,27 +265,14 @@ func readWALEntriesFromDir(ctx context.Context, walDir string, frameReader walFr
 	}
 
 	var entries []WALEntry
-	for _, segment := range manifest.Segments {
-		segmentPath, err := resolveWALSegmentPath(walDir, segment.Path)
-		if err != nil {
-			return nil, err
+	if err := visitWALFiles(ctx, walDir, manifest, afterSeq, walPayloadRetained, frameReader, func(entry WALEntry) error {
+		if afterSeq == 0 || entry.Sequence > afterSeq {
+			entries = append(entries, entry)
 		}
-		segmentEntries, err := readWALEntries(ctx, segmentPath, nil, frameReader)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, segmentEntries...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-
-	activePath := walActivePath(walDir)
-	if _, err := os.Stat(activePath); err == nil {
-		activeEntries, err := readWALEntries(ctx, activePath, nil, frameReader)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, activeEntries...)
-	}
-
 	return entries, nil
 }
 
@@ -298,7 +289,7 @@ func visitWALEntriesAfterFromDir(ctx context.Context, walDir string, afterSeq ui
 		return err
 	}
 
-	return visitWALFiles(ctx, walDir, manifest, walPayloadRetained, frameReader, func(entry WALEntry) error {
+	return visitWALFiles(ctx, walDir, manifest, afterSeq, walPayloadRetained, frameReader, func(entry WALEntry) error {
 		if entry.Sequence <= afterSeq {
 			return nil
 		}
@@ -306,24 +297,21 @@ func visitWALEntriesAfterFromDir(ctx context.Context, walDir string, afterSeq ui
 	})
 }
 
-// visitWALFiles preserves manifest order and the caller's payload lifetime.
-func visitWALFiles(ctx context.Context, walDir string, manifest *WALManifest, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
-	visitFile := func(path string) error {
-		return visitWALEntriesWithLogger(ctx, path, nil, lifetime, frameReader, visit)
-	}
+// visitWALFiles preserves manifest order and the caller's payload lifetime. A
+// finished file that holds nothing after afterSeq is not read.
+func visitWALFiles(ctx context.Context, walDir string, manifest *WALManifest, afterSeq uint64, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	for _, segment := range manifest.Segments {
-		segmentPath, err := resolveWALSegmentPath(walDir, segment.Path)
-		if err != nil {
-			return err
+		if afterSeq > 0 && segment.LastSeq <= afterSeq {
+			continue
 		}
-		if err := visitFile(segmentPath); err != nil {
+		if _, _, err := readFinishedWALFile(ctx, walDir, segment, lifetime, frameReader, visit); err != nil {
 			return err
 		}
 	}
 
 	activePath := walActivePath(walDir)
 	if _, err := os.Stat(activePath); err == nil {
-		return visitFile(activePath)
+		return visitWALEntriesWithLogger(ctx, activePath, nil, lifetime, frameReader, visit)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
