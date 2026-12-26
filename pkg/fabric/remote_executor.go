@@ -8,6 +8,7 @@ import (
 	"time"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
+	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -53,6 +54,7 @@ type remoteParticipant struct {
 	// (holdLease); nil when its transport needs no renewal. leaseCancel
 	// cancels the renewals' context when the participant ends.
 	lease       *time.Timer
+	leaseFunc   *lifecycle.TimerFunc // released when the participant ends
 	leaseCancel context.CancelFunc
 }
 
@@ -90,7 +92,7 @@ func (p *remoteParticipant) holdLease(ctx context.Context) {
 	}
 	lifetime, cancelLifetime := context.WithCancel(context.WithoutCancel(ctx))
 	p.leaseCancel = cancelLifetime
-	p.lease = time.AfterFunc(every, func() {
+	p.leaseFunc = lifecycle.NewTimerFunc(func() {
 		renewCtx, cancel := context.WithTimeout(lifetime, every)
 		_ = lease.RenewLease(renewCtx)
 		cancel()
@@ -100,6 +102,7 @@ func (p *remoteParticipant) holdLease(ctx context.Context) {
 		}
 		p.mu.Unlock()
 	})
+	p.lease = time.AfterFunc(every, p.leaseFunc.Run)
 }
 
 func (p *remoteParticipant) end(ctx context.Context, commit bool) error {
@@ -108,6 +111,7 @@ func (p *remoteParticipant) end(ctx context.Context, commit bool) error {
 		// The participant's terminal operation releases its lease.
 		if p.lease != nil {
 			p.lease.Stop()
+			p.leaseFunc.Release()
 			p.leaseCancel()
 		}
 		result := &remoteCompletion{done: make(chan struct{})}

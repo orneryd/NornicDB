@@ -126,16 +126,17 @@ func (b *BadgerEngine) SetBufferedCommitWAL(w *WAL) {
 // journals and accepts it (PublishCommit's private preparation callback). It
 // runs after this commit's memory reservation and before the journal holds any
 // record of the commit, and returns the detached completion context the
-// accepted command owns; an ordinary commit passes nil. The returned
-// publication hold is released by the caller's existing defer, after this
+// accepted command owns; an ordinary commit passes nil. publication receives
+// the commit's hold of the notification order as soon as it is taken, so the
+// caller's existing defer releases it however this commit is left, after this
 // transaction's mutex and write locks.
-func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error)) (publication *commitNotification, commitErr error) {
+func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error), publication **commitNotification) error {
 	// Publication position: an ordinary commit reserves it first, before the
 	// accounting callback that may replay the buffer and before any stripe. A
 	// prepared commit reserves it only once its handoff accepts, so an
 	// unaccepted preparation never parks the publication queue.
 	if preparedContinuation == nil {
-		publication = tx.engine.holdPublication()
+		*publication = tx.engine.holdPublication()
 	}
 	// The commit is acknowledged under its entities' write-order stripes, so
 	// a write of the same entities that commits to Badger itself
@@ -146,14 +147,14 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 	var stripes, deletions orderStripeSet
 	entities, err := operationEntities(preparationContext, tx.operations)
 	if err != nil {
-		return publication, tx.abortCommitLocked(err)
+		return tx.abortCommitLocked(err)
 	}
 	stripes.entities(entities)
 	for _, id := range entities.deletedNodes {
 		deletions.add(string(id))
 	}
 	if err := tx.engine.writeBehind.order.lockMixedContext(preparationContext, &stripes, &deletions); err != nil {
-		return publication, tx.abortCommitLocked(err)
+		return tx.abortCommitLocked(err)
 	}
 	// held is the exact stripe state: a parked preparation releases it and the
 	// accepted completion lifetime reacquires the same computed sets.
@@ -165,25 +166,25 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 	}()
 	if err := tx.revalidateEndpointsLocked(preparationContext); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
-		return publication, err
+		return err
 	}
 	physicalOps := tx.physicalOperationsLocked()
 	if len(physicalOps) == 0 && len(tx.pendingWrites) == 0 && len(tx.pendingDeletes) == 0 {
 		tx.releaseSnapshotReaderLocked()
 		tx.closeLocked(TxStatusCommitted, true, nil)
-		return publication, nil
+		return nil
 	}
 	if tx.namespace == "" {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
-		return publication, localizedError(localization.StorageTransactionCommitNamespaceMissing(), nil)
+		return localizedError(localization.StorageTransactionCommitNamespaceMissing(), nil)
 	}
 
 	// Ownership transfer, not copies: this is an implicit autocommit, the
-	// transaction closes right after the ACK and closeLocked replaces the
-	// staged maps with fresh ones, so nothing else can touch these again.
-	// The tx keeps its slice header (OperationCount reads it post-commit);
-	// the backing arrays are exclusively consumed by the buffer from here.
-	c := bufferedCommit{
+	// transaction ends right after the ACK and lets go of the staged maps and
+	// operations, so nothing else can touch these again. Until the buffer takes
+	// it, the commit belongs to the transaction, whose end gives back what it
+	// holds.
+	c := &bufferedCommit{
 		logicalTxID: tx.commitLogicalID,
 		namespace:   tx.namespace,
 		txID:        tx.ID,
@@ -191,52 +192,27 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		writes:      tx.pendingWrites,
 		deletes:     tx.pendingDeletes,
 	}
+	tx.handover = c
 	// Allocate the commit's MVCC version NOW, at ACK time: the DB-local
 	// sequence counter pins the commit's place in history, so the flusher
 	// materializes heads that are already ordered against every later
 	// transaction's snapshot — no backdating or flush-time ordering games.
-	if version, err := tx.engine.allocateMVCCVersion(preparationContext, tx.badgerTx, tx.namespace, time.Now()); err != nil {
+	// The version is published at the acknowledgement below, or abandoned by
+	// the transaction's end if the commit fails before it.
+	if version, err := tx.reserveCommitVersionLocked(preparationContext); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
-		return publication, err
+		return err
 	} else {
 		c.version = version
 	}
-	// The version is published at the acknowledgement below, or abandoned
-	// here if the commit fails before it: one ledger round trip either way.
-	acknowledged := false
-	defer func() {
-		if !acknowledged {
-			tx.engine.mvccReservations.publishTxn(tx.badgerTx)
-		}
-	}()
 	c.counterNodeMax, c.counterEdgeMax = tx.engine.idDict.flushTxnCounters(tx.badgerTx)
 	c.idEntries = tx.engine.idDict.takeTxnCommitting(tx.badgerTx)
-	// A rejected pre-WAL commit drops entries that no other transaction adopted.
-	transferred := false
-	defer func() {
-		if transferred {
-			return
-		}
-		tx.engine.idDict.abandonPending(c.idEntries)
-		if c.idEntries != nil {
-			clear(c.idEntries.nodes)
-			clear(c.idEntries.edges)
-			clear(c.idEntries.claims)
-			c.idEntries.nodes = nil
-			c.idEntries.edges = nil
-			c.idEntries.claims = nil
-		}
-		if c.memoryLease != nil {
-			c.memoryLease.Release()
-		}
-	}()
 	c.hasCounters = true
 	c.propKeyDrain = tx.engine.propKeyDict.flushTxnCounters(tx.badgerTx)
 	// Capture the derived-count deltas the sync path applies after commit;
 	// replay merges and applies them under the count locks. Ownership
-	// transfer, not copies: closeLocked nils these exact maps on the
-	// buffered path (bufferedStagingTransferred), so the transaction can
-	// never mutate them after the ACK, and the replay only reads them.
+	// transfer, not copies: the transaction's end lets go of these exact maps,
+	// so it can never mutate them after the ACK, and the replay only reads them.
 	c.labelDeltas = tx.pendingLabelCountDeltas
 	c.edgeTypeDeltas = tx.pendingEdgeTypeCountDeltas
 	c.edgeTypeLabelDeltas = tx.pendingEdgeTypeLabelCountDeltas
@@ -273,21 +249,21 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 	if preparedContinuation == nil {
 		if err := captureAccounting(preparationContext); err != nil {
 			tx.closeLocked(TxStatusRolledBack, true, nil)
-			return publication, err
+			return err
 		}
 	}
 
-	forecast := estimateBufferedCommitBytes(&c)
+	forecast := estimateBufferedCommitBytes(c)
 	omitRecord := admitted && journaled && forecast > maxBufferedWALPayloadBytes
 	if forecast > maxBufferedWALPayloadBytes && !omitRecord {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
-		return publication, fmt.Errorf("wal: buffered commit exceeds decoded payload limit: %w", badger.ErrTxnTooBig)
+		return fmt.Errorf("wal: buffered commit exceeds decoded payload limit: %w", badger.ErrTxnTooBig)
 	}
 	if policy := tx.engine.memoryPolicy; policy != nil {
 		lease, err := policy.Reserve(forecast)
 		if err != nil {
 			tx.closeLocked(TxStatusRolledBack, true, nil)
-			return publication, bufferedMemoryError(err)
+			return bufferedMemoryError(err)
 		}
 		c.memoryLease = lease
 	}
@@ -303,20 +279,20 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		held = false
 		accepted, err := preparedContinuation(preparationContext)
 		if err != nil {
-			return publication, tx.abortCommitLocked(err)
+			return tx.abortCommitLocked(err)
 		}
 		// The handoff accepted this commit: reserve its place in the
 		// notification order before buffer publication and accounting callbacks.
-		publication = tx.engine.holdPublication()
+		*publication = tx.engine.holdPublication()
 		completionContext = accepted
 		if err := tx.engine.writeBehind.order.lockMixedContext(completionContext, &stripes, &deletions); err != nil {
-			return publication, tx.abortCommitLocked(err)
+			return tx.abortCommitLocked(err)
 		}
 		held = true
 		// The accepted prepared image is this commit's stored-entity
 		// accounting; captureStoredEntityChanges reuses it.
 		if err := captureAccounting(completionContext); err != nil {
-			return publication, tx.abortCommitLocked(err)
+			return tx.abortCommitLocked(err)
 		}
 	}
 	// Durability boundary: write the commit's full payload to the WAL and
@@ -332,7 +308,7 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			recorded := false
 			if !omitRecord {
 				c.walIDs = tx.engine.idDict
-				err := tx.engine.bufferedCommitWAL.AppendBufferedCommit(&c, tx.engine.propKeyDict)
+				err := tx.engine.bufferedCommitWAL.AppendBufferedCommit(c, tx.engine.propKeyDict)
 				c.walIDs = nil
 				if err != nil && !(admitted && journaled && errors.Is(err, errBufferedPayloadTooLarge)) {
 					return err
@@ -351,11 +327,10 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		}
 
 		tx.releaseSnapshotReaderLocked()
-		tx.bufferedStagingTransferred = true
-		states := tx.engine.writeBehind.AppendCommit(c)
+		states := tx.engine.writeBehind.AppendCommit(*c)
+		tx.handover, tx.buffered = nil, true
 		// Acknowledged: the commit's version is published to every later cut.
-		tx.engine.mvccReservations.publishTxn(tx.badgerTx)
-		acknowledged = true
+		tx.retireCommitVersionLocked()
 		// Claims follow logical visibility, not the later materialization of
 		// historical images. Entity/value authority remains held until return.
 		// A concurrent flusher never republishes these normal ACK-time claims.
@@ -365,10 +340,6 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		// buffer overlay, so retained relationship equality indexes must see the
 		// same frame at acknowledgement, not only when the generation flushes.
 		tx.engine.publishRelationshipIndexMembership(states)
-		if accounting != nil {
-			accounting()
-		}
-		transferred = true
 		// The write is committed and visible to every later read the moment it is
 		// buffered, so the query-result cache's revision token must advance NOW,
 		// not at flush. The sync path advances it per-op through the notify*
@@ -376,15 +347,23 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		// to the flusher, so without this a cached read that shares no label with
 		// the write (e.g. a whole-type relationship count) stays stale until the
 		// generation flushes (PR #1043 retest @39f0f03f, issue A).
-		tx.engine.graphMutationVersions.changed(tx.namespace)
-		tx.bufferedAck.Store(true)
+		//
+		// The accounting's callback runs before it and is foreign code: if it
+		// panics, readers still learn of the commit, and the panic surfaces.
+		defer func() {
+			tx.engine.graphMutationVersions.changed(tx.namespace)
+			tx.bufferedAck.Store(true)
+		}()
+		if accounting != nil {
+			accounting()
+		}
 		return nil
 	}); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
-		return publication, err
+		return err
 	}
 	tx.closeLocked(TxStatusCommitted, true, nil)
-	return publication, nil
+	return nil
 }
 
 // persistReplayTxnCounters makes one generation's property-key tokens

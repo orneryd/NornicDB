@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -114,6 +113,41 @@ func (tx *BadgerTransaction) physicalOperationsLocked() []Operation {
 		operations = append(operations, operation)
 	}
 	return operations
+}
+
+// readWriteTargetLocked reads the stored node an update or a delete replaces.
+// The image stays private to the transaction, so it may refer to the body
+// cache's values (readNodeItemInTxn).
+func (tx *BadgerTransaction) readWriteTargetLocked(ctx context.Context, id NodeID) (*Node, error) {
+	tx.readingWriteTarget = true
+	defer func() { tx.readingWriteTarget = false }()
+	return tx.getCommittedNodeLocked(ctx, id)
+}
+
+// snapshotNodeCopyLocked copies a node the transaction keeps from its snapshot
+// for the read in progress. A write target stays private, so it refers to the
+// texts, lists and chunk vectors of the kept node.
+func (tx *BadgerTransaction) snapshotNodeCopyLocked(node *Node) *Node {
+	if !tx.readingWriteTarget {
+		return copyNode(node)
+	}
+	return privateImage(node, node.ChunkEmbeddings, node.Properties)
+}
+
+// releaseStagedImagesLocked lets go of every image and operation the ended
+// transaction staged. Publication, the write-behind buffer and listeners hold
+// what they need themselves, while a session, a statement's result or a cursor
+// may keep the ended transaction for as long as it likes.
+func (tx *BadgerTransaction) releaseStagedImagesLocked() {
+	tx.endedOperations = tx.operationCountLocked()
+	tx.operations, tx.pendingCreatePositions, tx.createsIndexedThrough = nil, nil, 0
+	tx.pendingNodes, tx.pendingEdges = nil, nil
+	tx.pendingIndex, tx.pendingAdjacency, tx.pendingBetween = nil, nil, nil
+	tx.edgeCreateNoOps, tx.deferredEdgeWrites, tx.cancelledEdgeWrites = nil, nil, nil
+	tx.deletedNodes, tx.deletedEdges, tx.connectedDeletes = nil, nil, nil
+	tx.droppedEmbeddings, tx.nodeHeadCache = nil, nil
+	tx.pendingWrites, tx.pendingDeletes = nil, nil
+	tx.commitReleaseAcceptedAuthority = nil
 }
 
 // Set stages key = value. Like Badger's Txn.Set, it keeps value without
@@ -271,9 +305,8 @@ func (tx *BadgerTransaction) takeWALMutationAdmission() *nativeWALAdmission {
 	return admission
 }
 
-// abortCommitLocked ends a commit that failed: a large commit's written
-// batches are rolled back, the count locks are released, and the
-// transaction is closed as rolled back. It is the one place a Badger write
+// abortCommitLocked ends a commit that failed (closeLocked) and reports it, with
+// the failure to roll back a large commit if there was one. It is the one place a Badger write
 // conflict found while committing (a peer committed between the snapshot
 // validation and the write, whether on an ordinary commit or a large
 // commit's first batch) becomes the commit-conflict error.
@@ -281,19 +314,8 @@ func (tx *BadgerTransaction) abortCommitLocked(err error) error {
 	if errors.Is(err, badger.ErrConflict) && !errors.Is(err, ErrConflict) {
 		err = commitConflictError(err)
 	}
-	if tx.commitW != nil {
-		if abortErr := tx.commitW.abort(); abortErr != nil {
-			tx.engine.log.Error("rolling back a failed large commit failed; storage refuses writes until restart",
-				"subsystem", "transaction",
-				"transaction_id", tx.ID,
-				slog.Any("commit_error", err),
-				slog.Any("rollback_error", abortErr),
-			)
-			err = fmt.Errorf("%w (%w)", err, abortErr)
-		}
-		tx.commitW = nil
+	if abortErr := tx.closeLocked(TxStatusRolledBack, true, nil); abortErr != nil {
+		err = fmt.Errorf("%w (%w)", err, abortErr)
 	}
-	tx.releaseEdgeTypeCountLockLocked()
-	tx.closeLocked(TxStatusRolledBack, true, nil)
 	return err
 }

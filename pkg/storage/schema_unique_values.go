@@ -231,7 +231,10 @@ func relationshipConstraintLabel(relType string) string { return "\x00relationsh
 // temporal group is projected exactly as the same node group is, in the
 // relationship label domain, so no-overlap writers of one group serialize their
 // commit windows and recheck against each other's committed edges.
-func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []uniqueConstraintLockKey, nodes []*Node, edges []*Edge) ([]uniqueConstraintLockKey, error) {
+//
+// A node image that is one side of an update names no unique value its other
+// side holds too (nodeKeepsValues).
+func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []uniqueConstraintLockKey, nodes []nodeValueImage, edges []*Edge) ([]uniqueConstraintLockKey, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -240,10 +243,11 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 	}
 	var constraints []Constraint
 	var err error
-	for _, node := range nodes {
+	for _, image := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		node := image.node
 		if node == nil || len(node.Properties) == 0 {
 			continue
 		}
@@ -254,6 +258,17 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		for _, c := range constraints {
 			if c.EffectiveEntityType() != ConstraintEntityNode {
 				continue
+			}
+			// A temporal key names a group whose members change while the key
+			// does not, so it is always locked.
+			if image.other != nil && (c.Type == ConstraintUnique || c.Type == ConstraintNodeKey) {
+				kept, err := nodeKeepsValues(ctx, c.Label, image.other, node, c.Properties...)
+				if err != nil {
+					return nil, err
+				}
+				if kept {
+					continue
+				}
 			}
 			if key, ok, err := constraintPropertyLockKey(ctx, c, c.Label, node.Properties); err != nil {
 				return nil, err
@@ -315,6 +330,57 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		return nil, err
 	}
 	return keys, nil
+}
+
+// nodeValueImage is a node image whose constrained values a write takes or
+// frees. other is the image on the other side of the same update, nil for a
+// create, a delete or a write that did not read its predecessor.
+type nodeValueImage struct{ node, other *Node }
+
+// takenNodeValues are the final node images of a commit, each with the image it
+// replaces: a commit takes the values of the first that the second does not hold.
+func (states commitStates) takenNodeValues() []nodeValueImage {
+	images := make([]nodeValueImage, 0, len(states.nodes))
+	for _, pair := range states.nodes {
+		if pair.after != nil {
+			images = append(images, nodeValueImage{node: pair.after, other: pair.before})
+		}
+	}
+	return images
+}
+
+// nodeKeepsValues is the one decision that an update from before to after
+// leaves the uniquely constrained values of properties under label on its node.
+// The value locks, the publication keys and the registered claims all ask it.
+//
+// A kept value needs no lock of its own. The update holds the node's exclusive
+// identity key and validates its predecessor under it, so nobody else can take
+// the value from the node before the commit ends, and publication retires only
+// values an update frees. A peer that wants it therefore finds its committed
+// holder without waiting. That holds only for a value which validation finds
+// equal on both sides (compareValues) and which locks and claims file under one
+// key (indexValueKey). Either may be the stricter one: {k: 1} and {k: 1.0} share
+// a key and are different values for validation. Whatever is not certain is not
+// kept.
+func nodeKeepsValues(ctx context.Context, label string, before, after *Node, properties ...string) (bool, error) {
+	if before == nil || after == nil || len(properties) == 0 || !hasLabel(before.Labels, label) || !hasLabel(after.Labels, label) {
+		return false, nil
+	}
+	for _, property := range properties {
+		old, next := before.Properties[property], after.Properties[property]
+		if old == nil || next == nil || !compareValues(old, next) {
+			return false, nil
+		}
+		oldKey, keyed, err := indexValueKey(ctx, old)
+		if err != nil || !keyed || !reflexiveIndexKey(oldKey) {
+			return false, err
+		}
+		nextKey, keyed, err := indexValueKey(ctx, next)
+		if err != nil || !keyed || oldKey != nextKey {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // constraintPropertyLockKey is the canonical group key projection for a

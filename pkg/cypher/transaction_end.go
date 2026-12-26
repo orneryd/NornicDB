@@ -5,6 +5,7 @@ import (
 	"time"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
+	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -78,6 +79,7 @@ type transactionEnd struct {
 	idleTimeout  time.Duration
 	idleDeadline time.Time // zero while an operation runs
 	idleTimer    *time.Timer
+	idleFunc     *lifecycle.TimerFunc // released with the timer's last Stop
 	// lifetime is the context the idle timer's end runs under, since a timer
 	// has no caller: the BEGIN context without its cancellation (its values
 	// and trace survive), taken once at BEGIN; cancelLifetime cancels it when
@@ -145,7 +147,8 @@ func (r *runningTransactionRegistry) beginExplicit(ctx context.Context, database
 	if end.idleTimeout > 0 {
 		end.lifetime, end.cancelLifetime = context.WithCancel(context.WithoutCancel(ctx))
 		end.idleDeadline = started.Add(end.idleTimeout)
-		end.idleTimer = time.AfterFunc(end.idleTimeout, tx.idleTimeoutReached)
+		end.idleFunc = lifecycle.NewTimerFunc(tx.idleTimeoutReached)
+		end.idleTimer = time.AfterFunc(end.idleTimeout, end.idleFunc.Run)
 	}
 	r.register(ctx, tx, database, started)
 }
@@ -295,8 +298,8 @@ func (e *StorageExecutor) TransactionOutlivesSession() bool {
 	return !e.TransactionEnded() && !e.txContext.coordinatorOwned
 }
 
-// stopIdleTimeout disarms the idle timeout of a transaction that ended, and
-// cancels its lifetime.
+// stopIdleTimeout disarms the idle timeout of a transaction that ended, lets
+// the timer go of the transaction, and cancels its lifetime.
 func (tx *runningTransaction) stopIdleTimeout() {
 	if tx.end == nil || tx.end.idleTimer == nil {
 		return
@@ -304,6 +307,7 @@ func (tx *runningTransaction) stopIdleTimeout() {
 	tx.mu.Lock()
 	tx.end.idleDeadline = time.Time{}
 	tx.end.idleTimer.Stop()
+	tx.end.idleFunc.Release()
 	tx.mu.Unlock()
 	tx.end.cancelLifetime()
 }

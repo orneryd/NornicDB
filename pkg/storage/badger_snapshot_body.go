@@ -55,7 +55,17 @@ const (
 // A no-admission read still takes a matching entry, detached exactly as an
 // admitting read takes it, and simply does not fill a miss.
 func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, read *embeddingRecordReader) (*Node, error) {
-	node, hit := b.cacheLoadNodeBody(id, item.Version(), nil, nodeBodyDetached)
+	// Only a transaction's write target passes a reader. Its predecessor stays
+	// private, so it and the cache's entry refer to the same texts and lists.
+	private := read != nil
+	access := nodeBodyDetached
+	if private {
+		access = nodeBodyBorrowed
+	}
+	node, hit := b.cacheLoadNodeBody(id, item.Version(), nil, access)
+	if hit && private {
+		node = privateBody(node)
+	}
 	if !hit {
 		err := item.Value(func(value []byte) error {
 			var err error
@@ -70,7 +80,7 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 		}
 		// An expiring record can disappear without advancing the physical read timestamp.
 		if item.ExpiresAt() == 0 && (admission == nodeBodyCacheAdmit || (admission == nodeBodyCacheSecondChance && b.admitPinnedBody(id))) {
-			b.cacheStoreNodeBody(id, item.Version(), node, txn.ReadTs())
+			b.keepNodeBody(id, item.Version(), node, txn.ReadTs(), private)
 		}
 	}
 	var err error
@@ -82,7 +92,6 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 			if read != nil {
 				reader.decodes = read.decodes
 				reader.chunkMode = read.chunkMode
-				reader.completeChunkRead = read.completeChunkRead
 			}
 			node, err = b.loadNodeEmbeddingState(reader, node, id, hydrate == nodeItemFullEmbeddings)
 			if err != nil {

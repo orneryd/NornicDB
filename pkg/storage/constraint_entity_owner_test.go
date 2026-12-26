@@ -51,7 +51,7 @@ func TestConstraintValueLocksDoNotReacquireEntityAuthority(t *testing.T) {
 				if edgeCase {
 					valueKeys, err = schema.appendConstraintValueKeys(t.Context(), nil, nil, []*Edge{{ID: "test:e", StartNode: "test:a", EndNode: "test:b", Type: label, Properties: map[string]any{"uid": "value"}}})
 				} else {
-					valueKeys, err = schema.appendConstraintValueKeys(t.Context(), nil, []*Node{{ID: "test:n", Labels: []string{label}, Properties: map[string]any{"uid": "value"}}}, nil)
+					valueKeys, err = schema.appendConstraintValueKeys(t.Context(), nil, []nodeValueImage{{node: &Node{ID: "test:n", Labels: []string{label}, Properties: map[string]any{"uid": "value"}}}}, nil)
 				}
 				require.NoError(t, err)
 				releaseValues, err = schema.acquireUniqueConstraintCommitLocks(context.Background(), "owner", valueKeys)

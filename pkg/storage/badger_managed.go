@@ -221,7 +221,7 @@ func (m *managedBadgerDB) endRead(readTs uint64) {
 // under the shared commit gate, writes, and waits until the published
 // timestamp covers the write so the caller reads its own write afterwards.
 func (m *managedBadgerDB) commit(ctx context.Context, txn *badger.Txn, publication *commitPublication) error {
-	ts, err := m.commitShared(ctx, txn, publication)
+	ts, err := m.commitShared(ctx, txn, publication, nil)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,9 @@ func (m *managedBadgerDB) RunValueLogGC(ctx context.Context, discardRatio float6
 	return m.DB.RunValueLogGC(discardRatio)
 }
 
-func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, publish *commitPublication) (uint64, error) {
+// commitShared writes txn as one ordinary commit and registers its publication.
+// published, when set, is told as soon as the commit can no longer be taken back.
+func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, publish *commitPublication, published func()) (uint64, error) {
 	syncMetadata := publish != nil && publish.syncMetadata
 	if syncMetadata {
 		// Keep this memtable active until its metadata WAL is synced.
@@ -286,7 +288,7 @@ func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, pub
 	if publish != nil && !publish.metadata && publish.owner != nil && publish.owner.entityWAL != nil {
 		journal = publish.owner
 	}
-	err = m.commitDurableWrite(txn, ts, scope, actionCtx, journal)
+	err = m.commitDurableWrite(txn, ts, scope, actionCtx, journal, published)
 	m.reportNodeChanges(ts, scope)
 	if err != nil {
 		return ts, err
@@ -568,7 +570,7 @@ func (m *managedBadgerDB) openBatch() *badger.Txn {
 // commitBatch persists dictionary metadata without acknowledging an entity commit.
 // It retains the selected preparation lifetime and waits for ordered publication.
 func (m *managedBadgerDB) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	ts, err := m.commitShared(ctx, txn, &commitPublication{metadata: true})
+	ts, err := m.commitShared(ctx, txn, &commitPublication{metadata: true}, nil)
 	if err != nil {
 		return err
 	}
@@ -668,7 +670,7 @@ func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, onAssign 
 	binary.BigEndian.PutUint64(val[:], intentTs)
 	err = txn.Set(largeCommitIntentKey, val[:])
 	if err == nil {
-		err = m.commitDurableWrite(txn, intentTs, cacheWriteScope{known: true}, WithPublicationDecision(ctx, nil), nil)
+		err = m.commitDurableWrite(txn, intentTs, cacheWriteScope{known: true}, WithPublicationDecision(ctx, nil), nil, nil)
 	}
 	if err == nil {
 		// The intent must be durable before any batch is.
@@ -727,7 +729,7 @@ func (lc *largeCommit) commitBatch(ctx context.Context, txn *badger.Txn) error {
 	if txn == lc.finalTxn && lc.finalPublication != nil && lc.finalPublication.owner != nil && lc.finalPublication.owner.entityWAL != nil {
 		journal = lc.finalPublication.owner
 	}
-	if err := lc.db.commitDurableWrite(txn, ts, scope, ctx, journal); err != nil {
+	if err := lc.db.commitDurableWrite(txn, ts, scope, ctx, journal, nil); err != nil {
 		return err
 	}
 	lc.lastTs = ts
@@ -737,13 +739,12 @@ func (lc *largeCommit) commitBatch(ctx context.Context, txn *badger.Txn) error {
 
 // finish writes the last batch together with the intent's deletion,
 // publishes the whole commit and releases the gate. On error the caller must
-// abort.
-func (lc *largeCommit) finish(w *batchWriter, publication ...*commitPublication) error {
-	if len(publication) > 0 {
-		lc.finalPublication = publication[0]
-	}
-	if len(publication) > 0 && publication[0] != nil && publication[0].owner != nil {
-		if err := publication[0].owner.prepareStoredEntityPublication(lc.ctx); err != nil {
+// abort. published is told as soon as the gate is released: from then on the
+// commit can no longer be rolled back, and the gate may be another writer's.
+func (lc *largeCommit) finish(w *batchWriter, publish *commitPublication, published func()) error {
+	lc.finalPublication = publish
+	if publish != nil && publish.owner != nil {
+		if err := publish.owner.prepareStoredEntityPublication(lc.ctx); err != nil {
 			return err
 		}
 	}
@@ -762,16 +763,15 @@ func (lc *largeCommit) finish(w *batchWriter, publication ...*commitPublication)
 	if err != nil {
 		return err
 	}
-	var publish *commitPublication
-	if len(publication) > 0 {
-		publish = publication[0]
-	}
+	lc.reportNodeChanges()
 	lc.db.oracle.stage.register(lc.intentTs, publish)
 	if publish != nil && publish.owner != nil {
 		publish.owner.durableVersion = lc.lastTs
 	}
-	lc.reportNodeChanges()
 	lc.release()
+	if published != nil {
+		published()
+	}
 	if publish != nil {
 		lc.db.oracle.stage.apply(lc.intentTs)
 	}
@@ -1191,7 +1191,7 @@ func (r *restoreBatches) openBatch() *badger.Txn {
 }
 
 func (r *restoreBatches) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	err := r.db.commitDurableWrite(txn, r.restoreTs, r.projection.scope(), ctx, nil)
+	err := r.db.commitDurableWrite(txn, r.restoreTs, r.projection.scope(), ctx, nil, nil)
 	r.projection = physicalCacheProjection{}
 	return err
 }

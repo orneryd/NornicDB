@@ -84,14 +84,13 @@ func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
 func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, nodeID NodeID, vectors bool, v readVisibility) (*Node, error) {
 	hydration := nodeItemQueryMetadata
 	var reader *embeddingRecordReader
-	var complete bool
 	if vectors {
 		hydration = nodeItemFullEmbeddings
 		// A write target's chunks may be read again by its commit's
 		// stored-entity captures, which decode through the same memo
 		// (embeddingChunkDecodes).
 		if tx.readingWriteTarget {
-			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, chunkMode: retainPredecessorChunk, completeChunkRead: &complete}
+			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, chunkMode: retainPredecessorChunk}
 		}
 	}
 	var node *Node
@@ -105,7 +104,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		}
 		var decoded *Node
 		if embeddingRecordsAbsent {
-			decoded = tx.engine.pinnedBodyAtCut(nodeID, snapshot.ReadTs())
+			decoded = tx.engine.pinnedBodyAtCut(nodeID, snapshot.ReadTs(), reader != nil)
 		}
 		if decoded == nil {
 			item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
@@ -125,10 +124,6 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 			return ErrNotFound
 		}
 		node = decoded
-		if complete {
-			tx.chunkReadSource = decoded
-			tx.chunkSourceReadTS = snapshot.ReadTs()
-		}
 		return nil
 	})
 	if errors.Is(err, badger.ErrKeyNotFound) {

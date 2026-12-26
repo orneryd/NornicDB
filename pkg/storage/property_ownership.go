@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/convert"
+	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // OwnedPropertyValue is implemented by a registered scalar's codec owner.
@@ -31,6 +32,91 @@ func ownedEntries(dst, src map[string]any) map[string]any {
 		dst[key] = CopyValue(value, nil)
 	}
 	return dst
+}
+
+// Private images of one transaction (the predecessor an update read, its staged
+// image, the final image it publishes, and the body cache's entry behind them)
+// hold an unchanged value once. They are never written again and never leave
+// storage without a copy, so they may refer to the same list. Values of other
+// kinds may run a caller's code when they are encoded and keep their own copy.
+
+// keptEntries copies src as ownedEntries does, but refers to the value of held
+// where src has an equal text or list under the same name.
+func keptEntries(src, held map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for key, value := range src {
+		if before, ok := held[key]; ok && sameHeldValue(value, before) {
+			dst[key] = before
+			continue
+		}
+		dst[key] = CopyValue(value, nil)
+	}
+	return dst
+}
+
+// privateImage copies node for another private image of its transaction. It has
+// chunks as its chunk vectors and refers to the texts and lists of held that
+// node leaves as they are. Everything else is its own.
+func privateImage(node *Node, chunks [][]float32, held map[string]any) *Node {
+	header := *node
+	header.Properties = nil
+	image := copyNodeWithChunks(&header, chunks)
+	image.Properties = keptEntries(node.Properties, held)
+	return image
+}
+
+// privateBody is privateImage of the body alone, without embeddings.
+func privateBody(node *Node) *Node {
+	header := *node
+	header.NamedEmbeddings = nil
+	return privateImage(&header, nil, node.Properties)
+}
+
+// referToHeld makes the values of dst that held has too refer to those of held.
+func referToHeld(dst, held map[string]any) {
+	for key, value := range dst {
+		if before, ok := held[key]; ok && sameHeldValue(value, before) {
+			dst[key] = before
+		}
+	}
+}
+
+// sameHeldValue reports that a is the text or plain list b. It alone names the
+// types that private images may share: any other value is not the same.
+func sameHeldValue(a, b any) bool {
+	switch a := a.(type) {
+	case string:
+		b, ok := b.(string)
+		return ok && a == b
+	case []byte:
+		return sameList(a, b)
+	case []string:
+		return sameList(a, b)
+	case []int64:
+		return sameList(a, b)
+	case []bool:
+		return sameList(a, b)
+	case []float32:
+		b, ok := b.([]float32)
+		return ok && (a == nil) == (b == nil) && (sameBacking(a, b) || vector.EqualRaw(a, b))
+	case []float64:
+		b, ok := b.([]float64)
+		return ok && (a == nil) == (b == nil) && (sameBacking(a, b) || slices.EqualFunc(a, b, func(x, y float64) bool { return math.Float64bits(x) == math.Float64bits(y) }))
+	}
+	return false
+}
+
+func sameList[T comparable](a []T, other any) bool {
+	b, ok := other.([]T)
+	return ok && (a == nil) == (b == nil) && (sameBacking(a, b) || slices.Equal(a, b))
+}
+
+// sameBacking reports that a and b already are one list.
+func sameBacking[T any](a, b []T) bool {
+	return len(a) != 0 && len(a) == len(b) && &a[0] == &b[0]
 }
 
 // ownRetainedValue returns value in the representation the durable decoder
@@ -118,9 +204,19 @@ func ownRetainedValue(value any) (any, bool) {
 }
 
 func ownRetainedMap(properties map[string]any) (map[string]any, bool) {
+	return retainedMap(properties, false)
+}
+
+// retainedMap is ownRetainedMap; with private, properties belong to a private
+// image, whose lists the result refers to.
+func retainedMap(properties map[string]any, private bool) (map[string]any, bool) {
 	result := make(map[string]any, len(properties))
 	exact := true
 	for key, value := range properties {
+		if private && sameHeldValue(value, value) && reflect.ValueOf(value).Len() != 0 {
+			result[key] = value
+			continue
+		}
 		owned, ok := ownRetainedValue(value)
 		result[key] = owned
 		exact = exact && ok

@@ -42,9 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the statement's memory limit (N152-431).
 - `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
   end, as GDS does; until now it made a graph with that name (N152-431).
-
-### Fixed
-
 - **MERGE no longer makes later writes copy a growing table (N152-1069).** The
   server kept each node that a `MERGE` of a single node with a label and a
   property had made outside an explicit transaction, without a limit, and each
@@ -63,6 +60,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- **A large transaction needs less memory for nodes with long texts or lists.**
+  Changing one small property of a node, or deleting it, made several copies of all
+  its properties while the transaction was open and during its COMMIT. The
+  transaction now holds an unchanged text or list of a node once, the count of nodes
+  and relationships uses the images the transaction already holds, and a unique
+  value that does not change needs no lock of its own. When it ends, the transaction
+  lets go of its images and encoded records, even if a client keeps it. What a
+  transaction sees, its conflicts and the journal's format are unchanged.
+- **The timer of an ended transaction no longer keeps it in memory.** The stopped
+  timer of the transaction timeout could hold a committed or rolled-back
+  transaction with everything it had changed until the timeout was over. The timers
+  of a Bolt transaction timeout, of an HTTP transaction and of a remote participant
+  let go of what they refer to in the same way.
 
 ## [1.5.6]
 
