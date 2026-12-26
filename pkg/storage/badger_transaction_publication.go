@@ -71,6 +71,17 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		tx.walMutationAdmission = nil
 		ctx = context.WithValue(ctx, nativeWALKey{}, admission)
 		defer admission.releaseHeld()
+	} else if owner := tx.walCommitOwner; tx.onlineNodeIndex != nil && owner != nil {
+		// Managed commits may enter directly. Reacquire the WAL before
+		// exclusive storage admission, unless the WAL wrapper already did.
+		if held, _ := ctx.Value(nativeWALKey{}).(*nativeWALAdmission); held == nil || held.owner != owner {
+			selected, admission, err := owner.beginNativeMutation(ctx)
+			if err != nil {
+				return tx.abortCommitLocked(err)
+			}
+			ctx = selected
+			defer owner.finishNativeMutation(admission)
+		}
 	}
 	// The engine's write barrier is held through publication, before listener
 	// delivery (releaseWriteBarrierLocked): exclusively for a schema transaction, so
@@ -110,7 +121,21 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return fmt.Errorf("%w: namespace %q was deleted or rewritten by maintenance after the transaction began", ErrConflict, tx.namespace)
 	}
-	if tx.schemaRuntime != nil && tx.engine.currentMVCCReadVersion(tx.namespace).CommitSequence != tx.readTS.CommitSequence {
+	if tx.onlineNodeIndex != nil {
+		if tx.schemaRuntime == nil {
+			return tx.abortCommitLocked(ErrInvalidData)
+		}
+		// Direct schema writers use the namespace publication gate. Hold
+		// it while validating the old definition and until publication.
+		lease, err := tx.schemaAdmission.beginSchemaPublication(ctx)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
+		schemaPublication = lease
+		if err := tx.reconcileOnlineNodeIndexLocked(ctx); err != nil {
+			return tx.abortCommitLocked(err)
+		}
+	} else if tx.schemaRuntime != nil && tx.engine.currentMVCCReadVersion(tx.namespace).CommitSequence != tx.readTS.CommitSequence {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return fmt.Errorf("schema snapshot changed before commit: %w", ErrConflict)
 	}
@@ -515,11 +540,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// commit's context, and every exit releases the gate before the deferred
 	// callbacks and notifications run.
 	if tx.knowledgeSchemaDirty {
-		lease, err := tx.engine.GetSchemaForNamespace(tx.namespace).beginSchemaPublication(ctx)
-		if err != nil {
-			return tx.abortCommitLocked(err)
+		if schemaPublication.schema == nil {
+			lease, err := tx.engine.GetSchemaForNamespace(tx.namespace).beginSchemaPublication(ctx)
+			if err != nil {
+				return tx.abortCommitLocked(err)
+			}
+			schemaPublication = lease
 		}
-		schemaPublication = lease
 		blob, err := EncodeSchemaDefinition(tx.knowledgeSchemaDefinition)
 		if err != nil {
 			return tx.abortCommitLocked(err)
