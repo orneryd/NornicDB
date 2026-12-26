@@ -115,6 +115,7 @@ func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserve
 	tx.indexHold, indexHold = indexHold, tx.indexHold
 	tx.indexFills = indexFills
 	tx.clearSnapshotCachesLocked()
+	tx.mixedReadCut.Store(false)
 	err = tx.refreshReadVersionForNamespaceLocked()
 	tx.engine.pruneIndexScopeFromOracle(tx.badgerDB)
 	return err
