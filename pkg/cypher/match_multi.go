@@ -1661,7 +1661,7 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 		request := storage.AdjacentEdgeRead{
 			Node: start.ID, Direction: direction, Types: match.Relationship.Types, Headers: true,
 		}
-		edges, err := store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, request))
+		edges, err := readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, request))
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return false

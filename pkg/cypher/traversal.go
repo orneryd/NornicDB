@@ -198,7 +198,7 @@ func (e *StorageExecutor) traversalEdges(ctx *TraversalContext, nodeID storage.N
 		}
 		request.Other = other
 	}
-	edges, err := e.getStorage(ctx.cancelCtx).ReadAdjacentEdges(ctx.cancelCtx, statementAdjacentRead(ctx.cancelCtx, request))
+	edges, err := readMutationAdjacentEdges(ctx.cancelCtx, e.getStorage(ctx.cancelCtx), statementAdjacentRead(ctx.cancelCtx, request))
 	if err == nil {
 		err = ctx.cancelCtx.Err()
 	}
@@ -1435,6 +1435,11 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 	// equalities before loading nodes and traversing their adjacency. The
 	// complete WHERE is still evaluated for every resulting path.
 	whereValues := match.edgeWhere
+	if err := validateEdgeCandidatePopulation(ctx, store, nil, relationship.Types, func(edge *storage.Edge) bool {
+		return len(whereValues) == 0 || e.edgeMatchesProps(edge, whereValues)
+	}); err != nil {
+		return nil, true, err
+	}
 	seen := make(map[storage.NodeID]bool)
 	add := func(id storage.NodeID) {
 		if seen[id] {
