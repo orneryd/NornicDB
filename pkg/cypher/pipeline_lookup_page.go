@@ -2,11 +2,11 @@ package cypher
 
 import (
 	"context"
-	"math"
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // pipelineLookupPage is a page over a chain of per-row node lookups: a
@@ -140,7 +140,7 @@ func (e *StorageExecutor) pipelineLookupPageFor(ctx context.Context, clauses []p
 	if topLevelKeywordIndex(ctx, window.text, "SKIP") >= 0 {
 		var ok bool
 		skip, ok = e.parseIntModifier(ctx, window.text, "SKIP")
-		if !ok || skip < 0 || skip > math.MaxInt-limit {
+		if _, fits := util.SafeIntAdd(skip, limit); !ok || !fits {
 			return nil, false
 		}
 	}

@@ -477,14 +477,7 @@ func sanitizedEmbeddingDiagnostic(err error) string {
 }
 
 func chunkCandidateLimit(limit int) int {
-	candidateLimit := limit * 3
-	if candidateLimit < minChunkCandidateLimit {
-		candidateLimit = minChunkCandidateLimit
-	}
-	if candidateLimit > maxChunkCandidateLimit {
-		candidateLimit = maxChunkCandidateLimit
-	}
-	return candidateLimit
+	return max(scaledCandidateLimit(limit, 3, maxChunkCandidateLimit), minChunkCandidateLimit)
 }
 
 func searchResultID(result SearchResult) string {

@@ -229,8 +229,12 @@ func (s *Service) boundedNodeSearchableText(node *storage.Node, query string, ma
 		}
 	}
 
+	available := 0
+	for _, value := range values {
+		available += len(value) + 1
+	}
 	var result strings.Builder
-	result.Grow(maxChars)
+	result.Grow(min(maxChars, available))
 	used := 0
 	for _, value := range values {
 		if value == "" {

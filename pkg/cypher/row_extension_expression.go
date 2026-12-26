@@ -3,8 +3,12 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
 func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, function, argument string, values map[string]interface{}) (value interface{}, matched bool, resolved bool, err error) {
@@ -103,39 +107,8 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		if !ok {
 			return nil, true, false, nil
 		}
-		if len(arguments) < 2 || len(arguments) > 3 {
-			return nil, true, false, argumentCountError(name, "2..3", len(arguments))
-		}
-		text, textOK := arguments[0].(string)
-		if arguments[0] != nil && !textOK {
-			return nil, true, false, typeNameMismatchError("String", cypherTypeName(arguments[0]))
-		}
-		var length int
-		if arguments[1] != nil {
-			var lengthOK bool
-			length, lengthOK = toInt(arguments[1])
-			if !lengthOK {
-				return nil, true, false, typeNameMismatchError("Integer", cypherTypeName(arguments[1]))
-			}
-			if length < 0 {
-				return nil, true, false, nil
-			}
-		}
-		padding := " "
-		if len(arguments) == 3 {
-			value, paddingOK := arguments[2].(string)
-			if arguments[2] != nil && !paddingOK {
-				return nil, true, false, typeNameMismatchError("String", cypherTypeName(arguments[2]))
-			}
-			padding = value
-			if arguments[2] != nil && padding == "" {
-				return nil, true, false, nil
-			}
-		}
-		if arguments[0] == nil || arguments[1] == nil || (len(arguments) == 3 && arguments[2] == nil) {
-			return nil, true, true, nil
-		}
-		return padRowString(text, length, padding, name == "lpad"), true, true, nil
+		value, resolved, err := padFunction(ctx, name, arguments)
+		return value, true, resolved, err
 	case "format":
 		value, _, resolved, err := e.evaluateRowGraphFunction(ctx, function, argument, values)
 		return value, true, resolved, err
@@ -251,24 +224,112 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 	return nil, false, false, nil
 }
 
-func padRowString(value string, length int, padding string, left bool) string {
-	characters := []rune(value)
-	if len(characters) >= length {
-		return string(characters[:length])
+// padFunction is lpad(text, length[, padding]) and rpad with their arguments
+// worked out. resolved is false for a length or a padding they cannot take.
+func padFunction(ctx context.Context, name string, arguments []interface{}) (value interface{}, resolved bool, err error) {
+	if len(arguments) < 2 || len(arguments) > 3 {
+		return nil, false, argumentCountError(name, "2..3", len(arguments))
 	}
-	padCharacters := []rune(padding)
-	needed := length - len(characters)
-	result := make([]rune, 0, length)
+	text, textOK := arguments[0].(string)
+	if arguments[0] != nil && !textOK {
+		return nil, false, typeNameMismatchError("String", cypherTypeName(arguments[0]))
+	}
+	var length int
+	if arguments[1] != nil {
+		var lengthOK bool
+		length, lengthOK = toInt(arguments[1])
+		if !lengthOK {
+			return nil, false, typeNameMismatchError("Integer", cypherTypeName(arguments[1]))
+		}
+		if length < 0 {
+			return nil, false, nil
+		}
+	}
+	padding := " "
+	if len(arguments) == 3 {
+		value, paddingOK := arguments[2].(string)
+		if arguments[2] != nil && !paddingOK {
+			return nil, false, typeNameMismatchError("String", cypherTypeName(arguments[2]))
+		}
+		padding = value
+		if arguments[2] != nil && padding == "" {
+			return nil, false, nil
+		}
+	}
+	if arguments[0] == nil || arguments[1] == nil || (len(arguments) == 3 && arguments[2] == nil) {
+		return nil, true, nil
+	}
+	padded, err := padText(ctx, text, length, padding, name == "lpad")
+	return padded, err == nil, err
+}
+
+// maxPaddedTextLength is the size of the longest string that Bolt can carry.
+const maxPaddedTextLength = math.MaxInt32
+
+// padText is lpad and rpad: value cut or filled with padding to length
+// characters. The length is a number of the statement and nothing the size of it
+// is there yet, so it is held against the longest text and the memory limits of
+// the transaction before any of it is built. The limit holds for each call; like
+// every value of an expression, the result counts again once a row keeps it.
+func padText(ctx context.Context, value string, length int, padding string, left bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	needed := length - utf8.RuneCountInString(value)
+	if needed <= 0 {
+		return validCharacters(firstCharacters(value, length)), nil
+	}
+	if length > maxPaddedTextLength {
+		return "", localizedStatusError("Neo.ClientError.Statement.ArgumentError", "InvalidArgumentValue", localization.CypherCorePaddedTextTooLong(length, maxPaddedTextLength))
+	}
+	value, padding = validCharacters(value), validCharacters(firstCharacters(padding, needed))
+	unit := utf8.RuneCountInString(padding)
+	units, rest := needed/unit, firstCharacters(padding, needed%unit)
+	size := len(value) + units*len(padding) + len(rest)
+	memory := memoryScopeFromContext(ctx)
+	mark := memory.mark()
+	defer memory.releaseSince(mark)
+	if err := memory.grow(stringHeaderBytes + int64(size)); err != nil {
+		return "", err
+	}
+	var text strings.Builder
+	text.Grow(size)
 	if !left {
-		result = append(result, characters...)
+		text.WriteString(value)
 	}
-	for index := 0; index < needed; index++ {
-		result = append(result, padCharacters[index%len(padCharacters)])
+	const blockBytes = 32 << 10
+	blockUnits := max(1, min(units, blockBytes/len(padding)))
+	block := strings.Repeat(padding, blockUnits) // one unit is the padding itself
+	for ; units > 0; units -= blockUnits {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		text.WriteString(block[:min(units, blockUnits)*len(padding)])
 	}
+	text.WriteString(rest)
 	if left {
-		result = append(result, characters...)
+		text.WriteString(value)
 	}
-	return string(result)
+	return text.String(), nil
+}
+
+// validCharacters is text with U+FFFD for each byte that is no character.
+func validCharacters(text string) string {
+	if utf8.ValidString(text) {
+		return text
+	}
+	return string([]rune(text))
+}
+
+// firstCharacters is the first count characters of text, or all of it.
+func firstCharacters(text string, count int) string {
+	for position := range text {
+		if count == 0 {
+			return text[:position]
+		}
+		count--
+	}
+	return text
 }
 
 func (e *StorageExecutor) evaluateRowTemporalComponent(ctx context.Context, name, argument string, values map[string]interface{}) (interface{}, bool, bool, error) {

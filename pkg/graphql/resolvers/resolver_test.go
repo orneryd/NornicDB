@@ -3,6 +3,7 @@ package resolvers
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -2222,4 +2223,30 @@ func TestEventBrokerCloseAdditionalCoverage(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = <-relDeleted
 	assert.False(t, ok)
+}
+
+// The end of a page that a request puts as far away as it likes is the last node.
+func TestQueryAllPagesWithTheLargestLimit(t *testing.T) {
+	db := testDB(t)
+	resolver := NewResolver(db, testutil.DatabaseManager(t, db))
+	qr := &queryResolver{resolver}
+	for range 3 {
+		_, err := resolver.executeCypher(t.Context(), "CREATE (:Person)-[:KNOWS]->(:Person)", nil, "")
+		require.NoError(t, err)
+	}
+	limit := math.MaxInt
+	for offset, want := range map[int][2]int{0: {6, 3}, 1: {5, 2}, 100: {0, 0}, math.MaxInt: {0, 0}} {
+		nodes, err := qr.queryAllNodes(t.Context(), nil, &limit, &offset)
+		require.NoError(t, err)
+		require.Len(t, nodes, want[0])
+		edges, err := qr.queryAllRelationships(t.Context(), nil, &limit, &offset)
+		require.NoError(t, err)
+		require.Len(t, edges, want[1])
+	}
+	for _, page := range [][2]int{{1, -1}, {-1, 0}} {
+		_, err := qr.queryAllNodes(t.Context(), nil, &page[0], &page[1])
+		require.Error(t, err, "%v", page)
+		_, err = qr.queryAllRelationships(t.Context(), nil, &page[0], &page[1])
+		require.Error(t, err, "%v", page)
+	}
 }

@@ -311,11 +311,7 @@ func (b *FileStoreBruteForceCandidateGen) searchExactCandidates(ctx context.Cont
 
 	candidateLimit := boundCandidateLimit(k)
 	normalizedQuery := vector.Normalize(query)
-	initialCap := candidateLimit
-	if initialCap > 1024 {
-		initialCap = 1024
-	}
-	candidates := make([]Candidate, 0, initialCap)
+	candidates := make([]Candidate, 0, util.LimitCap(candidateLimit))
 
 	// Explicit brute-force path over file-backed vectors.
 	if err := b.vectorStore.IterateChunked(4096, func(ids []string, vecs [][]float32) error {
@@ -354,8 +350,7 @@ type HNSWCandidateGen struct {
 }
 
 func (h *HNSWCandidateGen) preferredCandidateDepth(target, maximum int) int {
-	preferred := max(200, target*4)
-	return min(preferred, maximum)
+	return min(max(200, scaledCandidateLimit(target, 4, math.MaxInt)), maximum)
 }
 
 // NewHNSWCandidateGen creates a new HNSW candidate generator.
@@ -853,7 +848,7 @@ func (p *VectorSearchPipeline) scoreNodes(ctx context.Context, query []float32, 
 			break
 		}
 	}
-	out := make([]ScoredCandidate, 0, min(next, max(k, 0)+1))
+	out := make([]ScoredCandidate, 0, min(next, util.SaturatingAdd(max(k, 0), 1)))
 	for _, n := range nodes[:next] {
 		if n.scored && n.best.Score >= minSimilarity {
 			out = append(out, n.best)

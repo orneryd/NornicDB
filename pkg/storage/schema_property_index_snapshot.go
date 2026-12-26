@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // propertyIndexRead distinguishes the exact bound filtering of ordered ID APIs
@@ -378,10 +379,7 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 			for _, key := range group {
 				size += len(idx.values[key]) + len(pending[key])
 			}
-			if size < request.limit {
-				size = request.limit
-			}
-			snapshot.ids = make([]NodeID, 0, size)
+			snapshot.ids = make([]NodeID, 0, max(size, util.LimitCap(request.limit)))
 			sized = true
 		}
 		start := len(snapshot.ids)
