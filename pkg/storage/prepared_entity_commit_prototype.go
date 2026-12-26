@@ -283,28 +283,15 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 			registry := tx.engine.storedEntityObservers.Load()
 			countsOnly := registry != nil && (*registry)[tx.namespace].countsOnly
 			operations := slices.Clone(tx.operations)
-			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly, preparedOperations: operations})
+			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly})
 			if err != nil {
 				return err
 			}
-			// After-images are private copies made by staging. The frame is
-			// detached and parked, so retain them instead of cloning every
-			// vector again. Before-image bodies and named vectors stay detached;
-			// their chunk slices are already transaction-owned and immutable.
-			// Reconciliation copies chunks before exposing them on caller input,
-			// and public diagnostics and listener delivery retain separate copies.
-			for i := range operations {
-				if err := preparationContext.Err(); err != nil {
-					return err
-				}
-				// A staged predecessor already belongs to this transaction. Later writes
-				// replace that image, preserving the version held by this operation.
-				// Count-only capture may already have detached this exact predecessor.
-				if old := operations[i].OldNode; old != nil && !operations[i].nodePriorStaged && old == tx.operations[i].OldNode {
-					operations[i].OldNode = copyNodeWithChunks(old, old.ChunkEmbeddings)
-				}
-				operations[i].OldEdge = copyEdge(operations[i].OldEdge)
-			}
+			// The images are private to the transaction: staging copied each
+			// after-image, and an update or a delete read its predecessor for
+			// itself. The frame is parked and nothing writes them again, so it
+			// retains them. Public diagnostics and listener delivery make their
+			// own copies.
 			nodes, edges, endpoints, err := tx.pendingEntityAuthorityKeysLocked(preparationContext)
 			if err != nil {
 				return err
@@ -331,7 +318,7 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 				if err != nil {
 					return nil, err
 				}
-				var nodeImages []*Node
+				var nodeImages []nodeValueImage
 				var edgeImages []*Edge
 				for _, op := range operations {
 					if err := keyContext.Err(); err != nil {
@@ -339,10 +326,10 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 						return nil, err
 					}
 					if op.Node != nil {
-						nodeImages = append(nodeImages, op.Node)
+						nodeImages = append(nodeImages, nodeValueImage{node: op.Node, other: op.OldNode})
 					}
 					if op.OldNode != nil {
-						nodeImages = append(nodeImages, op.OldNode)
+						nodeImages = append(nodeImages, nodeValueImage{node: op.OldNode, other: op.Node})
 					}
 					if op.Edge != nil {
 						edgeImages = append(edgeImages, op.Edge)

@@ -36,7 +36,7 @@ var (
 	// Exact empty-range indexes share one transaction-local publication owner.
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
 	// A transaction indexes its pending creates in operation order under tx.mu.
-	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
+	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked", "pkg/storage.BadgerTransaction.releaseStagedImagesLocked"}}
 	// Physical scope generation changes are owned independently of timestamps.
 	// The snapshot capture reads both families; node candidate planning also
 	// compares the node generation before reusing a complete changed-ID scope.
@@ -164,7 +164,7 @@ var fieldClasses = map[string]fieldRow{
 	// Runtime publication order is assigned only by stage registration, not an entity MVCC field.
 	"pkg/storage.commitPublication.ts": {class: "publication-order", owners: []string{"pkg/storage.publicationStage.register"}},
 	// The commit's physical version, for the index entries it publishes.
-	"pkg/storage.commitCacheImages.version": {class: "publication-order", owners: []string{"pkg/storage.commitWriter.runPublication"}, readers: []string{
+	"pkg/storage.commitCacheImages.version": {class: "publication-order", owners: []string{"pkg/storage.commitWriter.publishDerivedState"}, readers: []string{
 		"pkg/storage.BadgerEngine.publishCommitOperations", "pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed"}},
 	// An accepted command's pending reports reach its outer receipt in the
 	// order their cause arose: ObservePending sequences a cause, and
@@ -225,7 +225,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.pendingNodeCountDelta":           {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.createNode", "pkg/storage.BadgerTransaction.recordNodeDeletionLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.PendingNodeCountDelta"}},
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
-	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
+	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.completeCommitLocked", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
 	// Direct entity writes stage positional changes alongside the entity
 	// update and publish them through the same commit writer.
 	"pkg/storage.entityWriteContext.positional": {class: "derived-count", owners: []string{
@@ -451,8 +451,14 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.nodeCacheBytes":                    {class: "read cache"},
 	"pkg/storage.BadgerEngine.mvccLegacyGlobalSeed":              {class: "MVCC sequence"},
 	"pkg/storage.BadgerEngine.storageVersion":                    {class: "store metadata"},
-	"pkg/storage.BadgerTransaction.chunkSourceReadTS":            {class: "transaction snapshot for cached vector chunks"},
 	"pkg/storage.BadgerTransaction.badgerReadTs":                 {class: "transaction snapshot"},
+	"pkg/storage.BadgerTransaction.endedOperations":              {class: "number of operations of an ended transaction"},
+	"pkg/storage.BadgerTransaction.counterMax":                   {class: "ID counters a written commit saves (completeCommitLocked)"},
+	"pkg/storage.bufferedCommit.counterNodeMax":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.counterEdgeMax":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.labelDeltas":                     {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.edgeTypeDeltas":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.edgeTypeLabelDeltas":             {class: "count or counter handed over with a buffered commit"},
 	"pkg/storage.BadgerTransaction.bufferEpoch":                  {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.lifecycleSeq":                 {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.pendingWrites":                {class: "transaction staging size"},

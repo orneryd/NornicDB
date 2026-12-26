@@ -116,7 +116,7 @@ func TestTemporalRelationshipValueLockKeyDomain(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, edgeKeys, 1, "a temporal relationship group reserves exactly one commit key")
 			stored := &Node{ID: "test:n1", Labels: []string{node.Label}, Properties: values}
-			nodeKeys, err := schema.appendConstraintValueKeys(t.Context(), nil, []*Node{stored}, nil)
+			nodeKeys, err := schema.appendConstraintValueKeys(t.Context(), nil, []nodeValueImage{{node: stored}}, nil)
 			require.NoError(t, err)
 			require.Len(t, nodeKeys, 1)
 

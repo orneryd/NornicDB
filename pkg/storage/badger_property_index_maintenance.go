@@ -142,7 +142,7 @@ func (b *BadgerEngine) publishUniqueValues(schema *SchemaManager, states commitS
 			for property, value := range old.Properties {
 				// Keeping the claim is essential even when another constraint's
 				// publication blocks: trusted readers must never see it absent.
-				if retainsNodeUniqueClaim(accepted, schema, label, property, value, pair.after) {
+				if retainsNodeUniqueClaim(accepted, schema, label, property, old, pair.after) {
 					continue
 				}
 				_ = schema.ApplyUniqueValue(accepted, label, property, value, id, RetiredUniqueClaim)
@@ -162,10 +162,10 @@ func (b *BadgerEngine) publishUniqueValues(schema *SchemaManager, states commitS
 	}
 }
 
-// retainsNodeUniqueClaim compares the canonical claim identity, not Go value
-// identity: numeric widths, lists and temporal values use the same keys
-// as validation and publication. Unconstrained properties have no claim to retire.
-func retainsNodeUniqueClaim(ctx context.Context, schema *SchemaManager, label, property string, before any, after *Node) bool {
+// retainsNodeUniqueClaim reports that an update from before to after leaves the
+// registered claim of property on its node (nodeKeepsValues). Unconstrained
+// properties have no claim to retire.
+func retainsNodeUniqueClaim(ctx context.Context, schema *SchemaManager, label, property string, before, after *Node) bool {
 	if err := schema.mu.RLockContext(ctx); err != nil {
 		return false
 	}
@@ -174,17 +174,6 @@ func retainsNodeUniqueClaim(ctx context.Context, schema *SchemaManager, label, p
 	if !constrained {
 		return true
 	}
-	if after == nil || !slices.Contains(after.Labels, label) {
-		return false
-	}
-	next, exists := after.Properties[property]
-	if !exists {
-		return false
-	}
-	beforeKey, beforeOK, err := indexValueKey(ctx, before)
-	if err != nil || !beforeOK {
-		return false
-	}
-	afterKey, afterOK, err := indexValueKey(ctx, next)
-	return err == nil && afterOK && beforeKey == afterKey
+	kept, err := nodeKeepsValues(ctx, label, before, after, property)
+	return err == nil && kept
 }
