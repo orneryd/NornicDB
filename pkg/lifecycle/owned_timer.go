@@ -10,6 +10,7 @@ import (
 // or until its actual return. A failed Stop never reports completion.
 type OwnedTimer struct {
 	timer      *time.Timer
+	fn         *TimerFunc
 	mu         sync.Mutex
 	release    func()
 	stopCancel func() bool
@@ -26,7 +27,8 @@ func AfterFuncOwned(ctx context.Context, arm func(time.Duration, func()) *time.T
 		return nil
 	}
 	t := &OwnedTimer{release: release}
-	t.timer = arm(delay, func() { defer t.complete(); fn() })
+	t.fn = NewTimerFunc(func() { defer t.complete(); fn() })
+	t.timer = arm(delay, t.fn.Run)
 	stop := context.AfterFunc(ctx, func() { t.Stop() })
 	t.mu.Lock()
 	completed := t.completed
@@ -59,6 +61,7 @@ func (t *OwnedTimer) Stop() bool {
 	}
 	stopped := t.timer.Stop()
 	if stopped {
+		t.fn.Release()
 		t.complete()
 	}
 	return stopped

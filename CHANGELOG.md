@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value that does not change needs no lock of its own. When it ends, the transaction
   lets go of its images and encoded records, even if a client keeps it. What a
   transaction sees, its conflicts and the journal's format are unchanged.
+- **The timer of an ended transaction no longer keeps it in memory.** The stopped
+  timer of the transaction timeout could hold a committed or rolled-back
+  transaction with everything it had changed until the timeout was over. The timers
+  of a Bolt transaction timeout, of an HTTP transaction and of a remote participant
+  let go of what they refer to in the same way.
 
 ## [1.5.6]
 
