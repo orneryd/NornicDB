@@ -42,9 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the statement's memory limit (N152-431).
 - `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
   end, as GDS does; until now it made a graph with that name (N152-431).
-
-### Fixed
-
 - **MERGE no longer makes later writes copy a growing table (N152-1069).** The
   server kept each node that a `MERGE` of a single node with a label and a
   property had made outside an explicit transaction, without a limit, and each
@@ -63,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+
+### Performance
+
+- Need less memory for imports, flushes and compactions. A table that is being
+  written keeps its finished blocks. Before, every uncompressed block stayed until
+  the file was complete, synced and opened, with Snappy and Zstd also a worst-case
+  output buffer for each of them (N152-1213, N152-1200, N152-1201, N152-1212).
 
 ## [1.5.6]
 
