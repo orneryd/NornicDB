@@ -134,12 +134,19 @@ and replay of a prefix that extends beyond the sliding window.
 `SAGA_ARCH_PROFILE=1` with `TestArchitectureThroughput` compares 32 steady
 decode steps against the original one-pass path, excluding load and prefill.
 Set `SAGA_MLX_CHECKPOINT` to the directory containing the trained sidecars
-to measure the pilot rather than the seeded test weights. On Apple Silicon:
+to measure the pilot rather than the seeded test weights:
 
 ```bash
+# Apple Silicon
 SAGA_ARCH_PROFILE=1 SAGA_METAL=1 SAGA_MODEL=/path/to/weights \
   SAGA_MLX_CHECKPOINT=/path/to/weights/pilot \
   CGO_ENABLED=1 go test -tags nolocalllm -count=1 -v ./plugins/heimdall/saga \
+  -run '^TestArchitectureThroughput$'
+
+# Linux with a Vulkan loader and compute driver
+SAGA_ARCH_PROFILE=1 SAGA_VULKAN=1 SAGA_MODEL=/path/to/weights \
+  SAGA_MLX_CHECKPOINT=/path/to/weights/pilot \
+  CGO_ENABLED=0 go test -count=1 -v ./plugins/heimdall/saga \
   -run '^TestArchitectureThroughput$'
 ```
 
@@ -149,21 +156,30 @@ across two output rows per SIMD group, an approach also used in
 Metal rearranges the loaded T64 weights into nonzero and negative bit masks
 and computes the signed dot products exactly using population counts. The
 checkpoint format is unchanged.
-The three recurrent input projections share one Metal dispatch. The hybrid
-query and latent projections also dispatch together, as do pairs of selected
-expert gates. Attention reduction, expert selection, and authorization checks
-still run through the same Go paths.
+The three recurrent input projections share a dispatch. The hybrid query
+and latent projections also dispatch together, as do pairs of selected
+expert gate and down projections. Vulkan reuses recorded projection commands
+and uses integer bit-plane kernels on devices with the required compute
+subgroup features. The Vulkan recurrent path uses Go normalization and
+rounding for parity; its dense ELR gate uses the CPU SIMD implementation
+when available. Attention reduction, expert selection, and authorization
+checks run in Go on both devices.
 
 A two-loop token applies 48 backbone layers and the vocabulary head. They
 use about 972 MB of packed weight data per token if streamed once, or about
 354 GB/s at 364 tokens/s. Including FP32 FiLM and dense loop gates brings
-the estimate to about 382 GB/s, before hybrid projections and command
-overhead. These are traffic estimates, not throughput measurements.
+the unified-memory estimate to about 382 GB/s, before hybrid projections
+and command overhead. These are traffic estimates.
 
-On an M2 Max, the trained two-loop pilot measured 41.8 tokens/s over 32
-decode steps, excluding prefill. The original single-pass checkpoint
-measured 175.2 tokens/s in the same run. A separate 1 GiB Metal streaming
-read test reached about 365 GB/s; it did not run the model.
+| Hardware | 32-step two-loop pilot decode | Separate streaming read |
+|---|---:|---:|
+| Apple M2 Max, Metal | 42.9–43.9 tokens/s | about 365 GB/s |
+| Radeon VII, Vulkan | 12.2–12.8 tokens/s | about 675 GB/s |
+
+The decode numbers exclude prefill and model loading. The streaming probes
+used different buffer sizes (1 GiB on Metal and 512 MiB on Vulkan) and did
+not run inference. The Vulkan read figure includes dispatch time. These
+measurements do not establish a model throughput ceiling.
 
 For gradient-based Wikipedia continuation on Louise, use the
 [MLX training and export recipe](training/README.md). The native Go

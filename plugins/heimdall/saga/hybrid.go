@@ -251,17 +251,21 @@ func hybridProject(backend projector, name string, x []float32, rows int) ([]flo
 }
 
 type pairedProjector interface {
-	MultiplySharedPair([2]string, []float32, [2]int) ([]float32, error)
+	MultiplyPair([2]string, []float32, [2]int, bool) ([]float32, error)
 }
 
-// Q and KV, or two selected expert gates, read the same activation. Submit
-// their independent projections together when the backend can share it.
-func hybridProjectPair(backend projector, names [2]string, x []float32, rows [2]int) ([2][]float32, error) {
+// Independent hybrid projections can share a submission. A nil second
+// input means both matrices read the same activation.
+func hybridProjectPair(backend projector, names [2]string, inputs [2][]float32, rows [2]int) ([2][]float32, error) {
 	var result [2][]float32
+	shared := inputs[1] == nil
+	if shared {
+		inputs[1] = inputs[0]
+	}
 	paired, ok := backend.(pairedProjector)
 	if !ok {
 		for i, name := range names {
-			y, err := hybridProject(backend, name, x, rows[i])
+			y, err := hybridProject(backend, name, inputs[i], rows[i])
 			if err != nil {
 				return result, err
 			}
@@ -269,20 +273,33 @@ func hybridProjectPair(backend projector, names [2]string, x []float32, rows [2]
 		}
 		return result, nil
 	}
-	a, scale, err := hybridInput(names[0], x)
+	a, firstScale, err := hybridInput(names[0], inputs[0])
 	if err != nil {
 		return result, err
 	}
-	if a == nil {
+	if a == nil && shared {
 		return [2][]float32{make([]float32, rows[0]), make([]float32, rows[1])}, nil
 	}
-	y, err := paired.MultiplySharedPair(names, a, rows)
+	secondScale := firstScale
+	if !shared {
+		b, scale, err := hybridInput(names[1], inputs[1])
+		if err != nil {
+			return result, err
+		}
+		cols := len(inputs[0])
+		packed := make([]float32, 2*cols)
+		copy(packed, a)
+		copy(packed[cols:], b)
+		a, secondScale = packed, scale
+	}
+	y, err := paired.MultiplyPair(names, a, rows, shared)
 	if err != nil {
 		return result, err
 	}
 	result = [2][]float32{y[:rows[0]:rows[0]], y[rows[0]:]}
+	scales := [2]float32{firstScale, secondScale}
 	for i, name := range names {
-		if err := rescaleHybrid(name, result[i], scale); err != nil {
+		if err := rescaleHybrid(name, result[i], scales[i]); err != nil {
 			return result, err
 		}
 	}
@@ -291,7 +308,7 @@ func hybridProjectPair(backend projector, names [2]string, x []float32, rows [2]
 
 func (g *hybridGroup) attention(backend projector, member int, z []float32, cache *latentCache) ([]float32, error) {
 	layer := g.layers[member]
-	projections, err := hybridProjectPair(backend, [2]string{layer.query, layer.kv}, z, [2]int{hybridQueryWidth(member), latentWidth})
+	projections, err := hybridProjectPair(backend, [2]string{layer.query, layer.kv}, [2][]float32{z}, [2]int{hybridQueryWidth(member), latentWidth})
 	if err != nil {
 		return nil, err
 	}
@@ -350,37 +367,40 @@ func (g *hybridGroup) moe(backend projector, z, shared, scores []float32, top in
 		weights[i] = float32(math.Exp(float64(weights[i] - peak)))
 		sum += weights[i]
 	}
-	var gates [sparseExperts][]float32
-	if _, ok := backend.(pairedProjector); ok {
-		for i := 0; i+1 < len(chosen); i += 2 {
-			names := [2]string{g.experts[chosen[i]][0], g.experts[chosen[i+1]][0]}
-			pair, err := hybridProjectPair(backend, names, z, [2]int{2 * expertWidth, 2 * expertWidth})
-			if err != nil {
-				return err
-			}
-			gates[i], gates[i+1] = pair[0], pair[1]
-		}
-	}
-	for i, expert := range chosen {
-		pair := gates[i]
-		if pair == nil {
-			var err error
-			pair, err = hybridProject(backend, g.experts[expert][0], z, 2*expertWidth)
-			if err != nil {
-				return err
-			}
-		}
-		for j, v := range pair[:expertWidth] {
-			pair[j] = v * sigmoid(v) * pair[j+expertWidth]
-		}
-		y, err := hybridProject(backend, g.experts[expert][1], pair[:expertWidth], width)
-		if err != nil {
-			return err
-		}
+	add := func(i int, y []float32) {
 		weight := weights[i] / sum
 		for j, value := range y {
 			shared[j] += weight * value
 		}
+	}
+	first := 0
+	if _, ok := backend.(pairedProjector); ok {
+		for ; first+1 < len(chosen); first += 2 {
+			expertA, expertB := g.experts[chosen[first]], g.experts[chosen[first+1]]
+			gates, err := hybridProjectPair(backend, [2]string{expertA[0], expertB[0]}, [2][]float32{z}, [2]int{2 * expertWidth, 2 * expertWidth})
+			if err != nil {
+				return err
+			}
+			inputs := [2][]float32{swiglu(gates[0]), swiglu(gates[1])}
+			outputs, err := hybridProjectPair(backend, [2]string{expertA[1], expertB[1]}, inputs, [2]int{width, width})
+			if err != nil {
+				return err
+			}
+			add(first, outputs[0])
+			add(first+1, outputs[1])
+		}
+	}
+	for i := first; i < len(chosen); i++ {
+		expert := g.experts[chosen[i]]
+		pair, err := hybridProject(backend, expert[0], z, 2*expertWidth)
+		if err != nil {
+			return err
+		}
+		y, err := hybridProject(backend, expert[1], swiglu(pair), width)
+		if err != nil {
+			return err
+		}
+		add(i, y)
 	}
 	return nil
 }

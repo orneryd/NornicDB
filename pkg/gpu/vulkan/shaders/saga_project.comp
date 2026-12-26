@@ -1,4 +1,8 @@
 #version 450
+#ifdef SAGA_BITPLANES
+#extension GL_GOOGLE_include_directive : require
+#include "saga_bitdot.glsl"
+#endif
 layout(local_size_x=64) in;
 struct Slot {float data[33540];};
 layout(binding=0,std430) buffer Scratch { Slot slots[16]; };
@@ -8,6 +12,32 @@ layout(push_constant) uniform Params { uint layer; uint op; };
 const uint D=2560,F=2560,PAIR=10240,OUT=24064,Q=26624,SCALE=33536;
 shared float partial[64];
 void main(){
+#ifdef SAGA_BITPLANES
+    uint row=2*(gl_WorkGroupID.x*gl_NumSubgroups+gl_SubgroupID);
+    uint blocks=op==5?216:80;
+    uint dest=op==1||op==2?PAIR+(op-1)*D:Q;
+    uint meta=op==1||op==2?PAIR+2*D+op*2:SCALE;
+    uint first=4+row*blocks*2,second=first+blocks*2;
+    ivec2 sum=ivec2(0);
+    for(uint j=gl_SubgroupInvocationID;j<blocks;j+=gl_SubgroupSize){
+        uint a[8];
+        [[unroll]] for(uint b=0;b<8;b++)a[b]=floatBitsToUint(s[dest+8*j+b]);
+        uvec2 u=uvec2(w[first+2*j],w[first+2*j+1]), v=uvec2(w[second+2*j],w[second+2*j+1]);
+        sum+=sagaPlaneDot(u,v,a);
+    }
+    ivec2 dots=subgroupAdd(sum);
+    if(subgroupElect()){
+        vec2 y=vec2(dots)*unpackHalf2x16(w[0]).x*s[meta];
+        if(op==5){
+            s[row]+=y.x;
+            s[row+1]+=y.y;
+        }else{
+            uint offset=(op<3?F+op*D:op==3?OUT:PAIR)+row;
+            s[offset]=y.x;
+            s[offset+1]=y.y;
+        }
+    }
+#else
     uint row=gl_WorkGroupID.x,lane=gl_LocalInvocationID.x;
     uint blocks=op==5?108:40;
     uint dest=op==1||op==2?PAIR+(op-1)*D:Q;
@@ -34,4 +64,5 @@ void main(){
         if(op==5)s[row]+=y;
         else s[(op<3?F+op*D:op==3?OUT:PAIR)+row]=y;
     }
+#endif
 }

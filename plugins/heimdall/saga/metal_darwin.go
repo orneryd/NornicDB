@@ -12,7 +12,7 @@ void *saga_upload(void *device,const void *data,size_t bytes);
 void *saga_upload_floats(void *device,const void *data,size_t bytes);
 int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows,unsigned count);
 int saga_mul_recurrent(void *device,void *forget,void *input,void *gate,const void *x,void *y,unsigned count);
-int saga_mul_pair(void *device,void *first,void *second,const void *x,void *y,unsigned cols,unsigned firstRows,unsigned secondRows);
+int saga_mul_pair(void *device,void *first,void *second,const void *x,void *y,unsigned cols,unsigned firstRows,unsigned secondRows,int shared);
 void saga_drop(void *object);
 void saga_profile(void *device,int enable,double *gpu,double *wait);
 int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
@@ -107,7 +107,7 @@ func (p *metalProjector) prepareToken(m *model) error {
 	return nil
 }
 
-func (p *metalProjector) prepareLoopBlocks(m *model) error {
+func (p *metalProjector) prepareELR(m *model) error {
 	upload := func(data []float32) unsafe.Pointer {
 		return C.saga_upload_floats(p.device, unsafe.Pointer(&data[0]), C.size_t(4*len(data)))
 	}
@@ -234,8 +234,16 @@ func (m *metalProjector) Multiply(key string, x []float32, rows int) ([]float32,
 	return m.MultiplyFixedBatch(key, x, len(x), rows)
 }
 
-func (m *metalProjector) MultiplySharedPair(names [2]string, x []float32, rows [2]int) ([]float32, error) {
+func (m *metalProjector) MultiplyPair(names [2]string, x []float32, rows [2]int, shared bool) ([]float32, error) {
 	cols := len(x)
+	var share C.int
+	if shared {
+		share = 1
+	} else if cols%2 == 0 {
+		cols /= 2
+	} else {
+		return nil, errors.New("invalid Metal paired projection input")
+	}
 	if cols < 64 || cols > 6912 || cols%64 != 0 {
 		return nil, errors.New("invalid Metal paired projection input")
 	}
@@ -249,7 +257,7 @@ func (m *metalProjector) MultiplySharedPair(names [2]string, x []float32, rows [
 	}
 	y := make([]float32, rows[0]+rows[1])
 	if C.saga_mul_pair(m.device, weights[0], weights[1], unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]),
-		C.uint(cols), C.uint(rows[0]), C.uint(rows[1])) == 0 {
+		C.uint(cols), C.uint(rows[0]), C.uint(rows[1]), share) == 0 {
 		return nil, errors.New("Metal paired projection failed")
 	}
 	return y, nil

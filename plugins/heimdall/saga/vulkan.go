@@ -4,8 +4,10 @@ package saga
 
 import (
 	"fmt"
-	"github.com/orneryd/nornicdb/pkg/gpu/vulkan"
 	"unsafe"
+
+	"github.com/orneryd/nornicdb/pkg/gpu/vulkan"
+	"github.com/orneryd/nornicdb/pkg/simd"
 )
 
 type gpu struct {
@@ -21,7 +23,7 @@ func (g *gpu) Multiply(key string, x []float32, rows int) ([]float32, error) {
 
 func (g *gpu) Upload(key string, data []byte) error {
 	if key == "lm_head" {
-		return g.Ternary.Upload(key, data)
+		return g.Ternary.UploadSAGAHead(key, data)
 	}
 	return g.UploadSAGA(key, data)
 }
@@ -73,6 +75,22 @@ func (g *gpu) prepareToken(m *model) error {
 			return g.SAGAStep(x, nil)
 		}
 		return g.SAGAStep(x, unsafe.Slice(&state[0][0], layers*width))
+	}
+	return nil
+}
+
+func (*gpu) prepareELR(m *model) error {
+	if simd.Info().Accelerated {
+		// The beta matrix is read once per loop. Use the existing CPU SIMD
+		// path without adding a device round trip between passes.
+		m.elr.betaMul = func(y, weights, x []float32) {
+			elrParallelRows(y, weights, x, func(out, w, input []float32) {
+				cols := len(input)
+				for i := range out {
+					out[i] = simd.DotProduct(w[i*cols:(i+1)*cols], input)
+				}
+			})
+		}
 	}
 	return nil
 }

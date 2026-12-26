@@ -79,6 +79,12 @@ type VkDescriptorSet uintptr
 type VkCommandBuffer uintptr
 type VkFence uintptr
 
+type vkFenceCreateInfo struct {
+	sType uint32
+	pNext uintptr
+	flags uint32
+}
+
 // VkShaderModuleCreateInfo structure
 type VkShaderModuleCreateInfo struct {
 	SType    uint32
@@ -258,6 +264,10 @@ var (
 	vkCmdPipelineBarrier func(commandBuffer VkCommandBuffer, srcStageMask uint32, dstStageMask uint32, dependencyFlags uint32, memoryBarrierCount uint32, pMemoryBarriers *VkMemoryBarrier, bufferMemoryBarrierCount uint32, pBufferMemoryBarriers uintptr, imageMemoryBarrierCount uint32, pImageMemoryBarriers uintptr)
 	vkQueueSubmit        func(queue VkQueue, submitCount uint32, pSubmits *VkSubmitInfo, fence VkFence) VkResult
 	vkQueueWaitIdle      func(queue VkQueue) VkResult
+	vkCreateFence        func(VkDevice, *vkFenceCreateInfo, uintptr, *VkFence) VkResult
+	vkDestroyFence       func(VkDevice, VkFence, uintptr)
+	vkResetFences        func(VkDevice, uint32, *VkFence) VkResult
+	vkWaitForFences      func(VkDevice, uint32, *VkFence, uint32, uint64) VkResult
 
 	computeFunctionsRegistered bool
 	computeFunctionsMu         sync.Mutex
@@ -286,6 +296,8 @@ const (
 	PipelineHNSWBuildTopKRows
 	PipelineTernary
 	PipelineSAGARecurrentInputs
+	PipelineSAGAHybridPair
+	PipelineSAGABitplanes
 	PipelineSAGAHead
 )
 
@@ -490,11 +502,13 @@ func (d *Device) createPipelineWithSets(spirv []byte, numBuffers int, pushConsta
 	}
 
 	pipelineLayoutInfo := VkPipelineLayoutCreateInfo{
-		SType:                  VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-		SetLayoutCount:         1,
-		PSetLayouts:            &descriptorLayout,
-		PushConstantRangeCount: 1,
-		PPushConstantRanges:    &pushConstantRange,
+		SType:          VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		SetLayoutCount: 1,
+		PSetLayouts:    &descriptorLayout,
+	}
+	if pushConstantSize != 0 {
+		pipelineLayoutInfo.PushConstantRangeCount = 1
+		pipelineLayoutInfo.PPushConstantRanges = &pushConstantRange
 	}
 
 	var pipelineLayout VkPipelineLayout

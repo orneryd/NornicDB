@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"unsafe"
 )
 
@@ -28,7 +29,13 @@ var sagaHead []byte
 
 // PrepareSAGAHead stores an index followed by signed byte adapter rows.
 func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
-	if len(weights) != len(ids)*sagaDim || len(ids) > 32000 || t.weights["lm_head"] == nil || t.weights["lm_head"].size != 32000*sagaDim/64*18 || t.weights["saga_adapter"] != nil {
+	d := t.context.device
+	shader, size := sagaHead, uint64(32000*sagaDim/64*18)
+	if d.sagaSubgroup != 0 {
+		shader, size = sagaHeadBits, 16+32000*sagaDim/4
+	}
+	head := t.weights["lm_head"]
+	if len(weights) != len(ids)*sagaDim || len(ids) > 32000 || head == nil || head.size != size || t.weights["saga_adapter"] != nil {
 		return errors.New("invalid SAGA head")
 	}
 	data := make([]byte, 32000*4+len(weights))
@@ -42,7 +49,6 @@ func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
 	if err := t.uploadWords("saga_adapter", data); err != nil {
 		return err
 	}
-	d := t.context.device
 	var err error
 	t.headX, err = d.NewEmptyBuffer(sagaHeadBatch * sagaHeadStride)
 	if err != nil {
@@ -52,7 +58,15 @@ func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
 	if err != nil {
 		return err
 	}
-	p, err := d.createPipeline(sagaHead, 4, 0)
+	t.headInput, err = d.mapSAGAScratch(t.headX)
+	if err != nil {
+		return err
+	}
+	t.headOutput, err = d.mapSAGAScratch(t.headY)
+	if err != nil {
+		return err
+	}
+	p, err := d.createPipelineWithSets(shader, 4, 0, sagaDispatchLimit)
 	if err != nil {
 		return err
 	}
@@ -80,20 +94,35 @@ func (t *Ternary) SAGALogits(a, z []float32, scale, delta float32) ([]float32, e
 // rows in one submission. Each output row has 32,000 scores.
 func (t *Ternary) SAGALogitsBatch(input []float32) ([]float32, error) {
 	n := len(input) / sagaHeadStride
-	if n < 1 || n > sagaHeadBatch || len(input)%sagaHeadStride != 0 || t.headX == nil || t.headY == nil {
+	if n < 1 || n > sagaHeadBatch || len(input)%sagaHeadStride != 0 || t.headInput == nil || t.headOutput == nil {
 		return nil, errors.New("invalid SAGA vocabulary batch")
 	}
-	if err := t.headX.writeFloat32(input); err != nil {
+	groups := uint32(32000)
+	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 {
+		const packedStride = sagaDim/4 + sagaDim + 2
+		groups = sagaGroups(groups, subgroup)
+		for i := range n {
+			row := input[i*sagaHeadStride : (i+1)*sagaHeadStride]
+			packed := t.headInput[i*packedStride : (i+1)*packedStride]
+			copy(packed, t.packSAGAInput(row[:sagaDim]))
+			copy(packed[sagaDim/4:], row[sagaDim:])
+		}
+	} else {
+		copy(t.headInput, input)
+	}
+	if err := t.dispatch(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.headX, t.headY, t.weights["saga_adapter"]}, nil, groups, uint32(n), 1); err != nil {
 		return nil, err
 	}
-	if err := t.context.dispatchCompute(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.headX, t.headY, t.weights["saga_adapter"]}, nil, 32000, uint32(n), 1); err != nil {
-		return nil, err
+	return slices.Clone(t.headOutput[:n*32000]), nil
+}
+
+// UploadSAGAHead keeps the legacy packed matrix on devices without subgroup
+// support. The fast vocabulary projection uses the same layout as the backbone.
+func (t *Ternary) UploadSAGAHead(key string, data []byte) error {
+	if t.context.device.sagaSubgroup != 0 {
+		return t.UploadSAGA(key, data)
 	}
-	y := t.headY.ReadFloat32(n * 32000)
-	if len(y) != n*32000 {
-		return nil, errors.New("SAGA head readback failed")
-	}
-	return y, nil
+	return t.Upload(key, data)
 }
 
 const (
@@ -144,11 +173,16 @@ func (t *Ternary) UploadSAGA(key string, data []byte) error {
 	}
 	packed := make([]byte, 16+len(data)/18*16)
 	copy(packed, data[:2])
+	bitplanes := t.context.device.sagaSubgroup != 0
 	for i, j := 0, 16; i < len(data); i, j = i+18, j+16 {
 		if data[i] != packed[0] || data[i+1] != packed[1] {
 			return errors.New("SAGA matrix has varying scales")
 		}
-		copy(packed[j:j+16], data[i+2:i+18])
+		if bitplanes {
+			sagaPackWeightBlock(packed[j:j+16], data[i+2:i+18])
+		} else {
+			copy(packed[j:j+16], data[i+2:i+18])
+		}
 	}
 	if err := t.uploadWords(key, packed); err != nil {
 		return err
@@ -179,18 +213,22 @@ func (t *Ternary) PrepareSAGA(norms []float32, names [sagaLayers][6]string) (err
 	}
 	d := t.context.device
 	g := new(tokenGraph)
+	quantCode, promptCode, projectCode := sagaQuant, sagaPrompt, sagaProject
+	if d.sagaSubgroup != 0 {
+		quantCode, promptCode, projectCode = sagaQuantBits, sagaPromptBits, sagaProjectBits
+	}
 	defer func() {
 		if err != nil {
 			g.release(d)
 		}
 	}()
-	if g.quant, err = d.createPipeline(sagaQuant, 2, 8); err != nil {
+	if g.quant, err = d.createPipeline(quantCode, 2, 8); err != nil {
 		return err
 	}
-	if g.prompt, err = d.createPipeline(sagaPrompt, 2, 8); err != nil {
+	if g.prompt, err = d.createPipeline(promptCode, 2, 8); err != nil {
 		return err
 	}
-	if g.project, err = d.createPipelineWithSets(sagaProject, 2, 8, 192); err != nil {
+	if g.project, err = d.createPipelineWithSets(projectCode, 2, 8, 192); err != nil {
 		return err
 	}
 	if g.scratch, err = d.newStorageBuffer(sagaState+sagaStateSize, 1); err != nil {
@@ -298,6 +336,9 @@ func (t *Ternary) PrepareSAGA(norms []float32, names [sagaLayers][6]string) (err
 					}
 					dispatch(quant, normSet, i, op, 1, count)
 				}
+				if d.sagaSubgroup != 0 {
+					rows = sagaGroups(rows, d.sagaSubgroup)
+				}
 				dispatch(g.project, set, i, op, rows, count)
 			}
 		}
@@ -349,7 +390,14 @@ func (t *Ternary) SetSAGAExpert(codes []byte, norms []float32) error {
 		defer src.Release()
 		return d.copyWeightAt(src, dst, offset)
 	}
-	if e := upload(unsafe.Slice((*float32)(unsafe.Pointer(&codes[0])), len(codes)/4), w, 16); e != nil {
+	packed := codes
+	if d.sagaSubgroup != 0 {
+		packed = make([]byte, len(codes))
+		for offset := 0; offset < len(codes); offset += 16 {
+			sagaPackWeightBlock(packed[offset:offset+16], codes[offset:offset+16])
+		}
+	}
+	if e := upload(unsafe.Slice((*float32)(unsafe.Pointer(&packed[0])), len(packed)/4), w, 16); e != nil {
 		return e
 	}
 	if full := t.full["model.layers.31.mlp.down_proj"]; full != nil {
@@ -390,16 +438,12 @@ func (t *Ternary) SAGAStep(x, state []float32) error {
 	copy(data, x)
 	copy(data[sagaInputs:], state)
 	cmds := [3]VkCommandBuffer{g.load, g.cmd[len(x)/sagaDim-1], g.save}
-	submit := VkSubmitInfo{SType: VK_STRUCTURE_TYPE_SUBMIT_INFO, CommandBufferCount: 1, PCommandBuffers: &cmds[1]}
-	if state != nil {
-		submit.CommandBufferCount = 3
-		submit.PCommandBuffers = &cmds[0]
+	commands := cmds[:]
+	if state == nil {
+		commands = cmds[1:2]
 	}
-	if r := vkQueueSubmit(d.computeQueue, 1, &submit, 0); r != VK_SUCCESS {
-		return fmt.Errorf("SAGA submit: %d", r)
-	}
-	if r := vkQueueWaitIdle(d.computeQueue); r != VK_SUCCESS {
-		return fmt.Errorf("SAGA completion: %d", r)
+	if err := t.submit(commands); err != nil {
+		return err
 	}
 	copy(x, data)
 	copy(state, data[sagaInputs:])

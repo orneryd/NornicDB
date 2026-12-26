@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"slices"
 	"unsafe"
 )
 
@@ -16,6 +17,10 @@ var ternarySPV []byte
 //go:generate glslangValidator -V -DRECURRENT_GROUP shaders/ternary.comp -o shaders/saga_recurrent_inputs.spv
 //go:embed shaders/saga_recurrent_inputs.spv
 var sagaRecurrentInputsSPV []byte
+
+//go:generate glslangValidator -V -DHYBRID_PAIR shaders/ternary.comp -o shaders/saga_hybrid_pair.spv
+//go:embed shaders/saga_hybrid_pair.spv
+var sagaHybridPairSPV []byte
 
 type bufferCopy struct{ SrcOffset, DstOffset, Size VkDeviceSize }
 
@@ -66,11 +71,15 @@ func (d *Device) copyWeightAt(src, dst *Buffer, offset uint64) error {
 
 // Ternary holds reusable resources for one serial T64 inference stream.
 type Ternary struct {
-	token        *tokenGraph
-	context      *ComputeContext
-	x, y         *Buffer
-	headX, headY *Buffer
-	weights      map[string]*Buffer
+	token                                *tokenGraph
+	context                              *ComputeContext
+	fence                                VkFence
+	x, y                                 *Buffer
+	headX, headY                         *Buffer
+	input, output, headInput, headOutput []float32
+	weights                              map[string]*Buffer
+	dispatches                           map[PipelineType]map[sagaDispatchKey]VkCommandBuffer
+	packed                               []float32
 	// full is an optional explicit copy for callers of StoreFull.
 	// Both generic and fused kernels can read compact SAGA weights directly.
 	full      map[string]*Buffer
@@ -84,7 +93,7 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 		return nil, errors.New("invalid T64 dimensions")
 	}
 	ensureComputeFunctions()
-	pipeline, err := d.createPipeline(ternarySPV, 3, 12)
+	pipeline, err := d.createPipelineWithSets(ternarySPV, 3, 12, sagaDispatchLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -93,20 +102,45 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 			device:    d,
 			pipelines: map[PipelineType]*ComputePipeline{PipelineTernary: pipeline},
 		},
-		weights:   make(map[string]*Buffer),
-		full:      make(map[string]*Buffer),
-		fullScale: make(map[string][2]byte),
-		compact:   make(map[string]bool),
+		weights:    make(map[string]*Buffer),
+		dispatches: make(map[PipelineType]map[sagaDispatchKey]VkCommandBuffer),
+		full:       make(map[string]*Buffer),
+		fullScale:  make(map[string][2]byte),
+		compact:    make(map[string]bool),
 	}
 	t.x, err = d.NewEmptyBuffer(uint64(cols))
 	if err == nil {
 		t.y, err = d.newReadback(uint64(rows))
+	}
+	if err == nil {
+		t.input, err = d.mapSAGAScratch(t.x)
+	}
+	if err == nil {
+		t.output, err = d.mapSAGAScratch(t.y)
+	}
+	if err == nil {
+		d.mu.Lock()
+		info := vkFenceCreateInfo{sType: 8}
+		if r := vkCreateFence(d.device, &info, 0, &t.fence); r != VK_SUCCESS {
+			err = fmt.Errorf("SAGA fence creation: %d", r)
+		}
+		d.mu.Unlock()
 	}
 	if err != nil {
 		t.Release()
 		return nil, err
 	}
 	return t, nil
+}
+
+func (d *Device) mapSAGAScratch(b *Buffer) ([]float32, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var ptr unsafe.Pointer
+	if r := vkMapMemory(d.device, b.memory, 0, VkDeviceSize(b.size), 0, &ptr); r != VK_SUCCESS {
+		return nil, fmt.Errorf("SAGA scratch mapping: %d", r)
+	}
+	return unsafe.Slice((*float32)(ptr), int(b.size/4)), nil
 }
 
 // Prefer cacheable system memory for CPU reads. A coherent BAR allocation
@@ -200,6 +234,18 @@ func (t *Ternary) MultiplyFixedBatch(key string, x []float32, cols, rows int) ([
 	return t.multiply(key, x, cols, rows, 1)
 }
 
+func (t *Ternary) prepareProjection(kind PipelineType, shader []byte, buffers int, push uint32) error {
+	if t.context.pipelines[kind] != nil {
+		return nil
+	}
+	p, err := t.context.device.createPipelineWithSets(shader, buffers, push, sagaDispatchLimit)
+	if err != nil {
+		return err
+	}
+	t.context.pipelines[kind] = p
+	return nil
+}
+
 // MultiplyRecurrentInputs evaluates forget, input and gate in one dispatch.
 // Each group uses its own fixed-scale T64 matrix and normalized activations.
 func (t *Ternary) MultiplyRecurrentInputs(names [3]string, x []float32, count int) ([]float32, error) {
@@ -215,26 +261,66 @@ func (t *Ternary) MultiplyRecurrentInputs(names [3]string, x []float32, count in
 		}
 		weights[i] = w
 	}
-	if t.context.pipelines[PipelineSAGARecurrentInputs] == nil {
-		pipeline, err := t.context.device.createPipeline(sagaRecurrentInputsSPV, 5, 12)
-		if err != nil {
-			return nil, err
+	shader, grid := sagaRecurrentInputsSPV, uint32(sagaDim)
+	args := []uint32{sagaDim / 64, 2, sagaDim}
+	input := x
+	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 {
+		shader, grid = sagaRecurrentBits, sagaGroups(sagaDim, subgroup)
+		args = []uint32{sagaDim / 32, sagaDim, 0, 0}
+		input = t.packSAGAInput(x)
+	}
+	if err := t.prepareProjection(PipelineSAGARecurrentInputs, shader, 5, uint32(4*len(args))); err != nil {
+		return nil, err
+	}
+	copy(t.input, input)
+	if err := t.dispatch(PipelineSAGARecurrentInputs,
+		[]*Buffer{weights[0], t.x, t.y, weights[1], weights[2]}, args, grid, uint32(count), 3); err != nil {
+		return nil, err
+	}
+	return slices.Clone(t.output[:len(x)]), nil
+}
+
+// MultiplyPair submits two compact projections with either a shared input
+// or two consecutive activation vectors of the same width.
+func (t *Ternary) MultiplyPair(names [2]string, x []float32, rows [2]int, shared bool) ([]float32, error) {
+	cols := len(x)
+	var share uint32
+	if shared {
+		share = 1
+	} else if cols%2 == 0 {
+		cols /= 2
+	} else {
+		return nil, errors.New("invalid Vulkan paired activation shape")
+	}
+	if cols < 64 || cols%64 != 0 || uint64(len(x))*4 > t.x.size {
+		return nil, errors.New("invalid Vulkan paired activation shape")
+	}
+	var weights [2]*Buffer
+	for i, name := range names {
+		w := t.weights[name]
+		if rows[i] < 1 || rows[i] > 65535 || w == nil || !t.compact[name] || w.size != uint64(16+rows[i]*cols/4) {
+			return nil, errors.New("invalid Vulkan paired projection weights")
 		}
-		t.context.pipelines[PipelineSAGARecurrentInputs] = pipeline
+		weights[i] = w
 	}
-	if err := t.x.writeFloat32(x); err != nil {
+	if count := rows[0] + rows[1]; uint64(count)*4 > t.y.size {
+		return nil, errors.New("Vulkan paired projections exceed the readback buffer")
+	}
+	shader, grid := sagaHybridPairSPV, uint32(max(rows[0], rows[1]))
+	blocks, input := cols/64, x
+	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 {
+		shader, grid = sagaHybridBits, sagaGroups(grid, subgroup)
+		blocks, input = cols/32, t.packSAGAInput(x)
+	}
+	if err := t.prepareProjection(PipelineSAGAHybridPair, shader, 4, 16); err != nil {
 		return nil, err
 	}
-	if err := t.context.dispatchCompute(PipelineSAGARecurrentInputs,
-		[]*Buffer{weights[0], t.x, t.y, weights[1], weights[2]}, []uint32{sagaDim / 64, 2, sagaDim},
-		sagaDim, uint32(count), 3); err != nil {
+	copy(t.input, input)
+	args := []uint32{uint32(blocks), uint32(rows[0]), uint32(rows[1]), share}
+	if err := t.dispatch(PipelineSAGAHybridPair, []*Buffer{weights[0], t.x, t.y, weights[1]}, args, grid, 1, 2); err != nil {
 		return nil, err
 	}
-	out := t.y.ReadFloat32(len(x))
-	if len(out) != len(x) {
-		return nil, errors.New("Vulkan recurrent input readback failed")
-	}
-	return out, nil
+	return slices.Clone(t.output[:rows[0]+rows[1]]), nil
 }
 
 func (t *Ternary) multiply(key string, x []float32, cols, rows int, layout uint32) ([]float32, error) {
@@ -254,22 +340,45 @@ func (t *Ternary) multiply(key string, x []float32, cols, rows int, layout uint3
 		uint64(rows)*uint64(count)*4 > t.y.size || uint64(size) != w.size {
 		return nil, errors.New("T64 projection shape mismatch")
 	}
-	if err := t.x.writeFloat32(x); err != nil {
-		return nil, err
+	kind, grid := PipelineTernary, uint32(rows)
+	args, input := []uint32{uint32(blocks), layout, uint32(rows)}, x
+	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 && layout == 2 {
+		kind, grid = PipelineSAGABitplanes, sagaGroups(grid, subgroup)
+		args, input = []uint32{uint32(cols / 32), uint32(rows), 0, 0}, t.packSAGAInput(x)
+		if err := t.prepareProjection(kind, sagaBitplanes, 3, 16); err != nil {
+			return nil, err
+		}
 	}
-	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(blocks), layout, uint32(rows)}, uint32(rows), uint32(count), 1)
+	copy(t.input, input)
+	err := t.dispatch(kind, []*Buffer{w, t.x, t.y}, args, grid, uint32(count), 1)
 	if err != nil {
 		return nil, err
 	}
-	out := t.y.ReadFloat32(rows * count)
-	if len(out) != rows*count {
-		return nil, errors.New("T64 readback failed")
-	}
-	return out, nil
+	return slices.Clone(t.output[:rows*count]), nil
 }
 
 // Release frees all resident weights, scratch buffers and the pipeline.
 func (t *Ternary) Release() {
+	d := t.context.device
+	d.mu.Lock()
+	for _, cache := range t.dispatches {
+		d.freeSAGADispatches(cache)
+	}
+	clear(t.dispatches)
+	for _, mapped := range []struct {
+		data []float32
+		buf  *Buffer
+	}{{t.input, t.x}, {t.output, t.y}, {t.headInput, t.headX}, {t.headOutput, t.headY}} {
+		if mapped.data != nil {
+			vkUnmapMemory(d.device, mapped.buf.memory)
+		}
+	}
+	t.input, t.output, t.headInput, t.headOutput = nil, nil, nil, nil
+	if t.fence != 0 {
+		vkDestroyFence(d.device, t.fence, 0)
+		t.fence = 0
+	}
+	d.mu.Unlock()
 	if t.token != nil {
 		t.token.release(t.context.device)
 		t.token = nil

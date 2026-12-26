@@ -235,10 +235,11 @@ int saga_mul_recurrent(void *device, void *f, void *i, void *g, const void *x, v
     return saga_multiply(device, weights, x, y, 2560, rows, count, 3, NO);
 }
 
-int saga_mul_pair(void *device, void *first, void *second, const void *x, void *y, unsigned cols, unsigned firstRows, unsigned secondRows) {
+int saga_mul_pair(void *device, void *first, void *second, const void *x, void *y,
+                  unsigned cols, unsigned firstRows, unsigned secondRows, int shared) {
     void *weights[]={first,second};
     unsigned rows[]={firstRows,secondRows};
-    return saga_multiply(device, weights, x, y, cols, rows, 1, 2, YES);
+    return saga_multiply(device, weights, x, y, cols, rows, 1, 2, shared!=0);
 }
 
 void saga_drop(void *object) { @autoreleasepool { (void)CFBridgingRelease(object); } }

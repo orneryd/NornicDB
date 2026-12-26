@@ -161,16 +161,21 @@ func (e *elasticRecurrence) betaGate(x []float32) []float32 {
 		e.betaMul(y, e.beta, x)
 		return y
 	}
-	workers := min(runtime.GOMAXPROCS(0), 4)
+	elrParallelRows(y, e.beta, x, elrLinearInto)
+	return y
+}
+
+func elrParallelRows(y, weights, x []float32, multiply func([]float32, []float32, []float32)) {
+	workers := min(runtime.GOMAXPROCS(0), 4, len(y))
+	rows, cols := len(y), len(x)
 	var wg sync.WaitGroup
 	for worker := range workers - 1 {
-		start, end := worker*width/workers, (worker+1)*width/workers
-		wg.Go(func() { elrLinearInto(y[start:end], e.beta[start*width:end*width], x) })
+		start, end := worker*rows/workers, (worker+1)*rows/workers
+		wg.Go(func() { multiply(y[start:end], weights[start*cols:end*cols], x) })
 	}
-	start := (workers - 1) * width / workers
-	elrLinearInto(y[start:], e.beta[start*width:], x)
+	start := (workers - 1) * rows / workers
+	multiply(y[start:], weights[start*cols:], x)
 	wg.Wait()
-	return y
 }
 
 func (f *elrFiLM) input(z []float32) {

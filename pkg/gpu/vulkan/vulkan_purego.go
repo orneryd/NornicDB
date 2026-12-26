@@ -106,6 +106,19 @@ type VkPhysicalDeviceProperties struct {
 	SparseProperties  [20]byte
 }
 
+type physicalSubgroupProperties struct {
+	sType                     uint32
+	pNext                     uintptr
+	size, stages, operations  uint32
+	quadOperationsInAllStages uint32
+}
+
+type physicalProperties2 struct {
+	sType uint32
+	pNext *physicalSubgroupProperties
+	props VkPhysicalDeviceProperties
+}
+
 // VkPhysicalDeviceMemoryProperties structure
 type VkPhysicalDeviceMemoryProperties struct {
 	MemoryTypeCount uint32
@@ -204,6 +217,7 @@ var (
 	vkDestroyInstance                        func(instance VkInstance, pAllocator uintptr)
 	vkEnumeratePhysicalDevices               func(instance VkInstance, pPhysicalDeviceCount *uint32, pPhysicalDevices *VkPhysicalDevice) VkResult
 	vkGetPhysicalDeviceProperties            func(physicalDevice VkPhysicalDevice, pProperties *VkPhysicalDeviceProperties)
+	vkGetPhysicalDeviceProperties2           func(VkPhysicalDevice, *physicalProperties2)
 	vkGetPhysicalDeviceMemoryProperties      func(physicalDevice VkPhysicalDevice, pMemoryProperties *VkPhysicalDeviceMemoryProperties)
 	vkGetPhysicalDeviceQueueFamilyProperties func(physicalDevice VkPhysicalDevice, pQueueFamilyPropertyCount *uint32, pQueueFamilyProperties *VkQueueFamilyProperties)
 	vkCreateDevice                           func(physicalDevice VkPhysicalDevice, pCreateInfo *VkDeviceCreateInfo, pAllocator uintptr, pDevice *VkDevice) VkResult
@@ -268,6 +282,7 @@ type Device struct {
 	id             int
 	name           string
 	memory         uint64
+	sagaSubgroup   uint32
 	mu             sync.Mutex
 }
 
@@ -422,6 +437,17 @@ func NewDevice(deviceID int) (*Device, error) {
 	// Get device properties
 	var properties VkPhysicalDeviceProperties
 	vkGetPhysicalDeviceProperties(physicalDevice, &properties)
+	var sagaSubgroup uint32
+	if vkGetPhysicalDeviceProperties2 != nil && properties.ApiVersion >= VK_API_VERSION_1_1 {
+		const compute = 0x20
+		const required = 0x01 | 0x04 | 0x08 // basic, arithmetic, ballot
+		subgroup := physicalSubgroupProperties{sType: 1000094000}
+		extended := physicalProperties2{sType: 1000059001, pNext: &subgroup}
+		vkGetPhysicalDeviceProperties2(physicalDevice, &extended)
+		if (subgroup.size == 32 || subgroup.size == 64) && subgroup.stages&compute != 0 && subgroup.operations&required == required {
+			sagaSubgroup = subgroup.size
+		}
+	}
 
 	// Extract device name (null-terminated string)
 	var deviceName string
@@ -500,6 +526,7 @@ func NewDevice(deviceID int) (*Device, error) {
 		id:             deviceID,
 		name:           deviceName,
 		memory:         deviceMemory,
+		sagaSubgroup:   sagaSubgroup,
 	}, nil
 }
 

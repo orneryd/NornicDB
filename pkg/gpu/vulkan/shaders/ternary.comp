@@ -4,7 +4,10 @@ layout(local_size_x=64) in;
 layout(binding=0) readonly buffer Weights { uint w[]; };
 layout(binding=1) readonly buffer Input { float x[]; };
 layout(binding=2) writeonly buffer Output { float y[]; };
-#ifdef RECURRENT_GROUP
+#ifdef HYBRID_PAIR
+layout(binding=3) readonly buffer SecondWeights { uint second[]; };
+uint weightWord(uint i) { return gl_WorkGroupID.z==0 ? w[i] : second[i]; }
+#elif defined(RECURRENT_GROUP)
 layout(binding=3) readonly buffer RecurrentInput { uint wi[]; };
 layout(binding=4) readonly buffer RecurrentGate { uint wg[]; };
 uint weightWord(uint i) {
@@ -17,11 +20,23 @@ uint weightWord(uint i) { return w[i]; }
 #endif
 // Layouts: 0 = per-block scales, 1 = full T64 with a common scale,
 // 2 = a single aligned scale header followed by packed trits.
+#ifdef HYBRID_PAIR
+layout(push_constant) uniform Params { uint blocks; uint firstRows; uint secondRows; uint sharedInput; };
+const uint weightLayout=2;
+#else
 layout(push_constant) uniform Params { uint blocks; uint weightLayout; uint rows; };
+#endif
 shared float sums[64];
 void main() {
     uint row = gl_WorkGroupID.x;
+#ifdef HYBRID_PAIR
+    if(row>=(gl_WorkGroupID.z==0?firstRows:secondRows))return;
+    uint token=sharedInput!=0?0:gl_WorkGroupID.z;
+    uint outputRow=(gl_WorkGroupID.z==0?0:firstRows)+row;
+#else
     uint token = gl_WorkGroupID.z*gl_NumWorkGroups.y + gl_WorkGroupID.y;
+    uint outputRow=token*rows+row;
+#endif
     uint lane = gl_LocalInvocationID.x;
     float result = 0;
     for (uint b=lane; b<blocks; b+=64) {
@@ -46,5 +61,5 @@ void main() {
         if(lane<n) sums[lane]+=sums[lane+n];
         barrier();
     }
-    if(lane==0) y[token*rows+row]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(weightWord(0)).x : 1.0);
+    if(lane==0) y[outputRow]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(weightWord(0)).x : 1.0);
 }

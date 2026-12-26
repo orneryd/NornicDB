@@ -157,10 +157,15 @@ func TestMetalT64(t *testing.T) {
 		if err := metal.Upload(second, w[:secondRows*cols/64*18]); err != nil {
 			t.Fatal(err)
 		}
-		pair, err := metal.MultiplySharedPair([2]string{key, second}, x[:cols], [2]int{rows, secondRows})
+		pair, err := metal.MultiplyPair([2]string{key, second}, x[:cols], [2]int{rows, secondRows}, true)
 		if err != nil || len(pair) != rows+secondRows ||
 			!slices.Equal(pair[:rows], got[:rows]) || !slices.Equal(pair[rows:], got[:secondRows]) {
 			t.Fatalf("paired Metal projection mismatch: columns %d, error %v", cols, err)
+		}
+		pair, err = metal.MultiplyPair([2]string{key, second}, x[:2*cols], [2]int{rows, secondRows}, false)
+		if err != nil || len(pair) != rows+secondRows ||
+			!slices.Equal(pair[:rows], got[:rows]) || !slices.Equal(pair[rows:], got[rows:rows+secondRows]) {
+			t.Fatalf("paired Metal inputs mismatch: columns %d, error %v", cols, err)
 		}
 	}
 }

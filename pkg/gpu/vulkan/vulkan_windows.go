@@ -74,6 +74,9 @@ func registerFunctions(lib uintptr) {
 	purego.RegisterFunc(&vkDestroyInstance, getProcAddress(lib, "vkDestroyInstance"))
 	purego.RegisterFunc(&vkEnumeratePhysicalDevices, getProcAddress(lib, "vkEnumeratePhysicalDevices"))
 	purego.RegisterFunc(&vkGetPhysicalDeviceProperties, getProcAddress(lib, "vkGetPhysicalDeviceProperties"))
+	if address := getProcAddress(lib, "vkGetPhysicalDeviceProperties2"); address != 0 {
+		purego.RegisterFunc(&vkGetPhysicalDeviceProperties2, address)
+	}
 	purego.RegisterFunc(&vkGetPhysicalDeviceMemoryProperties, getProcAddress(lib, "vkGetPhysicalDeviceMemoryProperties"))
 	purego.RegisterFunc(&vkGetPhysicalDeviceQueueFamilyProperties, getProcAddress(lib, "vkGetPhysicalDeviceQueueFamilyProperties"))
 	purego.RegisterFunc(&vkCreateDevice, getProcAddress(lib, "vkCreateDevice"))
@@ -119,6 +122,10 @@ func registerComputeFunctions(lib uintptr) {
 	purego.RegisterFunc(&vkCmdPipelineBarrier, getProcAddress(lib, "vkCmdPipelineBarrier"))
 	purego.RegisterFunc(&vkQueueSubmit, getProcAddress(lib, "vkQueueSubmit"))
 	purego.RegisterFunc(&vkQueueWaitIdle, getProcAddress(lib, "vkQueueWaitIdle"))
+	purego.RegisterFunc(&vkCreateFence, getProcAddress(lib, "vkCreateFence"))
+	purego.RegisterFunc(&vkDestroyFence, getProcAddress(lib, "vkDestroyFence"))
+	purego.RegisterFunc(&vkResetFences, getProcAddress(lib, "vkResetFences"))
+	purego.RegisterFunc(&vkWaitForFences, getProcAddress(lib, "vkWaitForFences"))
 }
 
 // Ensure unsafe is used (for type conversions in main file)

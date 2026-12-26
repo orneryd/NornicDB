@@ -1,5 +1,9 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
+#ifdef SAGA_BITPLANES
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
 layout(local_size_x=128) in;
 struct Slot {float data[33540];};
 layout(binding=0,std430) buffer Scratch { Slot slots[16]; float state[]; };
@@ -40,7 +44,11 @@ void advanceChannels(){
 // Keep the activation vector private to each lane. Fixed stage arguments
 // give the driver constant loop bounds and allow register allocation.
 void quantize(uint pass){
+    #ifdef SAGA_BITPLANES
+    uint t=gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
+    #else
     uint t=gl_LocalInvocationID.x;
+    #endif
     uint group=gl_WorkGroupID.x, op=pass==0?group:pass;
     uint layer=position&31;
     uint dest=group==0?Q:PAIR+(group-1)*D;
@@ -94,6 +102,17 @@ void quantize(uint pass){
     peak=reduce(peak,true);
     if(t==0)s[meta]=peak/127.0;
     float factor=peak>0?127.0/peak:0;
+    #ifdef SAGA_BITPLANES
+    uint lane=gl_SubgroupInvocationID;
+    [[unroll]] for(uint k=0;k<count/128;k++){
+        uint j=t+128*k;
+        uint a=uint(int(roundEven(v[k]*factor)));
+        [[unroll]] for(uint plane=0;plane<8;plane++){
+            uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
+            if((lane&31u)==0)s[dest+j/4+plane]=uintBitsToFloat(mask[lane/32]);
+        }
+    }
+    #else
     float offset=0;
     [[unroll]] for(uint k=0;k<count/128;k++){
         uint j=t+128*k;
@@ -103,6 +122,7 @@ void quantize(uint pass){
     }
     float bias=reduce(offset,false);
     if(t==0)s[meta+1]=bias;
+    #endif
 }
 void main(){
     #ifdef PROMPT

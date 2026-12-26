@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "saga_bitdot.glsl"
+
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights { uvec2 w[]; };
+layout(binding=1) readonly buffer Input { uint x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+#if defined(RECURRENT_GROUP) || defined(HYBRID_PAIR)
+layout(binding=3) readonly buffer ExtraWeights { uvec2 extra[]; };
+#endif
+#ifdef RECURRENT_GROUP
+layout(binding=4) readonly buffer GateWeights { uvec2 gate[]; };
+#endif
+layout(push_constant) uniform Params { uint blocks; uint firstRows; uint secondRows; uint sharedInput; };
+
+uvec2 weight(uint i) {
+#ifdef RECURRENT_GROUP
+    if(gl_WorkGroupID.z==2)return gate[i];
+#endif
+#if defined(RECURRENT_GROUP) || defined(HYBRID_PAIR)
+    if(gl_WorkGroupID.z==1)return extra[i];
+#endif
+    return w[i];
+}
+
+void main(){
+    uint row=2*(gl_WorkGroupID.x*gl_NumSubgroups+gl_SubgroupID);
+    uint rows=firstRows;
+    uint token=gl_WorkGroupID.y;
+    uint dest=token*rows;
+#ifdef RECURRENT_GROUP
+    token+=gl_WorkGroupID.z*gl_NumWorkGroups.y;
+    dest=token*rows;
+#elif defined(HYBRID_PAIR)
+    rows=gl_WorkGroupID.z==0?firstRows:secondRows;
+    token=sharedInput!=0?0:gl_WorkGroupID.z;
+    dest=gl_WorkGroupID.z==0?0:firstRows;
+#endif
+    if(row>=rows)return;
+    uint first=2+row*blocks;
+    uint second=first+(row+1<rows?blocks:0);
+    ivec2 sum=ivec2(0);
+    for(uint j=gl_SubgroupInvocationID;j<blocks;j+=gl_SubgroupSize){
+        uint a[8];
+        [[unroll]] for(uint b=0;b<8;b++)a[b]=x[8*(token*blocks+j)+b];
+        sum+=sagaPlaneDot(weight(first+j),weight(second+j),a);
+    }
+    ivec2 dots=subgroupAdd(sum);
+    if(subgroupElect()){
+        float scale=unpackHalf2x16(weight(0).x).x;
+        y[dest+row]=float(dots.x)*scale;
+        if(row+1<rows)y[dest+row+1]=float(dots.y)*scale;
+    }
+}
