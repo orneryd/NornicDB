@@ -167,7 +167,10 @@ On Vulkan devices with FP64 and the necessary float controls, the shared
 MLP keeps its gate, SwiGLU, normalization and down projection on the GPU.
 The recurrent attention block also keeps the forget, input, and gate
 projections on the GPU through normalization, the recurrent update, and
-the output projection. Each fused sublayer needs one submission instead
+the output projection. Both fused paths now accept the unquantized
+activation and generate the projection bitplanes on the device. Input
+rounding participates in the same fallback check as the recurrent state.
+Each fused sublayer needs one submission instead
 of two, and only the final projection and (for attention) the updated
 state return to the host. If a rounding interval crosses a float32
 boundary, the host-normalized reference runs from the original state.
@@ -195,12 +198,12 @@ and command overhead. These are traffic estimates.
 | Hardware | Prior decode, same session | Updated decode | Separate streaming read |
 |---|---:|---:|---:|
 | Apple M2 Max, Metal | 46.28 tokens/s | 50.33 tokens/s (49.17–51.56) | about 365 GB/s |
-| Radeon VII, Vulkan | 18.63 tokens/s | 24.07 tokens/s (22.44–26.71) | about 675 GB/s |
+| Radeon VII, Vulkan | 24.08 tokens/s | 24.92 tokens/s (23.76–25.25) | about 675 GB/s |
 
 Each decode figure is the median of five interleaved 32-step runs per
 revision with the same trained pilot, one stream, and drafting off. Metal
 compares the two builds of its hybrid attention path against `a824324e1`;
-Vulkan compares ordered host FiLM and device ELR beta against `6568a7ebc`.
+Vulkan compares device activation quantization against `49e0ae883`.
 Decode excludes model loading and prefill; host load was not isolated. The streaming
 probes used 1 GiB on Metal and 512 MiB on Vulkan, with no inference. The
 Vulkan read figure includes dispatch time. These measurements do not
@@ -229,7 +232,7 @@ On the trained pilot, rounding just the dense beta weights to FP16 changed
 ordered FiLM and GPU beta, FP16 storage with FP32 accumulation reached a
 25.23 tokens/s median versus 23.47 in FP32, but changed the first greedy
 token (10983 to 11187). The public pilot therefore uses FP32 beta weights.
-Its 256-step decode trace was bit-identical to `6568a7ebc`.
+The device-quantized 256-step trace was bit-identical to `49e0ae883`.
 `TestSAGABetaParity` also verifies the lossless FP16 and FP32 GPU formats
 against the ordered x86 SIMD result.
 

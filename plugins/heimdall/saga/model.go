@@ -42,8 +42,8 @@ type model struct {
 	blockStep           func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
 	sublayerStep        func(int, []float32, *[width]float32) ([]float32, error)
 	hybridAttentionStep func(int, []float32, *[width]float32, hybridLayer, [2]int) ([]float32, [2][]float32, error)
-	sharedMLPStep       func(int, []float32, float32) ([]float32, error)
-	recurrentStep       func(int, []float32, [3]float32, *[width]float32) ([]float32, error)
+	sharedMLPStep       func(int, []float32) ([]float32, error)
+	recurrentStep       func(int, []float32, *[width]float32) ([]float32, error)
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -360,16 +360,16 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 }
 
 func (m *model) sharedMLP(layer int, prefix string, x []float32) ([]float32, error) {
+	if m.sharedMLPStep != nil {
+		y, err := m.sharedMLPStep(layer, x)
+		if y != nil || err != nil {
+			return y, err
+		}
+	}
 	gate := prefix + "mlp.gate_proj"
 	a, scale := quantizedInput(x, m.norms[gate+".norm"])
 	if scale == 0 {
 		return make([]float32, width), nil
-	}
-	if m.sharedMLPStep != nil {
-		y, err := m.sharedMLPStep(layer, a, scale)
-		if y != nil || err != nil {
-			return y, err
-		}
 	}
 	pair, err := m.projectQuantized(gate, a, scale)
 	if err != nil {
@@ -388,14 +388,7 @@ func swiglu(pair []float32) []float32 {
 
 func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]float32) ([]float32, error) {
 	if m.recurrentStep != nil {
-		names := recurrentInputNames(a)
-		input := make([]float32, len(names)*width)
-		var scales [3]float32
-		denominator := projectionDenominator(z)
-		for i, name := range names {
-			scales[i] = quantizeInputInto(input[i*width:(i+1)*width], z, m.norms[name+".norm"], denominator)
-		}
-		out, err := m.recurrentStep(layer, input, scales, st)
+		out, err := m.recurrentStep(layer, z, st)
 		if out != nil || err != nil {
 			return out, err
 		}

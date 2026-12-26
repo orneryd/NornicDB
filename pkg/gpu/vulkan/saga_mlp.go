@@ -20,6 +20,9 @@ const (
 	exactNormalizeGate, exactAdvanceState, exactQuantizeRecurrent = 2, 3, 4
 	exactProjectMLPDown, exactProjectMLPGate                      = 6, 7
 	exactProjectRecurrentInputs, exactProjectRecurrentOutput      = 8, 11
+	exactPrepareRecurrentInput, exactPrepareMLPInput              = 5, 6
+	exactQuantizeRecurrentFromRaw, exactQuantizeMLPFromRaw        = 7, 8
+	exactRawInput                                                 = 30000
 )
 
 // PrepareSAGAMLP records the optional two-projection shared MLP for decoders
@@ -30,7 +33,7 @@ func (t *Ternary) PrepareSAGAMLP() (bool, error) {
 	if g == nil || !d.sagaExactLayers {
 		return false, nil
 	}
-	if g.exactQuant != nil || len(t.input) <= sagaDim/4 || len(t.output) < sagaDim+2 {
+	if g.exactQuant != nil || len(t.input) < sagaDim || len(t.output) < sagaDim+2 {
 		return false, fmt.Errorf("invalid Vulkan SAGA MLP buffers")
 	}
 	p, err := d.createPipeline(sagaExactQuant, 2, 8)
@@ -51,22 +54,50 @@ func (t *Ternary) PrepareSAGAMLP() (bool, error) {
 		{SrcOffset: sagaDim, DstOffset: quantScale * 4, Size: 4},
 	}
 	readback := [...]bufferCopy{{Size: (sagaDim + 2) * 4}}
+	raw := [...]bufferCopy{{DstOffset: exactRawInput * 4, Size: sagaDim * 4}}
 	for layer := range g.mlpCmd {
-		if err := d.recordExactLayer(&g.mlpCmd[layer], layer, func(r exactLayerRecording) {
-			r.upload(t.x, g.scratch, copies[:])
+		record := func(r exactLayerRecording, outputQuant uint32) {
 			r.dispatch(g.project, g.exactProjection[layer][4], exactProjectMLPGate, sagaGroups(13824, d.sagaSubgroup))
 			r.barrier()
 			r.dispatch(g.exactQuant, set, exactActivateMLP, 6912/128)
 			r.barrier()
-			r.dispatch(g.exactQuant, set, exactQuantizeMLP, 1)
+			r.dispatch(g.exactQuant, set, outputQuant, 1)
 			r.barrier()
 			r.dispatch(g.project, g.exactProjection[layer][5], exactProjectMLPDown, sagaGroups(sagaDim, d.sagaSubgroup))
 			r.readback(g.scratch, t.y, readback[:])
+		}
+		if err := d.recordExactLayer(&g.mlpCmd[layer], layer, func(r exactLayerRecording) {
+			r.upload(t.x, g.scratch, copies[:])
+			record(r, exactQuantizeMLP)
+		}); err != nil {
+			return false, err
+		}
+		if err := d.recordExactLayer(&g.mlpInputCmd[layer], layer, func(r exactLayerRecording) {
+			r.upload(t.x, g.scratch, raw[:])
+			r.dispatch(g.exactQuant, set, exactPrepareMLPInput, 1)
+			r.barrier()
+			record(r, exactQuantizeMLPFromRaw)
 		}); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// SAGASharedMLPInput quantizes the unprojected input on the device.
+func (t *Ternary) SAGASharedMLPInput(layer int, x []float32) ([]float32, error) {
+	g := t.token
+	if len(x) != sagaDim || layer < 0 || layer >= sagaLayers || g == nil || g.mlpInputCmd[layer] == 0 {
+		return nil, fmt.Errorf("invalid Vulkan SAGA MLP input")
+	}
+	d := t.context.device
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	copy(t.input, x)
+	if err := t.submit(g.mlpInputCmd[layer : layer+1]); err != nil {
+		return nil, err
+	}
+	return t.exactLayerOutput(), nil
 }
 
 type exactLayerRecording struct {

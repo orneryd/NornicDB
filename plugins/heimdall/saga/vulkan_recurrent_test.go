@@ -33,9 +33,10 @@ func TestVulkanRecurrentAttentionParity(t *testing.T) {
 		return slices.EqualFunc(x, y, func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) })
 	}
 	var compared, fallback int
-	m.recurrentStep = func(layer int, a []float32, scales [3]float32, state *[width]float32) ([]float32, error) {
-		referenceState := *state
-		got, err := fused(layer, a, scales, state)
+	m.recurrentStep = func(layer int, x []float32, state *[width]float32) ([]float32, error) {
+		originalState := *state
+		referenceState := originalState
+		got, err := fused(layer, x, state)
 		if err != nil {
 			return nil, err
 		}
@@ -47,20 +48,29 @@ func TestVulkanRecurrentAttentionParity(t *testing.T) {
 			return nil, nil
 		}
 		prefix := fmt.Sprintf("model.layers.%d.attn.", layer)
-		y, err := m.backend.(recurrentProjector).MultiplyRecurrentInputs(recurrentInputNames(prefix), a, 1)
+		y, err := m.projectRecurrentInputs(prefix, [][]float32{x})
 		if err != nil {
 			return nil, err
 		}
-		for i := range y {
-			y[i] *= scales[i/width]
-		}
-		g := m.updateRecurrent(layer, prefix, &referenceState, y[:width], y[width:2*width], y[2*width:])
+		g := m.updateRecurrent(layer, prefix, &referenceState, y[0][0], y[1][0], y[2][0])
 		want, err := m.project(prefix+"o_proj", g)
 		if err != nil {
 			return nil, err
 		}
 		if !same(state[:], referenceState[:]) || !same(got, want) {
 			t.Fatalf("fused recurrent state or output differs at layer %d, comparison %d", layer, compared)
+		}
+		if compared == 0 {
+			input := make([]float32, 3*width)
+			var scales [3]float32
+			denominator := projectionDenominator(x)
+			for i, name := range recurrentInputNames(prefix) {
+				scales[i] = quantizeInputInto(input[i*width:(i+1)*width], x, m.norms[name+".norm"], denominator)
+			}
+			packed, err := m.backend.(*gpu).SAGARecurrent(layer, input, scales, originalState[:])
+			if err != nil || !same(originalState[:], referenceState[:]) || !same(packed, want) {
+				t.Fatalf("host-quantized fused recurrent attention differs at layer %d: %v", layer, err)
+			}
 		}
 		compared++
 		return got, nil

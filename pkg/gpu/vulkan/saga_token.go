@@ -144,7 +144,9 @@ type tokenGraph struct {
 	exactProjection        [sagaLayers][6]VkDescriptorSet
 	exactQuant             *ComputePipeline
 	mlpCmd                 [sagaLayers]VkCommandBuffer
+	mlpInputCmd            [sagaLayers]VkCommandBuffer
 	recurrentCmd           [sagaLayers]VkCommandBuffer
+	recurrentInputCmd      [sagaLayers]VkCommandBuffer
 	exactNorms             VkDescriptorSet
 	load, save             VkCommandBuffer
 	ready                  bool
@@ -157,14 +159,11 @@ func (g *tokenGraph) release(d *Device) {
 			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
 		}
 	}
-	for _, cmd := range g.mlpCmd {
-		if cmd != 0 {
-			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
-		}
-	}
-	for _, cmd := range g.recurrentCmd {
-		if cmd != 0 {
-			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+	for _, cmds := range [...]*[sagaLayers]VkCommandBuffer{&g.mlpCmd, &g.mlpInputCmd, &g.recurrentCmd, &g.recurrentInputCmd} {
+		for _, cmd := range cmds {
+			if cmd != 0 {
+				vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+			}
 		}
 	}
 	d.mu.Unlock()

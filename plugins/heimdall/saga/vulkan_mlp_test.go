@@ -29,12 +29,17 @@ func TestVulkanSharedMLPParity(t *testing.T) {
 	if fused == nil {
 		t.Skip("device lacks the float controls for fused MLP")
 	}
-	if got, err := fused(0, make([]float32, width), 0x1p-125); got != nil || err != nil {
-		t.Fatalf("subnormal-scale input did not select the reference path: %v", err)
+	tiny := make([]float32, width)
+	tiny[0] = math.SmallestNonzeroFloat32
+	if got, err := fused(0, tiny); got != nil || err != nil {
+		t.Fatalf("tiny input did not select the reference path: %v", err)
 	}
 	var compared, fallback int
-	m.sharedMLPStep = func(layer int, a []float32, scale float32) ([]float32, error) {
-		got, err := fused(layer, a, scale)
+	same := func(a, b []float32) bool {
+		return slices.EqualFunc(a, b, func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) })
+	}
+	m.sharedMLPStep = func(layer int, x []float32) ([]float32, error) {
+		got, err := fused(layer, x)
 		if err != nil {
 			return nil, err
 		}
@@ -43,7 +48,7 @@ func TestVulkanSharedMLPParity(t *testing.T) {
 			return nil, nil
 		}
 		prefix := fmt.Sprintf("model.layers.%d.mlp.", layer)
-		gates, err := m.projectQuantized(prefix+"gate_proj", a, scale)
+		gates, err := m.project(prefix+"gate_proj", x)
 		if err != nil {
 			return nil, err
 		}
@@ -51,8 +56,15 @@ func TestVulkanSharedMLPParity(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		if !slices.EqualFunc(got, want, func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }) {
+		if !same(got, want) {
 			t.Fatalf("fused MLP differs from separate projections at layer %d, comparison %d", layer, compared)
+		}
+		if compared == 0 {
+			a, scale := quantizedInput(x, m.norms[prefix+"gate_proj.norm"])
+			packed, err := m.backend.(*gpu).SAGASharedMLP(layer, a, scale)
+			if err != nil || !same(packed, want) {
+				t.Fatalf("host-quantized fused MLP differs at layer %d: %v", layer, err)
+			}
 		}
 		compared++
 		return got, nil

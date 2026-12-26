@@ -3,6 +3,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_spirv_intrinsics : require
 
 // DenormPreserve, SignedZeroInfNanPreserve and RoundingModeRTE.
@@ -20,8 +21,9 @@ layout(push_constant) uniform Params { uint layer; uint stage; };
 
 const uint D=2560, H=6912, F=D, I=2*D, G=3*D, State=24064, Pair=10240, Q=26624;
 const uint NormSize=9*D+H, RecurrentRMS=224, RecurrentStatus=225;
+const uint RawInput=30000, RawStatus=RawInput+D, Scale=33536;
 shared double squares[128];
-shared float peaks[128];
+shared float peaks[4];
 shared float roundedRMS;
 shared uint ambiguous;
 
@@ -144,7 +146,33 @@ void advanceRecurrent(uint t) {
     storePartial(t,group,value);
 }
 
-void quantize(uint t,uint count,uint inputBase,uint normOffset) {
+float reducePeak(float peak) {
+    float groupPeak=subgroupMax(peak);
+    if(gl_SubgroupInvocationID==0) peaks[gl_SubgroupID]=groupPeak;
+    barrier();
+    float result=max(peaks[0],peaks[1]);
+    if(gl_NumSubgroups==4) result=max(result,max(peaks[2],peaks[3]));
+    return result;
+}
+
+float quantizationFactor(uint t,float peak) {
+    float factor=peak>0.0?float(127.0lf/double(peak)):0.0;
+    if(isinf(factor)) {
+        if(t==0) atomicOr(ambiguous,1u);
+        return 0.0;
+    }
+    return factor;
+}
+
+void storePlanes(uint j,uint a) {
+    uint lane=gl_SubgroupInvocationID;
+    [[unroll]] for(uint plane=0;plane<8;plane++) {
+        uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
+        if((lane&31u)==0) s[j+plane]=uintBitsToFloat(mask[lane/32]);
+    }
+}
+
+void quantize(uint t,uint count,uint inputBase,uint normOffset,uint rawGroups) {
     if(t==0) ambiguous=0u;
     barrier();
     squares[t]=0.0lf;
@@ -153,6 +181,7 @@ void quantize(uint t,uint count,uint inputBase,uint normOffset) {
         squares[t]=packDouble2x32(floatBitsToUint(vec2(s[index],s[index+1])));
         if(s[index+2]!=0.0) atomicOr(ambiguous,1u);
     }
+    if(t<rawGroups && s[RawStatus+t]!=0.0) atomicOr(ambiguous,1u);
     reduceSquares(t);
     // Bound the rounding difference between the nonnegative serial sum
     // and tree reduction before converting the RMS to float.
@@ -171,26 +200,11 @@ void quantize(uint t,uint count,uint inputBase,uint normOffset) {
         s[inputBase+j]=value;
         peak=max(peak,abs(value));
     }
-    peaks[t]=peak;
-    barrier();
-    [[unroll]] for(uint delta=64;delta>0;delta>>=1) {
-        if(t<delta) peaks[t]=max(peaks[t],peaks[t+delta]);
-        barrier();
-    }
-    peak=peaks[0];
-    float factor=peak>0.0?float(127.0lf/double(peak)):0.0;
-    if(isinf(factor)) {
-        if(t==0) atomicOr(ambiguous,1u);
-        factor=0.0;
-    }
-    uint lane=gl_SubgroupInvocationID;
+    peak=reducePeak(peak);
+    float factor=quantizationFactor(t,peak);
     for(uint j=t;j<count;j+=128) {
         precise float scaled=s[inputBase+j]*factor;
-        uint a=uint(int(roundEven(scaled)));
-        [[unroll]] for(uint plane=0;plane<8;plane++) {
-            uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
-            if((lane&31u)==0) s[Q+j/4+plane]=uintBitsToFloat(mask[lane/32]);
-        }
+        storePlanes(Q+j/4,uint(int(roundEven(scaled))));
     }
     barrier();
     if(t==0) {
@@ -199,11 +213,56 @@ void quantize(uint t,uint count,uint inputBase,uint normOffset) {
     }
 }
 
+void prepareInput(uint t,uint normOffset) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    float values[D/128];
+    precise double sum=0.0lf;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        float x=finiteActivation(s[RawInput+128*k+t]);
+        values[k]=x;
+        sum+=double(x)*double(x);
+    }
+    squares[t]=sum;
+    reduceSquares(t);
+    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(D)+1.0e-8lf),1.0e-12lf);
+    barrier();
+    precise double inv=1.0lf/double(roundedRMS);
+    uint offset=layer*NormSize+normOffset;
+    float peak=0.0;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        precise float weighted=values[k]*norms[offset+128*k+t];
+        precise double normed=double(weighted)*inv;
+        float value=finiteActivation(float(normed));
+        values[k]=value;
+        peak=max(peak,abs(value));
+    }
+    peak=reducePeak(peak);
+    float factor=quantizationFactor(t,peak);
+    uint group=gl_WorkGroupID.x;
+    uint packed=group==0?Q:Pair+(group-1)*D;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        precise float scaled=values[k]*factor;
+        storePlanes(packed+(128*k+t)/4,uint(int(roundEven(scaled))));
+    }
+    barrier();
+    if(t==0) {
+        uint meta=group==0?Scale:Pair+2*D+group*2;
+        float scale=float(double(peak)/127.0lf);
+        s[meta]=scale;
+        s[RawStatus+group]=scale>=1.9721522630525295e-31?float(ambiguous):1.0;
+    }
+}
+
 void main() {
     uint t=gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
     if(stage==0) activateMLP(t);
-    else if(stage==1) quantize(t,H,Pair,9*D);
+    else if(stage==1) quantize(t,H,Pair,9*D,0);
     else if(stage==2) normalizeGate(t);
     else if(stage==3) advanceRecurrent(t);
-    else quantize(t,D,G,5*D);
+    else if(stage==4) quantize(t,D,G,5*D,0);
+    else if(stage==5) prepareInput(t,(1+gl_WorkGroupID.x)*D);
+    else if(stage==6) prepareInput(t,7*D);
+    else if(stage==7) quantize(t,D,G,5*D,3);
+    else quantize(t,H,Pair,9*D,1);
 }

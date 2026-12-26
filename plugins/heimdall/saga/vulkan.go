@@ -88,9 +88,9 @@ func (g *gpu) prepareELR(m *model) error {
 		if err := g.PrepareSAGARecurrent(); err != nil {
 			return err
 		}
-		m.sharedMLPStep = g.SAGASharedMLP
-		m.recurrentStep = func(layer int, input []float32, scales [3]float32, state *[width]float32) ([]float32, error) {
-			return g.SAGARecurrent(layer, input, scales, state[:])
+		m.sharedMLPStep = g.SAGASharedMLPInput
+		m.recurrentStep = func(layer int, input []float32, state *[width]float32) ([]float32, error) {
+			return g.SAGARecurrentInput(layer, input, state[:])
 		}
 	}
 	prepareOrderedFiLM(m.elr)
