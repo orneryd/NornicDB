@@ -27,6 +27,15 @@ func (e *StorageExecutor) bindPipelineProgram(ctx context.Context, clauses []pip
 	if program, ok := ctx.Value(boundStatementProgramKey{}).(*boundStatementProgram); ok && boundStatementAddresses(program, clauses[0].syntax) {
 		return ctx, nil
 	}
+	source := clauses[0].syntax.Source()
+	given := givenNamesProgram{role: e.inputBindingRole, cypher25: cypherVersionFromContext(ctx) == "25", generation: globalProcedureRegistry.generation.Load()}
+	if names := quotedVariableNamesFor(ctx, source); names != nil {
+		given.presentation = names.Original
+	}
+	known := boundProgramsFor(ctx, source)
+	if program := known.find(given, incoming, pipelineImports(ctx)); program != nil {
+		return withBoundStatementProgram(ctx, program), nil
+	}
 	var retained []string
 	for name := range pipelineImports(ctx) {
 		retained = append(retained, name)
@@ -37,13 +46,15 @@ func (e *StorageExecutor) bindPipelineProgram(ctx context.Context, clauses []pip
 			names = append(names, name)
 		}
 	}
-	program := e.projectedStatementScope(ctx, clauses[0].syntax.Source(), resultmetadata.Known(names), resultmetadata.Known(retained), cypherVersionFromContext(ctx) == "25")
+	program := e.projectedStatementScope(ctx, source, resultmetadata.Known(names), resultmetadata.Known(retained), given.cypher25)
 	if !program.complete {
 		if program.err != nil {
 			return ctx, program.err
 		}
 		return ctx, unresolvedStatementError()
 	}
+	given.incoming, given.retained, given.program = names, retained, program.bound
+	known.keep(given)
 	return withBoundStatementProgram(ctx, program.bound), nil
 }
 

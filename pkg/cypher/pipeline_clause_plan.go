@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -27,6 +28,10 @@ type pipelineClausePlans struct {
 	texts [6]textPlan
 	count int
 	plans map[string]*pipelineClausePlan
+	// tailed is set with the first tail, which is kept in place.
+	tailed bool
+	tail   clauseTail
+	tails  []*clauseTail
 }
 
 type textPlan struct {
@@ -70,13 +75,38 @@ type pipelineClauseAnalysis int
 
 const (
 	clauseAnalysisPatternStructure pipelineClauseAnalysis = iota
+	clauseAnalysisUnionBranches
+	clauseAnalysisPatternBindingsMatch
 	clauseAnalysisPatternBindingsOptionalMatch
+	clauseAnalysisPatternBindingsCreate
+	clauseAnalysisPatternBindingsMerge
+	clauseAnalysisMatchParts
 	clauseAnalysisReferences
+	clauseAnalysisSubqueryQueryExists
+	clauseAnalysisSubqueryQueryCount
+	clauseAnalysisSubqueryQueryCollect
 	clauseAnalysisBoundChain
 	clauseAnalysisTopLevelAnd
+	clauseAnalysisLimitModifier
+	clauseAnalysisSkipModifier
 	clauseAnalysisBoundNode
 	clauseAnalysisNodeSeek
 	clauseAnalysisNodeDemand
+	clauseAnalysisTraversal
+	clauseAnalysisShortestPath
+	clauseAnalysisQuantifiedPath
+	clauseAnalysisUnusedProperties
+	clauseAnalysisRelationshipEqualities
+	clauseAnalysisOuterSeek
+	clauseAnalysisListPredicate
+	clauseAnalysisWhereByVariable
+	clauseAnalysisPagination
+	clauseAnalysisProjectionValidation
+	clauseAnalysisAggregates
+	clauseAnalysisProjection
+	clauseAnalysisProjectionScope
+	clauseAnalysisStatement
+	clauseAnalysisPrograms
 	clauseAnalysisCount
 )
 
@@ -214,6 +244,30 @@ func (r *lazyReading[T]) fill(ctx context.Context, read func() T) T {
 	return value
 }
 
+// keptByName is a reading of one text that also depends on names, kept for each.
+type keptByName[T any] struct {
+	mu    sync.Mutex
+	known map[string]T
+}
+
+// nameAnalysisFor is clauseAnalysisFor for a reading that depends on name too.
+func nameAnalysisFor[T any](ctx context.Context, kind pipelineClauseAnalysis, text, name string, read func(context.Context) T) T {
+	plan := pipelineClausePlanFor(ctx, text)
+	if plan == nil {
+		return read(ctx)
+	}
+	kept := plannedAnalysis(ctx, plan, kind, text, func(string) *keptByName[T] { return &keptByName[T]{known: make(map[string]T, 1)} })
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	value, known := kept.known[name]
+	if !known {
+		if value = read(ctx); ctx.Err() == nil {
+			kept.known[name] = value
+		}
+	}
+	return value
+}
+
 // textReferences answers which variables a clause text reads
 // (referencesVariable). With the statement's plans it looks for a name once.
 type textReferences struct {
@@ -241,7 +295,10 @@ func textReferencesFor(ctx context.Context, text string) textReferences {
 }
 
 func (r textReferences) has(name string) bool {
-	if r.text == "" || r.kept == nil {
+	if r.text == "" {
+		return false
+	}
+	if r.kept == nil {
 		return referencesVariable(r.text, name)
 	}
 	r.kept.mu.Lock()
@@ -279,6 +336,178 @@ func clauseTailKeyOf(clauses []pipelineClause) (key clauseTailKey, ok bool) {
 // clauseTailLimit bounds the tails of a statement, which are as many as its
 // clauses.
 const clauseTailLimit = 256
+
+// clauseTail is what the operators read from the clauses behind their own.
+type clauseTail struct {
+	key     clauseTailKey
+	clauses []pipelineClause
+	hint    lazyReading[*matchHintPlan]
+	first   lazyReading[*orderedFirstProjection]
+	ordered lazyReading[bool]
+	// Of one WITH alone.
+	with   lazyReading[*withClausePlan]
+	window lazyReading[*withWindowPlan]
+}
+
+// clauseTailFor returns the statement's reading of clauses.
+func clauseTailFor(ctx context.Context, clauses []pipelineClause) *clauseTail {
+	plans, _ := ctx.Value(pipelineClausePlansKey{}).(*pipelineClausePlans)
+	key, named := clauseTailKeyOf(clauses)
+	if plans == nil || !named {
+		return &clauseTail{clauses: clauses}
+	}
+	plans.mu.Lock()
+	defer plans.mu.Unlock()
+	if !plans.tailed {
+		plans.tailed, plans.tail.key, plans.tail.clauses = true, key, clauses
+	}
+	if plans.tail.key == key {
+		return &plans.tail
+	}
+	for _, tail := range plans.tails {
+		if tail.key == key {
+			return tail
+		}
+	}
+	tail := &clauseTail{key: key, clauses: clauses}
+	if len(plans.tails) < clauseTailLimit {
+		plans.tails = append(plans.tails, tail)
+	}
+	return tail
+}
+
+// matchHint is the physical hint the clauses give the MATCH before them.
+func (t *clauseTail) matchHint(ctx context.Context, e *StorageExecutor) *matchHintPlan {
+	return t.hint.get(ctx, func() *matchHintPlan { return e.readMatchHintPlan(ctx, t.clauses) })
+}
+
+// orderedFirst is the first value of each group that the first two clauses, both
+// WITH, take from ordered rows, nil when they do anything else.
+func (t *clauseTail) orderedFirst(ctx context.Context) *orderedFirstProjection {
+	if len(t.clauses) < 2 || t.clauses[0].kind != pipelineClauseWith || t.clauses[1].kind != pipelineClauseWith {
+		return nil
+	}
+	return t.first.get(ctx, func() *orderedFirstProjection {
+		if plan, supported := compileOrderedFirstProjection(ctx, t.clauses[0], t.clauses[1]); supported {
+			return &plan
+		}
+		return nil
+	})
+}
+
+// withPlan is the reading of the WITH that is the one clause.
+func (t *clauseTail) withPlan(ctx context.Context) *withClausePlan {
+	return t.with.get(ctx, func() *withClausePlan { return readWithClausePlan(ctx, t.clauses[0]) })
+}
+
+// withWindow is the same WITH as a window over its rows.
+func (t *clauseTail) withWindow(ctx context.Context) *withWindowPlan {
+	return t.window.get(ctx, func() *withWindowPlan { return readWithWindowPlan(ctx, t.clauses[0]) })
+}
+
+// orders reports whether one of the clauses has an ORDER BY.
+func (t *clauseTail) orders(ctx context.Context) bool {
+	return t.ordered.get(ctx, func() bool {
+		for _, clause := range t.clauses {
+			if topLevelKeywordIndex(ctx, clause.text, "ORDER BY") >= 0 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// pipelineStatement is a statement's split into the clauses the pipeline runs.
+type pipelineStatement struct {
+	clauses []pipelineClause
+	ok      bool
+	// callSubquery reports a CALL { … } of the statement's own.
+	callSubquery bool
+}
+
+// pipelineStatementFor returns the split of a statement, or of a body that
+// runs as one for every row.
+func pipelineStatementFor(ctx context.Context, text string) pipelineStatement {
+	if err := ctx.Err(); err != nil {
+		recordExpressionFailure(ctx, err)
+		return pipelineStatement{}
+	}
+	statement := clauseAnalysisFor(ctx, clauseAnalysisStatement, text, func(text string) pipelineStatement {
+		statement := pipelineStatement{callSubquery: firstTopLevelCallSubquery(ctx, text) >= 0}
+		statement.clauses, statement.ok = canExecuteAsPipeline(ctx, text)
+		return statement
+	})
+	// Each run may adjust its own list.
+	statement.clauses = slices.Clone(statement.clauses)
+	return statement
+}
+
+// boundPrograms are the programs of one text by the names it is given: a body
+// that runs for each row is given the same names every time.
+type boundPrograms struct {
+	mu       sync.Mutex
+	programs []givenNamesProgram
+}
+
+type givenNamesProgram struct {
+	incoming, retained []string
+	role               boundBodyRole
+	cypher25           bool
+	presentation       string
+	generation         uint64
+	program            *boundStatementProgram
+}
+
+// boundProgramsFor returns the statement's programs of text, nil without plans.
+func boundProgramsFor(ctx context.Context, text string) *boundPrograms {
+	plan := pipelineClausePlanFor(ctx, text)
+	if plan == nil {
+		return nil
+	}
+	return plannedAnalysis(ctx, plan, clauseAnalysisPrograms, text, func(string) *boundPrograms { return &boundPrograms{} })
+}
+
+func (p *boundPrograms) find(wanted givenNamesProgram, incoming map[string]struct{}, retained pipelineRow) *boundStatementProgram {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, known := range p.programs {
+		if known.role == wanted.role && known.cypher25 == wanted.cypher25 && known.generation == wanted.generation &&
+			known.presentation == wanted.presentation && givesNames(incoming, known.incoming) && len(retained) == len(known.retained) && givesNames(retained, known.retained) {
+			return known.program
+		}
+	}
+	return nil
+}
+
+// givesNames reports whether given holds names and, beside parameters, no other.
+func givesNames[V any](given map[string]V, names []string) bool {
+	for _, name := range names {
+		if _, found := given[name]; !found {
+			return false
+		}
+	}
+	count := 0
+	for name := range given {
+		if len(name) == 0 || name[0] != '$' {
+			count++
+		}
+	}
+	return count <= len(names)
+}
+
+func (p *boundPrograms) keep(program givenNamesProgram) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.programs) < 8 {
+		p.programs = append(p.programs, program)
+	}
+}
 
 // nodeDemand is what a WHERE and the clauses after it read of one variable
 // (readPipelineNodeDemand).

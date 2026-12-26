@@ -137,6 +137,9 @@ type pipelineMatchPhysicalHint struct {
 	// them: the statement only reads and streams its result to the client,
 	// and the MATCH runs once (#939).
 	streamScan bool
+	// oneRow is a MATCH of one input row: no later row asks for the same
+	// candidates again.
+	oneRow bool
 	// orderedFirstTail identifies a read tail whose first ORDER BY is
 	// consumed by the bounded grouped first-value operator.
 	orderedFirstTail bool
@@ -771,16 +774,16 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 			outcome = newPipelineDispatchOutcome(nil, true, recorded)
 		}
 	}()
-	hasCallSubquery := firstTopLevelCallSubquery(ctx, cypher) >= 0
-	clauses, ok := canExecuteAsPipeline(ctx, cypher)
-	if !ok {
+	split := pipelineStatementFor(ctx, cypher)
+	if !split.ok {
 		return newPipelineDispatchOutcome(nil, false, nil)
 	}
+	clauses, hasCallSubquery := split.clauses, split.callSubquery
 	originalClauses := clauses
 	if pipelineHasClauseKind(clauses, pipelineClauseSet) {
 		cypher = normalizePipelineWhitespace(cypher)
-		clauses, ok = canExecuteAsPipeline(ctx, cypher)
-		if !ok {
+		var ok bool
+		if clauses, ok = canExecuteAsPipeline(ctx, cypher); !ok {
 			return newPipelineDispatchOutcome(nil, false, nil)
 		}
 	}
@@ -1127,15 +1130,22 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				hint.writeTail = clauses[idx+1:]
 			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
-				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
+				hint.orderedFirstTail = clauseTailFor(ctx, clauses[idx+1:]).orderedFirst(ctx) != nil
 			}
+			hint.oneRow = source == nil && len(rows) == 1
 			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && stream.streamsScan(clauses)
 			input := source
 			if input == nil {
 				input = pipelineRowsSource(rows)
 			}
 			matchText := e.pipelineNamedMatch(ctx, clause.text, "MATCH")
-			matched, supported, err := e.pipelineNodeMatchSourceWithHint(ctx, input, matchText, hint)
+			shape := matchClauseShapeFor(ctx, matchText)
+			var matched pipelineRowSource
+			var supported bool
+			var err error
+			if !shape.repeatable {
+				matched, supported, err = e.pipelineNodeMatchSourceWithHint(ctx, input, shape, hint)
+			}
 			if err != nil {
 				return nil, true, err
 			}
@@ -1154,7 +1164,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 					return pipelineDecline(ctx, wrote, clause.text)
 				}
 			}
-			newRows, ok, err := e.pipelineApplyMatchWithHint(ctx, rows, matchText, hint)
+			newRows, ok, err := e.pipelineApplyMatchShape(ctx, rows, shape, hint)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1301,8 +1311,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			carried := pipelineImports(ctx)
 			carryAfter := len(carried) > 0 && pipelineClauseAggregates(ctx, clause)
 			if source != nil && len(carried) == 0 && idx+1 < len(clauses) && collector == nil {
-				if plan, supported := compileOrderedFirstProjection(ctx, clause, clauses[idx+1]); supported {
-					source = e.pipelineOrderedFirstSource(ctx, source, plan)
+				if plan := clauseTailFor(ctx, clauses[idx:]).orderedFirst(ctx); plan != nil {
+					source = e.pipelineOrderedFirstSource(ctx, source, *plan)
 					next, err := pipelineProjectionScope(ctx, scope, clause.text, nil)
 					if err != nil {
 						return nil, true, err
@@ -1810,55 +1820,48 @@ func (e *StorageExecutor) pipelineApplyMatch(ctx context.Context, rows []pipelin
 }
 
 func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
-	body := pipelineClauseBody(clause, "MATCH")
-	if stripped, repeatable := stripRepeatableElements(ctx, body); repeatable {
-		ctx, body, clause = withRepeatableElements(ctx), stripped, "MATCH "+stripped
+	return e.pipelineApplyMatchShape(ctx, rows, matchClauseShapeFor(ctx, clause), hint)
+}
+
+func (e *StorageExecutor) pipelineApplyMatchShape(ctx context.Context, rows []pipelineRow, shape *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+	if shape.repeatable {
+		ctx = withRepeatableElements(ctx)
 	}
-	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
+	if err := validateBoundNodeVariables(rows, shape.variables); err != nil {
 		return nil, true, err
 	}
-	if shortest, ok, err := e.parseShortestPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, true, err
-		}
-		expanded, err := e.pipelineApplyShortestPathMatch(ctx, rows, shortest, false)
-		return expanded, true, err
-	}
-	if quantified, ok, err := parseQuantifiedPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, true, err
-		}
-		expanded, err := e.pipelineApplyQuantifiedPathMatch(ctx, rows, quantified)
-		return expanded, true, err
-	}
-	patternEnd := len(body)
-	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
-		patternEnd = where
-	}
-	parts := splitTopLevelComma(body[:patternEnd])
-	if len(parts) > 1 && extractPathAssignmentVariable(parts[len(parts)-1]) != "" {
-		nodePrefix := true
-		for _, part := range parts[:len(parts)-1] {
-			if !strings.HasPrefix(strings.TrimSpace(part), "(") || containsRelationshipPattern(part) {
-				nodePrefix = false
-				break
+	if shape.shortest {
+		if shortest, ok, err := e.parseShortestPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, true, err
 			}
-		}
-		if nodePrefix {
-			for index, part := range parts {
-				if index == len(parts)-1 {
-					part += " " + body[patternEnd:]
-				}
-				expanded, handled, err := e.pipelineApplyMatch(ctx, rows, "MATCH "+part)
-				if !handled || err != nil {
-					return expanded, handled, err
-				}
-				rows = expanded
-			}
-			return rows, true, nil
+			expanded, err := e.pipelineApplyShortestPathMatch(ctx, rows, shortest, false)
+			return expanded, true, err
 		}
 	}
-	if product, supported, err := e.pipelineNodeProductSource(ctx, rows, clause); supported || err != nil {
+	if shape.quantified {
+		if quantified, ok, err := parseQuantifiedPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, true, err
+			}
+			expanded, err := e.pipelineApplyQuantifiedPathMatch(ctx, rows, quantified)
+			return expanded, true, err
+		}
+	}
+	if shape.prefixedPath {
+		for index, part := range shape.parts {
+			if index == len(shape.parts)-1 && shape.where != "" {
+				part += " WHERE " + shape.where
+			}
+			expanded, handled, err := e.pipelineApplyMatch(ctx, rows, "MATCH "+part)
+			if !handled || err != nil {
+				return expanded, handled, err
+			}
+			rows = expanded
+		}
+		return rows, true, nil
+	}
+	if product, supported, err := e.pipelineNodeProductSource(ctx, rows, shape); supported || err != nil {
 		if err != nil {
 			return nil, true, err
 		}
@@ -1868,24 +1871,19 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 		}
 		return expanded, true, nil
 	}
-	if len(parts) > 1 || len(parts) == 1 && strings.HasPrefix(strings.TrimSpace(parts[0]), "(") &&
-		!containsRelationshipPattern(parts[0]) && nodePatternStructure(parts[0]).variable == "" {
-		where := ""
-		if patternEnd < len(body) {
-			where = strings.TrimSpace(body[patternEnd+len("WHERE"):])
-		}
-		return e.pipelineApplyMatchProduct(ctx, rows, parts, where)
+	if len(shape.parts) > 1 || shape.anonymousNode {
+		return e.pipelineApplyMatchProduct(ctx, rows, shape.parts, shape.where)
 	}
-	if expanded, ok, err := e.pipelineApplyBoundRelationshipListMatch(ctx, rows, clause); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyBoundRelationshipListMatch(ctx, rows, shape); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok, err := e.pipelineApplyInitialTraversalMatch(ctx, rows, clause, hint); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyInitialTraversalMatch(ctx, rows, shape, hint); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok, err := e.pipelineApplyInitialNodeMatch(ctx, rows, clause, hint); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyInitialNodeMatch(ctx, rows, shape, hint); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok := e.pipelineApplyChainedMatch(ctx, rows, clause); ok {
+	if expanded, ok := e.pipelineApplyChainedMatch(ctx, rows, shape); ok {
 		return expanded, true, nil
 	}
 
@@ -1905,36 +1903,20 @@ func pipelineBindingValuesEqual(left, right interface{}) bool {
 	}
 }
 
-func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
 	if len(rows) == 0 {
 		return rows, true, nil
 	}
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
-	if !e.isSingleNodePattern(pattern) {
+	if !shape.singleNode || shape.node.variable == "" {
 		return nil, false, nil
 	}
-	pathVariable := extractPathAssignmentVariable(pattern)
-	if pathVariable != "" {
-		// p = (n:L): the node pattern is what follows the assignment. Parsed
-		// with the assignment, its variable was "p = (n" and it matched no
-		// node.
-		_, pattern, _ = splitPathAssignment(pattern)
-	}
-	basePattern := nodePatternStructure(pattern)
-	if basePattern.variable == "" {
-		return nil, false, nil
-	}
+	pattern, whereClause, pathVariable := shape.nodePattern, shape.condition, shape.pathVariable
 	type initialCandidates struct {
 		nodes        []*storage.Node
 		whereApplied bool
 	}
 	candidateCache := make(map[string]initialCandidates)
-	template := e.pipelineNodeMatchTemplateFor(ctx, clause)
+	template := e.pipelineNodeMatchTemplateFor(ctx, shape.clause)
 	whereReads := textReferencesFor(ctx, whereClause)
 	// The path can expose the node through nodes(path), beyond demand on the
 	// node variable. Keep its complete image when the path is read as a value;
@@ -2248,15 +2230,15 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 // each row. It is the pipeline adapter around the shared traversal operator:
 // node and relationship identity conflicts are rejected during the join, and
 // WHERE is evaluated once against the complete joined row.
-func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool) {
-	if len(rows) == 0 || extractPathAssignmentVariable(clause) != "" {
+func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) ([]pipelineRow, bool) {
+	if len(rows) == 0 {
 		return nil, false
 	}
 	patternBindings := make(map[string]struct{})
-	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, clause)) {
+	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, shape.body)) {
 		patternBindings[variable] = struct{}{}
 	}
-	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, clause)) {
+	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, shape.body)) {
 		patternBindings[variable] = struct{}{}
 	}
 	hasGraphBinding := false
@@ -2275,18 +2257,13 @@ func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []
 		return nil, false
 	}
 
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
 	// executeChainedMatch runs one pattern part. A MATCH of several parts
 	// ((a)-->(x), (b)-->(x)) needs its relationships distinct across the
 	// parts, which the MATCH executor below enforces.
-	if len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) {
+	if len(shape.parts) != 1 || !shape.relationship {
 		return nil, false
 	}
+	pattern, whereClause := shape.pattern, shape.condition
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		nodes := make(binding)
@@ -2325,25 +2302,13 @@ func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []
 	return out, true
 }
 
-func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool, error) {
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
-	open, close := readRelationshipBracket(pattern, 0, requireClosedRelationship)
-	if open < 0 || close < 0 {
+func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) ([]pipelineRow, bool, error) {
+	if shape.relationshipList == "" {
 		return nil, false, nil
 	}
-	// Admission needs the variable and length, not a type list or normalized
-	// traversal. The execution reader checks the complete accepted pattern.
-	declaration := relationshipDeclarationHead(pattern[open+1 : close])
-	if !declaration.hasLength || declaration.variable == "" {
-		return nil, false, nil
-	}
+	pattern, whereClause := shape.pattern, shape.condition
 	for _, row := range rows {
-		if _, exists := row[declaration.variable]; !exists {
+		if _, exists := row[shape.relationshipList]; !exists {
 			return nil, false, nil
 		}
 	}
@@ -2355,7 +2320,7 @@ func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Co
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 
-		relationships, ok := pipelineRelationshipList(row[declaration.variable])
+		relationships, ok := pipelineRelationshipList(row[shape.relationshipList])
 		if !ok || len(relationships) == 0 || !repeatableElements(ctx) && relationshipListReusesEdge(relationships) {
 			continue
 		}

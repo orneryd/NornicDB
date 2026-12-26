@@ -185,18 +185,18 @@ func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression s
 }
 
 func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []pipelineRow, clause pipelineClause) error {
-	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, "WITH"))
+	return e.validatePipelineProjectionValues(ctx, rows, clause, "WITH")
 }
 
 func (e *StorageExecutor) validatePipelineProjectionValues(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string) error {
-	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
+	return e.validateProjectionValidationPlans(ctx, rows, compileProjectionValidationPlans(ctx, projectionExpressions(ctx, clause, keyword)))
 }
 
 // projectionValidationPlan holds the row-independent results of a projection
 // expression's validators: whether a trailing subscript belongs to an
 // aggregate result (and is skipped), the compiled subscript form, and the
 // size() argument validation plan. Compiled once per projection expression
-// and reused across rows; every row-dependent evaluation keeps its place.
+// of a statement and reused across rows and runs; every row-dependent evaluation keeps its place.
 type projectionValidationPlan struct {
 	skipSubscript bool
 	subscript     *rowSubscriptValidationPlan
@@ -227,7 +227,9 @@ func compileProjectionValidationPlans(ctx context.Context, expressions []string)
 	}
 	plans := make([]projectionValidationPlan, len(expressions))
 	for index, expression := range expressions {
-		plans[index] = compileProjectionValidationPlan(ctx, expression)
+		plans[index] = clauseAnalysisFor(ctx, clauseAnalysisProjectionValidation, expression, func(expression string) projectionValidationPlan {
+			return compileProjectionValidationPlan(ctx, expression)
+		})
 	}
 	return plans
 }
@@ -250,10 +252,6 @@ func (e *StorageExecutor) validateProjectionValidationPlans(ctx context.Context,
 		}
 	}
 	return nil
-}
-
-func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	return e.validateProjectionValidationPlans(ctx, rows, compileProjectionValidationPlans(ctx, expressions))
 }
 
 func (e *StorageExecutor) pipelineApplyUnwindPrefix(ctx context.Context, rows []pipelineRow, clauses []pipelineClause) ([]pipelineRow, int, bool) {
@@ -327,15 +325,11 @@ func materializePipelineSource(ctx context.Context, source pipelineRowSource) ([
 	return collected.out, ok
 }
 
-func (e *StorageExecutor) pipelineNodeProductSource(ctx context.Context, rows []pipelineRow, clause string) (pipelineRowSource, bool, error) {
-	if len(splitTopLevelComma(pipelineClauseBody(clause, "MATCH"))) < 2 {
+func (e *StorageExecutor) pipelineNodeProductSource(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) (pipelineRowSource, bool, error) {
+	if !shape.product {
 		return nil, false, nil
 	}
-	return e.pipelineNodeMatchSource(ctx, pipelineRowsSource(rows), clause, nil)
-}
-
-func (e *StorageExecutor) pipelineNodeMatchSource(ctx context.Context, inputSource pipelineRowSource, clause string, readTail []pipelineClause) (pipelineRowSource, bool, error) {
-	return e.pipelineNodeMatchSourceWithHint(ctx, inputSource, clause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: readTail})
+	return e.pipelineNodeMatchSourceWithHint(ctx, pipelineRowsSource(rows), shape, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
 }
 
 type pipelineNodeMatchSourcePlan struct {
@@ -402,11 +396,11 @@ func (e *StorageExecutor) compilePipelineNodeMatchSource(ctx context.Context, cl
 	return plan
 }
 
-func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, inputSource pipelineRowSource, clause string, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
-	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, clause, hint); supported || err != nil {
+func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, inputSource pipelineRowSource, shape *matchClauseShape, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
+	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, shape, hint); supported || err != nil {
 		return source, supported, err
 	}
-	plan := e.pipelineNodeMatchSourcePlanFor(ctx, clause)
+	plan := e.pipelineNodeMatchSourcePlanFor(ctx, shape.clause)
 	if !plan.supported {
 		return nil, false, nil
 	}
@@ -521,7 +515,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 					if len(pattern.labels) == 1 && len(pattern.properties) == 1 {
 						prefetchedBatch, prefetchedPattern = prefetched[nodeBatchMatchKey{label: pattern.labels[0], prop: template.properties[0].key}]
 					}
-					if !prefetchedPattern {
+					if !prefetchedPattern && !hint.oneRow {
 						key, keyed = pipelinePropertiesKey(pattern.properties)
 					}
 					cache := &caches[index]
@@ -753,29 +747,38 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 	}
 }
 
+// withWindowPlan is a WITH whose rows only need SKIP and LIMIT to be cut: its
+// projection of one row, and which of the two it has.
+type withWindowPlan struct {
+	local, skip, limit bool
+	plan               pipelineRowWith
+}
+
+func readWithWindowPlan(ctx context.Context, clause pipelineClause) *withWindowPlan {
+	window := &withWindowPlan{}
+	window.skip = topLevelKeywordIndex(ctx, clause.text, "SKIP") >= 0
+	window.limit = topLevelKeywordIndex(ctx, clause.text, "LIMIT") >= 0
+	if (window.skip || window.limit) && topLevelKeywordIndex(ctx, clause.text, "WHERE") < 0 {
+		window.plan, window.local = compilePipelineRowWith(ctx, clause, true)
+	}
+	return window
+}
+
 func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pipelineRowSource, rows []pipelineRow, projection pipelineClause) (pipelineRowSource, bool) {
 	clause := projection.text
-	end := len(clause)
-	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		if index := topLevelKeywordIndex(ctx, clause, keyword); index >= 0 && index < end {
-			end = index
-		}
-	}
-	if end == len(clause) || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
+	window := clauseTailFor(ctx, []pipelineClause{projection}).withWindow(ctx)
+	if !window.local {
 		return nil, false
 	}
-	plan, ok := compilePipelineRowWith(ctx, projection, true)
-	if !ok {
-		return nil, false
-	}
+	plan, ok := window.plan, true
 	skip, limit := 0, -1
-	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
+	if window.skip {
 		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
 		if !ok {
 			return nil, false
 		}
 	}
-	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
+	if window.limit {
 		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
 		if !ok {
 			return nil, false

@@ -13,6 +13,40 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// withClausePlan is what the projection operator reads from a WITH that groups,
+// orders or cuts its rows.
+type withClausePlan struct {
+	text        string
+	order       []orderByTerm
+	skip, limit bool
+	where       string
+	distinct    bool
+	wildcard    bool // WITH * and no item beside it
+	items       []projectionItemSource
+	projection  *returnProjectionPlan
+}
+
+func readWithClausePlan(ctx context.Context, clause pipelineClause) *withClausePlan {
+	// The clause is scanned with its keyword, which tells a keyword-named
+	// first item from a clause (WITH with WHERE with = 3, #894).
+	body := strings.TrimSpace(clause.text)
+	plan := &withClausePlan{text: body, order: parseOrderByTerms(ctx, body),
+		skip: topLevelKeywordIndex(ctx, body, "SKIP") >= 0, limit: topLevelKeywordIndex(ctx, body, "LIMIT") >= 0,
+		items: projectionItemsFromSyntax(clause.syntax), projection: projectionPlanFromSyntax(clause.syntax)}
+	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
+		plan.where = strings.TrimSpace(body[where+len("WHERE"):])
+		body = strings.TrimSpace(body[:where])
+	}
+	for _, keyword := range []string{"ORDER BY", "SKIP", "LIMIT"} {
+		if index := topLevelKeywordIndex(ctx, body, keyword); index >= 0 {
+			body = strings.TrimSpace(body[:index])
+		}
+	}
+	body, plan.distinct = cutDistinct(pipelineClauseBody(body, "WITH"))
+	plan.wildcard = strings.TrimSpace(body) == "*"
+	return plan
+}
+
 // pipelineApplyWith drops / renames binding keys according to a WITH clause.
 // Supports:
 //   - plain variables:     `WITH a, b`            carries each forward
@@ -43,30 +77,24 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 
 		return out, true
 	}
-	// The clause is scanned with its keyword, which tells a keyword-named
-	// first item from a clause (WITH with WHERE with = 3, #894).
-	body := strings.TrimSpace(clause.text)
-	orderTerms := parseOrderByTerms(ctx, body)
+	plan := clauseTailFor(ctx, []pipelineClause{clause}).withPlan(ctx)
+	orderTerms := plan.order
 	withSkip, withLimit := 0, -1
-	if skipIndex := topLevelKeywordIndex(ctx, body, "SKIP"); skipIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, body, "SKIP"), rows)
+	if plan.skip {
+		value, ok := e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, plan.text, "SKIP"), rows)
 		if !ok {
 			return nil, false
 		}
 		withSkip = value
 	}
-	if limitIndex := topLevelKeywordIndex(ctx, body, "LIMIT"); limitIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, body, "LIMIT"), rows)
+	if plan.limit {
+		value, ok := e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, plan.text, "LIMIT"), rows)
 		if !ok {
 			return nil, false
 		}
 		withLimit = value
 	}
-	postWithWhere := ""
-	if whereIdx := topLevelKeywordIndex(ctx, body, "WHERE"); whereIdx >= 0 {
-		postWithWhere = strings.TrimSpace(body[whereIdx+len("WHERE"):])
-		body = strings.TrimSpace(body[:whereIdx])
-	}
+	postWithWhere := plan.where
 	// WITH … [ORDER BY …] SKIP / LIMIT n WHERE p filters the rows SKIP /
 	// LIMIT keep, as Neo4j does ("take the first n, then filter"). Without
 	// SKIP / LIMIT the filter can run per row, before ordering: the result is
@@ -75,14 +103,8 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 	if postWithWhere != "" && (withSkip > 0 || withLimit >= 0) {
 		windowedWhere, postWithWhere = postWithWhere, ""
 	}
-	for _, keyword := range []string{"ORDER BY", "SKIP", "LIMIT"} {
-		if index := topLevelKeywordIndex(ctx, body, keyword); index >= 0 {
-			body = strings.TrimSpace(body[:index])
-		}
-	}
-	withDistinct := false
-	body, withDistinct = cutDistinct(pipelineClauseBody(body, "WITH"))
-	if strings.TrimSpace(body) == "*" {
+	withDistinct := plan.distinct
+	if plan.wildcard {
 		out := make([]pipelineRow, 0, len(rows))
 		for _, row := range rows {
 			projected := make(pipelineRow, len(row))
@@ -105,11 +127,11 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 	// The clause's items are the ones its retained syntax owns: the *, every
 	// alias and each aggregate/distinct product come from that occurrence, not
 	// from a recomposed RETURN item (#883).
-	items := projectionItemsFromSyntax(clause.syntax)
+	items := plan.items
 	if len(items) == 0 {
 		return rows, true
 	}
-	retained := projectionPlanFromSyntax(clause.syntax)
+	retained := plan.projection
 	if !retained.valid {
 		return nil, false
 	}
@@ -300,6 +322,22 @@ func (e *StorageExecutor) filterPipelineWindow(ctx context.Context, rows, scopes
 }
 
 func pipelinePaginationExpression(ctx context.Context, body, keyword string) string {
+	read := clauseAnalysisFor(ctx, clauseAnalysisPagination, body, func(text string) (read struct{ skip, limit string }) {
+		if containsFold(text, "SKIP") {
+			read.skip = readPaginationExpression(ctx, text, "SKIP")
+		}
+		if containsFold(text, "LIMIT") {
+			read.limit = readPaginationExpression(ctx, text, "LIMIT")
+		}
+		return read
+	})
+	if keyword == "SKIP" {
+		return read.skip
+	}
+	return read.limit
+}
+
+func readPaginationExpression(ctx context.Context, body, keyword string) string {
 	index := topLevelKeywordIndex(ctx, body, keyword)
 	if index < 0 {
 		return ""

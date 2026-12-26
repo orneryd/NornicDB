@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -320,25 +321,9 @@ func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body strin
 			return rowCountValue(kind, count), true, nil
 		}
 	}
-	if cypherVersionFromContext(ctx) != "25" {
-		grouped, err := cypher5ImportGrouping(ctx, body, values)
-		if err != nil {
-			return nil, false, err
-		}
-		body = grouped
-	}
-	query := strings.TrimSpace(body)
-	patternOnly := strings.HasPrefix(query, "(")
-	if patternOnly {
-		query = "MATCH " + query
-	}
-	if topLevelKeywordIndex(ctx, query, "RETURN") < 0 {
-		switch kind {
-		case "COUNT":
-			query += " RETURN 1 AS __count"
-		case "EXISTS":
-			query += " RETURN 1 AS __exists LIMIT 1"
-		}
+	query, err := rowSubqueryQueryFor(ctx, kind, body, values)
+	if err != nil {
+		return nil, false, err
 	}
 	result, err := e.runCorrelatedSubquery(ctx, query, values)
 	if err != nil {
@@ -374,6 +359,122 @@ func rowCountValue(kind string, rows int64) interface{} {
 	return rows
 }
 
+// rowSubqueryQueries are the queries of one EXISTS / COUNT / COLLECT body. Its
+// text decides the query, except where Cypher 5 groups an aggregation by the
+// names the row gives (cypher5ImportGrouping): then there is one for each set of
+// names, and a body meets the same set in every row.
+type rowSubqueryQueries struct {
+	aggregates bool
+	mu         sync.Mutex
+	queries    []rowSubqueryQuery
+}
+
+type rowSubqueryQuery struct {
+	names []string // nil for a query that no name changes
+	text  string
+	err   error
+}
+
+// rowSubqueryQueryFor returns the query that body runs for a row holding
+// values: the body with its imports grouped, a bare pattern as a MATCH, and a
+// RETURN where COUNT and EXISTS may leave it out.
+func rowSubqueryQueryFor(ctx context.Context, kind, body string, values map[string]interface{}) (string, error) {
+	analysis := clauseAnalysisSubqueryQueryCollect
+	switch kind {
+	case "EXISTS":
+		analysis = clauseAnalysisSubqueryQueryExists
+	case "COUNT":
+		analysis = clauseAnalysisSubqueryQueryCount
+	}
+	cypher5 := cypherVersionFromContext(ctx) != "25"
+	if err := ctx.Err(); err != nil && cypher5 {
+		return "", err
+	}
+	kept := clauseAnalysisFor(ctx, analysis, body, func(body string) *rowSubqueryQueries {
+		return &rowSubqueryQueries{aggregates: cypher5 && containsAggregateFunc(body)}
+	})
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	for index := range kept.queries {
+		if query := &kept.queries[index]; !kept.aggregates || query.givenBy(values) {
+			return query.text, query.err
+		}
+	}
+	query := rowSubqueryQuery{text: body}
+	if kept.aggregates {
+		query.names = make([]string, 0, len(values))
+		for name := range values {
+			if !strings.HasPrefix(name, "\x00") {
+				query.names = append(query.names, name)
+			}
+		}
+	}
+	if cypher5 {
+		query.text, query.err = cypher5ImportGrouping(ctx, body, values)
+	}
+	if query.err == nil {
+		query.text = completeRowSubquery(ctx, kind, query.text)
+	}
+	if len(kept.queries) < 8 && ctx.Err() == nil {
+		kept.queries = append(kept.queries, query)
+	}
+	return query.text, query.err
+}
+
+// givenBy reports whether values holds the names the query was made for and no
+// other. The evaluator's own keys aren't names.
+func (q *rowSubqueryQuery) givenBy(values map[string]interface{}) bool {
+	count := 0
+	for name := range values {
+		if !strings.HasPrefix(name, "\x00") {
+			count++
+		}
+	}
+	if count != len(q.names) {
+		return false
+	}
+	for _, name := range q.names {
+		if _, given := values[name]; !given {
+			return false
+		}
+	}
+	return true
+}
+
+func completeRowSubquery(ctx context.Context, kind, body string) string {
+	query := strings.TrimSpace(body)
+	if strings.HasPrefix(query, "(") {
+		query = "MATCH " + query
+	}
+	if topLevelKeywordIndex(ctx, query, "RETURN") < 0 {
+		switch kind {
+		case "COUNT":
+			query += " RETURN 1 AS __count"
+		case "EXISTS":
+			query += " RETURN 1 AS __exists LIMIT 1"
+		}
+	}
+	return query
+}
+
+// unionSplit is a query's top-level UNION (parseTopLevelUnionBranches), and
+// whether the query may have a WITH.
+type unionSplit struct {
+	branches          []string
+	union, all, mixed bool
+	mayWith           bool
+}
+
+// unionSplitFor returns the statement's split of query, which its callers only
+// read.
+func unionSplitFor(ctx context.Context, query string) unionSplit {
+	return clauseAnalysisFor(ctx, clauseAnalysisUnionBranches, query, func(query string) unionSplit {
+		split := unionSplit{mayWith: indexASCIIFold(query, "with") >= 0}
+		split.branches, split.all, split.mixed, split.union = parseTopLevelUnionBranches(ctx, query)
+		return split
+	})
+}
+
 // runCorrelatedSubquery runs a subquery body for a row: as a pipeline
 // correlated with the row's values, and through the full executor with those
 // values bound when the pipeline declines the body (a CALL subquery or a
@@ -383,7 +484,8 @@ func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query strin
 	// Correlated expression imports remain visible across a WITH horizon. The
 	// existing context masks them when a nested CALL selects its own imports.
 	// Without a WITH there is no dropping horizon and the row already owns them.
-	if indexASCIIFold(query, "with") >= 0 {
+	shape := unionSplitFor(ctx, query)
+	if shape.mayWith {
 		imports := pipelineRow(values)
 		for name := range values {
 			if strings.HasPrefix(name, "$") || strings.HasPrefix(name, "\x00") {
@@ -408,8 +510,8 @@ func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query strin
 	}
 	// A UNION body: each branch runs for the row, and the shared UNION
 	// combiner (executeUnion) joins them, as for a top-level UNION.
-	if _, unionAll, _, union := parseTopLevelUnionBranches(ctx, query); union {
-		return e.executeUnion(ctx, query, unionAll, func(ctx context.Context, branch string) (*ExecuteResult, error) {
+	if shape.union {
+		return e.executeUnion(ctx, query, shape.all, func(ctx context.Context, branch string) (*ExecuteResult, error) {
 			return e.runCorrelatedSubquery(ctx, branch, values)
 		})
 	}

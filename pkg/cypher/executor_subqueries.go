@@ -1411,9 +1411,35 @@ func parseOrderByModifier(ctx context.Context, modifiers string) (column string,
 // ok is false when the keyword is absent or the value is not a non-negative
 // integer.
 func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keyword string) (value int, ok bool) {
+	modifier := clauseAnalysisFor(ctx, paginationAnalysis(keyword), modifiers, func(text string) intModifier {
+		return readIntModifier(ctx, text, keyword)
+	})
+	if modifier.expression == "" {
+		return modifier.value, modifier.literal
+	}
+	return e.evaluatePipelinePagination(ctx, keyword, modifier.expression, nil)
+}
+
+// intModifier is a SKIP or LIMIT as written: a number, an expression, or
+// neither when the text has none.
+type intModifier struct {
+	value      int
+	literal    bool
+	expression string
+}
+
+// paginationAnalysis is the analysis that keeps a text's SKIP or LIMIT.
+func paginationAnalysis(keyword string) pipelineClauseAnalysis {
+	if keyword == "SKIP" {
+		return clauseAnalysisSkipModifier
+	}
+	return clauseAnalysisLimitModifier
+}
+
+func readIntModifier(ctx context.Context, modifiers, keyword string) intModifier {
 	idx := topLevelKeywordIndex(ctx, modifiers, keyword)
 	if idx == -1 {
-		return 0, false
+		return intModifier{}
 	}
 	kwPart := strings.TrimSpace(modifiers[idx+len(keyword):])
 	nextKw := len(kwPart)
@@ -1427,12 +1453,9 @@ func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keywo
 	}
 	vs := strings.TrimSpace(kwPart[:nextKw])
 	if v, err := strconv.Atoi(vs); err == nil {
-		return v, true
+		return intModifier{value: v, literal: true}
 	}
-	if vs == "" {
-		return 0, false
-	}
-	return e.evaluatePipelinePagination(ctx, keyword, vs, nil)
+	return intModifier{expression: vs}
 }
 
 func findColumnIndexByName(cols []string, name string) int {

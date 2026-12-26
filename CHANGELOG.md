@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WHERE` again for each row: a value of 8,000 characters in the text made each
   row cost half a millisecond more. Whether an index exists is still asked for
   each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement, wherever they stand (N152-689). Until now each row split the body
+  into its clauses, bound its names and chose how to run it anew.
 
 ## [1.5.6]
 

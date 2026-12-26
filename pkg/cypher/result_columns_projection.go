@@ -337,8 +337,10 @@ func pipelineProjectionScope(ctx context.Context, previous map[string]struct{}, 
 	if err := pipelineScopeFailure(ctx); err != nil {
 		return nil, err
 	}
-	projection, _ := splitWithProjection(ctx, clause)
-	plan := returnProjectionPlanFor(ctx, "RETURN "+pipelineClauseBody(projection, "WITH"))
+	plan := clauseAnalysisFor(ctx, clauseAnalysisProjectionScope, clause, func(clause string) *returnProjectionPlan {
+		projection, _ := splitWithProjection(ctx, clause)
+		return returnProjectionPlanFor(ctx, "RETURN "+pipelineClauseBody(projection, "WITH"))
+	})
 	if !plan.valid {
 		// returnProjectionPlanFor answers a canceled read with no plan: the
 		// context failure is the statement's outcome, not absent metadata.

@@ -389,7 +389,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 			matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
 		}
 	} else {
-		matches.UnusedPropertyVariables = e.traversalUnusedPropertyVariables(ctx, matches, returnItems, whereClause)
+		matches.UnusedPropertyVariables = e.unusedPropertyVariablesFor(ctx, pattern, matches, returnItems, whereClause)
 	}
 	if hint.earlyLimit == 0 {
 		return result, nil
@@ -1056,8 +1056,21 @@ type TraversalSegment struct {
 // A pattern with a quantified path pattern (((x)-->(y))+) is none: only
 // the clause pipeline runs one (quantified_path_pattern.go).
 // Uses a state machine instead of regex to properly handle parentheses in property values
+//
+// A pattern without a property map or a parameter holds no value: the statement
+// reads it once, and every caller gets its own copy to complete.
 func (e *StorageExecutor) parseTraversalPattern(ctx context.Context, pattern string) *TraversalMatch {
-	return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	if strings.ContainsAny(pattern, "{$") {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	}
+	shared := clauseAnalysisFor(ctx, clauseAnalysisTraversal, pattern, func(pattern string) *TraversalMatch {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	})
+	if shared == nil {
+		return nil
+	}
+	match := *shared
+	return &match
 }
 
 // Structural admission uses the same string reader without evaluating values.
