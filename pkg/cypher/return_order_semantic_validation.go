@@ -290,9 +290,18 @@ func directSemanticReference(expression string) (semanticReference, bool) {
 // property separately, preserving dots inside quoted identities. at is the
 // variable's source offset. Returning false stops the walk; true means complete.
 func forEachSemanticExpressionReference(expression string, visit func(variable, property string, hasProperty bool, at int) bool) bool {
+	return forEachSemanticReferenceBeside(expression, "", visit)
+}
+
+// forEachSemanticReferenceBeside is forEachSemanticExpressionReference for a reader that
+// must not miss the variable bound. A variable can have the name of a word of the language
+// (end, when), and which of the two such a word is depends on what stands around it: the
+// walk skips it where it can be the word, but never when it is spelled as bound.
+func forEachSemanticReferenceBeside(expression, bound string, visit func(variable, property string, hasProperty bool, at int) bool) bool {
 	// enclosing holds the delimiters open at the current offset. A name before
 	// ':' is a map key only inside a map literal's braces; inside a node
-	// pattern's parentheses that name is the variable and a label follows it.
+	// pattern's parentheses, and directly inside a subquery's braces (kept as
+	// '|'), that name is the variable and a label follows it.
 	var enclosing []byte
 	for index := 0; index < len(expression); {
 		if end := queryGapEnd(expression, index); end > index {
@@ -305,7 +314,11 @@ func forEachSemanticExpressionReference(expression string, visit func(variable, 
 		}
 		switch expression[index] {
 		case '(', '[', '{':
-			enclosing = append(enclosing, expression[index])
+			opened := expression[index]
+			if opened == '{' && opensSubquery(expression, index) {
+				opened = '|'
+			}
+			enclosing = append(enclosing, opened)
 			index++
 			continue
 		case ')', ']', '}':
@@ -362,7 +375,7 @@ func forEachSemanticExpressionReference(expression string, visit func(variable, 
 		// keyword-shaped word standing where only an operand can (a call's
 		// argument, a list element, a whole projection item) is that variable
 		// too: the statement binds the name, so reading it reads the value.
-		if !isCypherBacktickByte(name[0]) && !propertyAccess && isSemanticLiteralWord(normalized) &&
+		if normalized != bound && !isCypherBacktickByte(name[0]) && !propertyAccess && isSemanticLiteralWord(normalized) &&
 			(isLiteralKeyword(normalized) || !semanticOperandName(expression, start, next)) {
 			continue
 		}

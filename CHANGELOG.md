@@ -42,9 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the statement's memory limit (N152-431).
 - `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
   end, as GDS does; until now it made a graph with that name (N152-431).
-
-### Fixed
-
 - **MERGE no longer makes later writes copy a growing table (N152-1069).** The
   server kept each node that a `MERGE` of a single node with a label and a
   property had made outside an explicit transaction, without a limit, and each
@@ -63,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- A subquery that tests a label of the node a search yields, such as
+  `EXISTS { MATCH (m) WHERE node:Article }` or `COUNT { ... }`, saw that node without
+  labels when the statement used nothing else of it, and answered false or 0. Behind
+  `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
+  happened to a yielded name that is also a word of the language (`YIELD node AS end`),
+  and `end {.*}` was an empty map.
 
 ## [1.5.6]
 

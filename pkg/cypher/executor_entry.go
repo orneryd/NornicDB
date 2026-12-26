@@ -488,7 +488,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			defer func() {
 				result, retErr = (resultRestoration{source: structureRewrite}).restore(ctx, withoutGeneratedColumns(result), retErr, nil)
 			}()
-		} else if !mayUseQueryStructure(ctx, cypher) {
+		} else if !mayUseQueryStructure(cypher) {
 			// Only the quick check's verdict is the text's alone.
 			if ctx.Err() == nil {
 				markRewriteFree(rewriteFreeQueryStructure, false, cypher)
