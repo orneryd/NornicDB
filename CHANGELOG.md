@@ -282,6 +282,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- With vectors in files, the search service no longer keeps a second copy of its
+  tables of labels and vector names in memory (N152-1168): about 476 bytes for each
+  vector with one name in our measurement. A save makes one copy to write from, no longer two. A database with
+  relationships and without a vector had such a copy too.
 - Need less memory for imports, flushes and compactions. A table that is being
   written keeps its finished blocks. Before, every uncompressed block stayed until
   the file was complete, synced and opened, with Snappy and Zstd also a worst-case

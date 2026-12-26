@@ -2682,9 +2682,10 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.mu.RLock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
+	tables := vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+	vfs.noteNodeTables(tables, true, nil)
 	s.mu.RUnlock()
-	capture, err := vfs.captureCheckpoint()
+	capture, err := vfs.captureCheckpoint(&tables)
 	var graph *hnswIndexSnapshot
 	if err == nil && hnswPath != "" {
 		graph = s.graphSnapshot(capture.meta.Generation)

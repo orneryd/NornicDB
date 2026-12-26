@@ -167,18 +167,18 @@ func (s *Service) forgetAllHitValuesLocked() {
 // has too, nothing is kept (keepHitValuesLocked). The text index is loaded before.
 // Caller holds indexMu and mu.
 func (s *Service) takeSavedNodesLocked(vectors *VectorFileStore) {
-	labels, types, named, properties, chunks, complete := vectors.NodeQueryMetadataWithTypes()
+	tables, complete := vectors.giveNodeTables()
 	if !complete {
 		return
 	}
 	s.forgetAllHitValuesLocked()
-	s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-	for id, values := range labels {
+	s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = tables.Named, tables.Properties, tables.Chunks
+	for id, values := range tables.Labels {
 		if !s.nodeIndexedLocked(id) {
 			continue
 		}
 		s.nodeLabels[id] = s.labelLists.take(values)
-		if nodeType, typed := types[id]; typed {
+		if nodeType, typed := tables.Types[id]; typed {
 			s.nodeTypes[id] = nodeType
 		}
 	}

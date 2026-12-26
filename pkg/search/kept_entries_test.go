@@ -167,7 +167,8 @@ func TestStartFromFilesWithLabelsOfEveryNode(t *testing.T) {
 			}
 			first.indexMu.Unlock()
 			first.PersistIndexesToDisk()
-			require.Len(t, first.vectorFileStore.nodeLabels, 40)
+			saved, _, _, _, _ := first.vectorFileStore.NodeQueryMetadata()
+			require.Len(t, saved, 40)
 			require.NoError(t, first.Close())
 			if compared {
 				engine.commit(t, keptNode("n01", "bravo", nil))
@@ -176,7 +177,8 @@ func TestStartFromFilesWithLabelsOfEveryNode(t *testing.T) {
 			require.NoError(t, started.BuildIndexes(t.Context()))
 			values, _ := keptOf(started)
 			require.Len(t, values, 20)
-			require.Len(t, started.vectorFileStore.nodeLabels, 20, "the start has saved them so")
+			saved, _, _, _, _ = started.vectorFileStore.NodeQueryMetadata()
+			require.Len(t, saved, 20, "the start has saved them so")
 			fresh := open(t.TempDir())
 			require.NoError(t, fresh.BuildIndexes(t.Context()))
 			requireSameIndexes(t, fresh, started, savedQueries, savedVectorQueries)

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -68,15 +67,15 @@ type VectorFileStore struct {
 	// By ordinal, and replaced with idToOrdinal: the key and the length of each
 	// row, and whether the row is one of a vector that was replaced or removed.
 	// layout changes when the rows get other ordinals.
-	rowKeys               []vectorEntryID
-	rowDead               []bool
-	rowLengths            vectorRowLengths
-	layout                uint64
-	nodeLabels            map[string][]string
-	nodeTypes             map[string]string
-	nodeNamedVectors      map[string]map[string]string
-	nodePropertyVectors   map[string]map[string]string
-	nodeChunkVectors      map[string][]string
+	rowKeys    []vectorEntryID
+	rowDead    []bool
+	rowLengths vectorRowLengths
+	layout     uint64
+	// tables are those that were loaded or that a caller of SetNodeQueryMetadata has set.
+	// A service has its own and takes them out (giveNodeTables, noteNodeTables). tablesDigest
+	// is of the last ones saved, loaded or set (vector_node_tables.go).
+	tables                *vectorNodeTables
+	tablesDigest          vectorNodeTablesDigest
 	nodeMetadataPersisted bool
 	nodeTypesPersisted    bool
 	nextOrdinal           int64
@@ -199,18 +198,14 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 	metaPath := vecBasePath + ".meta"
 
 	v := &VectorFileStore{
-		metadataCipher:      cipher,
-		dimensions:          dimensions,
-		generation:          vectorCheckpointGeneration{Epoch: uuid.NewString()},
-		vecPath:             vecPath,
-		metaPath:            metaPath,
-		rowErr:              &vectorRowFailure{},
-		idToOrdinal:         make(map[string]int64),
-		nodeLabels:          make(map[string][]string),
-		nodeTypes:           make(map[string]string),
-		nodeNamedVectors:    make(map[string]map[string]string),
-		nodePropertyVectors: make(map[string]map[string]string),
-		nodeChunkVectors:    make(map[string][]string),
+		metadataCipher: cipher,
+		dimensions:     dimensions,
+		generation:     vectorCheckpointGeneration{Epoch: uuid.NewString()},
+		vecPath:        vecPath,
+		metaPath:       metaPath,
+		rowErr:         &vectorRowFailure{},
+		idToOrdinal:    make(map[string]int64),
+		tablesDigest:   vectorNodeTables{}.digest(),
 		syncFile: func(f *os.File) error {
 			return f.Sync()
 		},
@@ -852,7 +847,7 @@ func (v *VectorFileStore) iterateChunked(chunkSize int, want vectorSelection, fn
 // prefix untouched, so this publication writes metadata only; compaction and
 // relocation stage a complete replacement payload and use the same decision.
 func (v *VectorFileStore) Save() error {
-	capture, err := v.captureCheckpoint()
+	capture, err := v.captureCheckpoint(nil)
 	if err != nil {
 		return err
 	}
@@ -870,8 +865,10 @@ type vectorCheckpointCapture struct {
 
 // captureCheckpoint describes the tuple as it is now. The slots it names are
 // complete and never written again, so appends and removals go on while publish
-// syncs, digests and writes: only what replaces or closes the file waits.
-func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) {
+// syncs, digests and writes: only what replaces or closes the file waits. tables are the
+// service's own, noted before in the same turn of its lock (noteNodeTables); the capture
+// takes a copy. Without them it has those of the last save or load.
+func (v *VectorFileStore) captureCheckpoint(tables *vectorNodeTables) (*vectorCheckpointCapture, error) {
 	v.checkpointMu.Lock()
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -879,7 +876,16 @@ func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) 
 		v.checkpointMu.Unlock()
 		return nil, err
 	}
-	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
+	var own vectorNodeTables
+	if tables != nil {
+		own = tables.clone()
+	} else if last, err := v.nodeTablesLocked(); err != nil {
+		v.checkpointMu.Unlock()
+		return nil, err
+	} else {
+		own = last
+	}
+	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(own), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
 }
 
 // publish makes the captured tuple the committed one.
@@ -906,25 +912,23 @@ func (c *vectorCheckpointCapture) publish() error {
 	return nil
 }
 
-// checkpointMetadataLocked captures one tuple description. The caller owns mu.
-// Service sets its query metadata and captures in one turn of indexMu
+// checkpointMetadataLocked captures one tuple description with these tables. The caller
+// owns mu. Service notes its tables and captures in one turn of indexMu
 // (saveVectorStore), so an ordinal map is never paired with associations from
 // another turn.
-func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
+func (v *VectorFileStore) checkpointMetadataLocked(tables vectorNodeTables) VectorFileStoreMeta {
 	ordinals := make(map[string]int64, len(v.idToOrdinal))
 	for id, ordinal := range v.idToOrdinal {
 		ordinals[id] = ordinal
 	}
-	return VectorFileStoreMeta{
+	meta := VectorFileStoreMeta{
 		Version: vecFileVersion, Dimensions: v.dimensions, DataSlots: v.nextOrdinal,
 		IDToOrdinal: ordinals, BuildIndexedCount: v.buildIndexedCount,
-		NodeLabels: cloneStringSlices(v.nodeLabels), NodeTypes: cloneStringMap(v.nodeTypes),
-		NodeNamedVectors:      cloneNestedStringMaps(v.nodeNamedVectors),
-		NodePropertyVectors:   cloneNestedStringMaps(v.nodePropertyVectors),
-		NodeChunkVectors:      cloneStringSlices(v.nodeChunkVectors),
 		NodeMetadataPersisted: v.nodeMetadataPersisted, NodeTypesPersisted: v.nodeTypesPersisted,
 		Generation: v.generation, rowLengths: v.rowLengths.upTo(v.nextOrdinal),
 	}
+	meta.setNodeTables(tables)
+	return meta
 }
 
 // Load is the sole vector tuple installer. It verifies metadata and the
@@ -970,9 +974,14 @@ func (v *VectorFileStore) Load() error {
 		if err := v.stageCheckpointPrefixLocked(base, meta); err != nil {
 			return err
 		}
-		return v.replaceCheckpointLocked(base, meta)
+		if err := v.replaceCheckpointLocked(base, meta); err != nil {
+			return err
+		}
+	} else {
+		v.installCheckpointLocked(meta)
 	}
-	v.installCheckpointLocked(meta)
+	tables := meta.nodeTables()
+	v.tables, v.tablesDigest = &tables, tables.digest() // a service takes them
 	return nil
 }
 
@@ -988,43 +997,31 @@ func (v *VectorFileStore) SetNodeQueryMetadataWithTypes(labels map[string][]stri
 }
 
 func (v *VectorFileStore) setNodeQueryMetadata(labels map[string][]string, types map[string]string, named, properties map[string]map[string]string, chunks map[string][]string, typesPersisted bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	// Empty and nil containers have the same query meaning, including after
-	// an optional field's wire omission. They cannot create a new source
-	// generation on every unchanged checkpoint. Keys and ordered label/chunk
-	// values remain significant; the persisted-presence flags remain separate.
-	if !maps.EqualFunc(v.nodeLabels, labels, slices.Equal[[]string]) || !maps.Equal(v.nodeTypes, types) ||
-		!maps.EqualFunc(v.nodeNamedVectors, named, maps.Equal[map[string]string, map[string]string]) ||
-		!maps.EqualFunc(v.nodePropertyVectors, properties, maps.Equal[map[string]string, map[string]string]) ||
-		!maps.EqualFunc(v.nodeChunkVectors, chunks, slices.Equal[[]string]) || !v.nodeMetadataPersisted || v.nodeTypesPersisted != typesPersisted {
-		v.generation.advance()
-	}
-	v.nodeLabels = cloneStringSlices(labels)
-	v.nodeTypes = cloneStringMap(types)
-	v.nodeNamedVectors = cloneNestedStringMaps(named)
-	v.nodePropertyVectors = cloneNestedStringMaps(properties)
-	v.nodeChunkVectors = cloneStringSlices(chunks)
-	v.nodeMetadataPersisted = true
-	v.nodeTypesPersisted = typesPersisted
+	tables := vectorNodeTables{Labels: labels, Types: types, Named: named, Properties: properties, Chunks: chunks}.clone()
+	v.noteNodeTables(tables, typesPersisted, &tables)
 }
 
 // NodeQueryMetadata returns durable node-to-vector associations, if available.
 func (v *VectorFileStore) NodeQueryMetadata() (map[string][]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	return cloneStringSlices(v.nodeLabels), cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted
+	tables, persisted, _ := v.queryMetadata()
+	return tables.Labels, tables.Named, tables.Properties, tables.Chunks, persisted
 }
 
 // NodeQueryMetadataWithTypes returns query metadata only when the sidecar has
 // the complete type-property projection required for storage-free filtering.
 // The caller owns the maps and writes to them, so none is nil.
 func (v *VectorFileStore) NodeQueryMetadataWithTypes() (map[string][]string, map[string]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
+	tables, persisted, typed := v.queryMetadata()
+	return tables.Labels, tables.Types, tables.Named, tables.Properties, tables.Chunks, persisted && typed
+}
+
+func (v *VectorFileStore) queryMetadata() (tables vectorNodeTables, persisted, typed bool) {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	types := make(map[string]string, len(v.nodeTypes))
-	maps.Copy(types, v.nodeTypes)
-	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.hasNodeMetadataLocked()
+	last, err := v.nodeTablesLocked()
+	return last.clone(), err == nil && v.nodeMetadataPersisted, v.nodeTypesPersisted
 }
 
 func cloneStringSlices(source map[string][]string) map[string][]string {
@@ -1203,7 +1200,11 @@ func (v *VectorFileStore) rewriteVecLocked(ids []string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	meta := v.checkpointMetadataLocked()
+	tables, err := v.nodeTablesLocked()
+	if err != nil {
+		return err
+	}
+	meta := v.checkpointMetadataLocked(tables)
 	meta.IDToOrdinal, meta.DataSlots, meta.rowLengths = newOrdinals, int64(len(newOrdinals)), newLengths
 	meta.BuildIndexedCount = int64(len(newOrdinals))
 	publicationStarted = true
