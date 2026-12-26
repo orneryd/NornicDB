@@ -218,15 +218,11 @@ func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, w
 	return nil
 }
 
-// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
-// traversal patterns without requiring an index. It only handles simple predicates
-// on the traversal start variable:
-//   - <startVar>.<prop> = <value>
-//   - <startVar>.<prop> IS NOT NULL
-//   - coalesce(<startVar>.<prop>, <literal>) = <value>
-func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
+// startNodePredicate is the WHERE of a traversal when it can reject a start node
+// before its relationships are read, and nil otherwise.
+func startNodePredicate(nodePattern nodePatternInfo, whereClause string) *preparedRowPredicate {
 	if strings.TrimSpace(nodePattern.variable) == "" || strings.TrimSpace(whereClause) == "" {
-		return nil, false, nil
+		return nil
 	}
 	// Variable references alone do not establish a start-node predicate:
 	// graph predicates and producers can reference only the start variable,
@@ -236,23 +232,35 @@ func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Conte
 	if plan == nil || !plan.complete {
 		eq, ok := parseScanPropertyEquality(whereClause, nodePattern.variable)
 		if len(nodePattern.labels) == 0 || !ok || eq.fallback == nil {
-			return nil, false, nil
+			return nil
 		}
 	}
 	if !forEachSemanticExpressionReference(whereClause, func(variable, _ string, _ bool, _ int) bool {
 		return variable == nodePattern.variable
 	}) {
+		return nil
+	}
+	return prepareRowPredicate(whereClause)
+}
+
+// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
+// traversal patterns without requiring an index. It only handles simple predicates
+// on the traversal start variable:
+//   - <startVar>.<prop> = <value>
+//   - <startVar>.<prop> IS NOT NULL
+//   - coalesce(<startVar>.<prop>, <literal>) = <value>
+func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
+	condition := startNodeConditionOf(ctx, nodePattern, whereClause)
+	if condition == nil {
 		return nil, false, nil
 	}
-	predicate := prepareRowPredicate(whereClause)
-	values := pipelineNodeRow(ctx, nodePattern.variable, nil)
 	var filtered []*storage.Node
 	visit := func(node *storage.Node) error {
-		values[nodePattern.variable] = node
-		if predicate.holds(e, ctx, values) {
+		refused, err := condition.refuses(e, node)
+		if err == nil && !refused {
 			filtered = append(filtered, node)
 		}
-		return getExpressionFailure(ctx)
+		return err
 	}
 	// Stream the label so rejected nodes are never retained as traversal
 	// seeds. Preserve prefetched batches and unlabelled equality hints.

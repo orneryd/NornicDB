@@ -10,8 +10,8 @@ package cypher
 //   - A condition that may change is asked once for each row, so a read that may start
 //     over does not have it (servesOrder).
 //   - A condition that fails for something that is no row fails nothing. A read that ends
-//     early is an attempt (attemptedRead): only the plain way reports a failure, for a
-//     whole row.
+//     early is an attempt (attemptedRead), and a start node alone is no row
+//     (startNodeCondition): only the plain way reports a failure, for a whole row.
 //   - The order names the node the MATCH reads, not what the projection puts under the
 //     same name (directNodeOrderForReturnAlias).
 //   - A variable or a property is another one when it differs only in upper and lower
@@ -20,6 +20,8 @@ package cypher
 import (
 	"context"
 	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // matchVerdict is what the WHERE of a node MATCH says about its read: whether a node that
@@ -156,6 +158,43 @@ func (a askedCondition) stops() bool {
 	}
 	failure, condition := a.outer.both()
 	return failure != nil || condition != nil
+}
+
+// startNodeCondition is the WHERE of a relationship pattern where it reads the start node
+// alone and can refuse it before its relationships are read. A start node is no row yet:
+// where the condition fails for it, it is not refused, and its paths ask again.
+type startNodeCondition struct {
+	predicate *preparedRowPredicate
+	variable  string
+	values    pipelineRow
+	alone     *operandContext // the failure of a question about a node alone stays here
+}
+
+// startNodeConditionOf returns nil when the WHERE says nothing about a start node alone,
+// or when it may say something else for the row.
+func startNodeConditionOf(ctx context.Context, pattern nodePatternInfo, where string) *startNodeCondition {
+	predicate := startNodePredicate(pattern, where)
+	if predicate == nil || conditionMayChange(ctx, where) {
+		return nil
+	}
+	return &startNodeCondition{predicate: predicate, variable: pattern.variable, values: pipelineNodeRow(ctx, pattern.variable, nil), alone: &operandContext{Context: ctx}}
+}
+
+func (c *startNodeCondition) refuses(e *StorageExecutor, node *storage.Node) (bool, error) {
+	c.values[c.variable] = node
+	holds := c.predicate.holds(e, c.alone, c.values)
+	if getExpressionFailure(c.alone) == nil {
+		return !holds, nil
+	}
+	// The WHERE of a start node alone reads no store (startNodePredicate), so the failure is
+	// the condition's, but for what the statement itself has met.
+	statement := c.alone.Context
+	c.alone = &operandContext{Context: statement}
+	if refused := memoryFailureFromContext(statement); refused != nil {
+		recordExpressionFailure(statement, refused)
+		return false, refused
+	}
+	return false, statement.Err()
 }
 
 // directNodeOrderForReturnAlias lets a plain property projection use the same

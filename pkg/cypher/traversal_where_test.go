@@ -442,22 +442,22 @@ func TestFilterPathsByWhere(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("filter by end node property", func(t *testing.T) {
-		filtered := exec.filterPathsByWhere(ctx, paths, matches, "i.name = 'Informal Register (tú)'", nil)
+		filtered := exec.filterPathsByWhere(ctx, paths, matches, "i.name = 'Informal Register (tú)'", nil, 0)
 		assert.Len(t, filtered, 1)
 	})
 
 	t.Run("filter by start node property", func(t *testing.T) {
-		filtered := exec.filterPathsByWhere(ctx, paths, matches, "e.score < 90", nil)
+		filtered := exec.filterPathsByWhere(ctx, paths, matches, "e.score < 90", nil, 0)
 		assert.Len(t, filtered, 1)
 	})
 
 	t.Run("no filter", func(t *testing.T) {
-		filtered := exec.filterPathsByWhere(ctx, paths, matches, "", nil)
+		filtered := exec.filterPathsByWhere(ctx, paths, matches, "", nil, 0)
 		assert.Len(t, filtered, 2)
 	})
 
 	t.Run("filter all out", func(t *testing.T) {
-		filtered := exec.filterPathsByWhere(ctx, paths, matches, "e.score > 100", nil)
+		filtered := exec.filterPathsByWhere(ctx, paths, matches, "e.score > 100", nil, 0)
 		assert.Len(t, filtered, 0)
 	})
 }

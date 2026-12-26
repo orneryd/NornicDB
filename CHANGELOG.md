@@ -421,6 +421,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
   few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
   order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.
+- `LIMIT` ends the read of a relationship pattern with a condition (N152-1295).
+  `MATCH (n:L)-[:R]->(m) WHERE n.q > 0 RETURN m LIMIT 5` followed every relationship
+  of the label. It reads the start nodes as it needs them and counts only paths that
+  have passed the whole `WHERE`.
 
 ## [1.5.6]
 

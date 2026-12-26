@@ -312,3 +312,136 @@ func TestLimitDoesNotCountANodeThatIsGone(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, nodes, 2)
 }
+
+// relationReadStore is limitedReadStore with a weight on each relationship, relationships
+// of a node to itself, and a second type between the nodes :L.
+func relationReadStore(t *testing.T) *StorageExecutor {
+	exec := limitedReadStore(t)
+	for _, statement := range []string{
+		"MATCH (n:L)-[r:R]->() SET r.w = n.q", "MATCH (n:L) WHERE n.q % 3 = 0 CREATE (n)-[:S {w: n.q}]->(n)",
+		"MATCH (n:L), (m:L) WHERE m.q = n.q + 1 CREATE (n)-[:S {w: n.q}]->(m)",
+	} {
+		_, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+	}
+	return exec
+}
+
+// A LIMIT ends the read of the start nodes of a relationship pattern when enough paths have
+// passed the WHERE, whichever part of the path it asks for.
+func TestLimitEndsTheReadOfTheStartNodes(t *testing.T) {
+	params := map[string]interface{}{"x": int64(0)}
+	for _, test := range []struct {
+		statement string
+		read      int // at most
+	}{
+		{"MATCH (n:L)-[:R]->(m:T) RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L)-[:R]->(m:T) WHERE n.q > 0 RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L)-[:R]->(m:T) WHERE m.q > $x RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L)-[r:R]->(m:T) WHERE r.w > $x AND n.q > 0 AND m.q > 0 RETURN r.w LIMIT 5", 5},
+		{"MATCH (n:L {s: 'w'})-[:R]->(m:T) RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L {s: 'w'})-[:R]->(m:T) WHERE m.q > 0 RETURN m.q SKIP 2 LIMIT 5", 7},
+		{"MATCH (m:T)<-[:R]-(n:L) WHERE n.q > $x RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L)-[:R]-(m) WHERE n.q > $x RETURN m.q LIMIT 5", 5},
+		{"MATCH p = (n:L)-[:R]->(m) WHERE length(p) = 1 AND n.q > 0 RETURN m.q LIMIT 5", 5},
+		{"MATCH (n:L)-[:R]->(m:T) WHERE n.q > 0 WITH m LIMIT 5 RETURN m.q", 5},
+		{"OPTIONAL MATCH (n:L)-[:R]->(m:T) WHERE m.q > $x RETURN m.q LIMIT 5", 5},
+	} {
+		t.Run(test.statement, func(t *testing.T) {
+			probe := &projectedTraversalCountingEngine{Engine: relationReadStore(t).storage}
+			result, err := NewStorageExecutor(probe).Execute(t.Context(), test.statement, params)
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 5)
+			require.Positive(t, probe.startNodeVisits)
+			require.LessOrEqual(t, probe.startNodeVisits, test.read)
+		})
+	}
+}
+
+// With a LIMIT a relationship pattern returns that many of the rows it returns without one,
+// and all of them when there are no more.
+func TestLimitedRelationshipPatternReturnsItsRows(t *testing.T) {
+	exec := relationReadStore(t)
+	params := map[string]interface{}{"x": int64(0), "last": int64(57)}
+	for _, statement := range []string{
+		"MATCH (n:L)-[:R]->(m:T) WHERE n.q > $last RETURN n.q, m.q", "MATCH (n:L)-[:R]->(m:T) WHERE m.q = 60 RETURN n.q, m.q", "MATCH (n:L)-[r:R]->(m) WHERE r.w % 7 = 1 RETURN r.w, m.q",
+		"MATCH (a:L)-[r:S]->(b) WHERE a.q > $last RETURN a.q, r.w, b.q", "MATCH (a:L)-[r:S]-(b) WHERE a.q > $last RETURN a.q, r.w, b.q", "MATCH (a:L)<-[r:S]-(b) WHERE r.w > $last RETURN a.q, r.w, b.q",
+		"MATCH (a:L)-[r:S]->(a) WHERE a.q > $x RETURN a.q, r.w", "MATCH (a:L)-[r:S]->(b) WHERE a <> b RETURN a.q, b.q", "MATCH (a:L)-[r:S|R]->(b) WHERE type(r) = 'S' AND b.q < 9 RETURN a.q, b.q",
+		"MATCH p = (a:L)-[:S*1..2]->(b) WHERE length(p) = 2 AND a.q > $last RETURN a.q, b.q", "MATCH (n:L)-[:R]->(m:T) WHERE n.q > $last AND EXISTS { (n)-[:S]->(n) } RETURN n.q, m.q",
+		"MATCH (n:L)-[:R]->(m:T) WHERE n.q > 99 RETURN n.q, m.q", "OPTIONAL MATCH (n:L)-[:R]->(m:T) WHERE n.q > 99 RETURN n.q, m.q",
+		"MATCH (x:A) OPTIONAL MATCH (n:L)-[:R]->(m:T) WHERE n.q > $last + x.id RETURN x.id, n.q, m.q", "UNWIND [1, 2] AS i MATCH (n:L)-[:R]->(m:T) WHERE n.q > $last RETURN i, n.q, m.q",
+	} {
+		all, err := exec.Execute(t.Context(), statement, params)
+		require.NoError(t, err, statement)
+		for _, limit := range []int{1, 2, 7, 1000} {
+			some, err := exec.Execute(t.Context(), fmt.Sprintf("%s LIMIT %d", statement, limit), params)
+			require.NoError(t, err, statement)
+			require.Len(t, some.Rows, min(limit, len(all.Rows)), "%s LIMIT %d", statement, limit)
+			require.Subset(t, all.Rows, some.Rows, "%s LIMIT %d", statement, limit)
+		}
+	}
+	for range 5 {
+		result, err := exec.Execute(t.Context(), "MATCH (n:L)-[:R]->(m:T) WHERE n.q > $x AND rand() < 0.5 RETURN m.q LIMIT 5", params)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 5)
+	}
+}
+
+// A WHERE that fails for one row fails the statement when that row is asked for, and only then.
+func TestLimitedRelationshipPatternAsksNoRowItDoesNotNeed(t *testing.T) {
+	exec := relationReadStore(t)
+	for _, statement := range []string{
+		"MATCH (n:L)-[:R]->(m:T) WHERE 100 / (m.q - $z) <> 1000 RETURN m.q LIMIT $l", "MATCH (n:L)-[:R]->(m:T) WHERE 100 / (n.q - $z) <> 1000 RETURN m.q LIMIT $l",
+		"MATCH (n:L) WHERE 100 / (n.q - $z) <> 1000 RETURN n.q LIMIT $l",
+	} {
+		for _, limit := range []int{1, 5, 60} {
+			failed := 0
+			for z := range 60 {
+				if _, err := exec.Execute(t.Context(), statement, map[string]interface{}{"z": int64(z + 1), "l": int64(limit)}); err != nil {
+					failed++
+				}
+			}
+			require.Equal(t, limit, failed, "%s with LIMIT %d", statement, limit)
+		}
+	}
+}
+
+type cancellingStartReader struct {
+	projectedTraversalCountingEngine
+	cancel func()
+}
+
+func (engine *cancellingStartReader) StreamNodesByLabelProjected(ctx context.Context, label string, properties []string, visit func(*storage.Node) error) error {
+	return engine.projectedTraversalCountingEngine.StreamNodesByLabelProjected(ctx, label, properties, func(node *storage.Node) error {
+		if engine.startNodeVisits == 10 {
+			engine.cancel()
+		}
+		return visit(node)
+	})
+}
+
+func TestLimitedRelationshipPatternInATransaction(t *testing.T) {
+	exec := relationReadStore(t)
+	run := func(statement string) [][]interface{} {
+		result, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+		return result.Rows
+	}
+	// The statement's own writes that are not committed yet.
+	run("BEGIN")
+	run("CREATE (:L {q: 100})-[:R {w: 100}]->(:T {q: 100})")
+	require.Equal(t, [][]interface{}{{int64(100)}}, run("MATCH (n:L)-[:R]->(m:T) WHERE n.q > 99 RETURN m.q LIMIT 5"))
+	run("MATCH (n:L)-[r:R]->() WHERE r.w = 100 DELETE r")
+	require.Empty(t, run("MATCH (n:L)-[:R]->(m:T) WHERE n.q > 99 RETURN m.q LIMIT 5"))
+	run("ROLLBACK")
+	// A write behind the LIMIT.
+	require.Len(t, run("MATCH (n:L)-[r:R]->(:T) WHERE n.q > 50 WITH n, r LIMIT 5 DELETE r RETURN n.q"), 5)
+	require.Equal(t, [][]interface{}{{int64(55)}}, run("MATCH (:L)-[r:R]->(:T) RETURN count(r)"))
+	// A statement that is cancelled while it reads.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader := &cancellingStartReader{projectedTraversalCountingEngine{Engine: exec.storage}, cancel}
+	_, err := NewStorageExecutor(reader).Execute(ctx, "MATCH (n:L)-[:R]->(m:T) WHERE m.q < 0 RETURN m.q LIMIT 5", nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Less(t, reader.startNodeVisits, 60)
+}
