@@ -149,11 +149,22 @@ func quantifiedGroupFrom(pattern string, from int, nested bool) (int, int, relat
 }
 
 // parseQuantifiedPathMatch reads a MATCH body (pattern [WHERE …]) of one
-// pattern part with quantified groups. ok is false for any other body.
+// pattern part with quantified groups. ok is false for any other body; the callers
+// ask for one that matchClauseShape.quantified admits.
 func parseQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPathMatch, bool, error) {
-	if !hasQuantifiedGroup(body) {
-		return nil, false, nil
+	type reading struct {
+		match *quantifiedPathMatch
+		ok    bool
+		err   error
 	}
+	read := clauseAnalysisFor(ctx, clauseAnalysisQuantifiedPath, body, func(body string) (read reading) {
+		read.match, read.ok, read.err = readQuantifiedPathMatch(ctx, body)
+		return read
+	})
+	return read.match, read.ok, read.err
+}
+
+func readQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPathMatch, bool, error) {
 	pattern, where := body, ""
 	if index := topLevelKeywordIndex(ctx, body, "WHERE"); index >= 0 {
 		pattern, where = strings.TrimSpace(body[:index]), strings.TrimSpace(body[index+len("WHERE"):])
@@ -657,7 +668,7 @@ func matchPatternStructure(ctx context.Context, body string) string {
 		return parseMatchPatternStructure(ctx, body)
 	}
 	return plannedAnalysis(ctx, plan, clauseAnalysisPatternStructure, body, func(text string) string {
-		return parseMatchPatternStructure(context.WithoutCancel(ctx), text)
+		return parseMatchPatternStructure(ctx, text)
 	})
 }
 

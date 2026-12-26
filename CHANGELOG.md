@@ -294,6 +294,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WHERE` again for each row: a value of 8,000 characters in the text made each
   row cost half a millisecond more. Whether an index exists is still asked for
   each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement (N152-689). Until now each row split the body into its clauses, bound
+  its names and chose how to run it anew. A statement keeps up to 1,024 texts;
+  beyond that, a text is read for each use, as before.
 - **A transaction no longer keeps every node of a label it has read (N152-704).** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label

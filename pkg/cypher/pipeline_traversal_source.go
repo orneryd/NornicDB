@@ -11,7 +11,7 @@ import (
 // pipelineTraversalSource feeds fixed-length relationship MATCH rows directly
 // to the next operator. In particular, aggregation and Bolt projection must
 // not first collect a graph-sized PathResult or binding-map slice.
-func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pipelineRowSource, clause string, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
+func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pipelineRowSource, clause *matchClauseShape, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
 	if materialize, _ := ctx.Value(traversalMaterializeKey{}).(bool); materialize {
 		return nil, false, nil
 	}
@@ -19,20 +19,14 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if hint.readTail == nil || hint.orderExpr != "" || hint.earlyLimit >= 0 {
 		return nil, false, nil
 	}
-	if !hint.orderedFirstTail {
-		for _, tail := range hint.readTail {
-			if topLevelKeywordIndex(ctx, tail.text, "ORDER BY") >= 0 {
-				return nil, false, nil
-			}
-		}
+	if !clause.relationship {
+		return nil, false, nil
 	}
-	pattern := pipelineClauseBody(clause, "MATCH")
-	where := ""
-	if index := topLevelKeywordIndex(ctx, pattern, "WHERE"); index >= 0 {
-		where = strings.TrimSpace(pattern[index+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:index])
+	if !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx) {
+		return nil, false, nil
 	}
-	if !containsRelationshipPattern(pattern) || len(splitTopLevelComma(pattern)) != 1 {
+	pattern, where := clause.pattern, clause.where
+	if len(clause.parts) != 1 {
 		return nil, false, nil
 	}
 	if viewport, _ := TemporalViewportFromContext(ctx); viewport.Enabled() {
@@ -40,7 +34,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	}
 	// Admission has no input row. Inspect syntax through the shared reader;
 	// the scan planner retains the existing property-seeded access paths.
-	shape := e.parseTraversalPatternStructure(ctx, pattern)
+	shape := clause.traversalStructure(ctx, e)
 	if shape == nil || shape.IsChained || shape.Relationship.VariableLength || shape.Relationship.MinHops != 1 || shape.Relationship.MaxHops != 1 {
 		return nil, false, nil
 	}
@@ -67,7 +61,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 		completed := input(func(row pipelineRow) bool {
 			// Validate the common MATCH contract before choosing either a scan
 			// or its runtime seeded continuation, as the materializing dispatcher does.
-			if err := validateBoundPatternNodes(ctx, []pipelineRow{row}, pattern); err != nil {
+			if err := validateBoundNodeVariables([]pipelineRow{row}, clause.variables); err != nil {
 				recordExpressionFailure(ctx, err)
 				valid = false
 				return false

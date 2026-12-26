@@ -1154,7 +1154,7 @@ func (e *StorageExecutor) applyResultModifiers(ctx context.Context, result *Exec
 
 // applyResultWindow is applyResultModifiers with the window known.
 func (e *StorageExecutor) applyResultWindow(ctx context.Context, result *ExecuteResult, modifiers string, window rowWindow) (*ExecuteResult, error) {
-	return e.applyCallResultOrderWindow(ctx, result, parseOrderByTerms(ctx, modifiers), window.skip, window.limit)
+	return e.applyCallResultOrderWindow(ctx, result, orderTermsFor(ctx, modifiers), window.skip, window.limit)
 }
 
 func (e *StorageExecutor) applyCallResultOrderWindow(ctx context.Context, result *ExecuteResult, terms []orderByTerm, skip, limit int) (*ExecuteResult, error) {
@@ -1216,6 +1216,15 @@ func parseOrderByTerms(ctx context.Context, modifiers string) []orderByTerm {
 		return nil
 	}
 	return parseOrderByClause(ctx, modifiers[keywordEndAt(modifiers, orderByIndex, "ORDER BY"):])
+}
+
+// orderTermsFor returns the statement's reading of the sort items of modifiers,
+// which callers only read.
+func orderTermsFor(ctx context.Context, modifiers string) []orderByTerm {
+	if modifiers == "" {
+		return nil
+	}
+	return clauseAnalysisFor(ctx, clauseAnalysisOrderTerms, modifiers, func(modifiers string) []orderByTerm { return parseOrderByTerms(ctx, modifiers) })
 }
 
 // parseOrderByClause parses the sort items that follow ORDER BY. The list ends
