@@ -72,9 +72,7 @@ func (e *StorageExecutor) pipelineNodeMatchTemplateFor(ctx context.Context, clau
 		template.properties, template.usable = e.pipelinePropertyExpressions(props)
 		template.usable = template.usable && template.variable != "" && template.pathVariable == ""
 	}
-	if ctx.Err() == nil {
-		pipelineNodeMatchTemplates.put(clause, template)
-	}
+	pipelineNodeMatchTemplates.keep(ctx, clause, template)
 	return template
 }
 
@@ -147,9 +145,7 @@ func (e *StorageExecutor) pipelineMergeTemplateFor(ctx context.Context, clause s
 			}
 		}
 	}
-	if ctx.Err() == nil {
-		pipelineMergeTemplates.put(clause, template)
-	}
+	pipelineMergeTemplates.keep(ctx, clause, template)
 	return template
 }
 

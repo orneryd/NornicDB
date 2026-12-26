@@ -289,6 +289,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error, but the empty answer went into the result cache, and everyone who sent
   the same text within the next five minutes got it. A text read half way could
   be called invalid, or be kept that way for the whole process.
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
 - **A transaction no longer keeps every node of a label it has read (N152-704).** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label

@@ -25,8 +25,8 @@ func validateStaticMapKeys(ctx context.Context, query string) (err error) {
 	// Map-key grammar is text-only. Cache only successful, complete checks;
 	// property values and runtime parameter validation still run per statement.
 	defer func() {
-		if err == nil && ctx.Err() == nil {
-			validatedStaticMapTexts.put(key, struct{}{})
+		if err == nil {
+			validatedStaticMapTexts.keep(ctx, key, struct{}{})
 		}
 	}()
 

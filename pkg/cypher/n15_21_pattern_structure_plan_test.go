@@ -39,8 +39,7 @@ func TestCorrelatedCallPlansOptionalPatternStructureOnce(t *testing.T) {
 
 func TestCanceledPatternScanCannotPoisonStatementPlan(t *testing.T) {
 	const body = "(n WHERE n.k IN (x))-->(m)"
-	plans := &pipelineClausePlans{plans: make(map[string]*pipelineClausePlan)}
-	ctx := context.WithValue(t.Context(), pipelineClausePlansKey{}, plans)
+	ctx := withPipelineClausePlans(t.Context())
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	_ = matchPatternStructure(canceled, body)

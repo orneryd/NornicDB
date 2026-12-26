@@ -319,9 +319,7 @@ func rowContextShapeOf(ctx context.Context, expr string) *rowContextShape {
 	shape.pattern2, shape.projection, shape.comprehension = splitPatternComprehension(expr)
 	// A canceled scan reads only part of the expression, so its verdict is not
 	// published: the entry must come from a completed read.
-	if ctx.Err() == nil {
-		rowContextShapes.put(expr, shape)
-	}
+	rowContextShapes.keep(ctx, expr, shape)
 	return shape
 }
 

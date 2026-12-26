@@ -1133,7 +1133,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// If in explicit transaction, execute within it
 	if e.txContext != nil && e.txContext.active {
 		ctx = withExpressionFailureSlot(ctx)
-		ctx = withStatementClausePlans(ctx, cypher)
+		ctx = withPipelineClausePlans(ctx)
+		defer endPipelineClausePlans(ctx)
 		if streamable {
 			e.armClientStream(stream, delivery, cypher, rewrite)
 			stream.transaction = e.txContext.running
@@ -1181,7 +1182,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 
 	// Auto-commit single query through the implicit-transaction write path.
 	ctx = withExpressionFailureSlot(ctx)
-	ctx = withStatementClausePlans(ctx, cypher)
+	ctx = withPipelineClausePlans(ctx)
+	defer endPipelineClausePlans(ctx)
 	result, err = e.executeImplicitAsync(ctx, cypher, upperQuery)
 	if result != nil && err == nil {
 		if orders := snapshotMapKeyOrders(ctx); len(orders) > 0 {
@@ -1224,6 +1226,16 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	return result, err
 }
 
+// keepResult puts the answer of a statement into the result cache; no route does it by
+// itself. Once ctx is done the statement was stopped: its rows may be a part of the
+// answer, and nobody else gets them (N152-1266).
+func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, embedders *statementEmbedders) {
+	if ctx.Err() != nil {
+		return
+	}
+	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, embedders.used()...)
+}
+
 // armClientStream lets the client's read, the text Execute routes, hand its rows
 // to stream as it produces them (#939). rewrite maps the columns back to the client's text. A
 // transport that borrows its result reads the rows of a statement that ended
@@ -1233,16 +1245,6 @@ func (e *StorageExecutor) armClientStream(stream *ResultStream, delivery resultD
 	stream.borrows = delivery == transportDelivery
 	stream.statement, stream.owner, stream.rewrite = statement, e, rewrite
 	stream.armed = true
-}
-
-// keepResult puts the answer of a statement into the result cache; no route does it by
-// itself. Once ctx is done the statement was stopped: its rows may be a part of the
-// answer, and nobody else gets them (N152-1266).
-func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, embedders *statementEmbedders) {
-	if ctx.Err() != nil {
-		return
-	}
-	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, embedders.used()...)
 }
 
 // maxResults is the database's result-row limit (0 for none): the result of

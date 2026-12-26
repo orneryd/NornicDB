@@ -37,18 +37,14 @@ func rowPredicateProgramFor(ctx context.Context, expression string) *rowPredicat
 		// A canceled scan reads only part of the expression, so neither this
 		// marker nor the program it leads to is published: the entry must come
 		// from a completed read.
-		if ctx.Err() == nil {
-			rowPredicatePrograms.put(expression, rowPredicateSeen)
-		}
+		rowPredicatePrograms.keep(ctx, expression, rowPredicateSeen)
 		return nil
 	}
 	if program != rowPredicateSeen {
 		return program
 	}
 	program = compileRowPredicateProgram(ctx, expression)
-	if ctx.Err() == nil {
-		rowPredicatePrograms.put(expression, program)
-	}
+	rowPredicatePrograms.keep(ctx, expression, program)
 	return program
 }
 
