@@ -1721,33 +1721,25 @@ func normalizePipelineWhitespace(query string) string {
 // ---- clause appliers ----
 
 func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, error) {
-	body := pipelineClauseBody(clause, "OPTIONAL MATCH")
-	if pattern, repeatable := stripRepeatableElements(ctx, body); repeatable {
-		ctx, body = withRepeatableElements(ctx), pattern
-		clause = "OPTIONAL MATCH " + body
+	shape := optionalMatchShapeFor(ctx, clause)
+	if shape.repeatable {
+		ctx = withRepeatableElements(ctx)
 	}
-	if shortest, ok, err := e.parseShortestPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, err
+	if shape.shortest {
+		if shortest, ok, err := e.parseShortestPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
 		}
-		return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
 	}
-	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
+	if err := validateBoundNodeVariables(rows, shape.variables); err != nil {
 		return nil, err
 	}
-	optionalClause := splitOptionalMatchClauses(ctx, body)
+	optionalClause := optionalMatchClausesFor(ctx, shape.body)
 	if len(optionalClause) != 1 {
 		return nil, localizedError(localization.CypherCoreOptionalMatchRequired(), nil)
 	}
-	nodeVariables := make(map[string]struct{})
-	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, clause)) {
-		nodeVariables[variable] = struct{}{}
-	}
-	relationshipVariables := make(map[string]struct{})
-	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, clause)) {
-		relationshipVariables[variable] = struct{}{}
-	}
-
 	// Convert every row, then left-outer-join the clause in one call: each
 	// output row starts from a full copy of its input row, in input order.
 	traversalRows := make([]traversalOptRow, 0, len(rows))
@@ -1764,11 +1756,11 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 				traversalRow.rels[name] = entity
 			default:
 				if value == nil {
-					if _, isNodeBinding := nodeVariables[name]; isNodeBinding {
+					if _, isNodeBinding := shape.nodes[name]; isNodeBinding {
 						traversalRow.nodes[name] = nil
 						continue
 					}
-					if _, isRelationshipBinding := relationshipVariables[name]; isRelationshipBinding {
+					if _, isRelationshipBinding := shape.relationships[name]; isRelationshipBinding {
 						traversalRow.rels[name] = nil
 						continue
 					}

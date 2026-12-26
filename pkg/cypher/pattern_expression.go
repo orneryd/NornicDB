@@ -139,7 +139,7 @@ func (e *StorageExecutor) boundPatternRows(ctx context.Context, pattern string, 
 		keywordBoundaryOK(pattern, end, keywordBoundaryWord, keywordAfter) && !clauseKeywordUsedAsName(ctx, pattern, 0, end, "MATCH") {
 		pattern = strings.TrimSpace(pattern[queryGapEnd(pattern, end):])
 	}
-	clauses := splitOptionalMatchClauses(ctx, pattern)
+	clauses := optionalMatchClausesFor(ctx, pattern)
 	if len(clauses) != 1 {
 		return nil, false
 	}

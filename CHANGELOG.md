@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
   statement, wherever they stand (N152-689). Until now each row split the body
   into its clauses, bound its names and chose how to run it anew.
+- Prepare the body of `CALL { }`, also of one inside another, and an
+  `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
+  instead of once for each row (N15-21).
 
 ## [1.5.6]
 
