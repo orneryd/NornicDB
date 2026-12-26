@@ -285,6 +285,7 @@ const (
 	PipelineHNSWBuildCosine
 	PipelineHNSWBuildTopKRows
 	PipelineTernary
+	PipelineSAGARecurrentInputs
 	PipelineSAGAHead
 )
 

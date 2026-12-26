@@ -1,5 +1,8 @@
 # Recurrent passes and in-loop consultation
 
+For a copy-and-paste setup with the public pilot weights, see
+[Quickstart](QUICKSTART.md).
+
 The default checkpoint is the pretrained SAGA 2.7B HGRNBit gated recurrence:
 32 layers of width 2560, packed T64 ternary projections, 2,048 positions and
 no attention KV cache. It is not a transformer or a DeepSeek-style
@@ -35,7 +38,6 @@ Go option names; relative paths are resolved against the file's directory:
   "HybridWeights": "candidate/hybrid.bin",
   "Loops": 2,
   "LoopCache": "per_loop",
-  "LoopDraft": 2,
   "Vulkan": true
 }
 ```
@@ -76,7 +78,9 @@ applies to the action-classification, tool-result and generative paths.
   layers in order across the block and batches the non-hybrid T64
   projections on Metal and Vulkan. The dependent hybrid pairs remain
   token-ordered. `last_loop` also batches vocabulary projection but
-  advances recurrent state in token order. Hooked requests decode directly.
+  advances recurrent state in token order. Decoding continues directly after
+  the first disagreement. Hooked requests decode directly. Leave drafting
+  disabled unless it improves throughput on your checkpoint and workload.
 * Set `RouteConsultMargin` with the authorized loop database options to
   consult before a close top-two router decision. This event carries
   `Routing: true`; the retrieved residual is applied before rescoring.

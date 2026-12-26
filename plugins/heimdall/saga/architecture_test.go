@@ -221,7 +221,7 @@ func TestArchitectureCheckpoint(t *testing.T) {
 	}
 	batchSeq, serialSeq := seq.clone(), seq.clone()
 	suffix := []int{28725, 10983}
-	batch, err := batchSeq.stepDraftBatch(t.Context(), suffix)
+	batch, err := batchSeq.stepBatch(t.Context(), suffix)
 	if err != nil {
 		t.Fatal(err)
 	}

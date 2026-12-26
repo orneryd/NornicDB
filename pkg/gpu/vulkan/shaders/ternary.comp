@@ -4,24 +4,35 @@ layout(local_size_x=64) in;
 layout(binding=0) readonly buffer Weights { uint w[]; };
 layout(binding=1) readonly buffer Input { float x[]; };
 layout(binding=2) writeonly buffer Output { float y[]; };
+#ifdef RECURRENT_GROUP
+layout(binding=3) readonly buffer RecurrentInput { uint wi[]; };
+layout(binding=4) readonly buffer RecurrentGate { uint wg[]; };
+uint weightWord(uint i) {
+    if (gl_WorkGroupID.z==1) return wi[i];
+    if (gl_WorkGroupID.z==2) return wg[i];
+    return w[i];
+}
+#else
+uint weightWord(uint i) { return w[i]; }
+#endif
 // Layouts: 0 = per-block scales, 1 = full T64 with a common scale,
 // 2 = a single aligned scale header followed by packed trits.
 layout(push_constant) uniform Params { uint blocks; uint weightLayout; uint rows; };
 shared float sums[64];
 void main() {
     uint row = gl_WorkGroupID.x;
-    uint token = gl_WorkGroupID.y;
+    uint token = gl_WorkGroupID.z*gl_NumWorkGroups.y + gl_WorkGroupID.y;
     uint lane = gl_LocalInvocationID.x;
     float result = 0;
     for (uint b=lane; b<blocks; b+=64) {
         uint block=row*blocks+b;
         uint halfOffset=9*block;
-        float scale=weightLayout==0 ? unpackHalf2x16(w[halfOffset/2])[halfOffset%2] : 1.0;
+        float scale=weightLayout==0 ? unpackHalf2x16(weightWord(halfOffset/2))[halfOffset%2] : 1.0;
         uint start=weightLayout==2 ? 16+16*block : 2*halfOffset+2;
         int dotProduct=0;
         for(uint k=0;k<16;k++) {
             uint pos=start+k;
-            uint code=w[pos/4]>>(8*(pos%4));
+            uint code=weightWord(pos/4)>>(8*(pos%4));
             for(uint part=0;part<4;part++) {
                 dotProduct+=(int(code&3)-1)*int(x[64*(token*blocks+b)+16*part+k]);
                 code>>=2;
@@ -35,5 +46,5 @@ void main() {
         if(lane<n) sums[lane]+=sums[lane+n];
         barrier();
     }
-    if(lane==0) y[token*rows+row]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(w[0]).x : 1.0);
+    if(lane==0) y[token*rows+row]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(weightWord(0)).x : 1.0);
 }

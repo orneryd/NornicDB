@@ -82,7 +82,7 @@ func openGPU(index int) (projector, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := d.NewTernary(4*6912, 4*vocabSize)
+	t, err := d.NewTernary(4*3*width, 4*vocabSize)
 	if err != nil {
 		d.Release()
 		return nil, err

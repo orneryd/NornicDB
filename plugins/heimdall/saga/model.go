@@ -309,19 +309,11 @@ func swiglu(pair []float32) []float32 {
 }
 
 func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]float32) ([]float32, error) {
-	f, err := m.project(a+"f_proj", z)
+	inputs, err := m.projectRecurrentInputs(a, [][]float32{z})
 	if err != nil {
 		return nil, err
 	}
-	u, err := m.project(a+"i_proj", z)
-	if err != nil {
-		return nil, err
-	}
-	g, err := m.project(a+"g_proj", z)
-	if err != nil {
-		return nil, err
-	}
-	return m.project(a+"o_proj", m.updateRecurrent(layer, a, st, f, u, g))
+	return m.project(a+"o_proj", m.updateRecurrent(layer, a, st, inputs[0][0], inputs[1][0], inputs[2][0]))
 }
 
 func (m *model) updateRecurrent(layer int, a string, st *[width]float32, f, u, g []float32) []float32 {
@@ -383,12 +375,7 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 	}
 	state := &s.state
 	event := LoopEvent{Step: step, Loops: loops, Token: id}
-	if m.hybrid != nil && s.latents == nil {
-		s.latents = new([hybridGroups]latentCache)
-		if loops > 1 && m.loopCache == loopCachePerLoop {
-			s.loopLatent = new([maxLoops]latentCache)
-		}
-	}
+	s.initLoopState(loops)
 	// Input block (layers 0..7) produces h_in, the per-token anchor.
 	if err := s.runBlock(ctx, 0, loopRecurrentStart, x, state, nil, nil, event); err != nil {
 		return nil, err
@@ -401,9 +388,6 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		for i := range loopRecurrentLayers {
 			backup[i] = state[loopRecurrentStart+i]
 		}
-	}
-	if loops > 1 && m.loopCache == loopCachePerLoop && s.loopStates == nil {
-		s.loopStates = new([maxLoops][layers][width]float32)
 	}
 	// Shared recurrent block (layers 8..23), repeated once per loop. Each
 	// pass receives loop conditioning c_i; passes after the first also add
@@ -471,6 +455,18 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		return nil, err
 	}
 	return norm(x, m.norms["model.norm"], 1e-6), nil
+}
+
+func (s *sequence) initLoopState(loops int) {
+	if s.m.hybrid != nil && s.latents == nil {
+		s.latents = new([hybridGroups]latentCache)
+		if loops > 1 && s.m.loopCache == loopCachePerLoop {
+			s.loopLatent = new([maxLoops]latentCache)
+		}
+	}
+	if loops > 1 && s.m.loopCache == loopCachePerLoop && s.loopStates == nil {
+		s.loopStates = new([maxLoops][layers][width]float32)
+	}
 }
 
 func (s *sequence) applyConsultation(ctx context.Context, event LoopEvent, x []float32) error {
@@ -659,6 +655,21 @@ func (s *sequence) consume(ctx context.Context, ids []int, stream bool, visit fu
 			return nil, err
 		}
 		n := min(m.promptBatch, len(ids)-pos)
+		if n >= 2 && s.canBatchLoops() {
+			n = min(n, 4)
+			batch, err := s.stepBatch(ctx, ids[pos:pos+n])
+			if err != nil {
+				return nil, err
+			}
+			if visit != nil {
+				for i, value := range batch {
+					visit(pos+i, value)
+				}
+			}
+			x = batch[n-1]
+			pos += n
+			continue
+		}
 		if n < 2 || !s.fused() {
 			var err error
 			x, err = s.advance(ctx, ids[pos], stream && pos > 0)

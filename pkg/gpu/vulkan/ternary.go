@@ -13,6 +13,10 @@ import (
 //go:embed shaders/ternary.spv
 var ternarySPV []byte
 
+//go:generate glslangValidator -V -DRECURRENT_GROUP shaders/ternary.comp -o shaders/saga_recurrent_inputs.spv
+//go:embed shaders/saga_recurrent_inputs.spv
+var sagaRecurrentInputsSPV []byte
+
 type bufferCopy struct{ SrcOffset, DstOffset, Size VkDeviceSize }
 
 var vkCmdCopyBuffer func(VkCommandBuffer, VkBuffer, VkBuffer, uint32, *bufferCopy)
@@ -194,6 +198,43 @@ func (t *Ternary) MultiplyFixed(key string, x []float32, rows int) ([]float32, e
 // command. The batch must fit in the input and output scratch buffers.
 func (t *Ternary) MultiplyFixedBatch(key string, x []float32, cols, rows int) ([]float32, error) {
 	return t.multiply(key, x, cols, rows, 1)
+}
+
+// MultiplyRecurrentInputs evaluates forget, input and gate in one dispatch.
+// Each group uses its own fixed-scale T64 matrix and normalized activations.
+func (t *Ternary) MultiplyRecurrentInputs(names [3]string, x []float32, count int) ([]float32, error) {
+	if count < 1 || count > 4 || len(x) != 3*count*sagaDim ||
+		uint64(len(x)*4) > t.x.size || uint64(len(x)*4) > t.y.size {
+		return nil, errors.New("invalid Vulkan recurrent input batch")
+	}
+	var weights [3]*Buffer
+	for i, name := range names {
+		w := t.weights[name]
+		if w == nil || !t.compact[name] || w.size != 16+sagaDim*sagaDim/4 {
+			return nil, errors.New("invalid Vulkan recurrent input weights")
+		}
+		weights[i] = w
+	}
+	if t.context.pipelines[PipelineSAGARecurrentInputs] == nil {
+		pipeline, err := t.context.device.createPipeline(sagaRecurrentInputsSPV, 5, 12)
+		if err != nil {
+			return nil, err
+		}
+		t.context.pipelines[PipelineSAGARecurrentInputs] = pipeline
+	}
+	if err := t.x.writeFloat32(x); err != nil {
+		return nil, err
+	}
+	if err := t.context.dispatchCompute(PipelineSAGARecurrentInputs,
+		[]*Buffer{weights[0], t.x, t.y, weights[1], weights[2]}, []uint32{sagaDim / 64, 2, sagaDim},
+		sagaDim, uint32(count), 3); err != nil {
+		return nil, err
+	}
+	out := t.y.ReadFloat32(len(x))
+	if len(out) != len(x) {
+		return nil, errors.New("Vulkan recurrent input readback failed")
+	}
+	return out, nil
 }
 
 func (t *Ternary) multiply(key string, x []float32, cols, rows int, layout uint32) ([]float32, error) {

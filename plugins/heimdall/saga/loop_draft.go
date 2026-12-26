@@ -2,6 +2,7 @@ package saga
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	h "github.com/orneryd/nornicdb/pkg/heimdall"
@@ -35,6 +36,13 @@ func newLoopDrafter(ctx context.Context, m *model, ids []int, limit int) (*loopD
 
 func (d *loopDrafter) propose(ctx context.Context, count int) error {
 	seq, x := d.seq, d.x
+	if len(d.pending) != 0 {
+		tail := d.pending[len(d.pending)-1]
+		if tail.id == 2 {
+			return nil
+		}
+		seq, x = tail.after, tail.x
+	}
 	for range count {
 		scores, err := seq.m.logits(x)
 		if err != nil {
@@ -87,7 +95,27 @@ func (m *model) decodeDraft(ctx context.Context, target *sequence, x []float32, 
 	var output []int
 	for len(output) < p.MaxTokens {
 		count := min(m.loopDraft, p.MaxTokens-len(output))
-		if err := draft.propose(ctx, count); err != nil {
+		if count == 1 {
+			return m.decodeDirect(ctx, target, x, p, nil, output, nil)
+		}
+		if err := draft.propose(ctx, 1); err != nil {
+			return "", err
+		}
+		first, err := m.logits(x)
+		if err != nil {
+			return "", err
+		}
+		id, _, err := bestScore(first)
+		if err != nil {
+			return "", err
+		}
+		if id != draft.pending[0].id {
+			return m.decodeDirect(ctx, target, x, p, nil, output, first)
+		}
+		if id == 2 {
+			return m.tok.decode(output), nil
+		}
+		if err := draft.propose(ctx, count-1); err != nil {
 			return "", err
 		}
 		var proposed []int
@@ -98,16 +126,16 @@ func (m *model) decodeDraft(ctx context.Context, target *sequence, x []float32, 
 			proposed = append(proposed, item.id)
 		}
 		branch := target.clone()
-		advanced, err := branch.stepDraftBatch(ctx, proposed)
+		advanced, err := branch.stepBatch(ctx, proposed)
 		if err != nil {
 			return "", err
 		}
-		hidden := append([][]float32{x}, advanced...)
-		scores, err := m.draftLogits(hidden[:len(draft.pending)])
+		tailScores, err := m.draftLogits(advanced[:len(draft.pending)-1])
 		if err != nil {
 			return "", err
 		}
 		var verified []int
+		scores := append([][]float32{first}, tailScores...)
 		for i, item := range draft.pending {
 			id, _, err := bestScore(scores[i])
 			if err != nil {
@@ -133,28 +161,35 @@ func (m *model) decodeDraft(ctx context.Context, target *sequence, x []float32, 
 		}
 		if slices.Equal(verified, proposed) {
 			target = &branch
-			x = hidden[len(hidden)-1]
+			x = advanced[len(advanced)-1]
 		} else {
-			y, err := target.stepDraftBatch(ctx, verified)
+			y, err := target.stepBatch(ctx, verified)
 			if err != nil {
 				return "", err
 			}
-			x = y[len(y)-1]
+			return m.decodeDirect(ctx, target, y[len(y)-1], p, nil, output, nil)
 		}
 	}
 	return m.tok.decode(output), nil
 }
 
-// stepDraftBatch advances a block of known tokens. Per-loop state is separate
+func (s *sequence) canBatchLoops() bool {
+	m := s.m
+	_, accelerated := m.backend.(batchProjector)
+	return accelerated && (m.loops == 1 || m.loopCache == loopCachePerLoop) && m.elr != nil &&
+		s.loopHook == nil && m.layerStep == nil
+}
+
+// stepBatch advances a block of known tokens. Per-loop state is separate
 // for every pass, so its causal dependencies permit layer-major verification.
 // Last-loop state feeds the next token's first pass and must remain token-major.
-func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, error) {
+func (s *sequence) stepBatch(ctx context.Context, ids []int) ([][]float32, error) {
 	m := s.m
 	xs := make([][]float32, len(ids))
 	if len(ids) == 0 {
 		return xs, nil
 	}
-	if m.loopCache != loopCachePerLoop || s.loopStates == nil || m.elr == nil || m.layerStep != nil {
+	if len(ids) == 1 || !s.canBatchLoops() {
 		for i, id := range ids {
 			x, err := s.step(ctx, id)
 			if err != nil {
@@ -164,6 +199,7 @@ func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, 
 		}
 		return xs, nil
 	}
+	s.initLoopState(m.loops)
 	block := func(start, end int, state *[layers][width]float32, pass *elrPass, recurrent *latentCache) error {
 		for i := start; i < end; {
 			if err := ctx.Err(); err != nil {
@@ -188,6 +224,9 @@ func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, 
 		return nil
 	}
 	for i, id := range ids {
+		if id < 0 || id >= vocabSize || len(m.emb) < (id+1)*width*2 {
+			return nil, fmt.Errorf("invalid SAGA token id %d", id)
+		}
 		xs[i] = make([]float32, width)
 		m.embed(id, xs[i])
 	}
@@ -210,7 +249,11 @@ func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, 
 		if s.loopLatent != nil {
 			recurrent = &s.loopLatent[turn]
 		}
-		if err := block(loopRecurrentStart, loopRecurrentEnd, &s.loopStates[turn], pass, recurrent); err != nil {
+		state := &s.state
+		if s.loopStates != nil {
+			state = &s.loopStates[turn]
+		}
+		if err := block(loopRecurrentStart, loopRecurrentEnd, state, pass, recurrent); err != nil {
 			return nil, err
 		}
 		for i, x := range xs {
@@ -228,6 +271,9 @@ func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, 
 }
 
 func (m *model) draftLogits(hidden [][]float32) ([][]float32, error) {
+	if len(hidden) == 0 {
+		return nil, nil
+	}
 	if m.batchHead != nil {
 		return m.batchHead(hidden)
 	}

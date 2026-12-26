@@ -6,6 +6,55 @@ type batchProjector interface {
 	MultiplyFixedBatch(name string, input []float32, cols, rows int) ([]float32, error)
 }
 
+type recurrentProjector interface {
+	MultiplyRecurrentInputs([3]string, []float32, int) ([]float32, error)
+}
+
+// The three recurrent inputs are independent. Backends with grouped
+// dispatch can upload their separately quantized inputs and issue all
+// three projections before synchronizing with the host.
+func (m *model) projectRecurrentInputs(prefix string, xs [][]float32) ([3][][]float32, error) {
+	names := [3]string{prefix + "f_proj", prefix + "i_proj", prefix + "g_proj"}
+	var result [3][][]float32
+	if backend, ok := m.backend.(recurrentProjector); ok {
+		count := len(xs)
+		input := make([]float32, len(names)*count*width)
+		scales := make([]float32, len(names)*count)
+		for i, name := range names {
+			for t, x := range xs {
+				row := i*count + t
+				a, scale := quantizedInput(x, m.norms[name+".norm"])
+				copy(input[row*width:], a)
+				scales[row] = scale
+			}
+		}
+		y, err := backend.MultiplyRecurrentInputs(names, input, count)
+		if err != nil {
+			return result, err
+		}
+		for i := range result {
+			result[i] = make([][]float32, count)
+			for t := range xs {
+				row := i*count + t
+				out := y[row*width : (row+1)*width : (row+1)*width]
+				for j := range out {
+					out[j] *= scales[row]
+				}
+				result[i][t] = out
+			}
+		}
+		return result, nil
+	}
+	for i, name := range names {
+		out, err := m.projectBatch(name, xs)
+		if err != nil {
+			return result, err
+		}
+		result[i] = out
+	}
+	return result, nil
+}
+
 func (m *model) projectBatch(name string, xs [][]float32) ([][]float32, error) {
 	b, ok := m.backend.(batchProjector)
 	if !ok || len(xs) == 1 {
@@ -57,18 +106,11 @@ func (m *model) runLayerBatch(layer int, xs [][]float32, state *[layers][width]f
 		z[i] = norm(x, m.norms[b+"attn_norm"], 1e-6)
 		attn.input(z[i])
 	}
-	f, err := m.projectBatch(a+"f_proj", z)
+	projections, err := m.projectRecurrentInputs(a, z)
 	if err != nil {
 		return err
 	}
-	u, err := m.projectBatch(a+"i_proj", z)
-	if err != nil {
-		return err
-	}
-	g, err := m.projectBatch(a+"g_proj", z)
-	if err != nil {
-		return err
-	}
+	f, u, g := projections[0], projections[1], projections[2]
 	for i := range g {
 		g[i] = m.updateRecurrent(layer, a, &state[layer], f[i], u[i], g[i])
 	}

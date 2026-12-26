@@ -10,6 +10,7 @@ void *saga_start(const char *source);
 void saga_expert(void *,const void *,const void *);
 void *saga_upload(void *device,const void *data,size_t bytes);
 int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows,unsigned count);
+int saga_mul_recurrent(void *device,void *forget,void *input,void *gate,const void *x,void *y,unsigned count);
 void saga_drop(void *object);
 void saga_profile(void *device,int enable,double *gpu,double *wait);
 int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
@@ -135,6 +136,26 @@ func (m *metalProjector) Upload(key string, data []byte) error {
 func (m *metalProjector) Multiply(key string, x []float32, rows int) ([]float32, error) {
 	return m.MultiplyFixedBatch(key, x, len(x), rows)
 }
+
+func (m *metalProjector) MultiplyRecurrentInputs(names [3]string, x []float32, count int) ([]float32, error) {
+	if count < 1 || count > 4 || len(x) != 3*count*width {
+		return nil, errors.New("invalid Metal recurrent input batch")
+	}
+	var weights [3]unsafe.Pointer
+	for i, name := range names {
+		b := m.weights[name]
+		if b.ptr == nil || b.size != width*width/64*18 {
+			return nil, errors.New("invalid Metal recurrent input weights")
+		}
+		weights[i] = b.ptr
+	}
+	y := make([]float32, len(x))
+	if C.saga_mul_recurrent(m.device, weights[0], weights[1], weights[2], unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]), C.uint(count)) == 0 {
+		return nil, errors.New("Metal recurrent input projection failed")
+	}
+	return y, nil
+}
+
 func (m *metalProjector) MultiplyFixedBatch(key string, x []float32, cols, rows int) ([]float32, error) {
 	b := m.weights[key]
 	if b.ptr == nil || rows < 1 || rows > vocabSize || cols <= 0 || cols > 6912 || cols%64 != 0 ||

@@ -418,12 +418,22 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 	if m.loopDraft != 0 && hook == nil && loopHook == nil && limit > 1 {
 		return m.decodeDraft(ctx, &seq, x, ids, p)
 	}
-	var output, span []int
+	return m.decodeDirect(ctx, &seq, x, p, hook, nil, nil)
+}
+
+func (m *model) decodeDirect(ctx context.Context, seq *sequence, x []float32, p h.GenerateParams, hook Hook, output []int, first []float32) (string, error) {
+	limit := p.MaxTokens
+	var span []int
 	var quoted string
-	for i := 0; i < limit; i++ {
-		scores, err := m.logits(x)
-		if err != nil {
-			return "", err
+	for i := len(output); i < limit; i++ {
+		scores := first
+		first = nil
+		var err error
+		if scores == nil {
+			scores, err = m.logits(x)
+			if err != nil {
+				return "", err
+			}
 		}
 		var event TokenEvent
 		var d Decision
