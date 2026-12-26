@@ -60,9 +60,9 @@ func TestNativeSagaServerStartup(t *testing.T) {
 	require.NoError(t, err)
 	server := httptest.NewServer(s.buildRouter())
 	defer server.Close()
-	body := []byte(`{"messages":[{"role":"user","content":"What state is Velmora in right now?"}],"stream":false}`)
+	stateQuestion := []byte(`{"messages":[{"role":"user","content":"What state is Velmora in right now?"}],"stream":false}`)
 	token := getAuthToken(t, auth, "admin")
-	post := func(bearer string, code int) []byte {
+	post := func(body []byte, bearer string, code int) []byte {
 		req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL+"/api/bifrost/chat/completions", bytes.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
@@ -77,18 +77,20 @@ func TestNativeSagaServerStartup(t *testing.T) {
 		require.Equal(t, code, res.StatusCode, string(data))
 		return data
 	}
-	chat := func(want string) {
-		data := post(token, http.StatusOK)
+	answer := func(body []byte) string {
+		data := post(body, token, http.StatusOK)
 		var reply struct {
 			Choices []struct{ Message struct{ Content string } }
 		}
 		require.NoError(t, json.Unmarshal(data, &reply))
 		require.Len(t, reply.Choices, 1, string(data))
-		require.Equal(t, want, strings.TrimSuffix(reply.Choices[0].Message.Content, "\n"))
+		return strings.TrimSuffix(reply.Choices[0].Message.Content, "\n")
 	}
-	post("", http.StatusUnauthorized)
-	chat("violet")
+	post(stateQuestion, "", http.StatusUnauthorized)
+	require.Equal(t, "violet", answer(stateQuestion))
 	_, err = s.db.GetCypherExecutor().Execute(t.Context(), "MATCH (n:Reading {name:'Velmora'}) SET n.value='amber'", nil)
 	require.NoError(t, err)
-	chat("amber")
+	require.Equal(t, "amber", answer(stateQuestion))
+	ordinary := []byte(`{"messages":[{"role":"user","content":"Monday, Tuesday, Wednesday,"}],"stream":false}`)
+	require.NotEmpty(t, strings.TrimSpace(answer(ordinary)))
 }

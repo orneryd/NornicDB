@@ -178,6 +178,11 @@ func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMess
 	if blockedProposal(action, last.Content) {
 		return "", nil, errRound
 	}
+	// A history label on a fresh user turn has no tool result to report.
+	// Keep the turn on the ordinary decoder with its existing loop hook.
+	if n == 0 && (action == "previous" || action == "delta") {
+		action = "answer"
+	}
 	switch action {
 	case "count":
 		matches := labelRequest.FindAllStringSubmatch(last.Content, 2)
