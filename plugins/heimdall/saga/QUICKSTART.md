@@ -70,6 +70,9 @@ if [ ! -f local-keys.env ]; then
      "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > local-keys.env)
 fi
 
+# Use a separate config so an existing NornicDB setup does not affect the pilot.
+printf '{}\n' > pilot-nornicdb.yaml
+
 (
   set -a
   . ./local-keys.env
@@ -80,7 +83,8 @@ fi
   export NORNICDB_HEIMDALL_ENABLED=true NORNICDB_HEIMDALL_PROVIDER=saga
   export NORNICDB_HEIMDALL_SAGA_CONFIG="$PWD/saga.json"
   export NORNICDB_HEIMDALL_MAX_TOKENS=32
-  ./nornicdb serve --headless --address 127.0.0.1 --http-port 27474 --data-dir "$PWD/data"
+  ./nornicdb --config "$PWD/pilot-nornicdb.yaml" serve \
+    --headless --address 127.0.0.1 --http-port 27474 --data-dir "$PWD/data"
 )
 ```
 
