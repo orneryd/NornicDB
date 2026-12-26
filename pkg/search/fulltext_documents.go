@@ -630,7 +630,7 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	// bounded proof when the event counter cannot certify a refresh.
 	var repair storage.PublishedEntitySnapshot
 	if !unchanged && !refreshed && history != nil && view.initialized && view.publication.Valid() && namespaceReset <= view.events {
-		if known, ok := snapshot.(storage.PublishedEntitySnapshot); ok {
+		if known, ok := snapshot.(storage.PublishedEntitySnapshot); ok && known.PublishedCut().Valid() {
 			repair = known
 		} else {
 			repair, err = storage.OpenPublishedEntitySnapshot(ctx, engine, scope.Relationships)

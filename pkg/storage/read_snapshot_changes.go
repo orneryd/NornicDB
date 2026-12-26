@@ -103,7 +103,7 @@ func OpenPublishedEntitySnapshot(ctx context.Context, engine Engine, relationshi
 		return nil, err
 	}
 	result, ok := snapshot.(PublishedEntitySnapshot)
-	if !ok {
+	if !ok || !result.PublishedCut().Valid() {
 		snapshot.Close()
 		return nil, ErrReadSnapshotUnsupported
 	}
@@ -114,13 +114,14 @@ func (s *badgerReadSnapshot) PublishedCut() PublishedEntityCut {
 	return PublishedEntityCut{oracle: s.view.db.oracle, version: s.view.readTs}
 }
 
-type namespacedPublishedEntitySnapshot struct {
-	namespacedEntityReadSnapshot
-	source PublishedEntitySnapshot
-}
-
-func (s *namespacedPublishedEntitySnapshot) PublishedCut() PublishedEntityCut {
-	return s.source.PublishedCut()
+// PublishedCut exposes the inner native cut through the same namespaced
+// snapshot used by node-selection readers.
+func (s *namespacedEntityReadSnapshot) PublishedCut() PublishedEntityCut {
+	source, ok := s.reader.(PublishedEntitySnapshot)
+	if !ok {
+		return PublishedEntityCut{}
+	}
+	return source.PublishedCut()
 }
 
 // Between returns a complete identity delta or reports that a cut is no

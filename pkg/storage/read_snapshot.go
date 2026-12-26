@@ -316,9 +316,6 @@ func (n *NamespacedEngine) OpenReadSnapshot(ctx context.Context) (ReadSnapshotVi
 		return nil, err
 	}
 	snapshot := &namespacedReadSnapshot{inner: inner, n: n}
-	if reader, ok := inner.(PublishedEntitySnapshot); ok {
-		return &namespacedPublishedEntitySnapshot{namespacedEntityReadSnapshot: namespacedEntityReadSnapshot{namespacedReadSnapshot: snapshot, reader: reader}, source: reader}, nil
-	}
 	if reader, ok := inner.(EntityReadSnapshot); ok {
 		return &namespacedEntityReadSnapshot{namespacedReadSnapshot: snapshot, reader: reader}, nil
 	}
