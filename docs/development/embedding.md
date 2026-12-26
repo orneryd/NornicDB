@@ -14,6 +14,21 @@ go build -tags noui .
 
 Replace `<release-tag>` with the chosen tag. `noui` excludes bundled UI assets. Optional `localllm` builds require their matching native library prerequisites; an external embedding provider does not require building local inference. See [source build setup](setup.md).
 
+## Go API migration for 1.5.7
+
+Three low-level functions of `pkg/storage` changed since v1.5.6. Applications
+that only use `pkg/nornicdb` do not call them.
+
+- `PruneOldSnapshotFiles(dir, cfg)` takes a third argument, the path of the
+  snapshot that must stay whatever its age. Pass the snapshot a recovery would
+  start from, or `""` for the old behavior.
+- `RecoverBufferedCommitsAtOpenAfter(engine, wal, afterSeq)` takes a
+  `*NativeRestore` instead of a sequence. Pass `nil` for a store that has never
+  been restored, else `&storage.NativeRestore{Through: afterSeq}`. Zero used to
+  mean both.
+- `(*WAL).RecordNativeRestoreBoundary(through)` is now
+  `(*WAL).RecordNativeRestore(storage.NativeRestore{Through: through})`.
+
 ## Go API migration for 1.5.6
 
 The following low-level Go APIs changed since v1.5.5. Applications using

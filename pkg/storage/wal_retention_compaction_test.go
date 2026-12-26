@@ -84,9 +84,9 @@ func TestAutoCompactionHonoursWALRetention(t *testing.T) {
 		root := t.TempDir()
 		walEngine, wal := newRetentionWALEngine(t, root, time.Hour, 0)
 		createWALNodes(t, walEngine, 1, 3)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
 		createWALNodes(t, walEngine, 4, 5)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
 		createWALNodes(t, walEngine, 6, 6)
 		require.Equal(t, nodeIDRange(1, 6), createdNodeIDs(t, wal.config.Dir))
 
@@ -105,18 +105,18 @@ func TestAutoCompactionHonoursWALRetention(t *testing.T) {
 		root := t.TempDir()
 		walEngine, wal := newRetentionWALEngine(t, root, 0, 1)
 		createWALNodes(t, walEngine, 1, 2)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
 		createWALNodes(t, walEngine, 3, 4)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
 		createWALNodes(t, walEngine, 5, 5)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-		// One segment covered by the last snapshot is kept: the newest
-		// covered segment (n03, n04). The current post-cut segment (n05)
-		// remains independently necessary for recovery.
-		require.Equal(t, nodeIDRange(3, 5), createdNodeIDs(t, wal.config.Dir))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
+		createWALNodes(t, walEngine, 6, 6)
+		// One segment covered by the last snapshot is kept: the newest, which
+		// ends at its cut (n05). What follows (n06) is in the active file.
+		require.Equal(t, nodeIDRange(5, 6), createdNodeIDs(t, wal.config.Dir))
 		manifest, err := accessWALManifest(wal.config.Dir, walReadManifest, nil)
 		require.NoError(t, err)
-		require.Len(t, manifest.Segments, 2)
+		require.Len(t, manifest.Segments, 1)
 	})
 
 	t.Run("nothing sealed yet keeps nothing to remove", func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestAutoCompactionHonoursWALRetention(t *testing.T) {
 		root := t.TempDir()
 		walEngine, wal := newRetentionWALEngine(t, root, 0, 0)
 		createWALNodes(t, walEngine, 1, 3)
-		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
+		require.NoError(t, walEngine.createSnapshotAndCompactAt(walEngine.work.Context(), saveCompactionSnapshot, walEngine.snapshotDir, true))
 		createWALNodes(t, walEngine, 4, 4)
 		require.Equal(t, nodeIDRange(4, 4), createdNodeIDs(t, wal.config.Dir))
 	})

@@ -263,6 +263,9 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 	if b.wal.work.Closing() {
 		return 0, 0, ErrWALClosed
 	}
+	if err := b.wal.readyActiveLocked(); err != nil {
+		return 0, 0, err
+	}
 
 	// Assign sequence numbers and write all entries using atomic format,
 	// through the WAL's one record order (encodeNextRecordLocked).

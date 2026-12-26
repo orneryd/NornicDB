@@ -151,5 +151,5 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 | `nornicdb_storage_index_rebuild_total` | counter | `database`, `index`, `result` | Index-rebuild events by [database], index (closed enum: label, edge_between, temporal, embedding, user_created), and result (success, failure, aborted). D-13c: arbitrary user index names bucket to user_created — closed-enum discipline prevents cardinality bombs. |
 | `nornicdb_storage_nodes_total` | gauge | - | Total node count in storage. GaugeFunc — reads StorageProbe.NodeCount() on every scrape; returns 0 on probe panic (RISK-8 mitigation). |
 | `nornicdb_storage_op_duration_seconds` | histogram | `op` | Storage operation latency by op (closed enum: get, put, delete, scan). Hot-path: pre-bound observers cached in BadgerEngine struct fields (MET-25). |
-| `nornicdb_storage_wal_lag_bytes` | gauge | - | Pending bytes in the root NornicDB write-ahead journal, excluding snapshot-covered segments and Badger value-log capacity. The previous sample is retained if the manifest cannot be read. |
+| `nornicdb_storage_wal_lag_bytes` | gauge | - | Bytes of the root NornicDB write-ahead journal that no recovery snapshot has retired yet. The next snapshot is due when it reaches half the size of the last one. Excludes covered files that retention keeps and Badger value-log capacity. |
 

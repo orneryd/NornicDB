@@ -248,7 +248,7 @@ func (w *WAL) writePropertyEpochLocked(epoch *WALPropertyEpoch) error {
 		return err
 	}
 	w.bytes.Add(n)
-	w.segmentBytes += n
+	w.active.bytes += n
 	w.propertyEpoch = epoch
 	w.propertyEpochKnown = true
 	return nil
@@ -335,20 +335,6 @@ func (w *WAL) prepareUnboundWALRecordLocked(op OperationType) error {
 		return w.ensurePropertyEpochLocked(w.propertyDictionary, true)
 	}
 	return nil
-}
-
-// Compaction transports the authority together with retained entries. This
-// shares the header writer with append/rotation instead of embedding a table
-// back into every retained physical body.
-func (w *WAL) writeRetainedPropertyEpochLocked(writer *bufio.Writer, previous **WALPropertyEpoch, entry WALEntry) (int64, error) {
-	if entry.Operation != OpBufferedCommit || entry.PropertyEpoch == *previous {
-		return 0, nil
-	}
-	n, err := w.writePropertyEpochFrameLocked(writer, entry.PropertyEpoch, entry.Sequence)
-	if err == nil {
-		*previous = entry.PropertyEpoch
-	}
-	return n, err
 }
 
 // Check the active file's format once per open before appending. Recognizing

@@ -128,7 +128,7 @@ func TestOversizedEmbeddingAuditRejectsCorruptAndSemanticFrames(t *testing.T) {
 			entries, err := readWALEntriesForTruncation(file, 0)
 			require.NoError(t, err)
 			require.Len(t, entries, 1, "no resynchronization past a corrupt/semantic oversized frame")
-			require.Error(t, sealWALPropertyEpochFile(file))
+			require.Error(t, sealWALPropertyEpochFile(file, walFrameReader{}))
 			// Normal readers and integrity/repair checks still reject every
 			// unauthenticated frame above. Only upgrade of an active journal
 			// may keep the complete prefix before an interrupted final write.
@@ -242,7 +242,7 @@ func TestOversizedEmbeddingAuditReaders(t *testing.T) {
 				require.NoError(t, err)
 				requireOversizedAuditSuffix(t, entries)
 			case "current_sealing":
-				require.NoError(t, sealWALPropertyEpochFile(file))
+				require.NoError(t, sealWALPropertyEpochFile(file, walFrameReader{}))
 			case "current_format_suffix":
 				off := int64(0)
 				for i := 0; i < 2; i++ {

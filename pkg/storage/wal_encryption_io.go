@@ -51,9 +51,14 @@ type walFrameReader struct {
 	// Only sequential scans share a frame. Never attach this to a WAL or
 	// a reader whose visitor can retain payloads.
 	scratch *[]byte
-	// A truncation scan must know if the visitor stopped at a torn tail
-	// before it could authenticate every complete ciphertext.
-	incomplete *bool
+	// gaps takes what a scan could not deliver, for a caller that must know.
+	gaps *walReadGaps
+}
+
+// walReadGaps says what a scan of one file has left out without an error.
+type walReadGaps struct {
+	stopped bool // it ended in front of bytes that are no complete record
+	skipped bool // it passed over a damaged embedding audit
 }
 
 // borrowing keeps the same private frame across a scan's files.
@@ -233,7 +238,7 @@ func ReadWALEntriesFromDirWithKey(ctx context.Context, walDir string, key []byte
 	if err != nil {
 		return nil, err
 	}
-	return readWALEntriesFromDir(ctx, walDir, reader)
+	return readWALEntriesFromDir(ctx, walDir, 0, reader)
 }
 
 // VisitWALEntriesAfterFromDirWithKey is VisitWALEntriesAfterFromDir for a

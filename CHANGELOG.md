@@ -8,6 +8,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A recovery snapshot is written when enough has changed, not every five minutes (N152-1216).**
+  A snapshot is a copy of the whole store. Until now one changed property was enough for the
+  next one, so a busy store was copied again and again. A store now gets its next snapshot when
+  the journal since the last one has reached half of that snapshot's size (at least 8 MiB) or
+  holds as many COMMITs as the store has entities (at least 10,000, at most 1,000,000), or when
+  the last one is 24 hours old. `NORNICDB_WAL_SNAPSHOT_INTERVAL` stays the time between two
+  checks: a short interval alone no longer leads to a snapshot after every change. The journal is
+  longer than before in return, so plan its disk space, and a start reads it.
+  See [when a snapshot is written](docs/operations/wal-compaction.md#when-a-snapshot-is-written).
+- **Go source compatibility:** `storage.PruneOldSnapshotFiles`,
+  `storage.RecoverBufferedCommitsAtOpenAfter` and `(*storage.WAL).RecordNativeRestoreBoundary`
+  have changed. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157)
+  before upgrading embedded applications that call them.
+- The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
+  stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
+  it: the old one warns about large stores that are written to and in order.
+
+### Fixed
+
+- **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
+  journal was shortened after a snapshot and one of its records could not be read, everything
+  behind that record was dropped without an error. Now nothing is removed, and the log names the
+  file and the record. The next check writes a snapshot that covers the damaged file and frees
+  the journal. A start and a rebuild could also go on without the records behind such a damage in
+  a finished journal file. They now refuse it and name the file and the record.
+- A damaged journal file that a snapshot covers and only journal retention keeps no longer stops
+  a start or a rebuild: neither reads it.
+- **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
+  a recovery snapshot every record of the journal was read under the lock that each COMMIT needs.
+  With a long journal, or one of many small records, all writes stood still for seconds. Now only
+  what has come in meanwhile is read under that lock, as a rule at most 1 MiB, and the journal is
+  not rewritten any more. It is never more than 32 MiB: if the journal grows as fast as it can be
+  read, the log says so and the next check tries again.
+- A start checks a journal of many small records faster: it reads them in blocks instead of four
+  file operations for each record, twice.
+- The snapshot that a damaged store would be rebuilt from is never pruned, also if it is older
+  than `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE` (N152-1258). A store without such a snapshot, for
+  example after a native restore, gets one at the next check (N152-1259).
+- If the journal cannot be shortened after a snapshot, the next check repeats only that step,
+  after it has read the snapshot to its end and synced it. It used to write another copy of the
+  whole store each time, without a limit on their number (N152-1259).
+- A roll-over of the journal that fails before its new file is listed, for example on a full
+  disk, no longer leaves the journal closed until a restart.
+
 ## [1.5.6]
 
 ### Added

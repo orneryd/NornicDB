@@ -10,7 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSnapshotStreamsRetainedEntries(t *testing.T) {
+// The entries behind a cut stay in their file: nothing is written again.
+func TestSnapshotKeepsRetainedEntriesInPlace(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	dir := t.TempDir()
 	key := encryptedWALTestKey(2)
@@ -24,8 +25,8 @@ func TestSnapshotStreamsRetainedEntries(t *testing.T) {
 	probe := &walScanObserver{AEAD: w.cipher.aead}
 	w.cipher.aead = probe
 	require.NoError(t, w.ManageSnapshot(t.Context(), cut, WALSnapshotTruncate))
-	require.Equal(t, 2, probe.firstSealAt, "write the first retained entry before reading the rest")
-	entries, err := ReadWALEntriesFromDirWithKey(t.Context(), dir, key)
+	require.Zero(t, probe.firstSealAt, "no retained entry is written again")
+	entries, err := ReadWALEntriesAfterWithKey(t.Context(), dir, cut, WALReadDirectory, key)
 	require.NoError(t, err)
 	require.Len(t, entries, 7)
 	for i, e := range entries {
@@ -53,9 +54,7 @@ func TestSnapshotTailFailurePreservesJournal(t *testing.T) {
 	original, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.ErrorIs(t, w.ManageSnapshot(t.Context(), cut, WALSnapshotTruncate), ErrWALCorrupted)
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.True(t, bytes.Equal(file, after))
+	require.True(t, bytes.Equal(file, onlyJournalFile(t, dir)))
 	current, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, current, len(original))

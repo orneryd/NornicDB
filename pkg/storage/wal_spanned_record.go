@@ -57,9 +57,8 @@ type walRecordFrames struct {
 }
 
 // encodeWALRecord turns one logical entry into physical frames for the
-// writers that create or rewrite records (encodeNewRecord: append,
-// forced-flush append and batch; encodeStoredRecord: the snapshot truncation
-// rewrite). A record that fits one frame is the payload the one-frame encoder
+// writers that create records (encodeNewRecord: append, forced-flush append and
+// batch). A record that fits one frame is the payload the one-frame encoder
 // returns, with nothing added. Without spanning a larger record is refused by
 // that encoder. The returned payloads are owned by the caller.
 func encodeWALRecord(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walRecordFrames, error) {
@@ -231,8 +230,6 @@ func (a *walRecordAssembler) add(entry WALEntry, version uint8) (logical WALEntr
 	}
 	payload, seq := a.payload, a.seq
 	a.reset()
-	// The logical entry remembers that it was stored spanned, so maintenance
-	// that rewrites it keeps that form (encodeStoredRecord).
 	if _, err := processWALEntryPayload(walPayloadDecode, nil, &logical, payload, walFormatVersionSpanned); err != nil {
 		return WALEntry{}, false, fmt.Errorf("%w: spanned record at seq %d: %v", ErrWALCorrupted, seq, err)
 	}

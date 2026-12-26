@@ -307,7 +307,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	var needsBaseline bool
 	if graph != nil {
 		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
-		if manifestErr == nil || hasRecoverableArtifacts(dir) {
+		if manifestErr == nil || hasRecoverableArtifacts(ctx, dir, badgerOpts.EncryptionKey) {
 			needsBaseline, err = needsSchemaRecoveryBaseline(ctx, dir, badgerOpts.EncryptionKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
@@ -403,7 +403,7 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 	} else if !errors.Is(err, errDamagedManifest) {
 		return nil, err
 	}
-	if !shouldRecoverBadgerOpen(dir, err, missingManifest) {
+	if !shouldRecoverBadgerOpen(ctx, dir, opts.EncryptionKey, err, missingManifest) {
 		return native, err
 	}
 	if pending, pendingErr := historicalRecoveryBaselineIsPending(dir); pendingErr != nil {

@@ -353,7 +353,7 @@ func ValidateRecoveryBoundary(walDir string, snapshotSeq uint64) error {
 		return fmt.Errorf("wal: failed to inspect recovery boundary: %w", err)
 	}
 	if snapshotSeq < manifest.RetiredThrough {
-		return fmt.Errorf("wal: snapshot sequence %d is older than retired journal sequence %d; refusing incomplete recovery", snapshotSeq, manifest.RetiredThrough)
+		return retiredBeyond(snapshotSeq, manifest.RetiredThrough)
 	}
 	return nil
 }

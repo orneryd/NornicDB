@@ -2,8 +2,127 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"time"
 )
+
+// A recovery snapshot is a copy of the whole store, so the amount that has
+// changed decides when the next one is written, not the clock.
+const (
+	// snapshotByteShare is the part of the newest snapshot's size that the
+	// journal since then reaches before the next one: what is written for
+	// snapshots stays in proportion to the changes. One COMMIT for each stored
+	// entity is enough as well, however small they are, because a start checks
+	// each. A COMMIT is one change of the journal, however many entities it has.
+	snapshotByteShare = 0.5
+	// snapshotMinBytes and snapshotMinChanges are the least journal that is
+	// worth a snapshot of a small store.
+	snapshotMinBytes   = 8 << 20
+	snapshotMinChanges = 10_000
+	// snapshotMaxChanges bounds what the number of COMMITs adds to the next
+	// start of a store with many millions of entities.
+	snapshotMaxChanges = 1_000_000
+	// snapshotMaxAge gives a store with few changes a fresh snapshot as well.
+	snapshotMaxAge = 24 * time.Hour
+)
+
+// snapshotDue is the one decision whether automatic compaction writes a new
+// snapshot. It compares the journal behind the store's recovery point with the
+// size of that snapshot and its age. All of it comes from the files when the
+// store is opened, so a restart neither leads to a snapshot nor puts one off. A
+// store that cannot be recovered completely gets one at once: a new one with its
+// first record, one that a native restore has replaced, and one whose journal is
+// damaged behind the snapshot, which retiring it has found out. A dying disk can
+// damage it again and again, so that is a reason only twice within an hour.
+func (w *WALEngine) snapshotDue(ctx context.Context, point RecoveryPoint, retirement error) (bool, error) {
+	w.wal.mu.Lock()
+	written, restored := w.wal.sequence.Load() > 0, w.wal.nativeRestore != nil
+	changes, bytes := w.wal.sinceLocked(point.Sequence)
+	w.wal.mu.Unlock()
+	if point.Path == "" {
+		return written || restored, nil
+	}
+	if errors.Is(retirement, ErrWALCorrupted) && time.Since(w.damageSnapshots[0]) >= time.Hour {
+		w.damageSnapshots = [2]time.Time{w.damageSnapshots[1], time.Now()}
+		return true, nil
+	}
+	if changes == 0 {
+		return false, nil
+	}
+	nodes, nodeErr := w.engine.NodeCount(ctx)
+	edges, edgeErr := w.engine.EdgeCount(ctx)
+	if err := errors.Join(nodeErr, edgeErr); err != nil {
+		return false, err
+	}
+	return bytes >= max(snapshotMinBytes, int64(snapshotByteShare*float64(point.Size))) ||
+		changes >= changesWorthASnapshot(nodes+edges) ||
+		time.Since(point.ModTime) >= snapshotMaxAge, nil
+}
+
+// changesWorthASnapshot is the number of COMMITs since the last snapshot that
+// makes the next one due, however small they are.
+func changesWorthASnapshot(entities int64) int64 {
+	return min(max(snapshotMinChanges, entities), snapshotMaxChanges)
+}
+
+// recoveryPoint is the snapshot in dir from which the store can be recovered.
+// The caller owns compactionMu.
+func (w *WALEngine) recoveryPoint(ctx context.Context, dir string) (RecoveryPoint, error) {
+	w.wal.mu.Lock()
+	restore := w.wal.nativeRestore
+	w.wal.mu.Unlock()
+	if w.recovery.SnapshotDir != dir {
+		w.recovery = RecoverySource{SnapshotDir: dir, JournalDir: w.wal.config.Dir, Key: w.wal.snapshotKey}
+	}
+	w.recovery.Restore = restore
+	return w.recovery.RecoveryPoint(ctx)
+}
+
+// retireBehind retires the journal that a confirmed snapshot covers. A failure
+// leaves the snapshot valid and the journal longer than necessary: the next
+// check repeats this step and needs no new snapshot for it.
+func (w *WALEngine) retireBehind(ctx context.Context, snapshot confirmedSnapshot) error {
+	if err := w.wal.ManageSnapshot(ctx, snapshot.Sequence, WALSnapshotTruncate); err != nil {
+		return fmt.Errorf("failed to truncate WAL (snapshot saved): %w", err)
+	}
+	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshot.Path, snapshot.Sequence); err != nil {
+		return fmt.Errorf("failed to record managed vector snapshot proof: %w", err)
+	}
+	return nil
+}
+
+// retireLeftover returns the store's recovery point, and repeats the retirement
+// that failed after an earlier snapshot or that a crash has cut off. That
+// snapshot may have been damaged since it was written. So it is read to its end
+// and synced before journal goes for it; if it is damaged, the journal stays and
+// completes the snapshot before it.
+func (w *WALEngine) retireLeftover(ctx context.Context, dir string) (point RecoveryPoint, retirement, err error) {
+	swept := w.wal.sweepRetired()
+	if point, err = w.recoveryPoint(ctx, dir); err != nil || w.retiredThrough(point) {
+		return point, swept, err
+	}
+	newest := point.Path
+	confirmed, err := w.recovery.confirmedPoint(ctx)
+	if err != nil {
+		return point, nil, err
+	}
+	if point.RecoverySnapshotFile = confirmed.RecoverySnapshotFile; point.Path != newest {
+		w.logger().Error("recovery snapshot is damaged, the journal stays until the next one", "subsystem", "wal_compaction", slog.Any("error", w.recovery.read[newest].damaged))
+	}
+	if !w.retiredThrough(point) {
+		swept = errors.Join(swept, w.retireBehind(ctx, confirmed))
+	}
+	return point, swept, nil
+}
+
+func (w *WALEngine) retiredThrough(point RecoveryPoint) bool {
+	w.wal.mu.Lock()
+	defer w.wal.mu.Unlock()
+	return point.Sequence <= w.wal.snapshotCut
+}
 
 // compactionSnapshot is the population fixed while entity mutations are held.
 // Custom stored-reader overrides retain the existing exclusive acquisition.

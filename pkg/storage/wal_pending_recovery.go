@@ -109,7 +109,9 @@ func (w *WALEngine) journaledAcceptedCommands(ctx context.Context, pending map[a
 	}
 	recorded := make([]journaledAcceptedCommand, 0, len(pending))
 	seen := make(map[acceptedApplicationKey]bool, len(pending))
-	err := w.wal.VisitEntriesAfter(ctx, 0, func(entry WALEntry) error {
+	// While a command is pending no snapshot can cut the journal: its record is
+	// behind the last cut.
+	err := w.wal.VisitEntriesAfter(ctx, w.wal.snapshotCut, func(entry WALEntry) error {
 		if entry.Operation != OpEntityCommit {
 			return nil
 		}

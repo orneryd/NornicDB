@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -77,13 +76,13 @@ func autoRecoverOnCorruptionEnabled() bool {
 // An explicit opt-in bypasses the error-text heuristic for both layouts.
 // It cannot authorize moving another process's live store or bypass the
 // subsequent key, schema, snapshot and WAL checks.
-func shouldRecoverBadgerOpen(dir string, err error, missingManifest bool) bool {
+func shouldRecoverBadgerOpen(ctx context.Context, dir string, key []byte, err error, missingManifest bool) bool {
 	if err == nil || !autoRecoverOnCorruptionEnabled() || errors.Is(err, os.ErrPermission) ||
 		strings.Contains(err.Error(), "Another process is using this Badger database") {
 		return false
 	}
 	explicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
-	return (explicit || missingManifest || looksLikeCorruption(err)) && hasRecoverableArtifacts(dir)
+	return (explicit || missingManifest || looksLikeCorruption(err)) && hasRecoverableArtifacts(ctx, dir, key)
 }
 
 func looksLikeCorruption(err error) bool {
@@ -168,13 +167,22 @@ type nativeRestoreBoundary struct {
 	WALSequence uint64    `json:"wal_sequence"`
 }
 
-func nativeRestoreWALFloor(dataDir string) (uint64, error) {
-	data, err := os.ReadFile(filepath.Join(dataDir, nativeRestoreMarker))
+// readNativeRestore reads the marker of the last native restore. It returns nil
+// for a store that was never restored. A marker without a WAL sequence, from an
+// older version or damaged, still separates the snapshots by its file time; for a
+// damaged one the error comes with it.
+func readNativeRestore(dataDir string) (*storage.NativeRestore, error) {
+	path := filepath.Join(dataDir, nativeRestoreMarker)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil, nil
+	}
+	dated := &storage.NativeRestore{At: time.Now()}
+	if info, statErr := os.Stat(path); statErr == nil {
+		dated.At = info.ModTime()
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read native restore boundary: %w", err)
+		return dated, fmt.Errorf("read native restore boundary: %w", err)
 	}
 	var boundary struct {
 		RestoredAt  time.Time `json:"restored_at"`
@@ -184,42 +192,48 @@ func nativeRestoreWALFloor(dataDir string) (uint64, error) {
 		// Older markers held only a timestamp. They did not record a safe WAL
 		// floor, so retain their existing replay behavior rather than guess.
 		if _, legacyErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data))); legacyErr == nil {
-			return 0, nil
+			return dated, nil
 		}
-		return 0, fmt.Errorf("decode native restore boundary: %w", err)
+		return dated, fmt.Errorf("decode native restore boundary: %w", err)
 	}
 	if boundary.WALSequence == nil {
-		return 0, errors.New("native restore boundary has no WAL sequence")
+		return dated, errors.New("native restore boundary has no WAL sequence")
 	}
 	if boundary.RestoredAt.IsZero() {
-		return 0, errors.New("native restore boundary has no restore time")
+		return dated, errors.New("native restore boundary has no restore time")
 	}
-	return *boundary.WALSequence, nil
+	return &storage.NativeRestore{Through: *boundary.WALSequence}, nil
 }
 
-func hasPostRestoreSnapshot(dataDir string) bool {
-	marker, err := os.Stat(filepath.Join(dataDir, nativeRestoreMarker))
-	if err != nil {
-		return os.IsNotExist(err)
-	}
-	snapshot, err := latestSnapshotPath(filepath.Join(dataDir, "snapshots"))
-	if err != nil {
+// recoveryPoint asks the storage owner from which snapshot the store in dataDir
+// can be recovered.
+func recoveryPoint(ctx context.Context, dataDir string, key []byte) (storage.RecoveryPoint, error) {
+	restore, _ := readNativeRestore(dataDir) // a damaged marker still counts
+	source := storage.RecoverySource{SnapshotDir: filepath.Join(dataDir, "snapshots"), JournalDir: filepath.Join(dataDir, "wal"), Restore: restore, Key: key}
+	return source.RecoveryPoint(ctx)
+}
+
+// restoredWithoutSnapshot reports a store that a native restore has replaced and
+// that has no snapshot of its own yet. Its old snapshots and its journal belong
+// to the store that is gone.
+func restoredWithoutSnapshot(ctx context.Context, dataDir string, key []byte) bool {
+	if restore, _ := readNativeRestore(dataDir); restore == nil {
 		return false
 	}
-	info, err := os.Stat(snapshot)
-	return err == nil && info.ModTime().After(marker.ModTime())
+	point, err := recoveryPoint(ctx, dataDir, key)
+	return err != nil || point.Path == ""
 }
 
 // hasRecoverableArtifacts returns true if the data directory appears to contain recovery inputs:
 // snapshots and/or a WAL (active wal.log or sealed segments).
 //
 // This is used to avoid "recovering" into an empty database when there is nothing to replay.
-func hasRecoverableArtifacts(dataDir string) bool {
-	if !hasPostRestoreSnapshot(dataDir) {
+func hasRecoverableArtifacts(ctx context.Context, dataDir string, key []byte) bool {
+	if restoredWithoutSnapshot(ctx, dataDir, key) {
 		return false
 	}
 	// Snapshots.
-	if _, err := latestSnapshotPath(filepath.Join(dataDir, "snapshots")); err == nil {
+	if files, err := storage.RecoverySnapshotFiles(filepath.Join(dataDir, "snapshots")); err == nil && len(files) != 0 {
 		return true
 	}
 
@@ -247,83 +261,6 @@ func hasRecoverableArtifacts(dataDir string) bool {
 	return false
 }
 
-func latestSnapshotPath(snapshotDir string) (string, error) {
-	entries, err := recoverySnapshotEntries(snapshotDir)
-	if err != nil {
-		return "", err
-	}
-
-	type cand struct {
-		path    string
-		modTime time.Time
-	}
-	candidates := make([]cand, 0, len(entries))
-	for _, entry := range entries {
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		candidates = append(candidates, cand{
-			path:    filepath.Join(snapshotDir, entry.Name()),
-			modTime: info.ModTime(),
-		})
-	}
-
-	if len(candidates) == 0 {
-		return "", fmt.Errorf("no snapshots found in %s", snapshotDir)
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].modTime.After(candidates[j].modTime)
-	})
-	return candidates[0].path, nil
-}
-
-func recoverySnapshotEntries(snapshotDir string) ([]os.DirEntry, error) {
-	entries, err := os.ReadDir(snapshotDir)
-	if err != nil {
-		return nil, err
-	}
-	candidates := make([]os.DirEntry, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "snapshot-") && strings.HasSuffix(entry.Name(), ".json") {
-			candidates = append(candidates, entry)
-		}
-	}
-	return candidates, nil
-}
-
-// newestRecoverySnapshotPath chooses by the journal sequence carried inside
-// each snapshot. File times can change when a data directory is copied or a
-// clock moves, so they cannot order the acknowledged recovery boundary.
-func newestRecoverySnapshotPath(ctx context.Context, snapshotDir string, key []byte) (string, error) {
-	entries, err := recoverySnapshotEntries(snapshotDir)
-	if err != nil {
-		return "", err
-	}
-	var selected string
-	var selectedSeq uint64
-	var rejected error
-	for _, entry := range entries {
-		path := filepath.Join(snapshotDir, entry.Name())
-		seq, err := storage.ReadSnapshotSequenceWithKey(ctx, path, key)
-		if err != nil {
-			rejected = errors.Join(rejected, fmt.Errorf("inspect recovery snapshot %s: %w", path, err))
-			continue
-		}
-		if selected == "" || seq > selectedSeq || (seq == selectedSeq && path > selected) {
-			selected, selectedSeq = path, seq
-		}
-	}
-	if selected == "" {
-		if rejected != nil {
-			return "", rejected
-		}
-		return "", fmt.Errorf("no snapshots found in %s", snapshotDir)
-	}
-	return selected, nil
-}
-
 // recoverBadgerFromSnapshotAndWAL rebuilds a new Badger store in-place from the latest
 // snapshot + WAL replay, preserving the original store before rebuilding it.
 func recoverBadgerFromSnapshotAndWAL(ctx context.Context, dataDir string, badgerOpts storage.BadgerOptions) (*storage.BadgerEngine, string, error) {
@@ -347,7 +284,7 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		}
 		return nil, "", recoveryUnavailable(status, err)
 	}
-	if !hasPostRestoreSnapshot(dataDir) {
+	if restoredWithoutSnapshot(ctx, dataDir, badgerOpts.EncryptionKey) {
 		return nil, "", recoveryUnavailable(status, fmt.Errorf("native restore has no post-restore snapshot; refusing stale WAL recovery"))
 	}
 	if err := storage.ValidateWALFormatWithKey(filepath.Join(dataDir, "wal"), storage.WALValidateCurrent, badgerOpts.EncryptionKey); err != nil {
@@ -356,22 +293,22 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 	_, priorStoreErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
 	priorStore := priorStoreErr == nil || seal != nil
 
-	snapshotDir := filepath.Join(dataDir, "snapshots")
-	snapPath, snapErr := latestSnapshotPath(snapshotDir)
-	if snapErr == nil {
-		snapPath, snapErr = newestRecoverySnapshotPath(ctx, snapshotDir, badgerOpts.EncryptionKey)
-		if snapErr != nil {
-			return nil, "", recoveryUnavailable(status, fmt.Errorf("inspect recovery snapshots: %w", snapErr))
-		}
-	} else {
+	point, err := recoveryPoint(ctx, dataDir, badgerOpts.EncryptionKey)
+	if err == nil {
+		err = point.Refused
+	}
+	if err != nil {
+		return nil, "", recoveryUnavailable(status, fmt.Errorf("inspect recovery snapshots: %w", err))
+	}
+	snapPath := point.Path
+	if snapPath == "" {
 		if seal != nil {
-			return nil, "", recoveryUnavailable(status, fmt.Errorf("isolated store requires a recovery snapshot: %w", snapErr))
+			return nil, "", recoveryUnavailable(status, fmt.Errorf("isolated store requires a recovery snapshot: no snapshots found in %s", filepath.Join(dataDir, "snapshots")))
 		}
 		// No snapshots yet (e.g., new DB) or snapshot directory missing — attempt WAL-only recovery.
 		// This can fully recover data when WAL still contains the full history (pre-compaction),
 		// and is still better than "delete the data directory" when snapshots haven't been created.
-		fmt.Printf("⚠️  Auto-recover: no snapshots found (%v); attempting WAL-only recovery\n", snapErr)
-		snapPath = ""
+		fmt.Printf("⚠️  Auto-recover: no snapshots found in %s; attempting WAL-only recovery\n", filepath.Join(dataDir, "snapshots"))
 	}
 	if seal != nil {
 		// Isolated stores can carry schema that does not exist in the root
@@ -399,6 +336,11 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 	// are still in place. Restoring the missing snapshot must allow retry.
 	if err := storage.ValidateRecoveryBoundary(filepath.Join(dataDir, "wal"), snapshotSeq); err != nil {
 		return nil, "", recoveryUnavailable(status, err)
+	}
+	// A journal with a hole cannot complete the snapshot either. Its reader names
+	// the file and the last record before the damage.
+	if err := storage.VisitWALEntriesAfterFromDirWithKey(ctx, filepath.Join(dataDir, "wal"), snapshotSeq, badgerOpts.EncryptionKey, func(storage.WALEntry) error { return ctx.Err() }); err != nil {
+		return nil, "", recoveryUnavailable(status, fmt.Errorf("read the journal behind the recovery snapshot: %w", err))
 	}
 
 	// Preserve original directory for forensics/manual recovery.

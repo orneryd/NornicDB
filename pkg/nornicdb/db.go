@@ -696,7 +696,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		// preserve. Existing Badger or recovery artifacts require a fresh
 		// schema-capable baseline before traffic if their snapshot is old.
 		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
-		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
+		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(recoveryCtx, dataDir, durabilityKey)) {
 			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(recoveryCtx, dataDir, durabilityKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
@@ -861,7 +861,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			// Auto-recover (Neo4j-style): if the primary store can't open due to corruption,
 			// rebuild a fresh Badger store from snapshot + WAL replay, preserving the old
 			// directory for forensics.
-			if shouldRecoverBadgerOpen(dataDir, err, false) {
+			if shouldRecoverBadgerOpen(db.work.Context(), dataDir, durabilityKey, err, false) {
 				if config.Database.EncryptionEnabled {
 					// The registry key was checked read-only before Badger opened.
 					// Complete any older WAL/snapshot conversion before authenticated
@@ -1014,12 +1014,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 
 		// Replay accepted semantic transactions and buffered ACKs before traffic.
 		// Semantic records can precede physical publication in either mode.
-		restoreWALFloor, err := nativeRestoreWALFloor(dataDir)
+		restore, err := readNativeRestore(dataDir)
 		if err != nil {
 			return nil, err
 		}
 		replayAccepted := func() (int, error) {
-			recovered, recErr := storage.RecoverBufferedCommitsAtOpenAfter(badgerEngine, wal, restoreWALFloor)
+			recovered, recErr := storage.RecoverBufferedCommitsAtOpenAfter(badgerEngine, wal, restore)
 			if recErr != nil {
 				return 0, fmt.Errorf("failed to replay accepted commits from WAL: %w", recErr)
 			}
@@ -1031,7 +1031,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				cause := fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", recErr)
 				return nil, recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("%w. Preserve the original directory and restore a complete verified backup into a separate directory before retrying the upgrade", cause))
 			}
-			if !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dataDir) || errors.Is(recErr, os.ErrPermission) {
+			if !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(db.work.Context(), dataDir, durabilityKey) || errors.Is(recErr, os.ErrPermission) {
 				return nil, recErr
 			}
 			if schemaErr := requireRecoverySchemaSource(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
@@ -1061,7 +1061,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			db.wal = wal
 			walEngine = storage.NewWALEngine(badgerEngine, wal)
 			db.baseStorage = walEngine
-			restoreWALFloor, err = nativeRestoreWALFloor(dataDir)
+			restore, err = readNativeRestore(dataDir)
 			if err != nil {
 				return nil, err
 			}
@@ -1093,7 +1093,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			if err := walEngine.EnableAutoCompaction(snapshotDir); err != nil {
 				fmt.Printf("⚠️  WAL auto-compaction failed to enable: %v\n", err)
 			} else {
-				fmt.Printf("🗜️  WAL auto-compaction enabled (snapshot interval: %v)\n", walConfig.SnapshotInterval)
+				fmt.Printf("🗜️  WAL auto-compaction enabled (checks every %v whether a snapshot is due)\n", walConfig.SnapshotInterval)
 			}
 		} else {
 			fmt.Printf("🛑 WAL auto-compaction disabled (manual snapshots required)\n")

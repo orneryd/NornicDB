@@ -332,9 +332,8 @@ func TestWALUnknownFrameVersionIsRefused(t *testing.T) {
 }
 
 // ManageSnapshot with truncation: with the snapshot sequence before a spanned
-// record the record is kept (it reads back whole, and the part frames of the
-// rewritten file carry its sequence); with the snapshot sequence at the record
-// it is dropped. Neither leaves a tail to repair.
+// record the record is kept and reads back whole; with the snapshot sequence at
+// the record it is covered. Neither leaves a tail to repair.
 func TestWALSnapshotTruncationKeepsSpannedRecordsWhole(t *testing.T) {
 	for _, cut := range []string{"before", "at"} {
 		t.Run(cut, func(t *testing.T) {
@@ -352,7 +351,7 @@ func TestWALSnapshotTruncationKeepsSpannedRecordsWhole(t *testing.T) {
 			}
 			require.NoError(t, w.ManageSnapshot(t.Context(), snapshotSeq, WALSnapshotTruncate))
 			require.NoError(t, w.Close())
-			entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+			entries, err := ReadWALEntriesAfter(t.Context(), dir, snapshotSeq, WALReadDirectory)
 			require.NoError(t, err)
 			require.Equal(t, want, spannedTestPayloads(t, entries))
 			for _, frame := range walTestFrames(t, walActivePath(dir)) {

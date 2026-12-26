@@ -275,13 +275,26 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 				// falls, so a positive count after a call means an appender ran
 				// from the call's start to its return.
 				var running atomic.Int64
+				// Only checkpoints and snapshot calls that complete while an
+				// appender runs from their start to their return are counted.
+				// A snapshot call does not hold the appenders up, so they go on
+				// slowly until one of each has completed.
+				var checkpointsDuring, snapshotsDuring atomic.Int64
+				start := time.Now()
+				goOn := func(i int) bool {
+					if i < tc.iterations {
+						return true
+					}
+					time.Sleep(5 * time.Millisecond)
+					return time.Since(start) < time.Minute && (checkpointsDuring.Load() == 0 || snapshotsDuring.Load() == 0)
+				}
 				for g := 0; g < appenders; g++ {
 					writers.Add(1)
 					running.Add(1)
 					go func(g int) {
 						defer writers.Done()
 						defer running.Add(-1)
-						for i := 0; i < tc.iterations; i++ {
+						for i := 0; goOn(i); i++ {
 							id := fmt.Sprintf("w%d-%d", g, i)
 							switch g % 3 {
 							case 0: // ordinary append
@@ -328,9 +341,6 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 				}
 
 				stop := make(chan struct{})
-				// Only checkpoints and snapshot calls that complete while an
-				// appender runs from their start to their return are counted.
-				var checkpointsDuring, snapshotsDuring atomic.Int64
 				var background sync.WaitGroup
 				background.Add(2)
 				go func() { // checkpoints, as snapshots and compaction write them

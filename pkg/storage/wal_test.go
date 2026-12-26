@@ -714,11 +714,11 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
 			file:   os.NewFile(^uintptr(0), "invalid"),
 		}
 
-		require.NoError(t, w.maybeRotateLocked(1))   // segmentEntries == 0 fast path
-		require.NoError(t, w.rotateSegmentLocked(1)) // segmentEntries == 0 fast path
+		require.NoError(t, w.maybeRotateLocked(1))   // no record: fast path
+		require.NoError(t, w.rotateSegmentLocked(1)) // no record: fast path
 
-		w.segmentEntries = 1
-		w.segmentBytes = 10
+		w.active.records = 1
+		w.active.bytes = 10
 		err := w.maybeRotateLocked(2)
 		require.Error(t, err)
 	})
@@ -1342,7 +1342,7 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		require.EqualValues(t, 3, reopened.Sequence())
 	})
 
-	t.Run("incomplete sealed segment cannot be retired", func(t *testing.T) {
+	t.Run("incomplete sealed segment that a snapshot covers is retired", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := DefaultWALConfig()
 		cfg.Dir = dir
@@ -1362,16 +1362,16 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		_, err = accessWALManifest(dir, walPublishManifest, manifest)
 		require.NoError(t, err)
 
-		err = wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention)
-		require.ErrorIs(t, err, ErrWALCorrupted)
-		require.FileExists(t, path)
+		// The snapshot holds what the damaged file held.
+		require.NoError(t, wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention))
+		require.NoFileExists(t, path)
 		after, err := accessWALManifest(dir, walReadManifest, nil)
 		require.NoError(t, err)
-		require.Len(t, after.Segments, 1)
-		require.EqualValues(t, 0, after.RetiredThrough)
+		require.Empty(t, after.Segments)
+		require.EqualValues(t, 2, after.RetiredThrough)
 	})
 
-	t.Run("empty sealed segment with a recorded range cannot be retired", func(t *testing.T) {
+	t.Run("empty sealed segment that a snapshot covers is retired", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := DefaultWALConfig()
 		cfg.Dir = dir
@@ -1388,13 +1388,13 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		_, err = accessWALManifest(dir, walPublishManifest, manifest)
 		require.NoError(t, err)
 
-		err = wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention)
-		require.ErrorIs(t, err, ErrWALCorrupted)
-		require.FileExists(t, path)
+		// The snapshot holds what the damaged file held.
+		require.NoError(t, wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention))
+		require.NoFileExists(t, path)
 		after, err := accessWALManifest(dir, walReadManifest, nil)
 		require.NoError(t, err)
-		require.Len(t, after.Segments, 1)
-		require.EqualValues(t, 0, after.RetiredThrough)
+		require.Empty(t, after.Segments)
+		require.EqualValues(t, 2, after.RetiredThrough)
 	})
 
 	t.Run("retirement preserves an overstated sequence range", func(t *testing.T) {
@@ -2357,19 +2357,16 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 		// WAL should be significantly smaller
 		assert.Less(t, sizeAfter, sizeBefore, "WAL should shrink after truncation")
 
-		// Read WAL entries to verify only post-snapshot entries remain
-		entries, err := ReadWALEntries(t.Context(), walPath, nil)
+		// The entries after the snapshot remain. This cut lies in the middle of
+		// the file, which stays whole until the next snapshot covers it.
+		entries, err := ReadWALEntriesAfter(t.Context(), walDir, snapshotSeq, WALReadDirectory)
 		require.NoError(t, err)
-
-		// All remaining entries should have sequence > snapshotSeq
-		for _, entry := range entries {
-			assert.Greater(t, entry.Sequence, snapshotSeq,
-				"All entries should be after snapshot sequence")
-		}
-
-		// Should have ~5 entries (nodes 6-10 + checkpoint is possible)
 		assert.GreaterOrEqual(t, len(entries), 5, "Should have at least 5 post-snapshot entries")
 		assert.LessOrEqual(t, len(entries), 6, "Should have at most 6 entries (5 nodes + possible checkpoint)")
+		require.NoError(t, wal.ManageSnapshot(t.Context(), wal.Sequence(), WALSnapshotTruncate))
+		entries, err = ReadWALEntriesFromDir(t.Context(), walDir)
+		require.NoError(t, err)
+		require.Empty(t, entries)
 	})
 
 	t.Run("truncate_preserves_data_integrity", func(t *testing.T) {
@@ -2562,7 +2559,7 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 		require.Len(t, entries, 0)
 	})
 
-	t.Run("truncate_returns_temp_file_creation_error_when_dir_missing", func(t *testing.T) {
+	t.Run("truncate_returns_read_error_when_dir_missing", func(t *testing.T) {
 		realDir := t.TempDir()
 		walPath := filepath.Join(realDir, "wal.log")
 		f, err := os.OpenFile(walPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
@@ -2579,7 +2576,7 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 		}
 
 		err = w.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
-		require.ErrorContains(t, err, "cannot truncate unreadable active WAL")
+		require.ErrorContains(t, err, "journal file wal.log is unreadable")
 	})
 
 	t.Run("early error branches", func(t *testing.T) {
@@ -2597,7 +2594,7 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 			moved := filepath.Join(parent, "moved")
 			require.NoError(t, os.Rename(dir, moved))
 			err = wal.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
-			require.ErrorContains(t, err, "cannot truncate unreadable active WAL")
+			require.ErrorContains(t, err, "journal file wal.log is unreadable")
 			require.NoError(t, os.Rename(moved, dir))
 			require.NoError(t, wal.Append(OpCheckpoint, map[string]any{"after": true}))
 		})
@@ -2631,8 +2628,9 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 				file:   f,
 				writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
 			}
+			w.active = walFile{first: 1, end: 1, last: 1, records: 1}
 			err = w.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate)
-			require.ErrorContains(t, err, "failed to close for truncate")
+			require.ErrorIs(t, err, os.ErrClosed)
 		})
 
 		t.Run("rejects wal active path that is a directory before truncating", func(t *testing.T) {
@@ -2652,7 +2650,7 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 			}
 
 			err = w.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
-			require.ErrorContains(t, err, "cannot truncate before validating WAL")
+			require.ErrorContains(t, err, "journal file wal.log is unreadable")
 			info, err := os.Stat(walPath)
 			require.NoError(t, err)
 			require.True(t, info.IsDir())
@@ -2707,6 +2705,7 @@ func TestWALEngine_AutoCompaction(t *testing.T) {
 		err = walEngine.EnableAutoCompaction(snapshotDir)
 		require.NoError(t, err)
 		defer walEngine.DisableAutoCompaction()
+		fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 
 		// Add many nodes to WAL
 		for i := 1; i <= 50; i++ {
@@ -2789,6 +2788,7 @@ func TestWALEngine_AutoCompaction(t *testing.T) {
 			err = walEngine.EnableAutoCompaction(snapshotDir)
 			require.NoError(t, err)
 			defer walEngine.DisableAutoCompaction()
+			fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 
 			// Create nodes
 			for i := 1; i <= 100; i++ {

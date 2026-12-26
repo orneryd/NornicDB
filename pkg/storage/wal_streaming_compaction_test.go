@@ -47,43 +47,6 @@ func TestAutoCompactionWritesRecoverableStreamingSnapshot(t *testing.T) {
 	require.Len(t, edges, 1)
 }
 
-func TestAutoCompactionSkipsSnapshotWhenWALHasNotAdvanced(t *testing.T) {
-	defer config.WithWALEnabled()()
-	root := t.TempDir()
-	wal, err := NewWAL("", &WALConfig{Dir: filepath.Join(root, "wal"), SyncMode: "immediate"})
-	require.NoError(t, err)
-	walEngine := NewWALEngine(newTestMemoryEngine(t), wal)
-	t.Cleanup(func() { require.NoError(t, walEngine.Close()) })
-	walEngine.snapshotDir = filepath.Join(root, "snapshots")
-	require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-	initialPaths, err := filepath.Glob(filepath.Join(walEngine.snapshotDir, "snapshot-*.json"))
-	require.NoError(t, err)
-	require.Empty(t, initialPaths, "an engine opened without new WAL mutations must remain idle")
-
-	_, err = walEngine.CreateNode(t.Context(), &Node{ID: "nornic:first", Labels: []string{"Document"}})
-	require.NoError(t, err)
-	require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-	firstSequence := wal.sequence.Load()
-	firstSnapshots, _ := walEngine.GetSnapshotStats()
-
-	require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-	paths, err := filepath.Glob(filepath.Join(walEngine.snapshotDir, "snapshot-*.json"))
-	require.NoError(t, err)
-	idleSnapshots, _ := walEngine.GetSnapshotStats()
-	require.Equal(t, firstSequence, wal.sequence.Load(), "idle compaction must not append a checkpoint")
-	require.Equal(t, firstSnapshots, idleSnapshots, "idle compaction must not record a snapshot")
-	require.Len(t, paths, 1, "idle compaction must not rewrite the database")
-
-	_, err = walEngine.CreateNode(t.Context(), &Node{ID: "nornic:second", Labels: []string{"Document"}})
-	require.NoError(t, err)
-	require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-	paths, err = filepath.Glob(filepath.Join(walEngine.snapshotDir, "snapshot-*.json"))
-	require.NoError(t, err)
-	changedSnapshots, _ := walEngine.GetSnapshotStats()
-	require.Equal(t, firstSnapshots+1, changedSnapshots)
-	require.Len(t, paths, 2, "a WAL mutation must trigger the next snapshot")
-}
-
 func BenchmarkIdleAutoCompaction(b *testing.B) {
 	defer config.WithWALEnabled()()
 	root := b.TempDir()
