@@ -67,11 +67,19 @@ func (e *failingHitReads) GetEdge(ctx context.Context, id storage.EdgeID) (*stor
 	return readHitOnce(e, "relationship", id, func() (*storage.Edge, error) { return e.NamespacedEngine.GetEdge(ctx, id) })
 }
 
+func (e *failingHitReads) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	return e.batch(ctx, ids, e.NamespacedEngine.BatchGetNodes)
+}
+
 func (e *failingHitReads) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	return e.batch(ctx, ids, e.NamespacedEngine.BatchGetNodesWithoutEmbeddings)
+}
+
+func (e *failingHitReads) batch(ctx context.Context, ids []storage.NodeID, read func(context.Context, []storage.NodeID) (map[storage.NodeID]*storage.Node, error)) (map[storage.NodeID]*storage.Node, error) {
 	if err := e.read("nodes"); err != nil {
 		return nil, err
 	}
-	nodes, err := e.NamespacedEngine.BatchGetNodesWithoutEmbeddings(ctx, ids)
+	nodes, err := read(ctx, ids)
 	if e.armed {
 		delete(nodes, storage.NodeID(e.gone))
 	}
@@ -176,7 +184,7 @@ func TestFailedHitReadFailsTheStatement(t *testing.T) {
 			{ID: "procedures", Action: "database.procedure.execute", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase}},
 			{ID: "nodes", Action: "graph.node.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode}},
 			{ID: "relationships", Action: "graph.relationship.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedRelationship}},
-			{ID: "text", Action: "graph.node.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Properties: []string{"text", "title"}}},
+			{ID: "text", Action: "graph.node.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Properties: []string{"text", "title", "embedding"}}},
 			{ID: "reason", Action: "graph.relationship.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedRelationship, Properties: []string{"reason"}}},
 		},
 		Assignments: map[string][]string{"reader": {"access", "procedures", "nodes", "relationships", "text", "reason"}},
@@ -203,19 +211,21 @@ func TestFailedHitReadFailsTheStatement(t *testing.T) {
 	for statement, want := range map[string]row{
 		demandCall + count: one("selection 1", 1), demandCall + rows: one("selection 1", 1), demandCall + score: one("selection 1", 3), demandCall + title: one("selection 1", 3), demandCall + whole: one("nodes 1", 3),
 		demandArticles + count: one("selection 1", 1), demandArticles + rows: one("selection 1", 1), demandArticles + score: one("selection 1", 3), demandArticles + title: one("selection 1", 3), demandArticles + whole: one("nodes 1", 3),
-		vectors + count: one("properties 4", 1), vectors + rows: one("properties 4", 1), vectors + score: one("properties 4", 3), vectors + title: one("properties 4", 3), vectors + whole: one("node 4", 3),
+		vectors + count: one("selection 1", 1), vectors + rows: one("selection 1", 1), vectors + score: one("selection 1", 3), vectors + title: one("selection 1", 3), vectors + whole: one("nodes 1", 3),
 		// The fulltext procedures count and score their documents without the nodes.
 		// A row that is gone lets the documents be acquired anew.
-		words + count: one("", 1), words + rows: one("", 1), words + score: one("", 4), words + title: one("selection 1", 4), words + whole: one("node 4", 4),
-		"reader: " + words + title: one("selection 1", 4), "reader: " + words + whole: one("node 4", 4),
+		words + count: one("", 1), words + rows: one("", 1), words + score: one("", 4), words + title: one("selection 1", 4), words + whole: one("selection 1", 4),
+		"reader: " + words + title: one("selection 1", 4), "reader: " + words + whole: one("nodes 1", 4),
+		// The rights to each node's vector are decided first.
+		"reader: " + vectors + score: one("node 4, selection 1", 3), "reader: " + vectors + title: one("node 4, selection 1", 3), "reader: " + vectors + whole: one("node 4, nodes 1", 3),
 		reasons + "YIELD relationship RETURN relationship":              {reads: "relationship 3", gone: "r0", left: 3},
 		"reader: " + reasons + "YIELD relationship RETURN relationship": {reads: "node 6, relationship 3", gone: "r0", left: 3},
 
 		"CALL db.index.vector.queryRelationships('positions', 10, [1.0, 1.0]) YIELD relationship, score RETURN relationship, score": {reads: "relationship 3", gone: "r0", left: 2},
 
-		"MATCH (n:Article) RETURN n.title AS title, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score ORDER BY score DESC LIMIT 10":                        one("properties 4", 3),
-		"MATCH (n:Article) RETURN n AS node, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score ORDER BY score DESC LIMIT 10":                               one("node 4", 3),
-		"MATCH (n:Article) WITH n, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score RETURN n.title AS title, score ORDER BY score DESC LIMIT 10":          one("properties 4", 3),
+		"MATCH (n:Article) RETURN n.title AS title, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score ORDER BY score DESC LIMIT 10":                        one("selection 1", 3),
+		"MATCH (n:Article) RETURN n AS node, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score ORDER BY score DESC LIMIT 10":                               one("nodes 1", 3),
+		"MATCH (n:Article) WITH n, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS score RETURN n.title AS title, score ORDER BY score DESC LIMIT 10":          one("selection 1", 3),
 		"MATCH (a)-[r:CITES]->(b) RETURN b.title AS title, vector.similarity.cosine(r.position, [1.0, 1.0]) AS score ORDER BY score DESC LIMIT 10":                  {reads: "node 6, relationship 3", gone: "r0", left: 2},
 		"MATCH (a)-[r:CITES]->(b) WITH r, b, vector.similarity.cosine(r.position, [1.0, 1.0]) AS score RETURN b.title AS title, score ORDER BY score DESC LIMIT 10": {reads: "node 6, relationship 3", gone: "r0", left: 2},
 

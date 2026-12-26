@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -50,13 +49,10 @@ var builtInFulltextIndexes = map[string]bool{
 	"node_search": true,
 }
 
-// fulltextResultLimitKey is a physical read bound admitted by the pipeline
-// only when its trailing page preserves the procedure's score order.
-type fulltextResultLimitKey struct{}
-
-func fulltextOptionsForResultPage(ctx context.Context, opts fulltextQueryOptions) fulltextQueryOptions {
-	if limit, ok := ctx.Value(fulltextResultLimitKey{}).(int); ok && limit >= 0 && (opts.limit < 0 || limit < opts.limit) {
-		opts.limit = limit
+// paged limits opts to the page the statement leaves of the rows.
+func (opts fulltextQueryOptions) paged(page int) fulltextQueryOptions {
+	if page > 0 && (opts.limit < 0 || page < opts.limit) {
+		opts.limit = page
 	}
 	return opts
 }
@@ -109,8 +105,8 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
 	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	opts.demand = demand
 	if query == "" {
 		return result, nil
@@ -156,11 +152,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 				return nil, err
 			}
 		}
-		node := hit.node
-		if demand.read == search.HitNodeWhole {
-			node = storage.CopyNode(node)
-		}
-		result.Rows = append(result.Rows, []interface{}{node, hit.score})
+		result.Rows = append(result.Rows, []interface{}{hit.node, hit.score})
 	}
 
 	return result, nil

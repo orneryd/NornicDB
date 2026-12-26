@@ -31,9 +31,10 @@ The consumers are:
   source node and property maps. Page hydration reads embedding-free bodies and
   uses the same result owner before the procedure adapter materializes nodes.
 
-`db.index.vector.queryNodes` already reads complete storage nodes after ranking.
-`db.index.fulltext.queryNodes` already returns complete nodes from its ranked and
-wildcard paths. Neither rebuilds a metadata-free node. Relationship search and
+`db.index.vector.queryNodes`, `db.index.fulltext.queryNodes` and the shortcut that
+answers `MATCH ... ORDER BY vector.similarity...` from the vector index read their
+hits after ranking, together (`search.ReadHitNodes`, `FulltextDocuments.RowNodes`).
+None rebuilds a metadata-free node. Relationship search and
 relationship index procedures return relationship values; retrieval graph and
 relationship procedures obtain their start/end nodes from storage directly.
 
@@ -66,10 +67,16 @@ that narrows the reads of `MATCH` variables (`pipelineNodeDemand`):
   only aggregates and none of them reads which node it is, the rows share one
   empty node.
 - `node.a`, also in the `YIELD`'s `WHERE` and `ORDER BY` or behind a `WITH`,
-  needs that property. `labels(node)` needs the stored labels.
+  needs that property. `labels(node)` and a label test (`node:A|B`) need the stored
+  labels, alone or as a part of a larger expression.
 - A returned or collected node, `properties(node)`, `keys(node)`, a pattern from
   the node, a subquery that receives it, `RETURN *` and every statement that
   writes keep the whole node. So does anything the analysis cannot read.
+
+A `LIMIT` behind `db.index.vector.*` or `db.index.fulltext.*` is a limit for the
+read as well, when nothing between them can drop or reorder a row
+(`searchProcedureTailLimit`). A hit that turns out to be gone makes room for the
+next.
 
 HTTP, gRPC, GraphQL and MCP searches return whole results and read whole nodes.
 Continuation pages do too.

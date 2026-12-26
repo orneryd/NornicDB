@@ -1208,7 +1208,7 @@ func (b *BadgerEngine) readNodeBatch(ctx context.Context, ids []NodeID, embeddin
 	if err := b.ensureOpen(false); err != nil {
 		return nil, err
 	}
-	copyForRead := copyNodeWithoutEmbeddings
+	copyForRead := func(node *Node) *Node { return copyNodeForStrippedRead(node, nil) }
 	if embeddings {
 		copyForRead = copyNode
 	}

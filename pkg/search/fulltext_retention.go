@@ -355,10 +355,12 @@ func RowIdentities(ctx context.Context, database string, rows []FulltextRow) ([]
 }
 
 // RowNodes materializes the nodes of rows, in their order, as Entity does, but
-// with only properties. The nodes belong to the caller.
-func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, properties []string) ([]*storage.Node, error) {
+// together and with only properties, all of them when it is nil, and then also
+// the vectors, unless metadata says that the caller does without. The nodes belong
+// to the caller.
+func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, properties []string, metadata bool) ([]*storage.Node, error) {
 	nodes := make([]*storage.Node, len(rows))
-	selection := storage.NodeSelection{Properties: append([]string{}, properties...)}
+	selection := storage.NodeSelection{Properties: properties}
 	var positions []int
 	for index, row := range rows {
 		if err := hitCancellation(ctx, index); err != nil {
@@ -374,11 +376,16 @@ func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, pro
 	if len(positions) == 0 {
 		return nodes, ctx.Err()
 	}
+	read := d.selectRowNodes
+	if properties == nil && !metadata && !d.view.queryNodes {
+		// No selection returns vectors.
+		read = func(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error { return storage.ErrNotImplemented }
+	}
 	if !d.certified() {
 		return nil, errFulltextRowUnavailable
 	}
 	found := 0
-	answered, err := selectHits(ctx, selection, d.selectRowNodes, func(position int, node *storage.Node) {
+	answered, err := selectHits(ctx, selection, read, func(position int, node *storage.Node) {
 		found++
 		nodes[positions[position]] = node
 	})
@@ -418,6 +425,9 @@ func (d FulltextDocuments) selectRowNodes(ctx context.Context, selection storage
 func selectedNodeCopy(node *storage.Node, properties []string) *storage.Node {
 	if node == nil {
 		return nil
+	}
+	if properties == nil {
+		return storage.CopyNode(node)
 	}
 	selected := *node
 	selected.ChunkEmbeddings, selected.NamedEmbeddings = nil, nil

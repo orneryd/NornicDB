@@ -21,7 +21,7 @@ func TestFineGrainedNodeSelectionAnswersAsTheBatchRead(t *testing.T) {
 		"note":     {Labels: []string{"Note"}, Properties: map[string]any{"title": "c", "level": "public"}},
 		"secret":   {Labels: []string{"Article"}, Properties: map[string]any{"title": "d", "level": "secret"}},
 	} {
-		node.ID = id
+		node.ID, node.ChunkEmbeddings = id, [][]float32{{1, 2}}
 		_, err := engine.CreateNode(t.Context(), node)
 		require.NoError(t, err)
 	}
@@ -50,6 +50,14 @@ func TestFineGrainedNodeSelectionAnswersAsTheBatchRead(t *testing.T) {
 			batch, err := graph.BatchGetNodes(t.Context(), ids)
 			require.NoError(t, err)
 			require.Len(t, batch, len(visible.ids))
+			bodies, err := graph.(storage.BatchNodeWithoutEmbeddingsReader).BatchGetNodesWithoutEmbeddings(t.Context(), ids)
+			require.NoError(t, err)
+			require.Len(t, bodies, len(batch))
+			for id, node := range bodies {
+				require.Equal(t, batch[id].Properties, node.Properties)
+				require.Equal(t, batch[id].Labels, node.Labels)
+				require.False(t, node.HasChunkEmbeddings(), "the principal may not read vectors, nor that there are some")
+			}
 
 			present := map[storage.NodeID]bool{}
 			require.NoError(t, storage.ReadNodeSelectionThrough(t.Context(), graph, storage.NodeSelection{IDs: ids, Presence: true}, func(position int, node *storage.Node) error {

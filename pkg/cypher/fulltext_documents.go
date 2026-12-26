@@ -195,7 +195,7 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		if opts.limit >= 0 && opts.limit < len(hits) {
 			hits = hits[:opts.limit]
 		}
-		if !relationships && opts.demand.read != search.HitNodeWhole {
+		if !relationships {
 			rows := make([]search.FulltextRow, len(hits))
 			for i := range hits {
 				rows[i] = search.FulltextRow{ID: hits[i].id, Document: hits[i].document}
@@ -205,7 +205,8 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 			if identities {
 				nodes, err = search.RowIdentities(readCtx, storage.DatabaseOf(e.storage), rows)
 			} else {
-				nodes, err = corpus.RowNodes(readCtx, rows, opts.demand.properties)
+				metadata, readOnly := statementReadsMetadata(ctx)
+				nodes, err = corpus.RowNodes(readCtx, rows, opts.demand.projection(), metadata && readOnly)
 			}
 			if err != nil {
 				return err

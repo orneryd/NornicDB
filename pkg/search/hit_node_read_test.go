@@ -495,7 +495,7 @@ func TestCanceledFulltextRowsAreNoRows(t *testing.T) {
 	nodes, err = RowIdentities(canceled, "docs", rows)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes)
-	nodes, err = FulltextDocuments{}.RowNodes(canceled, rows, []string{"title"})
+	nodes, err = FulltextDocuments{}.RowNodes(canceled, rows, []string{"title"}, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes)
 }

@@ -335,9 +335,9 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"hybrid, reranker":              {reads: "bodies 1, body 4, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"vector, matches":               {reads: "bodies 1, metadata 4", ask: search("", vector, func(o *SearchOptions) { o.SkipMatches = false })},
 
-		"sees everything, keyword":   {reads: "node 8", user: "everything", ask: search("common", nil, nil)},
-		"sees everything, one label": {reads: "node 8, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
-		"sees everything, vector":    {reads: "node 8", user: "everything", ask: search("", vector, nil)},
+		"sees everything, keyword":   {reads: "bodies 1, node 4", user: "everything", ask: search("common", nil, nil)},
+		"sees everything, one label": {reads: "bodies 1, node 4, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
+		"sees everything, vector":    {reads: "bodies 1, node 4", user: "everything", ask: search("", vector, nil)},
 		// No public search asks for several vectors of one node, so this one asks the reader.
 		"sees everything, many vectors a node": {reads: "nodes 1", user: "everything", vectors: 6, left: 18, ask: func(ctx context.Context, service *Service) ([]string, error) {
 			ctx, _, err := service.withIndexedSearchScope(ctx)
@@ -358,10 +358,10 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			}
 			return found, err
 		}},
-		"sees everything, hybrid":              {reads: "node 12", user: "everything", ask: search("common", vector, nil)},
-		"sees everything, hybrid, reranker":    {reads: "node 20", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
-		"sees some properties, keyword":        {reads: "node 4, nodes 1", user: "some properties", ask: search("common", nil, nil)},
-		"sees some properties, unknown fields": {reads: "node 4, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
+		"sees everything, hybrid":              {reads: "bodies 1, node 8", user: "everything", ask: search("common", vector, nil)},
+		"sees everything, hybrid, reranker":    {reads: "bodies 1, node 16", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"sees some properties, keyword":        {reads: "bodies 1, nodes 1", user: "some properties", ask: search("common", nil, nil)},
+		"sees some properties, unknown fields": {reads: "bodies 1, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
 
 		"candidates": {reads: "bodies 1", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			candidates, err := service.VectorSearchCandidates(ctx, vector, hitReadOptions(admitAll))
@@ -494,6 +494,46 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			if one.left == len(complete)-1 {
 				require.NotContains(t, found, one.gone)
 			}
+		})
+	}
+}
+
+// A client with limited rights sees where a vector hit matched when it may read the
+// vectors, and does not otherwise, although its hits are read without them.
+func TestMatchedChunksFollowTheRightToTheVectors(t *testing.T) {
+	users := hitReadUsers(t)
+	for name, change := range map[string]func(*SearchOptions){
+		"hits only": nil,
+		"where": func(o *SearchOptions) {
+			o.Where = func(context.Context, *storage.Node) (bool, error) { return true, nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, service := newHitReads(t, false, 3)
+			chunks := func(ctx context.Context) (chunks []int) {
+				response, err := service.Search(ctx, "common", []float32{1, 1}, hitReadOptions(func(o *SearchOptions) {
+					o.SkipMatches = false
+					if change != nil {
+						change(o)
+					}
+				}))
+				require.NoError(t, err)
+				require.Len(t, response.Results, hitReadNodes)
+				for _, result := range response.Results {
+					count := 0
+					for _, match := range result.Matches {
+						if match.Kind == SearchMatchChunk {
+							count++
+						}
+					}
+					chunks = append(chunks, count)
+				}
+				return chunks
+			}
+			unlimited := chunks(t.Context())
+			require.NotContains(t, unlimited, 0)
+			require.Equal(t, unlimited, chunks(auth.WithFineGrainedRequest(t.Context(), users["everything"])))
+			require.Equal(t, []int{0, 0, 0, 0}, chunks(auth.WithFineGrainedRequest(t.Context(), users["some properties"])))
 		})
 	}
 }

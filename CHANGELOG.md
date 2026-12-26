@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     statement builds itself, with no projection, also by resource allocation.
     A NornicDB extension.
 
+### Changed
+
+- **A search reads its hits together, and less of them.** `db.index.vector.queryNodes`
+  read the node of every hit one by one, also to return only its score or to test a
+  label. It now reads all hits at once, and only what the statement uses of them, as
+  `db.retrieve` does since 1.5.6. A label test (`WHERE node:Article`) asks for the
+  labels, no longer for the whole node, behind every search procedure and in `MATCH`.
+  A `LIMIT` behind the vector procedures no longer reads the hits it drops.
+- **Many hits are read by several goroutines.** A search that uses a property of more
+  than 1,024 hits shares the read among up to eight, at most half of `GOMAXPROCS` for
+  all searches together.
+
 ### Fixed
 
 - The graph functions answer as GDS does in more cases (N152-431).
@@ -66,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
   happened to a yielded name that is also a word of the language (`YIELD node AS end`),
   and `end {.*}` was an empty map.
+- `node.has_embedding` behind `db.retrieve` answered false for a node that was written
+  with vectors but without a count of them, where `MATCH` answers true.
 
 ## [1.5.6]
 

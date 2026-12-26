@@ -208,7 +208,8 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
+	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	if query == "" {
 		return result, nil
 	}
@@ -389,6 +390,7 @@ func edgeToMap(edge *storage.Edge) map[string]interface{} {
 // resolved the procedure's arguments, once, in callVectorQueryArguments.
 func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx context.Context, request vectorQueryRequest) (*ExecuteResult, error) {
 	indexName, k, queryVector := request.indexName, request.k, request.vector
+	ctx, demand := takeProcedureNodeDemand(ctx)
 	result := &ExecuteResult{
 		Columns: columnNames(relationshipScoreColumns),
 		Rows:    [][]interface{}{},
@@ -422,29 +424,39 @@ func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx cont
 		}
 	}
 	if served {
-		hits, err := svc.VectorQueryRelationships(ctx, queryVector, search.RelationshipVectorQuerySpec{
+		spec := search.RelationshipVectorQuerySpec{
 			IndexName:  indexName,
 			Type:       targetRelType,
 			Property:   targetProperty,
 			Similarity: similarityFunc,
 			Limit:      k,
+		}
+		var counter *queryprofile.ReadCounter
+		rows, err := readRankedHits(spec.Limit, func() ([]search.RelationshipVectorQueryHit, int, error) {
+			hits, err := svc.VectorQueryRelationships(ctx, queryVector, spec)
+			if len(hits) > 0 && counter == nil {
+				counter = queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, "")
+			}
+			return hits, demand.pagedHits(len(hits), func(index int) float64 { return hits[index].Score }), err
+		}, func(hits []search.RelationshipVectorQueryHit) ([]*storage.Edge, error) {
+			edges := make([]*storage.Edge, len(hits))
+			for index, hit := range hits {
+				var err error
+				edges[index], err = search.ReadHit(ctx, storage.EdgeID(hit.ID), e.storage.GetEdge)
+				queryprofile.EntityReadResult(counter, edges[index], err)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return edges, nil
+		}, func(hit search.RelationshipVectorQueryHit) bool {
+			return e.fineGrainedGraph == nil && svc.RefreshEdge(ctx, storage.EdgeID(hit.ID)) == nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		var counter *queryprofile.ReadCounter
-		if len(hits) > 0 {
-			counter = queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, "")
-		}
-		for _, hit := range hits {
-			edge, err := search.ReadHit(ctx, storage.EdgeID(hit.ID), e.storage.GetEdge)
-			queryprofile.EntityReadResult(counter, edge, err)
-			if err != nil {
-				return nil, err
-			}
-			if edge != nil {
-				result.Rows = append(result.Rows, []interface{}{e.procedureRelationship(edge), hit.Score})
-			}
+		for _, row := range rows {
+			result.Rows = append(result.Rows, []interface{}{e.procedureRelationship(row.entity), row.hit.Score})
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err

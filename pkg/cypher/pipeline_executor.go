@@ -1410,12 +1410,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return remaining, handled, err
 			}
 		case pipelineClauseCall:
-			callCtx := e.withProcedureNodeDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:])
-			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
-				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
-					callCtx = context.WithValue(callCtx, fulltextResultLimitKey{}, limit)
-				}
-			}
+			sole := idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0
+			callCtx := e.withProcedureDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:], sole)
 			var newRows []pipelineRow
 			var yielded []string
 			ok := true

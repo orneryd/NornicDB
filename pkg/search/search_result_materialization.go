@@ -4,7 +4,6 @@ import (
 	"context"
 	"unsafe"
 
-	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -183,48 +182,29 @@ func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexRe
 	})
 }
 
-// readHitSelection is selectHits for the nodes of the search's hits, or of the
-// candidates of a filter. The profile counts the nodes storage returned, as for a
-// batch of whole nodes: not those only remembered from an earlier read, and none
-// of a read that failed.
-func (s *Service) readHitSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node)) (answered bool, err error) {
-	var remembered []bool
-	if recheck := selection.Recheck; recheck != nil {
-		selection.Recheck = func(known []bool) {
-			recheck(known)
-			remembered = known
+// ScoredPage is how many of count hits a caller can use that takes the first limit
+// of them by score: all, when the scores are not in that order.
+func ScoredPage(limit, count int, score func(index int) float64) int {
+	if limit >= count {
+		return count
+	}
+	for index := 1; index < count; index++ {
+		if score(index) > score(index-1) {
+			return count
 		}
 	}
-	read := int64(0)
-	answered, err = selectHits(ctx, selection, func(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
-		return storage.ReadNodeSelectionThrough(ctx, s.searchReadEngine(ctx), selection, visit)
-	}, func(position int, node *storage.Node) {
-		if remembered == nil || !remembered[position] {
-			read++
-		}
-		visit(position, node)
-	})
-	if err != nil {
-		read = 0
-	}
-	if answered && len(selection.IDs) > 0 {
-		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(read, 1)
-	}
-	return answered, err
+	return limit
 }
 
 // presentHits reports which of the hits ids still exist and are visible. A hit
 // that is not is handled as an orphaned embedding, as hitNodes does. It returns
 // nil when the engine cannot select, and the caller then reads whole nodes.
 func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots []uint32, seenOrphans map[string]bool) ([]bool, error) {
-	present := make([]bool, len(ids))
-	selection := storage.NodeSelection{IDs: ids, Presence: true}
+	selection := storage.NodeSelection{IDs: ids}
 	if s.indexedScope(ctx) == nil {
 		selection = s.presenceSelection(ids, slots)
 	}
-	answered, err := s.readHitSelection(ctx, selection, func(position int, _ *storage.Node) {
-		present[position] = true
-	})
+	present, answered, err := hitsPresent(ctx, s.searchReadEngine(ctx), selection)
 	if !answered || err != nil {
 		return nil, err
 	}
@@ -243,54 +223,33 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 // with only the properties opts asks for. A missing node is nil, and handled as
 // an orphan; a failed read invalidates the entire ranking.
 func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, seenOrphans map[string]bool) ([]*storage.Node, error) {
-	nodes := make([]*storage.Node, len(ids))
+	read := HitNodeWhole
 	if opts.hitNodeRead() == HitNodeProperties {
-		properties := opts.HitProperties
-		if properties == nil {
-			properties = []string{}
-		}
-		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
-			nodes[position] = node
-		})
-		if err != nil {
-			return nil, err
-		}
-		if answered {
-			for index, id := range ids {
-				if nodes[index] == nil {
-					if err := ctx.Err(); err != nil {
-						return nil, err
-					}
-					_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
-				}
-			}
-			return nodes, nil
-		}
+		read = HitNodeProperties
 	}
-	if s.supportsBatchNodesWithoutEmbeddings() {
-		batch, err := ReadHits(ctx, ids, s.batchGetNodesWithoutEmbeddings)
-		if err != nil {
-			return nil, err
-		}
-		for index, id := range ids {
-			if nodes[index] = batch[id]; nodes[index] == nil {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
-			}
-		}
-		return nodes, nil
+	engine := s.searchReadEngine(ctx)
+	nodes, answered, err := ReadHitNodes(ctx, engine, ids, read, opts.HitProperties)
+	if err == nil && !answered && read != HitNodeWhole {
+		nodes, answered, err = ReadHitNodes(ctx, engine, ids, HitNodeWhole, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !answered {
+		nodes = make([]*storage.Node, len(ids))
 	}
 	for index, id := range ids {
-		node, err := s.readHitNode(ctx, id)
-		if err != nil {
-			return nil, err
+		if !answered {
+			if nodes[index], err = s.readHitNode(ctx, id); err != nil {
+				return nil, err
+			}
 		}
-		if node == nil {
+		if nodes[index] == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
 		}
-		nodes[index] = node
 	}
 	return nodes, nil
 }
