@@ -140,6 +140,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if err := admitHistoricalStatement(ctx, cypher); err != nil {
 		return nil, err
 	}
+	// Code that a statement runs (a procedure, a callback) may execute another one with
+	// the context it got: that one shares nothing the first has prepared.
+	ctx = outsideStatementPlans(ctx)
 	member := e.membership(ctx)
 	if member.statement != nil && member.statement.executor.nativeOrigin != nil {
 		var release func()

@@ -178,6 +178,7 @@ func (e *StorageExecutor) executeProcedureHandler(ctx context.Context, proc regi
 	if proc.reads != cypherfn.CanonicalReads {
 		queryprofile.Callback(ctx, "procedure callback", proc.Spec.Name)
 	}
+	cypherfn.HandOut(ctx)
 	result, err := proc.Handler(handlerCtx, e, query, args)
 	if err == nil && invocation != nil {
 		rows := 0

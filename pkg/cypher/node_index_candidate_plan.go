@@ -276,24 +276,22 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// Both identity routes — an id()/elementId() equality and its IN
 		// list — hydrate through the one identity admission, and a route that
 		// already answered the whole WHERE answers with no residual.
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIdentity,
 			labels:     plan.pattern.labels,
 			properties: plan.pattern.properties,
 			projection: plan.projection,
-		})
+		}, nil)
 		if err != nil {
 			return nil, false, false, err
 		}
 		return nodes, plan.whereApplied, true, nil
 	case nodeCandidateIndexedProperty:
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIndexedProperty,
 			labels:     plan.pattern.labels,
 			projection: plan.projection,
-		})
+		}, nil)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -301,22 +299,18 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// The inline seek reads through the engine it was planned with, and
 		// admits the pattern's labels as it read them: every candidate carries
 		// every pattern label.
-		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadInline,
-			seek:       &plan.seek,
 			projection: plan.projection,
-		})
+		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
 		}
 	case nodeCandidateSeek:
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadSeek,
-			seek:       &plan.seek,
 			projection: plan.projection,
-		})
+		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -371,10 +365,9 @@ const (
 	nodeCandidateReadInline
 )
 
-// nodeCandidateRead is one route's request to hydrate the candidates it listed:
-// the IDs it listed in order, and the admission applied to each node they name.
+// nodeCandidateRead is one route's request to hydrate the candidates it listed: the
+// admission applied to each node they name, and what is read of it.
 type nodeCandidateRead struct {
-	ids        []storage.NodeID
 	policy     nodeCandidateReadPolicy
 	projection []string
 
@@ -383,11 +376,6 @@ type nodeCandidateRead struct {
 	// the properties the identity route admits both.
 	labels     []string
 	properties map[string]interface{}
-
-	// seek is the point or inline seek the IDs were listed through: the
-	// admission of a WHERE point seek, and the pattern labels the inline route
-	// keeps.
-	seek *nodeIndexSeek
 }
 
 // readNodeCandidates hydrates one route's listed candidates: it reads each ID's
@@ -400,8 +388,12 @@ type nodeCandidateRead struct {
 // is the caller's error; returning a successful subset would hide corruption.
 // The output slice is the read's own, and non-nil when it admits no node; ids
 // is borrowed for the length of the read.
-func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, req nodeCandidateRead) ([]*storage.Node, error) {
-	ids := req.ids
+//
+// ids and seek stand beside req, so that a plan holds them in place. seek is the
+// point or inline seek the IDs were listed through, nil for the other
+// routes: the admission of a WHERE point seek, and the pattern labels the inline
+// route keeps.
+func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, ids []storage.NodeID, req nodeCandidateRead, seek *nodeIndexSeek) ([]*storage.Node, error) {
 	if req.policy == nodeCandidateReadSeek && len(ids) == 0 {
 		// No posting entry is the seek's own empty answer, and it reports it
 		// without a read.
@@ -431,7 +423,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		case nodeCandidateReadSeek:
-			if !req.seek.admits(node) {
+			if !seek.admits(node) {
 				continue
 			}
 		case nodeCandidateReadIndexedProperty:
@@ -439,7 +431,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		case nodeCandidateReadInline:
-			if len(req.seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, req.seek.patternLabels) {
+			if len(seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, seek.patternLabels) {
 				continue
 			}
 		}

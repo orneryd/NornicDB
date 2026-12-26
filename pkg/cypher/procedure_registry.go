@@ -5,6 +5,8 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -157,9 +159,14 @@ type registeredProcedure struct {
 type ProcedureRegistry struct {
 	mu         sync.RWMutex
 	generation atomic.Uint64
-	builtins   map[string]registeredProcedure
-	user       map[string]registeredProcedure
-	userFold   map[string]struct{}
+	// declarations rises when a declaration appears, changes or goes.
+	// generation also rises when a handler is registered again under an
+	// unchanged one, which every new executor does for the stored procedures
+	// of its database.
+	declarations atomic.Uint64
+	builtins     map[string]registeredProcedure
+	user         map[string]registeredProcedure
+	userFold     map[string]struct{}
 }
 
 func NewProcedureRegistry() *ProcedureRegistry {
@@ -192,6 +199,8 @@ func (r *ProcedureRegistry) registerBuiltIn(spec ProcedureSpec, handler Procedur
 	key := spec.Name
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	spec = spec.copied()
+	r.noteDeclarationLocked(r.builtins, key, spec)
 	r.builtins[key] = registeredProcedure{Spec: spec, Handler: handler, reads: reads}
 	r.generation.Add(1)
 	return nil
@@ -228,6 +237,8 @@ func (r *ProcedureRegistry) RegisterUser(spec ProcedureSpec, handler ProcedureHa
 	key := spec.Name
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	spec = spec.copied()
+	r.noteDeclarationLocked(r.user, key, spec)
 	r.user[key] = registeredProcedure{Spec: spec, Handler: handler, User: true, reads: cypherfn.OpaqueReads}
 	r.userFold[lowerASCII(spec.Name)] = struct{}{}
 	r.generation.Add(1)
@@ -302,9 +313,28 @@ func (r *ProcedureRegistry) ListBuiltIns() []ProcedureSpec {
 	return out
 }
 
+// copied returns spec with lists of its own. What the registry holds is compared with
+// the next declaration of the name, so nobody outside may change it.
+func (spec ProcedureSpec) copied() ProcedureSpec {
+	spec.Params, spec.Returns = slices.Clone(spec.Params), slices.Clone(spec.Returns)
+	spec.ResultCache.CypherInputs = slices.Clone(spec.ResultCache.CypherInputs)
+	return spec
+}
+
+// noteDeclarationLocked counts spec as a change of declarations unless name is
+// registered in owner with an equal one. The caller holds r.mu.
+func (r *ProcedureRegistry) noteDeclarationLocked(owner map[string]registeredProcedure, name string, spec ProcedureSpec) {
+	if known, registered := owner[name]; !registered || !reflect.DeepEqual(known.Spec, spec) {
+		r.declarations.Add(1)
+	}
+}
+
 func (r *ProcedureRegistry) ClearUser() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.user) != 0 {
+		r.declarations.Add(1)
+	}
 	r.user = make(map[string]registeredProcedure)
 	r.userFold = make(map[string]struct{})
 	r.generation.Add(1)
@@ -390,9 +420,14 @@ func RegisterUserProcedure(spec ProcedureSpec, handler ProcedureHandler) error {
 	return globalProcedureRegistry.RegisterUser(spec, handler)
 }
 
-// ListRegisteredProcedures returns built-in and user-registered procedures.
+// ListRegisteredProcedures returns built-in and user-registered procedures. The
+// declarations are the caller's to change.
 func ListRegisteredProcedures() []ProcedureSpec {
-	return globalProcedureRegistry.List()
+	specs := globalProcedureRegistry.List()
+	for index := range specs {
+		specs[index] = specs[index].copied()
+	}
+	return specs
 }
 
 // ClearUserProcedures resets user-defined procedures (primarily for tests/reload paths).

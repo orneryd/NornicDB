@@ -301,12 +301,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prepare the body of `CALL { }`, also of one inside another, and an
   `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
   instead of once for each row (N15-21).
-- **A transaction no longer keeps every node of a label it has read (N152-704).** An
+- Let the rows of a statement that only reads share the set-up of a subquery's body
+  or a `CALL { }` (N152-689, N15-21): its executor, its context and the operator of
+  each `MATCH` serve one row after the other, up to four free set-ups of a body. A row only puts its values in, and they
+  are taken out again when it ends. A statement that writes and one under `PROFILE`
+  set the body up for each row, as before; so does a body in which a procedure ran,
+  or a function of a plugin that gets the context, because such code may keep it.
+  Where a memory limit is half used, nothing is kept, and what is kept goes when
+  the statement needs the room. Still worked out for each row are the conditions a
+  row has met before it is written, the items of a `SET` and the values in a
+  pattern's property map.
+- **A transaction no longer keeps every node of a label it has read.** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
   gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
   of a larger label in the same transaction reads the same snapshot again.
-- **A large Bolt answer goes out while it is made (N152-414, N152-704).** Until now
+- **A large Bolt answer goes out while it is made (N152-414).** Until now
   the server built the whole answer first in an explicit transaction, and when a
   client asked for all rows at once.
   - Rows are sent in batches, in both kinds of transaction and for every fetch size. A
@@ -336,7 +346,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`UNWIND` and `SKIP` no longer hold every match of a `MATCH` (N152-1221,
   N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
   until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
-  The nodes now go on one by one while the scan reads them.
+  The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
+  still collects its matches first.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a

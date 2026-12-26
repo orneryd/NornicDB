@@ -23,8 +23,13 @@ import (
 // statement runs may have the same text in another version of the language, on another
 // database or with other parameters. A context outside a statement has none: an
 // analysis reads its text for the one use.
+//
+// What is kept in the plans has also asked what a function reads of its arguments, or
+// what a procedure does and returns. So all of it holds for the declarations that the
+// plans were made under, and goes with them when one changes (executionClausePlans.current).
 type pipelineClausePlans struct {
-	mu sync.Mutex
+	made callableDeclarations
+	mu   sync.Mutex
 	// The first texts and tails are found by comparing them: an ordinary
 	// statement has no more, and needs no maps.
 	texts [6]textPlan
@@ -34,6 +39,8 @@ type pipelineClausePlans struct {
 	tailed bool
 	tail   clauseTail
 	tails  []*clauseTail
+	// memory is what the kept set-ups are charged.
+	memory heldMemory
 }
 
 type textPlan struct {
@@ -116,6 +123,7 @@ const (
 	clauseAnalysisOrderTerms
 	clauseAnalysisDelete
 	clauseAnalysisRemove
+	clauseAnalysisRuns
 	clauseAnalysisCount
 )
 
@@ -159,8 +167,24 @@ func (plan *pipelineClausePlan) slot(kind pipelineClauseAnalysis) *pipelineClaus
 // place of those of a statement around it.
 func withPipelineClausePlans(ctx context.Context) context.Context {
 	execution := &executionClausePlans{Context: ctx}
-	execution.plans.Store(&pipelineClausePlans{})
+	execution.plans.Store(&pipelineClausePlans{made: currentCallableDeclarations()})
 	return execution
+}
+
+// outsideStatementPlans returns ctx without the plans of a statement around it: what
+// runs in it is a statement of its own, which has none until it makes them.
+func outsideStatementPlans(ctx context.Context) context.Context {
+	if pipelineClausePlansOf(ctx) == nil {
+		return ctx
+	}
+	return &executionClausePlans{Context: ctx}
+}
+
+// callableDeclarations identifies the functions and procedures that are registered.
+type callableDeclarations struct{ functions, procedures uint64 }
+
+func currentCallableDeclarations() callableDeclarations {
+	return callableDeclarations{functions: cypherfn.InputImageGeneration(), procedures: globalProcedureRegistry.declarations.Load()}
 }
 
 // executionClausePlans is the context of one execution that has its plans.
@@ -176,20 +200,69 @@ func (e *executionClausePlans) Value(key any) any {
 	return e.Context.Value(key)
 }
 
+// current returns the plans of the execution, nil after its end. It is the one place that
+// hands them out, and asks whether they still hold: once a function or a procedure is
+// declared anew the execution goes on with new ones. A row that is under way keeps what
+// it has; what its body has set up goes after it, as when the statement needs the room.
+func (e *executionClausePlans) current() *pipelineClausePlans {
+	for {
+		plans := e.plans.Load()
+		if plans == nil {
+			return nil
+		}
+		declared := currentCallableDeclarations()
+		if plans.made == declared {
+			return plans
+		}
+		if e.plans.CompareAndSwap(plans, &pipelineClausePlans{made: declared}) {
+			plans.memory.end()
+		}
+	}
+}
+
+// plansInUse are the plans that something was read from which is kept outside them.
+type plansInUse struct {
+	execution *executionClausePlans
+	plans     *pipelineClausePlans
+}
+
+func plansInUseOf(ctx context.Context) plansInUse {
+	execution := executionPlansOf(ctx)
+	if execution == nil {
+		return plansInUse{}
+	}
+	return plansInUse{execution: execution, plans: execution.current()}
+}
+
+// current reports whether the execution still has them.
+func (p plansInUse) current() bool {
+	return p.plans != nil && p.execution.current() == p.plans
+}
+
+// executionPlansOf returns the execution that ctx belongs to, nil for none.
+func executionPlansOf(ctx context.Context) *executionClausePlans {
+	execution, _ := ctx.Value(pipelineClausePlansKey{}).(*executionClausePlans)
+	return execution
+}
+
 // pipelineClausePlansOf returns the plans of the execution that ctx belongs to, nil
 // for none and after its end.
 func pipelineClausePlansOf(ctx context.Context) *pipelineClausePlans {
-	if execution, ok := ctx.Value(pipelineClausePlansKey{}).(*executionClausePlans); ok {
-		return execution.plans.Load()
+	if execution := executionPlansOf(ctx); execution != nil {
+		return execution.current()
 	}
 	return nil
 }
 
-// endPipelineClausePlans ends the plans of ctx with their execution. A context of the
-// statement may live longer (a retained predicate has one); the readings do not.
+// endPipelineClausePlans ends the plans of ctx with their execution, and gives back
+// what they are charged: a statement that a procedure runs shares the account of the
+// statement around it, which goes on. A context of the statement may live longer (a
+// retained predicate has one); the readings do not.
 func endPipelineClausePlans(ctx context.Context) {
-	if execution, ok := ctx.Value(pipelineClausePlansKey{}).(*executionClausePlans); ok {
-		execution.plans.Store(nil)
+	if execution := executionPlansOf(ctx); execution != nil {
+		if plans := execution.plans.Swap(nil); plans != nil {
+			plans.memory.end()
+		}
 	}
 }
 
@@ -378,6 +451,7 @@ const clauseTailLimit = 256
 // clauseTail is what the operators read from the clauses behind their own.
 type clauseTail struct {
 	key     clauseTailKey
+	kept    bool // by the statement, not made for the one use
 	clauses []pipelineClause
 	hint    lazyReading[*matchHintPlan]
 	first   lazyReading[*orderedFirstProjection]
@@ -388,6 +462,8 @@ type clauseTail struct {
 	window lazyReading[*withWindowPlan]
 	// What the clauses write to nodes that a MERGE may match.
 	nodeWrites lazyReading[*mergeNodeWrites]
+	// Of the body of a CALL { … }.
+	runs pipelineRuns
 }
 
 // clauseTailFor returns the statement's reading of clauses.
@@ -400,7 +476,8 @@ func clauseTailFor(ctx context.Context, clauses []pipelineClause) *clauseTail {
 	plans.mu.Lock()
 	defer plans.mu.Unlock()
 	if !plans.tailed {
-		plans.tailed, plans.tail.key, plans.tail.clauses = true, key, clauses
+		plans.tailed, plans.tail.kept, plans.tail.key, plans.tail.clauses = true, true, key, clauses
+		plans.tail.runs.memory = &plans.memory
 	}
 	if plans.tail.key == key {
 		return &plans.tail
@@ -412,6 +489,7 @@ func clauseTailFor(ctx context.Context, clauses []pipelineClause) *clauseTail {
 	}
 	tail := &clauseTail{key: key, clauses: clauses}
 	if len(plans.tails) < clauseTailLimit {
+		tail.kept, tail.runs.memory = true, &plans.memory
 		plans.tails = append(plans.tails, tail)
 	}
 	return tail
@@ -500,7 +578,6 @@ type givenNamesProgram struct {
 	role               boundBodyRole
 	cypher25           bool
 	presentation       string
-	generation         uint64
 	program            *boundStatementProgram
 }
 
@@ -520,8 +597,7 @@ func (p *boundPrograms) find(wanted givenNamesProgram, incoming map[string]struc
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, known := range p.programs {
-		if known.role == wanted.role && known.cypher25 == wanted.cypher25 && known.generation == wanted.generation &&
-			known.presentation == wanted.presentation && givesNames(incoming, known.incoming) && len(retained) == len(known.retained) && givesNames(retained, known.retained) {
+		if known.role == wanted.role && known.cypher25 == wanted.cypher25 && known.presentation == wanted.presentation && givesNames(incoming, known.incoming) && len(retained) == len(known.retained) && givesNames(retained, known.retained) {
 			return known.program
 		}
 	}
@@ -567,9 +643,8 @@ type nodeDemand struct {
 // nodeDemandKey names a demand of a WHERE: the variable, and the clauses after
 // the MATCH by their place in the statement's syntax.
 type nodeDemandKey struct {
-	variable   string
-	generation uint64
-	tail       clauseTailKey
+	variable string
+	tail     clauseTailKey
 }
 
 type nodeDemands struct {
@@ -585,7 +660,7 @@ func nodeDemandFor(ctx context.Context, variable, where string, readTail []pipel
 		demand.properties, demand.header, demand.complete = readPipelineNodeDemand(ctx, variable, where, readTail)
 		return demand
 	}
-	key := nodeDemandKey{variable: variable, generation: cypherfn.InputImageGeneration()}
+	key := nodeDemandKey{variable: variable}
 	named := false
 	key.tail, named = clauseTailKeyOf(readTail)
 	plan := pipelineClausePlanFor(ctx, where)

@@ -28,7 +28,7 @@ func (e *StorageExecutor) bindPipelineProgram(ctx context.Context, clauses []pip
 		return ctx, nil
 	}
 	source := clauses[0].syntax.Source()
-	given := givenNamesProgram{role: e.inputBindingRole, cypher25: cypherVersionFromContext(ctx) == "25", generation: globalProcedureRegistry.generation.Load()}
+	given := givenNamesProgram{role: e.inputBindingRole, cypher25: cypherVersionFromContext(ctx) == "25"}
 	if names := quotedVariableNamesFor(ctx, source); names != nil {
 		given.presentation = names.Original
 	}

@@ -22,7 +22,21 @@ type valueBindingsKey struct{}
 // replaces any outer scope, so callers that nest pass a map that already holds
 // the outer bindings (see valueBindingsLayer).
 func withValueBindings(ctx context.Context, bindings map[string]interface{}) context.Context {
-	return context.WithValue(ctx, valueBindingsKey{}, bindings)
+	return &valueBindingsContext{Context: ctx, bindings: bindings}
+}
+
+// valueBindingsContext is the layer of withValueBindings, a type of its own so that
+// statementPart can leave it out.
+type valueBindingsContext struct {
+	context.Context
+	bindings map[string]interface{}
+}
+
+func (c *valueBindingsContext) Value(key any) any {
+	if _, own := key.(valueBindingsKey); own {
+		return c.bindings
+	}
+	return c.Context.Value(key)
 }
 
 // valueBindingsFromContext returns the value scope of ctx, or nil.

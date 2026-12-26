@@ -75,6 +75,10 @@ func (e *StorageExecutor) withRetainedBindings(ctx context.Context) context.Cont
 	return withValueBindings(ctx, scope)
 }
 
+// retainedPredicateKey tells the reader of a context that it is a
+// retainedPredicateContext.
+type retainedPredicateKey struct{}
+
 // retainedPredicateContext is the context of one evaluation of a retained
 // predicate: the asking search's lifetime, the compiling statement's values,
 // and a slot for the evaluation's own errors.
@@ -94,6 +98,8 @@ func (c *retainedPredicateContext) Value(key any) any {
 	switch key.(type) {
 	case expressionOperandFailureKey:
 		return &c.failure
+	case retainedPredicateKey:
+		return true
 	case statementContextKey, ctxKeyRunningTransaction, memoryScopeKey, expressionFailureKey,
 		rowFallbackExpressionKey, ctxKeyTxStorageType, compositeStatementKey, retrievalExecutorKey,
 		queryprofile.ObserverKey, profileRuntimeFrameKey:

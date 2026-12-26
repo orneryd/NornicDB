@@ -2,8 +2,10 @@ package cypher
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -423,6 +425,21 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		hint.limit = end
 	}
 	return hint
+}
+
+// matchWindowIsFixed reports whether the hint that remaining give a MATCH is the same
+// for every row: its SKIP and LIMIT are absent, numbers or parameters.
+func matchWindowIsFixed(ctx context.Context, e *StorageExecutor, remaining []pipelineClause) bool {
+	bounded := clauseTailFor(ctx, remaining).matchHint(ctx, e).bounded
+	return bounded == "" || paginationIsFixed(pipelinePaginationExpression(ctx, bounded, "SKIP")) && paginationIsFixed(pipelinePaginationExpression(ctx, bounded, "LIMIT"))
+}
+
+func paginationIsFixed(expression string) bool {
+	if expression == "" || expression[0] == '$' && cyphertext.IsIdentifier(expression[1:]) {
+		return true
+	}
+	_, err := strconv.Atoi(expression)
+	return err == nil
 }
 
 func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pipelineClause) *matchHintPlan {
