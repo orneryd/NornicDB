@@ -78,6 +78,25 @@ func (w *mergeNodeWrites) addSetItems(items []string, renamed bool, except map[s
 // merged with what the enclosing statement writes, so a
 // MERGE in a subquery or FOREACH body sees the writes around it too.
 func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.Context {
+	writes := clauseTailFor(ctx, clauses).mergeWrites(ctx)
+	if outer := mergeNodeWritesFromContext(ctx); outer != nil {
+		own := writes
+		writes = &mergeNodeWrites{all: own.all || outer.all}
+		for _, some := range [...]*mergeNodeWrites{own, outer} {
+			for variable := range some.variables {
+				writes.add(variable, false)
+			}
+		}
+	}
+	return context.WithValue(ctx, mergeNodeWritesKey{}, writes)
+}
+
+// mergeWrites is what the clauses write by themselves, which callers only read.
+func (t *clauseTail) mergeWrites(ctx context.Context) *mergeNodeWrites {
+	return t.nodeWrites.get(ctx, func() *mergeNodeWrites { return readMergeNodeWrites(ctx, t.clauses) })
+}
+
+func readMergeNodeWrites(ctx context.Context, clauses []pipelineClause) *mergeNodeWrites {
 	writes := &mergeNodeWrites{}
 	renamed := false
 	var carried []projectionItemSource
@@ -98,7 +117,7 @@ func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.
 				writes.add(item.variable, renamed)
 			}
 		case pipelineClauseMerge:
-			actions := splitMergeClauseActions(ctx, pipelineClauseBody(clause.text, "MERGE"), nil)
+			actions := mergeActionsFor(ctx, clause.text)
 			bound := make(map[string]struct{})
 			eachPatternElement(actions.pattern, func(opener byte, element string) {
 				if opener == '(' {
@@ -142,13 +161,7 @@ func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.
 			}
 		}
 	}
-	if outer := mergeNodeWritesFromContext(ctx); outer != nil {
-		writes.all = writes.all || outer.all
-		for variable := range outer.variables {
-			writes.add(variable, false)
-		}
-	}
-	return context.WithValue(ctx, mergeNodeWritesKey{}, writes)
+	return writes
 }
 
 func mergeNodeWritesFromContext(ctx context.Context) *mergeNodeWrites {

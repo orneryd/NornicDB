@@ -186,9 +186,11 @@ func patternBindingsAnalysis(keyword string) pipelineClauseAnalysis {
 }
 
 func readPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {
-	pattern := pipelineClauseBody(clause, keyword)
+	var pattern string
 	if keyword == "MERGE" {
-		pattern = splitMergeClauseActions(ctx, pattern, nil).pattern
+		pattern = mergeActionsFor(ctx, clause).pattern
+	} else {
+		pattern = pipelineClauseBody(clause, keyword)
 	}
 	if where := findKeywordIndexInContext(ctx, pattern, "WHERE"); where >= 0 {
 		pattern = strings.TrimSpace(pattern[:where])

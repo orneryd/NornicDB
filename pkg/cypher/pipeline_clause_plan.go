@@ -107,7 +107,15 @@ const (
 	clauseAnalysisProjectionScope
 	clauseAnalysisStatement
 	clauseAnalysisPrograms
+	clauseAnalysisOptionalMatch
+	clauseAnalysisOptionalMatches
+	clauseAnalysisSet
+	clauseAnalysisMerge
+	clauseAnalysisMergeActions
+	clauseAnalysisMatchTexts
 	clauseAnalysisOrderTerms
+	clauseAnalysisDelete
+	clauseAnalysisRemove
 	clauseAnalysisCount
 )
 
@@ -374,9 +382,12 @@ type clauseTail struct {
 	hint    lazyReading[*matchHintPlan]
 	first   lazyReading[*orderedFirstProjection]
 	ordered lazyReading[bool]
-	// Of one WITH alone.
+	// Of one clause alone: a CALL { … }, or a WITH.
+	call   lazyReading[*callClausePlan]
 	with   lazyReading[*withClausePlan]
 	window lazyReading[*withWindowPlan]
+	// What the clauses write to nodes that a MERGE may match.
+	nodeWrites lazyReading[*mergeNodeWrites]
 }
 
 // clauseTailFor returns the statement's reading of clauses.
@@ -423,6 +434,11 @@ func (t *clauseTail) orderedFirst(ctx context.Context) *orderedFirstProjection {
 		}
 		return nil
 	})
+}
+
+// callPlan is the reading of the CALL { … } that is the one clause.
+func (t *clauseTail) callPlan(ctx context.Context) *callClausePlan {
+	return t.call.get(ctx, func() *callClausePlan { return readCallClausePlan(t.clauses[0]) })
 }
 
 // withPlan is the reading of the WITH that is the one clause.

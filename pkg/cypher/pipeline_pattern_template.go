@@ -132,7 +132,7 @@ func (e *StorageExecutor) pipelineMergeTemplateFor(ctx context.Context, clause s
 	template := &pipelineMergeTemplate{}
 	body := strings.TrimSpace(clause)
 	if startsWithKeywordFold(body, "MERGE") {
-		parts := splitMergeClauseActions(ctx, pipelineClauseBody(body, "MERGE"), nil)
+		parts := mergeActionsFor(ctx, clause)
 		pattern := parts.pattern
 		if open, _ := readRelationshipBracket(pattern, 0, requireClosedRelationship); open >= 0 && parts.onCreate.len() == 0 && parts.onMatch.len() == 0 {
 			if shape, err := e.parseMergeRelationshipShape(pattern); err == nil &&
