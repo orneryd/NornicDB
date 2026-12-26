@@ -65,6 +65,10 @@ type BadgerTransaction struct {
 	// mutation value expressions; the commit conflict/publication owner
 	// validates them (transaction_mutation_sources.go).
 	mutationSources mutationSourceDependencies
+	// mixedReadCut is set when a MERGE waiter uses a newer locked holder
+	// without moving its observed snapshot. Normal reads never need the
+	// write-population check; the atomic flag keeps their fast path lock-free.
+	mixedReadCut atomic.Bool
 
 	// changeCapture holds the database's change log while a capturing
 	// commit runs (change_capture.go, #937).

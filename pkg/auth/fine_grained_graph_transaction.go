@@ -142,6 +142,26 @@ func (g *fineGrainedTransactionGraph) BeginMutationReads(charge func(bytes int64
 	return end
 }
 
+// ProjectMutationPopulationNode applies the transaction's read view to a
+// candidate used to validate the membership of a write's input. It does not
+// hand the node to the query or register it as a delivered entity observation.
+func ProjectMutationPopulationNode(graph storage.Engine, node *storage.Node) *storage.Node {
+	if protected, ok := fineGrainedGraphOf(graph); ok {
+		return protected.projectNode(node)
+	}
+	return node
+}
+
+// ProjectMutationPopulationEdge applies the normal relationship and endpoint
+// read rights to a candidate from the cut readNode resolves. The candidate
+// remains private to the validation of the write's input membership.
+func ProjectMutationPopulationEdge(ctx context.Context, graph storage.Engine, edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (*storage.Edge, error) {
+	if protected, ok := fineGrainedGraphOf(graph); ok {
+		return protected.projectEdgeAt(ctx, edge, readNode)
+	}
+	return edge, nil
+}
+
 // visibleNode is what the user may see of a node that a read returned, or nil.
 func (g *fineGrainedGraph) visibleNode(node *storage.Node) *storage.Node {
 	visible := g.projectNode(node)

@@ -14,7 +14,7 @@ import (
 // read.
 func undirectedIncidentEdges(ctx context.Context, store storage.Engine, request storage.AdjacentEdgeRead) ([]*storage.Edge, error) {
 	request.Direction = storage.AdjacentBoth
-	edges, err := store.ReadAdjacentEdges(ctx, request)
+	edges, err := readMutationAdjacentEdges(ctx, store, request)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func incidentEdgeListsContext(ctx context.Context, store storage.Engine, request
 	}
 	if direction == "outgoing" {
 		request.Direction = storage.AdjacentOutgoing
-		edges, err := store.ReadAdjacentEdges(ctx, request)
+		edges, err := readMutationAdjacentEdges(ctx, store, request)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -66,14 +66,14 @@ func incidentEdgeListsContext(ctx context.Context, store storage.Engine, request
 	}
 	if direction == "incoming" {
 		request.Direction = storage.AdjacentIncoming
-		edges, err := store.ReadAdjacentEdges(ctx, request)
+		edges, err := readMutationAdjacentEdges(ctx, store, request)
 		if err == nil {
 			err = ctx.Err()
 		}
 		return nil, edges, err
 	}
 	request.Direction = storage.AdjacentBoth
-	edges, err := store.ReadAdjacentEdges(ctx, request)
+	edges, err := readMutationAdjacentEdges(ctx, store, request)
 	if err != nil {
 		return nil, nil, err
 	}

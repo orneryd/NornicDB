@@ -1089,9 +1089,9 @@ func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Nod
 	var edges []*storage.Edge
 	var err error
 	if shape.outgoing {
-		edges, err = store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Node: node.ID, Types: shape.types}))
+		edges, err = readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Node: node.ID, Types: shape.types}))
 	} else {
-		edges, err = store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: node.ID, Types: shape.types}))
+		edges, err = readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: node.ID, Types: shape.types}))
 	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)

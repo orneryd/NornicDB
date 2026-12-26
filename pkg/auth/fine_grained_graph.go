@@ -245,6 +245,11 @@ func (g *fineGrainedGraph) projectNode(node *storage.Node) *storage.Node {
 }
 
 func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) (*storage.Edge, error) {
+	return g.projectEdgeAt(ctx, edge, nil)
+}
+
+// projectEdgeAt uses readNode when checking a candidate from another read cut.
+func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (*storage.Edge, error) {
 	target := g.edgeResource(edge)
 	if !g.request.Access.Allows("graph.relationship.traverse", target) {
 		return nil, nil
@@ -254,7 +259,13 @@ func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) 
 		if !local {
 			return nil, nil
 		}
-		node, err := g.engine.GetNode(g.forRights(ctx), id)
+		var node *storage.Node
+		var err error
+		if readNode == nil {
+			node, err = g.engine.GetNode(g.forRights(ctx), id)
+		} else {
+			node, err = readNode(id)
+		}
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, nil
 		}
