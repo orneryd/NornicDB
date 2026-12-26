@@ -299,6 +299,7 @@ const (
 	PipelineSAGAHybridPair
 	PipelineSAGABitplanes
 	PipelineSAGAHead
+	PipelineSAGABeta
 )
 
 // ComputeContext holds resources for compute operations

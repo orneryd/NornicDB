@@ -80,9 +80,11 @@ func (g *gpu) prepareToken(m *model) error {
 }
 
 func (g *gpu) prepareELR(m *model) error {
-	if enabled, err := g.PrepareSAGAMLP(); err != nil {
+	enabled, err := g.PrepareSAGAMLP()
+	if err != nil {
 		return err
-	} else if enabled {
+	}
+	if enabled {
 		if err := g.PrepareSAGARecurrent(); err != nil {
 			return err
 		}
@@ -91,16 +93,27 @@ func (g *gpu) prepareELR(m *model) error {
 			return g.SAGARecurrent(layer, input, scales, state[:])
 		}
 	}
-	if simd.Info().Accelerated {
-		// The beta matrix is read once per loop. Use the existing CPU SIMD
-		// path without adding a device round trip between passes.
-		m.elr.betaMul = func(y, weights, x []float32) {
+	prepareOrderedFiLM(m.elr)
+	hostSIMD := simd.Info()
+	if enabled && hostSIMD.Implementation == simd.ImplAVX2 {
+		resident, err := g.PrepareSAGABeta(m.elr.beta)
+		if err != nil {
+			return err
+		}
+		if resident {
+			m.elr.betaMul = func(y, _, x []float32) error { return g.SAGABeta(y, x) }
+			return nil
+		}
+	}
+	if hostSIMD.Accelerated {
+		m.elr.betaMul = func(y, weights, x []float32) error {
 			elrParallelRows(y, weights, x, func(out, w, input []float32) {
 				cols := len(input)
 				for i := range out {
 					out[i] = simd.DotProduct(w[i*cols:(i+1)*cols], input)
 				}
 			})
+			return nil
 		}
 	}
 	return nil

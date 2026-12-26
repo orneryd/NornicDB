@@ -218,8 +218,9 @@ func (p *metalProjector) prepareELR(m *model) error {
 		pair, err := rescaleHybridPair(names, projections, rows[0], [2]float32{scale, scale})
 		return out, pair, err
 	}
-	m.elr.betaMul = func(y, weights, x []float32) {
+	m.elr.betaMul = func(y, weights, x []float32) error {
 		C.saga_beta((*C.float)(&y[0]), (*C.float)(&weights[0]), (*C.float)(&x[0]))
+		return nil
 	}
 	return nil
 }

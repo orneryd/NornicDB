@@ -498,7 +498,11 @@ func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float3
 		if m.elr != nil {
 			pass = &m.elr.passes[loops-1][turn]
 			copy(previous, x)
-			gate = m.elr.begin(x, hIn, turn, pass)
+			var err error
+			gate, err = m.elr.begin(x, hIn, turn, pass)
+			if err != nil {
+				return nil, err
+			}
 		} else if turn > 0 {
 			for j := range x {
 				x[j] += hIn[j]

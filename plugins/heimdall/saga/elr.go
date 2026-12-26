@@ -23,11 +23,12 @@ const (
 
 type elrProjection struct {
 	down, up []float32
+	apply    func(z, gate, down, up []float32)
 }
 
 type elrFiLM struct {
 	scale, shift, residual, gate []float32
-	elrProjection
+	*elrProjection
 }
 
 type elrPass struct {
@@ -37,7 +38,7 @@ type elrPass struct {
 
 type elasticRecurrence struct {
 	beta, bias, rate []float32
-	betaMul          func([]float32, []float32, []float32)
+	betaMul          func([]float32, []float32, []float32) error
 	passes           [maxLoops][maxLoops]elrPass
 }
 
@@ -86,7 +87,7 @@ func prepareELR(params []float32) *elasticRecurrence {
 			layerHeads[i][j] = elrFiLM{
 				scale: take(width * elrHidden), shift: take(width * elrHidden),
 				residual: take(width * elrHidden), gate: take(elrRank * elrHidden),
-				elrProjection: elrProjection{down: take(elrRank * width), up: take(width * elrRank)},
+				elrProjection: &elrProjection{down: take(elrRank * width), up: take(width * elrRank)},
 			}
 		}
 	}
@@ -161,14 +162,13 @@ func elrDot(sum float32, weights, x []float32) float32 {
 
 // The dense beta gate has independent rows. Keep the summation order within
 // each row while distributing the work; the small FiLM matrices stay serial.
-func (e *elasticRecurrence) betaGate(x []float32) []float32 {
+func (e *elasticRecurrence) betaGate(x []float32) ([]float32, error) {
 	y := make([]float32, width)
 	if e.betaMul != nil {
-		e.betaMul(y, e.beta, x)
-		return y
+		return y, e.betaMul(y, e.beta, x)
 	}
 	elrParallelRows(y, e.beta, x, elrLinearInto)
-	return y
+	return y, nil
 }
 
 func elrParallelRows(y, weights, x []float32, multiply func([]float32, []float32, []float32)) {
@@ -190,6 +190,10 @@ func (f *elrFiLM) input(z []float32) {
 	}
 	for i := range z {
 		z[i] = (1+f.scale[i])*z[i] + f.shift[i]
+	}
+	if f.apply != nil {
+		f.apply(z, f.gate, f.down, f.up)
+		return
 	}
 	var low [elrRank]float32
 	elrLinearInto(low[:], f.down, z)
@@ -213,11 +217,14 @@ func (f *elrFiLM) add(x, y []float32) {
 	}
 }
 
-func (e *elasticRecurrence) begin(x, anchor []float32, turn int, pass *elrPass) []float32 {
+func (e *elasticRecurrence) begin(x, anchor []float32, turn int, pass *elrPass) ([]float32, error) {
 	for i := range x {
 		x[i] += anchor[i]
 	}
-	gate := e.betaGate(x)
+	gate, err := e.betaGate(x)
+	if err != nil {
+		return nil, err
+	}
 	for i := range gate {
 		gate[i] = sigmoid(gate[i]+e.bias[i]) * e.rate[i]
 	}
@@ -227,7 +234,7 @@ func (e *elasticRecurrence) begin(x, anchor []float32, turn int, pass *elrPass) 
 			x[i] = (1+pass.entryScale[i])*x[i]/rms + pass.entryShift[i] + pass.anchor[i]*anchor[i]
 		}
 	}
-	return gate
+	return gate, nil
 }
 
 func (p *elrPass) finish(x, previous, gate []float32, turn int) {

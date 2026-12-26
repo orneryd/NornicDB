@@ -76,7 +76,10 @@ func TestAdaptiveDeltaUsesDoubledAnchor(t *testing.T) {
 	anchor, x := make([]float32, width), make([]float32, width)
 	anchor[0], x[0] = 2, 2
 	pass := &e.passes[1][0]
-	gate := e.begin(x, anchor, 0, pass)
+	gate, err := e.begin(x, anchor, 0, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if x[0] != 4 || math.Abs(float64(gate[0])-.5*math.Log(2)) > 1e-6 {
 		t.Fatalf("first loop starts from %g with beta %g", x[0], gate[0])
 	}

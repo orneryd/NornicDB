@@ -1,0 +1,39 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 32);
+spirv_execution_mode(capabilities=[4466], 4461, 32);
+spirv_execution_mode(capabilities=[4467], 4462, 32);
+
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights { uint w[]; };
+layout(binding=1) readonly buffer Input { float x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint useHalf; };
+const uint D=2560;
+shared float partial[64];
+
+void main() {
+    uint t=gl_LocalInvocationID.x;
+    uint base=t&32u, lane=t&31u, row=2*gl_WorkGroupID.x+base/32;
+    precise float value=0.0;
+    for(uint j=lane;j<D;j+=32) {
+        uint i=row*D+j;
+        float weight=useHalf!=0?unpackHalf2x16(w[i/2])[i&1u]:uintBitsToFloat(w[i]);
+        value=fma(weight,x[j],value);
+    }
+    partial[t]=value;
+    barrier();
+    // Match the four eight-lane accumulators and horizontal reduction of
+    // the x86 SIMD reference, including the order of its float32 adds.
+    if(lane<8) {
+        precise float sum=partial[t]+partial[t+8]+partial[t+16]+partial[t+24];
+        partial[t]=sum;
+    }
+    barrier();
+    if(lane==0) {
+        precise float even=(partial[base]+partial[base+4])+(partial[base+2]+partial[base+6]);
+        precise float odd=(partial[base+1]+partial[base+5])+(partial[base+3]+partial[base+7]);
+        y[row]=even+odd;
+    }
+}

@@ -250,7 +250,11 @@ func (s *sequence) stepBatch(ctx context.Context, ids []int) ([][]float32, error
 		previous, gates := make([][]float32, len(xs)), make([][]float32, len(xs))
 		for i, x := range xs {
 			previous[i] = slices.Clone(x)
-			gates[i] = m.elr.begin(x, anchors[i], turn, pass)
+			var err error
+			gates[i], err = m.elr.begin(x, anchors[i], turn, pass)
+			if err != nil {
+				return nil, err
+			}
 		}
 		var recurrent *latentCache
 		if s.loopLatent != nil {

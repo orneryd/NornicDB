@@ -172,7 +172,13 @@ of two, and only the final projection and (for attention) the updated
 state return to the host. If a rounding interval crosses a float32
 boundary, the host-normalized reference runs from the original state.
 Devices without the required features use that same reference path.
-The dense ELR gate uses CPU SIMD when available. The grouped host projections share one RMS denominator and
+Vulkan can run the dense ELR gate on the GPU using the same ordered FMA
+reduction as the x86 SIMD reference. It stores the matrix in FP16 only if
+every weight round-trips exactly, and always accumulates in FP32. The host
+path remains available when the device lacks the required float controls
+or device-local storage. On AVX hosts, the Vulkan FiLM path also packs eight
+output rows per vector, keeping each row's float32 accumulation order.
+The grouped host projections share one RMS denominator and
 quantize directly into their batch buffer. Host FiLM accumulates its
 low-rank projections in the original order without allocating intermediate
 vectors. A small exponential table accelerates the host sigmoid, falling
@@ -189,15 +195,13 @@ and command overhead. These are traffic estimates.
 | Hardware | Prior decode, same session | Updated decode | Separate streaming read |
 |---|---:|---:|---:|
 | Apple M2 Max, Metal | 46.28 tokens/s | 50.33 tokens/s (49.17–51.56) | about 365 GB/s |
-| Radeon VII, Vulkan | 15.90 tokens/s | 18.11 tokens/s (17.70–18.40) | about 675 GB/s |
+| Radeon VII, Vulkan | 18.63 tokens/s | 24.07 tokens/s (22.44–26.71) | about 675 GB/s |
 
 Each decode figure is the median of five interleaved 32-step runs per
 revision with the same trained pilot, one stream, and drafting off. Metal
 compares the two builds of its hybrid attention path against `a824324e1`;
-Vulkan compares fused recurrent attention with the MLP-only fusion at
-`70f6a854a`. Decode excludes model
-loading and prefill; host load was not isolated. A separate instrumented
-33-token prefill took 0.46 s on Metal and 1.57 s on Vulkan. The streaming
+Vulkan compares ordered host FiLM and device ELR beta against `6568a7ebc`.
+Decode excludes model loading and prefill; host load was not isolated. The streaming
 probes used 1 GiB on Metal and 512 MiB on Vulkan, with no inference. The
 Vulkan read figure includes dispatch time. These measurements do not
 establish a model throughput ceiling; 364 tokens/s remains a target.
@@ -219,6 +223,15 @@ also checks the recurrent state and verifies that an ambiguous GPU result
 does not modify the input state. On the Radeon, each test compared 1,836
 results bit for bit and took the reference path four times. The serial and
 batched draft-verifier assertions are unchanged.
+
+On the trained pilot, rounding just the dense beta weights to FP16 changed
+6,552,839 of 6,553,600 values. In three interleaved 32-step trials with
+ordered FiLM and GPU beta, FP16 storage with FP32 accumulation reached a
+25.23 tokens/s median versus 23.47 in FP32, but changed the first greedy
+token (10983 to 11187). The public pilot therefore uses FP32 beta weights.
+Its 256-step decode trace was bit-identical to `6568a7ebc`.
+`TestSAGABetaParity` also verifies the lossless FP16 and FP32 GPU formats
+against the ordered x86 SIMD result.
 
 [llama.cpp's December 2026 Vulkan epilogue fusion](https://github.com/ggml-org/llama.cpp/pull/33412)
 and [expert projection fusion](https://github.com/ggml-org/llama.cpp/pull/33745)
