@@ -5,10 +5,16 @@ import (
 	"errors"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
+	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/resultstream"
 )
 
 func (s *Session) sendRunQueryFailure(err error, query string) error {
+	var refused *memory.RefusedError
+	if errors.As(err, &refused) {
+		// The answer also carries what the rollback of the transaction meets.
+		return s.sendApplicationAdmissionFailure(refused.Cause)
+	}
 	err = nornicerrors.NormalizeTerminalOutcome(err)
 	code, message := nornicerrors.RenderStatusWithFallback(err, s.localize, nornicerrors.ResultStreamStatus)
 	var oversized *resultstream.PageSizeExceededError

@@ -38,6 +38,12 @@ type PathResult struct {
 	SegmentLengths []int
 }
 
+// EstimatedBytes is what the path's nodes and relationships hold
+// (util.SizedValue).
+func (p PathResult) EstimatedBytes(size func(any) int64) int64 {
+	return size(p.Nodes) + size(p.Relationships) + int64(8*len(p.SegmentLengths))
+}
+
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
 	// pathYield consumes complete paths and returns false to stop expansion.

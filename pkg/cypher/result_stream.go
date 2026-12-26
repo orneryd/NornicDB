@@ -2,9 +2,19 @@ package cypher
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 )
 
-// ResultStream lets a caller consume the rows of an auto-commit read as the
+const (
+	// resultFirstBytes is how much of a result a statement makes before it
+	// starts streaming, whatever the number of rows.
+	resultFirstBytes = 4 << 20
+	// resultBatchBytes closes a batch before it has the rows asked for.
+	resultBatchBytes = 1 << 20
+)
+
+// ResultStream lets a caller consume the rows of a read as the
 // statement produces them, instead of after the whole result is built
 // (#939). The caller puts it in the context it passes to Execute
 // (WithResultStream) and calls Finish when Execute returns. Execute and Next
@@ -15,49 +25,73 @@ import (
 // A statement the stream applies to buffers its first rows. If it ends
 // within the threshold, nothing changes: Execute returns every row in its
 // result, and Started never closes. Once the statement has produced more
-// rows than the threshold, Started closes: Columns names the result's
-// columns, Next hands out rows, and the statement only produces the rows
-// Next asks for, plus at most one batch ahead (Next). Execute then returns
-// once the statement has finished,
-// with the statement's counters and error and without the streamed rows. An
+// rows than the threshold, or resultFirstBytes, Started closes: Columns names
+// the result's columns, Next hands out rows, and the statement only produces
+// the rows Next asks for, plus at most one batch ahead (Next). A batch is at
+// most resultBatchBytes and a row. Execute then returns once the statement has
+// finished, with the statement's counters and error and without the streamed rows. An
 // error the statement meets after its first threshold rows (making the
 // next row included) starts the stream too and is the error Execute
 // returns, so a caller reports it where the client reaches it, as Neo4j
 // does.
 //
 // The statement stops when the context passed to Execute is cancelled;
-// a caller that stops reading cancels it and waits for Done.
+// a caller that stops reading cancels it and waits for Done. In an explicit
+// transaction the error of a statement that streamed does not fail the
+// transaction, unless it ends it (a timeout, a termination, a memory limit): a
+// caller that reports the error to the client rolls the transaction back.
 //
-// Execute uses the stream only for a top-level auto-commit read that ends
-// in a plain RETURN (no ORDER BY, DISTINCT, SKIP, LIMIT or aggregation)
-// over rows the pipeline produces one at a time. Every other statement runs
-// as before and returns its whole result.
+// Execute uses the stream only for a client's read, auto-commit or in an
+// explicit transaction, whose RETURN needs no other row to give one out: no
+// ORDER BY, DISTINCT or aggregation, and no LIMIT within the threshold. Every
+// other statement returns its whole result.
+//
+// LimitMemory makes the statement ask a memory limit while its rows grow: those
+// in the stream, and those it collects first (heldMemory).
 type ResultStream struct {
 	threshold int
 	onStart   ResultStreamStarter
 
 	// Set by Execute before the statement runs; read by the statement.
-	statement    string
-	mapColumns   func(context.Context, []string) []string
-	recordAccess func([][]interface{})
-	frame        *pipelineClause
-	columns      []string
+	statement   string
+	owner       *StorageExecutor
+	rewrite     *queryRewrite
+	taken       bool // by the Execute it was passed to
+	armed       bool // for that statement's own pipeline
+	frame       *pipelineClause
+	window      rowWindow // the frame's, when windowed
+	windowed    bool
+	borrows     bool                // the caller only reads the rows (transportread.Claim)
+	shared      bool                // the rows are not detached from the statement's
+	transaction *runningTransaction // the explicit transaction, idle while the statement waits for the client
+	streams     bool
+	columns     []string
+
+	// What the statement holds. open are the rows not handed over yet, of
+	// openBytes; handed those the consumer has. All of it is the statement's
+	// until Done.
+	held      heldMemory
+	open      heldRows
+	handed    heldRows
+	openBytes int64
+	settled   bool
+	keeps     atomic.Bool // the consumer keeps every row it takes (Keep)
 
 	// Rows the statement produced before it started streaming. The
 	// statement appends while it hasn't started; Next pops them after.
 	buffered [][]interface{}
 	// Rows produced after the last full batch, read by Next after Done.
 	tail [][]interface{}
-	// The batch size: the rows of the first request after the stream
-	// started (0 until then, -1 for every remaining row).
-	want int
+	// The batch size: the rows of the latest request, at most threshold.
+	want atomic.Int64
 
-	startedSignal chan struct{}
+	startedSignal streamSignal
 	started       bool
-	demand        chan int
+	demand        chan struct{}
 	batches       chan [][]interface{}
-	done          chan struct{}
-	demanded      bool
+	done          streamSignal
+	demanded      bool // the consumer's: it asked for rows past the buffered
+	running       bool // the statement's: it was told so
 	exhausted     bool
 }
 
@@ -76,13 +110,58 @@ func NewResultStream(threshold int, onStart ResultStreamStarter) *ResultStream {
 	if threshold < 1 {
 		threshold = 1
 	}
-	return &ResultStream{
-		onStart:       onStart,
-		threshold:     threshold,
-		startedSignal: make(chan struct{}),
-		done:          make(chan struct{}),
+	return &ResultStream{onStart: onStart, threshold: threshold}
+}
+
+// streamSignal is a channel that is made when somebody waits for it: most
+// statements end before that.
+type streamSignal struct {
+	mu      sync.Mutex
+	channel chan struct{}
+	fired   bool
+}
+
+func (s *streamSignal) wait() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.channel == nil {
+		s.channel = make(chan struct{})
+		if s.fired {
+			close(s.channel)
+		}
+	}
+	return s.channel
+}
+
+func (s *streamSignal) fire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fired = true; s.channel != nil {
+		close(s.channel)
 	}
 }
+
+// LimitMemory makes the statement ask limit before it keeps more: total is the
+// estimated bytes it then holds for its rows. The total can also fall. An error
+// for a larger one stops the statement, is the cause of the error Execute
+// returns, and ends the transaction. It is set before Execute.
+func (s *ResultStream) LimitMemory(limit func(total int64) error) { s.held.limit = limit }
+
+// Settle asks the limit for rows, a complete result that Execute did not settle
+// itself: another executor's, or the rest of a stream that Keep collected. It is
+// called once the statement has ended.
+func (s *ResultStream) Settle(rows [][]interface{}) error {
+	s.settled = true
+	return s.held.settle(rows)
+}
+
+// Settled reports whether the limit has been asked for exactly the rows that
+// Execute returned.
+func (s *ResultStream) Settled() bool { return s.settled }
+
+// Keep tells the statement that the consumer keeps all rows it takes from now
+// on, so none of them is given back.
+func (s *ResultStream) Keep() { s.keeps.Store(true) }
 
 type resultStreamKey struct{}
 
@@ -91,49 +170,83 @@ func WithResultStream(ctx context.Context, stream *ResultStream) context.Context
 	return context.WithValue(ctx, resultStreamKey{}, stream)
 }
 
-// takeResultStream returns the stream the caller passed to Execute, and ctx
-// without it: statements Execute runs on the statement's behalf (a USE
-// target, a procedure's query) are not the client's statement.
-func takeResultStream(ctx context.Context) (*ResultStream, context.Context) {
+// passedResultStream is the stream the caller passed to this Execute, nil when
+// there is none or when an Execute has taken it already: statements that one runs
+// on its statement's behalf (a USE target, a procedure's query) are not the
+// client's statement.
+func passedResultStream(ctx context.Context) *ResultStream {
 	stream, _ := ctx.Value(resultStreamKey{}).(*ResultStream)
-	if stream == nil {
-		return nil, ctx
+	if stream == nil || stream.taken {
+		return nil
 	}
-	return stream, context.WithValue(ctx, resultStreamKey{}, (*ResultStream)(nil))
+	return stream
 }
 
-type armedResultStreamKey struct{}
-
-// armResultStream makes stream available to the statement text statement,
-// the text Execute routes. mapColumns maps the statement's column names to
-// the ones the client sees; recordAccess records the access to the nodes
-// and relationships of rows handed to the client.
-func armResultStream(ctx context.Context, stream *ResultStream, statement string, mapColumns func(context.Context, []string) []string, recordAccess func([][]interface{})) context.Context {
-	stream.statement = statement
-	stream.mapColumns = mapColumns
-	stream.recordAccess = recordAccess
-	return context.WithValue(ctx, armedResultStreamKey{}, stream)
+// armedResultStream is the stream of the client's statement that ctx runs for,
+// once Execute lets it stream (armClientStream).
+func armedResultStream(ctx context.Context) *ResultStream {
+	stream, _ := ctx.Value(resultStreamKey{}).(*ResultStream)
+	if stream == nil || !stream.armed {
+		return nil
+	}
+	return stream
 }
 
 // bind binds the armed stream to the clause list the pipeline
 // runs for the statement itself, when cypher is the armed statement's text
 // and nothing has bound it yet. Subqueries and UNION branches run other
 // texts, so they never bind it.
-func (stream *ResultStream) bind(cypher string, clauses []pipelineClause) {
+func (stream *ResultStream) bind(ctx context.Context, e *StorageExecutor, cypher string, clauses []pipelineClause) {
 	if stream == nil || stream.frame != nil || stream.statement != cypher || len(clauses) == 0 {
 		return
 	}
 	stream.frame = &clauses[len(clauses)-1]
+	if stream.frame.kind == pipelineClauseReturn {
+		stream.window, stream.windowed, stream.streams = e.streamableReturn(ctx, stream.frame.text, stream.threshold)
+	}
+}
+
+// windowOf is the window that bind evaluated for clause, nil for any other
+// clause: a volatile SKIP or LIMIT is evaluated once.
+func (stream *ResultStream) windowOf(clause *pipelineClause) *rowWindow {
+	if stream == nil || stream.frame != clause || !stream.windowed {
+		return nil
+	}
+	return &stream.window
 }
 
 // forClause returns the armed stream when clause is the last clause
 // of the clause list it is bound to: the statement's own RETURN, not one of
 // a subquery the statement runs.
-func (stream *ResultStream) forClause(ctx context.Context, clause *pipelineClause) *ResultStream {
-	if stream == nil || stream.frame == nil || stream.frame != clause || clause.kind != pipelineClauseReturn || !streamableReturnPlan(returnProjectionPlanFor(ctx, clause.text)) {
+func (stream *ResultStream) forClause(clause *pipelineClause) *ResultStream {
+	if stream == nil || !stream.streams || stream.frame != clause {
 		return nil
 	}
 	return stream
+}
+
+// streamableReturn reports whether a RETURN's rows can go to a result stream
+// as they are projected (streams): no DISTINCT, ORDER BY or aggregation. A LIMIT
+// within threshold keeps the reads that are made for a short page; the stream
+// would not start for it. In any case it evaluates the window for this run;
+// usable is false when that has no value.
+func (e *StorageExecutor) streamableReturn(ctx context.Context, clause string, threshold int) (window rowWindow, usable, streams bool) {
+	plan := returnProjectionPlanFor(ctx, clause)
+	if plan.valid {
+		window, usable = e.clauseWindow(ctx, plan.modifiers, nil)
+	}
+	if !usable || plan.hasAggregate || plan.distinct {
+		return window, usable, false
+	}
+	for _, projection := range plan.starProjections {
+		if projection.isAggr {
+			return window, usable, false
+		}
+	}
+	if topLevelKeywordIndex(ctx, plan.modifiers, "ORDER BY") >= 0 {
+		return window, usable, false
+	}
+	return window, usable, window.limit == -1 || window.limit > threshold
 }
 
 // streamsScan reports whether the MATCH at clauses[index] belongs to the
@@ -159,73 +272,123 @@ func (s *ResultStream) emit(ctx context.Context, owner *StorageExecutor, row []i
 	// a materialized result, before rows enter any consumer-owned buffer.
 	var isolated bool
 	row, isolated = owner.publishQueryRow(row)
-	if !isolated {
-		// Without the detached statement views, entities can still belong to
-		// the active producer's bindings. Each delivered row owns its graph.
-		var mapCopied func(source, copied map[string]interface{})
-		if failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure); ok && failure != nil {
-			failure.mu.Lock()
-			ordered := len(failure.mapKeyOrders) != 0
-			failure.mu.Unlock()
-			if ordered {
-				mapCopied = failure.copyMapKeyOrder
-			}
-		}
-		row = ownPublishedRow(row, mapCopied)
+	s.shared = !isolated
+	if s.shared && (s.started || !s.borrows) {
+		row = detachStreamedRow(ctx, row)
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !s.keep(ctx, row) {
 		return false
 	}
 	if !s.started {
 		s.buffered = append(s.buffered, row)
-		if len(s.buffered) > s.threshold {
-			s.start(ctx)
-		}
-		return true
+		return len(s.buffered) <= s.threshold && s.openBytes <= resultFirstBytes || s.start(ctx)
 	}
-	if s.want == 0 {
+	if !s.running {
+		s.transaction.awaitClient(true)
+		defer s.transaction.awaitClient(false)
 		select {
-		case s.want = <-s.demand:
+		case <-s.demand:
+			s.running = true
 		case <-ctx.Done():
 			return false
 		}
 	}
 	s.tail = append(s.tail, row)
-	if s.want < 0 || len(s.tail) < s.want {
+	if int64(len(s.tail)) < s.want.Load() && s.openBytes < resultBatchBytes {
 		return true
 	}
 	batch := s.tail
-	s.recordBatch(batch)
+	s.recordBatch(ctx, batch)
+	s.transaction.awaitClient(true)
+	defer s.transaction.awaitClient(false)
 	select {
 	case s.batches <- batch:
 	case <-ctx.Done():
 		return false
 	}
 	// The next batch is made while the consumer sends this one: at most
-	// one batch is produced ahead of the rows asked for.
+	// one batch is produced ahead of the rows asked for. The consumer took
+	// this one, so it is done with the one before.
 	s.tail = nil
+	s.handOver()
 	return true
 }
 
-func (s *ResultStream) start(ctx context.Context) {
-	if s.mapColumns != nil {
-		s.columns = s.mapColumns(ctx, s.columns)
+// keep counts row, as the consumer gets it, among the rows not handed over.
+func (s *ResultStream) keep(ctx context.Context, row []interface{}) bool {
+	if s.open.memory == nil {
+		s.open = heldRows{memory: &s.held, rows: s.held.values.Rows()}
 	}
-	s.recordBatch(s.buffered)
+	s.open.count++
+	s.openBytes += s.open.rows.Keep(row, 0)
+	if err := s.held.ask(); err != nil {
+		recordExpressionFailure(ctx, err)
+		return false
+	}
+	return true
+}
+
+// handOver gives back the rows the consumer is done with: it has taken those
+// that are open now.
+func (s *ResultStream) handOver() {
+	if !s.keeps.Load() {
+		s.handed.release()
+	}
+	s.handed, s.open, s.openBytes = s.open, heldRows{}, 0
+}
+
+// detachStreamedRow gives a row its own graph. Without the detached statement
+// views, entities can still belong to the active producer's bindings.
+func detachStreamedRow(ctx context.Context, row []interface{}) []interface{} {
+	var mapCopied func(source, copied map[string]interface{})
+	if failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure); ok && failure != nil {
+		failure.mu.Lock()
+		ordered := len(failure.mapKeyOrders) != 0
+		failure.mu.Unlock()
+		if ordered {
+			mapCopied = failure.copyMapKeyOrder
+		}
+	}
+	return ownPublishedRow(row, mapCopied)
+}
+
+// start starts streaming, unless the memory limit refuses the consumer's own
+// copies of the rows so far.
+func (s *ResultStream) start(ctx context.Context) bool {
+	if s.shared && s.borrows {
+		s.open.release()
+		for index, row := range s.buffered {
+			s.buffered[index] = detachStreamedRow(ctx, row)
+			if !s.keep(ctx, s.buffered[index]) {
+				return false
+			}
+		}
+	}
+	if s.borrows {
+		dropMapKeyOrders(ctx)
+	}
+	if s.armed {
+		// The client sees the names of its own text.
+		restored, _ := (resultRestoration{source: s.rewrite}).restore(ctx, &ExecuteResult{Columns: s.columns}, nil, nil)
+		s.columns = restored.Columns
+	}
+	s.recordBatch(ctx, s.buffered)
 	// The hand-over channels are only used once the statement streams;
 	// Next reads them after Started is closed.
-	s.demand = make(chan int)
+	s.demand = make(chan struct{})
 	s.batches = make(chan [][]interface{})
+	s.handOver()
 	s.started = true
-	close(s.startedSignal)
+	s.startedSignal.fire()
 	if s.onStart != nil {
 		s.onStart.ResultStreamStarted()
 	}
+	return true
 }
 
-func (s *ResultStream) recordBatch(rows [][]interface{}) {
-	if s.recordAccess != nil && len(rows) > 0 {
-		s.recordAccess(rows)
+func (s *ResultStream) recordBatch(ctx context.Context, rows [][]interface{}) {
+	if s.owner != nil && len(rows) > 0 {
+		s.owner.recordMaterializedResultAccess(ctx, &ExecuteResult{Rows: rows})
 	}
 }
 
@@ -233,9 +396,10 @@ func (s *ResultStream) recordBatch(rows [][]interface{}) {
 // statement never started streaming (they are the result's rows), and
 // whether it streamed. The rows of a last partial batch stay in the stream
 // for Next.
-func (s *ResultStream) end() ([][]interface{}, bool) {
+func (s *ResultStream) end(ctx context.Context) ([][]interface{}, bool) {
 	if s.started {
-		s.recordBatch(s.tail)
+		s.recordBatch(ctx, s.tail)
+		_ = s.held.ask() // gives back what the last rows do not need
 		return nil, true
 	}
 	rows := s.buffered
@@ -257,7 +421,8 @@ func (s *ResultStream) fail(ctx context.Context) {
 // statement is running another way.
 func (s *ResultStream) discard() {
 	if !s.started {
-		s.buffered = nil
+		s.open.release()
+		s.buffered, s.openBytes = nil, 0
 	}
 }
 
@@ -267,71 +432,69 @@ func (s *ResultStream) streamed() bool {
 }
 
 // Started is closed once the statement streams: Columns and Next apply.
-func (s *ResultStream) Started() <-chan struct{} { return s.startedSignal }
+func (s *ResultStream) Started() <-chan struct{} { return s.startedSignal.wait() }
 
 // Done is closed by Finish.
-func (s *ResultStream) Done() <-chan struct{} { return s.done }
+func (s *ResultStream) Done() <-chan struct{} { return s.done.wait() }
 
 // Finish tells the stream that Execute returned. The caller that runs
 // Execute calls it exactly once, after Execute returns.
-func (s *ResultStream) Finish() { close(s.done) }
+func (s *ResultStream) Finish() { s.done.fire() }
 
 // Columns returns the result's columns once Started is closed.
 func (s *ResultStream) Columns() []string { return s.columns }
 
-// Next returns up to n rows (every remaining row when n <= 0) once Started
-// is closed, producing them as needed, and whether the result is
-// exhausted: the statement finished and every row was returned. Once it
-// reports exhaustion, the caller reads Execute's return values. Next is not
-// safe for concurrent use.
+// Next returns the next n rows (n <= 0: all that remain), once Started is
+// closed, and whether the result is exhausted: the statement finished and every
+// row was returned. Once it reports exhaustion, the caller reads Execute's
+// return values. All rows it returns are in memory together; a caller that
+// passes rows on uses NextBatch. Neither is safe for concurrent use.
+func (s *ResultStream) Next(n int) (rows [][]interface{}, exhausted bool) {
+	for !exhausted && (n <= 0 || len(rows) < n) {
+		var batch [][]interface{}
+		batch, exhausted = s.NextBatch(max(n-len(rows), 0))
+		rows = append(rows, batch...)
+	}
+	return rows, exhausted
+}
+
+// NextBatch returns the rows at hand, at most n (n <= 0: any number), or else
+// waits for one batch, so the caller passes rows on while the statement makes
+// the next ones. It reports exhaustion as Next does.
 //
-// The first Next that needs the statement to produce rows sets the batch
-// size to its n. The statement then makes one batch ahead of the rows
-// asked for, so producing a batch overlaps sending the previous one; rows
-// a batch holds beyond n are kept for the next Next.
-func (s *ResultStream) Next(n int) ([][]interface{}, bool) {
-	var out [][]interface{}
-	out = s.take(out, s.buffered, n, &s.buffered)
-	if !s.exhausted && !s.demanded && (n <= 0 || len(out) < n) {
-		size := n
-		if n <= 0 {
-			size = -1
+// A NextBatch that needs the statement to produce rows sets the batch size to
+// its n, at most the threshold. The statement then makes one batch ahead of the
+// rows asked for, so producing a batch overlaps sending the previous one; rows a
+// batch holds beyond n are kept for the next call.
+func (s *ResultStream) NextBatch(n int) ([][]interface{}, bool) {
+	if len(s.buffered) == 0 && !s.exhausted {
+		size := s.threshold
+		if n > 0 && n < size {
+			size = n
+		}
+		s.want.Store(int64(size))
+		if !s.demanded {
+			select {
+			case s.demand <- struct{}{}:
+				s.demanded = true
+			case <-s.done.wait():
+			}
 		}
 		select {
-		case s.demand <- size:
-			s.demanded = true
-		case <-s.done:
-			out = s.finishRows(out, n)
+		case s.buffered = <-s.batches:
+		case <-s.done.wait():
+			s.buffered, s.tail = s.tail, nil
+			s.exhausted = true
 		}
 	}
-	for !s.exhausted && (n <= 0 || len(out) < n) {
-		select {
-		case batch := <-s.batches:
-			out = s.take(out, batch, n, &s.buffered)
-		case <-s.done:
-			out = s.finishRows(out, n)
-		}
+	// The caller has the rows it gets; none of them is kept here.
+	rows := s.buffered
+	if n > 0 && len(rows) > n {
+		rows = append([][]interface{}(nil), rows[:n]...)
+		clear(s.buffered[:n])
+		s.buffered = s.buffered[n:]
+	} else {
+		s.buffered = nil
 	}
-	return out, s.exhausted && len(s.buffered) == 0
-}
-
-// take appends rows to out up to n rows in all (every row when n <= 0) and
-// leaves the rest in *rest.
-func (s *ResultStream) take(out, rows [][]interface{}, n int, rest *[][]interface{}) [][]interface{} {
-	room := len(rows)
-	if n > 0 && room > n-len(out) {
-		room = n - len(out)
-	}
-	*rest = rows[room:]
-	out = append(out, rows[:room:room]...)
-	clear(rows[:room])
-	return out
-}
-
-// finishRows takes the statement's last partial batch once it finished.
-func (s *ResultStream) finishRows(out [][]interface{}, n int) [][]interface{} {
-	out = s.take(out, s.tail, n, &s.buffered)
-	s.tail = nil
-	s.exhausted = true
-	return out
+	return rows, s.exhausted && len(s.buffered) == 0
 }

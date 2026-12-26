@@ -403,6 +403,14 @@ type TransactionalExecutor interface {
 	RollbackTransaction(ctx context.Context) error
 }
 
+// transactionTerminationReporter is a TransactionalExecutor whose transaction
+// can be ended from outside the session (TERMINATE TRANSACTIONS, the server's
+// transaction timeout). It is asked after BEGIN: the channel is closed at that
+// end, and the function returns the reason.
+type transactionTerminationReporter interface {
+	TransactionTermination() (<-chan struct{}, func() error)
+}
+
 // FlushableExecutor extends QueryExecutor with deferred commit support.
 // This enables Neo4j-style optimization where writes are buffered until PULL.
 type FlushableExecutor interface {
@@ -1702,6 +1710,11 @@ type Session struct {
 	pendingErr        error
 	resultStreams     map[int64]*resultStream
 	latestStatementID int64
+	// txTerminated is closed when the explicit transaction is ended from
+	// outside the session, for txTermination's reason; nil when the executor
+	// does not report it.
+	txTerminated  <-chan struct{}
+	txTermination func() error
 
 	// Deferred commit state (Neo4j-style optimization)
 	// Writes are buffered in AsyncEngine until PULL completes
@@ -1889,35 +1902,85 @@ func (s *Session) handleQueuedMessage() error {
 // helper handed back (pendingMessage) or the next from the reader; or the
 // error that ends the connection (pendingErr, a read error, or io.EOF).
 func (s *Session) nextQueuedMessage() (*boltMessage, error) {
+	for {
+		msg, reason, err := s.awaitMessage(nil)
+		if reason != waitTransactionEnded {
+			return msg, err
+		}
+		s.releaseEndedTransaction()
+	}
+}
+
+// waitReason is what ended awaitMessage.
+type waitReason uint8
+
+const (
+	waitMessage waitReason = iota // a message, or the error that ends the connection
+	waitStatementFinished
+	waitTransactionEnded
+)
+
+// awaitMessage waits for the next message. It also ends when statement, if
+// any, is closed, and when the explicit transaction that open answers belong
+// to has ended without the client: by its timeout, or from outside.
+func (s *Session) awaitMessage(statement <-chan struct{}) (*boltMessage, waitReason, error) {
 	if err := s.pendingErr; err != nil {
 		s.pendingErr = nil
-		return nil, err
+		return nil, waitMessage, err
 	}
 	if msg := s.pendingMessage; msg != nil {
 		s.pendingMessage = nil
-		return msg, nil
+		return msg, waitMessage, nil
+	}
+	var timedOut, terminated <-chan struct{}
+	if s.inTransaction && len(s.resultStreams) > 0 {
+		timedOut, terminated = s.txLifecycle.canceled(), s.txTerminated
 	}
 	select {
 	case msg := <-s.messageQueue:
 		if msg == nil {
-			return nil, io.EOF
+			return nil, waitMessage, io.EOF
 		}
-		return msg, nil
+		return msg, waitMessage, nil
 	case err := <-s.readErrQueue:
-		return nil, err
+		return nil, waitMessage, err
+	case <-statement:
+		return nil, waitStatementFinished, nil
+	case <-timedOut:
+		return nil, waitTransactionEnded, nil
+	case <-terminated:
+		return nil, waitTransactionEnded, nil
 	case <-s.messageReaderDone:
 		// The reader has actually exited, for example after its connection
 		// was canceled at shutdown. Deliver what it queued, then end.
 		select {
 		case msg := <-s.messageQueue:
 			if msg != nil {
-				return msg, nil
+				return msg, waitMessage, nil
 			}
 		case err := <-s.readErrQueue:
-			return nil, err
+			return nil, waitMessage, err
 		default:
 		}
-		return nil, io.EOF
+		return nil, waitMessage, io.EOF
+	}
+}
+
+// releaseEndedTransaction gives back what the session holds for the open
+// answers of a transaction that has ended without the client. The client's
+// next message is answered with the reason.
+func (s *Session) releaseEndedTransaction() {
+	s.closeLazyResult()
+	s.abandonContinuationResults()
+	s.resultStreams = nil
+	s.lastResult = nil
+	if s.pendingResultFailure != nil || s.txLifecycle.isTimedOut() {
+		return
+	}
+	select {
+	case <-s.txTerminated:
+		s.pendingResultFailure = &lazyStatementError{err: s.txTermination()}
+	default: // the connection ends
 	}
 }
 
@@ -2056,7 +2119,9 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	}
 	if failure := s.pendingResultFailure; failure != nil && msgType != MsgReset && msgType != MsgGoodbye {
 		s.pendingResultFailure = nil
-		return s.sendRunQueryFailure(failure.err, failure.query)
+		if msgType != MsgRollback || nornicerrors.HasStatusDiagnostic(failure.err) {
+			return s.sendLazyFailure(failure)
+		}
 	}
 	if s.failedUntilReset && msgType != MsgReset && msgType != MsgGoodbye {
 		return s.sendIgnored()
@@ -2252,6 +2317,10 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 		}
 
 		s.inTransaction = true
+		s.txTerminated, s.txTermination = nil, nil
+		if reporter, ok := s.executor.(transactionTerminationReporter); ok {
+			s.txTerminated, s.txTermination = reporter.TransactionTermination()
+		}
 		s.txMetadata = metadata
 		s.txDatabase = txDatabase
 		if principal != nil {

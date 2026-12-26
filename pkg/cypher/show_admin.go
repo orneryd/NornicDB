@@ -479,15 +479,10 @@ func (r *runningTransactionRegistry) terminate(ctx context.Context, id string) (
 	statement := target.statement
 	target.mu.Unlock()
 	r.mu.RUnlock()
-	if statement != nil {
-		statement.cancel(context.Canceled)
-	}
 	// An idle explicit transaction has no statement to notice: it is ended
 	// here, so its keys and write admission are free when TERMINATE returns
 	// (NOR-284).
-	if claimed {
-		target.endIdle(context.WithoutCancel(ctx))
-	}
+	target.carryOutTermination(context.WithoutCancel(ctx), claimed, statement)
 	return tx, true
 }
 

@@ -71,7 +71,7 @@ func BenchmarkEncodePackStreamValueInto_RowLarge(b *testing.B) {
 }
 
 func BenchmarkBolt_WriteRecordNoFlush_SmallRow(b *testing.B) {
-	row := []any{int64(1), "Alice", int64(30)}
+	rows := [][]any{[]any{int64(1), "Alice", int64(30)}}
 	session := &Session{
 		server: &Server{config: DefaultConfig()},
 		writer: bufio.NewWriterSize(io.Discard, 256*1024),
@@ -81,7 +81,7 @@ func BenchmarkBolt_WriteRecordNoFlush_SmallRow(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		if err := session.writeRecordNoFlush(b.Context(), row, "nornic"); err != nil {
+		if err := session.sendRecordsBatched(b.Context(), rows, "nornic"); err != nil {
 			b.Fatal(err)
 		}
 		// mimic end-of-pull flush
@@ -101,7 +101,7 @@ func BenchmarkBolt_WriteRecordNoFlush_LargeRow(b *testing.B) {
 			"title": "Staff Engineer",
 		},
 	}
-	row := []any{node, "ok", float64(3.14159)}
+	rows := [][]any{[]any{node, "ok", float64(3.14159)}}
 	session := &Session{
 		server: &Server{config: DefaultConfig()},
 		writer: bufio.NewWriterSize(io.Discard, 256*1024),
@@ -111,7 +111,7 @@ func BenchmarkBolt_WriteRecordNoFlush_LargeRow(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		if err := session.writeRecordNoFlush(b.Context(), row, "nornic"); err != nil {
+		if err := session.sendRecordsBatched(b.Context(), rows, "nornic"); err != nil {
 			b.Fatal(err)
 		}
 		if err := session.sendSuccess(map[string]any{"has_more": true}); err != nil {

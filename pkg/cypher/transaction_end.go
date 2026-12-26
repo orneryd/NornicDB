@@ -27,8 +27,10 @@ import (
 //
 // The server timeout is an idle timeout here: it counts from the end of the
 // transaction's last operation, so a transaction that keeps working is never
-// ended by it. One timer per transaction, reset when an operation ends;
-// nothing runs until it fires. A client that sets its own transaction
+// ended by it. A statement whose answer the client leaves open is idle while
+// it waits for the client (awaitClient); its end is then the statement's, as
+// TERMINATE's is. One timer per transaction, reset when an operation ends or
+// waits; nothing runs until it fires. A client that sets its own transaction
 // timeout (Bolt tx_timeout, WithClientTransactionTimeout), zero included,
 // replaces the server's, as in Neo4j: the client's protocol enforces it.
 //
@@ -74,9 +76,11 @@ type transactionEnd struct {
 	ending chan struct{}
 	// ended records that the end has run.
 	ended bool
+	// done is closed when the end has run (TransactionTermination).
+	done chan struct{}
 
 	idleTimeout  time.Duration
-	idleDeadline time.Time // zero while an operation runs
+	idleDeadline time.Time // zero while an operation runs and does not wait for the client
 	idleTimer    *time.Timer
 	// lifetime is the context the idle timer's end runs under, since a timer
 	// has no caller: the BEGIN context without its cancellation (its values
@@ -137,6 +141,7 @@ func (r *runningTransactionRegistry) beginExplicit(ctx context.Context, database
 	tc.running = tx
 	end := &tc.end
 	end.tc = tc
+	end.done = make(chan struct{})
 	if ctx.Value(clientTransactionTimeoutKey{}) == nil && !tc.coordinatorOwned {
 		end.idleTimeout = storage.ServerTransactionTimeoutOf(tc.engine)
 	}
@@ -191,6 +196,7 @@ func (tx *runningTransaction) endIdle(ctx context.Context) {
 	end.tc.fail(ctx, tx.terminationError())
 	tx.mu.Lock()
 	end.ended = true
+	close(end.done)
 	close(end.ending)
 	end.ending = nil
 	end.idleDeadline = time.Time{}
@@ -203,10 +209,56 @@ func (tx *runningTransaction) endIdle(ctx context.Context) {
 func (tx *runningTransaction) idleTimeoutReached() {
 	end := tx.end
 	tx.mu.Lock()
-	claimed := tx.claimExpiredIdleLocked()
+	claimed, statement := tx.claimExpiredIdleLocked(), (*statementContext)(nil)
+	if tx.timedOut.Load() {
+		statement = tx.statement
+	}
 	tx.mu.Unlock()
+	tx.carryOutTermination(end.lifetime, claimed, statement)
+}
+
+// carryOutTermination ends tx, which markTerminatedLocked marked: through the
+// statement that runs, which it cancels, or itself when the caller claimed the
+// end of an idle one.
+func (tx *runningTransaction) carryOutTermination(ctx context.Context, claimed bool, statement *statementContext) {
+	if statement != nil {
+		statement.cancel(context.Canceled)
+	}
 	if claimed {
-		tx.endIdle(end.lifetime)
+		tx.endIdle(ctx)
+	}
+}
+
+// awaitClient tells the idle timeout that the owner's running statement waits
+// for the client to take its rows, or goes on. A nil transaction, or one
+// without an idle timeout, has nothing to tell.
+func (tx *runningTransaction) awaitClient(waiting bool) {
+	if tx == nil || tx.end == nil || tx.end.idleTimer == nil {
+		return
+	}
+	end := tx.end
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if waiting && !tx.terminated.Load() {
+		end.startIdleLocked()
+	} else {
+		end.stopIdleLocked()
+	}
+}
+
+// startIdleLocked and stopIdleLocked move the idle timeout, if there is one.
+// The transaction's mu is held.
+func (end *transactionEnd) startIdleLocked() {
+	if end.idleTimer != nil {
+		end.idleDeadline = time.Now().Add(end.idleTimeout)
+		end.idleTimer.Reset(end.idleTimeout)
+	}
+}
+
+func (end *transactionEnd) stopIdleLocked() {
+	if end.idleTimer != nil {
+		end.idleDeadline = time.Time{}
+		end.idleTimer.Stop()
 	}
 }
 
@@ -238,9 +290,8 @@ func (tx *runningTransaction) enterOwner() {
 		tx.mu.Lock()
 	}
 	end.active++
-	if end.active == 1 && end.idleTimer != nil {
-		end.idleDeadline = time.Time{}
-		end.idleTimer.Stop()
+	if end.active == 1 {
+		end.stopIdleLocked()
 	}
 	tx.mu.Unlock()
 }
@@ -260,9 +311,8 @@ func (tx *runningTransaction) leaveOwner(ctx context.Context) {
 	claimed := false
 	if tx.terminated.Load() {
 		claimed = end.claimLocked()
-	} else if end.idleTimer != nil && end.tc.active {
-		end.idleDeadline = time.Now().Add(end.idleTimeout)
-		end.idleTimer.Reset(end.idleTimeout)
+	} else if end.tc.active {
+		end.startIdleLocked()
 	}
 	tx.mu.Unlock()
 	if claimed {
@@ -284,6 +334,18 @@ func (e *StorageExecutor) TransactionEnded() bool {
 	return e.txContext.running != nil && e.txContext.running.terminated.Load()
 }
 
+// TransactionTermination returns a channel that is closed once this executor's
+// explicit transaction is ended from outside its statements (TERMINATE
+// TRANSACTIONS, the server's transaction timeout), and the error it then has. A
+// session that holds results for the transaction waits for it to give them
+// back. It is called after BEGIN; the channel is nil when nothing can end it so.
+func (e *StorageExecutor) TransactionTermination() (<-chan struct{}, func() error) {
+	if e == nil || e.txContext == nil || e.txContext.running == nil || e.txContext.running.end == nil {
+		return nil, nil
+	}
+	return e.txContext.end.done, e.txContext.running.terminationError
+}
+
 // TransactionOutlivesSession reports whether this executor's explicit
 // transaction stays open when the transport session holding it expires
 // unrenewed (pkg/txsession). An open client transaction does: its end owner
@@ -302,8 +364,7 @@ func (tx *runningTransaction) stopIdleTimeout() {
 		return
 	}
 	tx.mu.Lock()
-	tx.end.idleDeadline = time.Time{}
-	tx.end.idleTimer.Stop()
+	tx.end.stopIdleLocked()
 	tx.mu.Unlock()
 	tx.end.cancelLifetime()
 }

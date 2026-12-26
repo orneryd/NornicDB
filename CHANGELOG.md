@@ -10,6 +10,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A large Bolt answer goes out while it is made (N152-414, N152-704).** Until now
+  the server built the whole answer first in an explicit transaction, and when a
+  client asked for all rows at once. The memory limit
+  (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`) was compared only with the finished
+  answer, and counted a node as 16 bytes.
+  - Rows are sent in batches of at most 1,000 rows or about 1 MiB, in both kinds of
+    transaction and for every fetch size. `RETURN *`, `SKIP` and a `LIMIT` above
+    1,000 stream as well.
+  - The limit is asked while a read's rows grow, in every stage that collects them,
+    with what the rows really hold; a value that several rows share counts once. A
+    read that does not fit is refused before it is complete, and that ends its
+    transaction, whatever the client sends next.
+  - With a memory limit, a read is now refused when what it has to collect does not
+    fit, also when its answer is small: `ORDER BY` with a small `LIMIT` over many
+    large nodes, for example. Before, only the answer counted.
+  - When a transaction ends by a timeout or `TERMINATE TRANSACTIONS`, its open
+    answers give back their memory at once, not with the client's next message.
+  - As in Neo4j, an error past the first rows now arrives with the `PULL` that
+    reaches it in an explicit transaction too, not with `RUN`.
+  - `NORNICDB_BOLT_STATEMENT_TIMEOUT` (off by default) now includes the time the
+    client takes to read an answer in an explicit transaction, as it already did in
+    auto-commit.
+  - The query result cache does not keep an answer that streams, and with a memory
+    limit none above 4 MiB.
+- **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j.**
+  `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
+  division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
+  such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
+- **A row that returns the same node several times, in a path for example, gets one
+  copy of it.** Lists of numbers in it were copied for each occurrence.
 - **A transaction no longer keeps every node of a label it has read (N152-704).** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label

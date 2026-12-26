@@ -105,6 +105,14 @@ func stablePagination(ctx context.Context, expression string) bool {
 	return !strings.Contains(expression, "(") || chainConjunctIsStable(ctx, expression)
 }
 
+// stableWindow is stablePagination for a clause's SKIP and LIMIT alone. A hint
+// about the window asks it first: the clause takes the only sample of a
+// volatile one.
+func stableWindow(ctx context.Context, clause string) bool {
+	return stablePagination(ctx, pipelinePaginationExpression(ctx, clause, "SKIP")) &&
+		stablePagination(ctx, pipelinePaginationExpression(ctx, clause, "LIMIT"))
+}
+
 // validateRuntimePaginationClause checks only the projection operator opening
 // now. Nested subqueries and later clauses keep their own runtime boundary.
 func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) error {

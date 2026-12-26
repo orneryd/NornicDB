@@ -28,15 +28,38 @@ import (
 // A nil source means the rows are already materialized, so the row source is
 // derived from them; a caller with a replayable source passes it explicitly.
 func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipelineRow, clause pipelineClause, source pipelineRowSource, rowsValidated bool) ([]pipelineRow, bool) {
+	return e.pipelineApplyOpenedWith(ctx, rows, clause, source, rowsValidated, false)
+}
+
+// openWithWindow is openReturnWindow for a WITH over collected rows: without
+// ORDER BY, DISTINCT and aggregation it returns the rows of the clause's window,
+// and true. The clause is then applied without its window.
+func (e *StorageExecutor) openWithWindow(ctx context.Context, clause pipelineClause, rows []pipelineRow) ([]pipelineRow, bool) {
+	if topLevelKeywordIndex(ctx, clause.text, "SKIP") < 0 && topLevelKeywordIndex(ctx, clause.text, "LIMIT") < 0 ||
+		topLevelKeywordIndex(ctx, clause.text, "ORDER BY") >= 0 ||
+		startsWithDistinct(pipelineClauseBody(clause.text, "WITH")) || pipelineClauseAggregates(ctx, clause) {
+		return rows, false
+	}
+	window, ok := e.clauseWindow(ctx, clause.text, rows)
+	if !ok {
+		return rows, false
+	}
+	return applyPipelineWindow(rows, window.skip, window.limit), true
+}
+
+// pipelineApplyOpenedWith is pipelineApplyWith for rows that openWithWindow has
+// cut to the clause's window when windowed is set.
+func (e *StorageExecutor) pipelineApplyOpenedWith(ctx context.Context, rows []pipelineRow, clause pipelineClause, source pipelineRowSource, rowsValidated, windowed bool) ([]pipelineRow, bool) {
 	if source == nil {
 		source = pipelineRowsSource(rows)
 	}
+	held := heldMemoryFromContext(ctx).stage()
 	if plan, ok := parsePipelineRowWith(ctx, clause); ok {
 		plan.retainRows, plan.skipValidation = true, true
 		out := make([]pipelineRow, 0, len(rows))
 		if !e.pipelineWithRowSource(ctx, pipelineRowsSource(rows), plan)(func(projected pipelineRow) bool {
 			out = append(out, projected)
-			return true
+			return keepPipelineRow(ctx, held, projected)
 		}) {
 			return nil, false
 		}
@@ -47,21 +70,13 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 	// first item from a clause (WITH with WHERE with = 3, #894).
 	body := strings.TrimSpace(clause.text)
 	orderTerms := parseOrderByTerms(ctx, body)
-	withSkip, withLimit := 0, -1
-	if skipIndex := topLevelKeywordIndex(ctx, body, "SKIP"); skipIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, body, "SKIP"), rows)
-		if !ok {
+	window, ok := rowWindow{limit: -1}, true
+	if !windowed {
+		if window, ok = e.clauseWindow(ctx, body, rows); !ok {
 			return nil, false
 		}
-		withSkip = value
 	}
-	if limitIndex := topLevelKeywordIndex(ctx, body, "LIMIT"); limitIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, body, "LIMIT"), rows)
-		if !ok {
-			return nil, false
-		}
-		withLimit = value
-	}
+	withSkip, withLimit := window.skip, window.limit
 	postWithWhere := ""
 	if whereIdx := topLevelKeywordIndex(ctx, body, "WHERE"); whereIdx >= 0 {
 		postWithWhere = strings.TrimSpace(body[whereIdx+len("WHERE"):])
@@ -88,6 +103,9 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 			projected := make(pipelineRow, len(row))
 			for name, value := range row {
 				projected[name] = value
+			}
+			if !keepPipelineRow(ctx, held, projected) {
+				return nil, false
 			}
 			out = append(out, projected)
 		}
@@ -202,6 +220,9 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				}
 			}
 			carryPipelineRowImports(newRow, group.first, pipelineImports(ctx))
+			if !keepPipelineRow(ctx, held, newRow) {
+				return nil, false
+			}
 			if !needsOrderScopes {
 				out = append(out, newRow)
 				continue
@@ -259,7 +280,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 	}
 	if !e.pipelineWithRowSource(ctx, pipelineRowsSource(rows), rowPlan)(func(newRow pipelineRow) bool {
 		out = append(out, newRow)
-		return true
+		return keepPipelineRow(ctx, held, newRow)
 	}) {
 		return nil, false
 	}
@@ -271,6 +292,16 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 		return nil, false
 	}
 	return e.filterPipelineWindow(ctx, out, orderScopes, withSkip, withLimit, windowedWhere), true
+}
+
+// keepPipelineRow reports a row that a stage appends to those it keeps. It is
+// false when the application memory limit refuses it, which fails the statement.
+func keepPipelineRow(ctx context.Context, held *heldRows, row pipelineRow) bool {
+	if err := held.keepRow(row); err != nil {
+		recordExpressionFailure(ctx, err)
+		return false
+	}
+	return true
 }
 
 // filterPipelineWindow applies SKIP / LIMIT to rows, then keeps the rows of
@@ -307,7 +338,7 @@ func pipelinePaginationExpression(ctx context.Context, body, keyword string) str
 	expression := strings.TrimSpace(body[index+len(keyword):])
 	end := len(expression)
 	// WITH … SKIP / LIMIT n WHERE p: the WHERE isn't part of n.
-	for _, nextKeyword := range []string{"SKIP", "LIMIT", "WHERE"} {
+	for _, nextKeyword := range []string{"SKIP", "LIMIT", "ORDER BY", "WHERE"} {
 		if nextIndex := topLevelKeywordIndex(ctx, expression, nextKeyword); nextIndex >= 0 && nextIndex < end {
 			end = nextIndex
 		}
@@ -829,6 +860,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 	if !plan.valid {
 		return nil, false
 	}
+	plan, rows, source = e.openReturnWindow(ctx, plan, nil, false, rows, source)
 	if rows == nil && source != nil && (plan.star || (!plan.hasAggregate && (plan.modifiers != "" || plan.distinct))) {
 		var materialized bool
 		rows, materialized = materializePipelineSource(ctx, source)
@@ -836,7 +868,19 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			return nil, false
 		}
 	}
+	held := heldMemoryFromContext(ctx).stage()
+	keep := func(values []interface{}) bool {
+		if err := held.keep(values); err != nil {
+			recordExpressionFailure(ctx, err)
+			return false
+		}
+		return true
+	}
 	modifiers, returnDistinct := plan.modifiers, plan.distinct
+	window := rowWindow{limit: -1}
+	if modifiers != "" {
+		window = *plan.window
+	}
 	if plan.star && len(plan.starItems) > 0 {
 		return e.pipelineApplyReturnPlan(ctx, rows, plan.withStarExpanded(pipelineWildcardColumns(rows)), source, rowsValidated)
 	}
@@ -854,12 +898,15 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			for index, column := range columns {
 				projected[index] = row[column]
 			}
+			if !keep(projected) {
+				return nil, false
+			}
 			result.Rows = append(result.Rows, projected)
 		}
 		if returnDistinct {
 			result.Rows = deduplicatePipelineResultRows(result.Rows)
 		}
-		result, err := e.applyResultModifiers(ctx, result, modifiers)
+		result, err := e.applyResultWindow(ctx, result, modifiers, window)
 		return result, err == nil
 	}
 	projs, hasAggregate := plan.projections, plan.hasAggregate
@@ -904,6 +951,9 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 				}
 				outRow = append(outRow, value)
 			}
+			if !keep(outRow) {
+				return nil, false
+			}
 			if len(orderTerms) == 0 {
 				result.Rows = append(result.Rows, outRow)
 				continue
@@ -924,12 +974,12 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			orderScopes = append(orderScopes, scope)
 		}
 		if len(orderTerms) > 0 {
-			return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, modifiers, returnDistinct)
+			return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, window, returnDistinct)
 		}
 		if returnDistinct {
 			result.Rows = deduplicatePipelineResultRows(result.Rows)
 		}
-		result, err := e.applyResultModifiers(ctx, result, modifiers)
+		result, err := e.applyResultWindow(ctx, result, modifiers, window)
 		return result, err == nil
 	}
 
@@ -937,7 +987,14 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 	// result rows: no per-row map or ORDER BY scope is needed.
 	if modifiers == "" && !returnDistinct {
 		result.Rows = make([][]interface{}, 0, len(rows))
-		projected, completed := e.pipelineProjectPlainReturn(ctx, projs, rows, source, &result.Rows, nil)
+		out, emit := &result.Rows, (func([]interface{}) bool)(nil)
+		if held != nil {
+			out, emit = nil, func(values []interface{}) bool {
+				result.Rows = append(result.Rows, values)
+				return keep(values)
+			}
+		}
+		projected, completed := e.pipelineProjectPlainReturn(ctx, projs, rows, source, out, emit)
 		if !completed {
 			return nil, false
 		}
@@ -989,6 +1046,9 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			}
 			projected[p.alias] = val
 		}
+		if !keepPipelineRow(ctx, held, projected) {
+			return nil, false
+		}
 		projectedRows = append(projectedRows, projected)
 		if !needsOrderScopes {
 			continue
@@ -1009,28 +1069,20 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 	if returnDistinct && len(orderTerms) == 0 {
 		orderScopes = projectedRows
 	}
-	return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, modifiers, returnDistinct)
+	return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, window, returnDistinct)
 }
 
 // finishPipelineReturn applies DISTINCT, ORDER BY (each row's terms read in
 // orderScopes[i]), SKIP and LIMIT to a RETURN's projected rows and writes
 // them to result in its column order.
-func (e *StorageExecutor) finishPipelineReturn(ctx context.Context, result *ExecuteResult, projectedRows, orderScopes []pipelineRow, orderTerms []orderByTerm, modifiers string, returnDistinct bool) (*ExecuteResult, bool) {
+func (e *StorageExecutor) finishPipelineReturn(ctx context.Context, result *ExecuteResult, projectedRows, orderScopes []pipelineRow, orderTerms []orderByTerm, window rowWindow, returnDistinct bool) (*ExecuteResult, bool) {
 	if returnDistinct {
 		projectedRows, orderScopes = deduplicatePipelineRowsWithScopes(memoryScopeFromContext(ctx), projectedRows, orderScopes, result.Columns)
 	}
 	if !e.orderPipelineRowsWithScopes(ctx, projectedRows, orderScopes, orderTerms) {
 		return nil, false
 	}
-	skip := 0
-	if value, ok := e.parseIntModifier(ctx, modifiers, "SKIP"); ok {
-		skip = value
-	}
-	limit := -1
-	if value, ok := e.parseIntModifier(ctx, modifiers, "LIMIT"); ok {
-		limit = value
-	}
-	projectedRows = applyPipelineWindow(projectedRows, skip, limit)
+	projectedRows = applyPipelineWindow(projectedRows, window.skip, window.limit)
 	result.Rows = make([][]interface{}, 0, len(projectedRows))
 	for rowIndex, projected := range projectedRows {
 		if rowIndex%pipelineMaterializedCancelCheck == 0 {
@@ -1109,6 +1161,9 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 	if plan == nil {
 		return nil, nil, true, unresolvedStatementError()
 	}
+	if plan.star {
+		plan = plan.withStarExpanded(pipelineScopeColumns(scope))
+	}
 	// The statement only reads, so no row holds an entity it deleted,
 	// and the RETURN does not aggregate. The argument checks run on each
 	// row as it arrives, as WITH's do: a row that fails them fails the
@@ -1151,8 +1206,10 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 	if failure != nil {
 		stream.fail(ctx)
 	}
-	buffered, streamed := stream.end()
+	buffered, streamed := stream.end(ctx)
 	switch {
+	case stopped && stream.held.refused != nil:
+		return nil, nil, true, stream.held.refused
 	case stopped:
 		return nil, nil, true, ctx.Err()
 	case validationErr != nil:
@@ -1175,13 +1232,6 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 		return nil, nil, true, failure
 	}
 	return nil, nil, true, localizedError(localization.CypherInvariantsPipelineDeclinedAfterStreaming(clause.text), nil)
-}
-
-// streamableReturnPlan reports whether a RETURN's rows can go to a result
-// stream as they are projected: no DISTINCT, ORDER BY, SKIP, LIMIT,
-// aggregation or *.
-func streamableReturnPlan(plan *returnProjectionPlan) bool {
-	return plan.valid && !plan.star && !plan.hasAggregate && !plan.distinct && plan.modifiers == ""
 }
 
 func deduplicatePipelineResultRows(rows [][]interface{}) [][]interface{} {

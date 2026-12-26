@@ -1147,15 +1147,13 @@ func crossJoinCallResults(left, right *ExecuteResult) *ExecuteResult {
 
 // applyResultModifiers applies ORDER BY, LIMIT, SKIP to a result
 func (e *StorageExecutor) applyResultModifiers(ctx context.Context, result *ExecuteResult, modifiers string) (*ExecuteResult, error) {
-	skip := 0
-	if value, ok := e.parseIntModifier(ctx, modifiers, "SKIP"); ok {
-		skip = value
-	}
-	limit := -1
-	if value, ok := e.parseIntModifier(ctx, modifiers, "LIMIT"); ok {
-		limit = value
-	}
-	return e.applyCallResultOrderWindow(ctx, result, parseOrderByTerms(ctx, modifiers), skip, limit)
+	window, _ := e.clauseWindow(ctx, modifiers, nil)
+	return e.applyResultWindow(ctx, result, modifiers, window)
+}
+
+// applyResultWindow is applyResultModifiers with the window known.
+func (e *StorageExecutor) applyResultWindow(ctx context.Context, result *ExecuteResult, modifiers string, window rowWindow) (*ExecuteResult, error) {
+	return e.applyCallResultOrderWindow(ctx, result, parseOrderByTerms(ctx, modifiers), window.skip, window.limit)
 }
 
 func (e *StorageExecutor) applyCallResultOrderWindow(ctx context.Context, result *ExecuteResult, terms []orderByTerm, skip, limit int) (*ExecuteResult, error) {
@@ -1403,36 +1401,113 @@ func parseOrderByModifier(ctx context.Context, modifiers string) (column string,
 	return terms[0].column, terms[0].descending, terms[0].column != ""
 }
 
-// parseIntModifier returns the SKIP or LIMIT value in a RETURN/WITH modifier
-// tail. A plain integer is read directly; anything else (1 + 1, $s + 1 after
-// parameter substitution, toInteger('2')) is evaluated as a constant
-// expression through evaluatePipelinePagination, the same evaluation WITH uses,
-// so every route applies SKIP/LIMIT expressions instead of ignoring them.
-// ok is false when the keyword is absent or the value is not a non-negative
-// integer.
-func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keyword string) (value int, ok bool) {
-	idx := topLevelKeywordIndex(ctx, modifiers, keyword)
-	if idx == -1 {
+// rowWindow is a SKIP and a LIMIT; limit is -1 without one. take is the one
+// rule for rows that pass one at a time, applyPipelineWindow for a finished list.
+type rowWindow struct{ skip, limit int }
+
+// take reports whether the next row is in the window, and whether another one
+// can be. A window with limit 0 takes no row and is not asked.
+func (w *rowWindow) take() (in, more bool) {
+	if w.skip > 0 {
+		w.skip--
+		return false, true
+	}
+	if w.limit < 0 {
+		return true, true
+	}
+	w.limit--
+	return true, w.limit > 0
+}
+
+// clauseWindow is the one evaluation of the SKIP and LIMIT in clause, a RETURN
+// or WITH or its modifiers; rows are the rows a WITH's expressions may read. ok
+// is false when one is there without a usable value, which then counts as
+// absent. A volatile value (rand()) differs at each evaluation, so a run of the
+// clause evaluates it once and keeps it.
+func (e *StorageExecutor) clauseWindow(ctx context.Context, clause string, rows []pipelineRow) (window rowWindow, ok bool) {
+	window, ok = rowWindow{limit: -1}, true
+	if clause == "" {
+		return window, true
+	}
+	read := func(keyword string, into *int) {
+		if topLevelKeywordIndex(ctx, clause, keyword) < 0 {
+			return
+		}
+		expression := pipelinePaginationExpression(ctx, clause, keyword)
+		value, err := strconv.Atoi(expression)
+		valid := err == nil
+		if !valid && expression != "" {
+			value, valid = e.evaluatePipelinePagination(ctx, keyword, expression, rows)
+		}
+		if valid && value >= 0 {
+			*into = value
+		} else {
+			ok = false
+		}
+	}
+	read("SKIP", &window.skip)
+	read("LIMIT", &window.limit)
+	return window, ok
+}
+
+// prefix is how many rows a read has to give for the window, with ok false
+// without a LIMIT or when the number does not fit.
+func (w rowWindow) prefix() (rows int, ok bool) {
+	if w.limit < 0 || w.skip > int(^uint(0)>>1)-w.limit {
 		return 0, false
 	}
-	kwPart := strings.TrimSpace(modifiers[idx+len(keyword):])
-	nextKw := len(kwPart)
-	for _, otherKeyword := range []string{"LIMIT", "SKIP", "ORDER BY"} {
-		if otherKeyword == keyword {
-			continue
+	return w.skip + w.limit, true
+}
+
+// source is input with only the window's rows. It stops input after the last.
+func (w rowWindow) source(input pipelineRowSource) pipelineRowSource {
+	if w == (rowWindow{limit: -1}) {
+		return input
+	}
+	return func(yield func(pipelineRow) bool) bool {
+		if w.limit == 0 {
+			return true
 		}
-		if kidx := topLevelKeywordIndex(ctx, kwPart, otherKeyword); kidx != -1 && kidx < nextKw {
-			nextKw = kidx
-		}
+		window, full := w, false
+		return input(func(row pipelineRow) bool {
+			in, more := window.take()
+			if !in {
+				return true
+			}
+			if !yield(row) {
+				return false
+			}
+			full = !more
+			return more
+		}) || full
 	}
-	vs := strings.TrimSpace(kwPart[:nextKw])
-	if v, err := strconv.Atoi(vs); err == nil {
-		return v, true
+}
+
+// openReturnWindow evaluates the window of plan's RETURN for this run, unless
+// known has it, and keeps it in the plan it returns. Without ORDER BY, DISTINCT
+// and aggregation, or when ordered says that the rows arrive in the clause's
+// order, it applies the window to the RETURN's input, rows or source: no row
+// outside of it is projected, so none of them can fail the statement.
+func (e *StorageExecutor) openReturnWindow(ctx context.Context, plan *returnProjectionPlan, known *rowWindow, ordered bool, rows []pipelineRow, source pipelineRowSource) (*returnProjectionPlan, []pipelineRow, pipelineRowSource) {
+	if !plan.valid || plan.modifiers == "" || plan.window != nil {
+		return plan, rows, source
 	}
-	if vs == "" {
-		return 0, false
+	opened := *plan
+	if opened.window = known; known == nil {
+		window, _ := e.clauseWindow(ctx, plan.modifiers, nil)
+		opened.window = &window
 	}
-	return e.evaluatePipelinePagination(ctx, keyword, vs, nil)
+	if plan.hasAggregate || plan.distinct || !ordered && topLevelKeywordIndex(ctx, plan.modifiers, "ORDER BY") >= 0 {
+		return &opened, rows, source
+	}
+	if rows != nil {
+		rows = applyPipelineWindow(rows, opened.window.skip, opened.window.limit)
+	}
+	if source != nil {
+		source = opened.window.source(source)
+	}
+	opened.modifiers = ""
+	return &opened, rows, source
 }
 
 func findColumnIndexByName(cols []string, name string) int {

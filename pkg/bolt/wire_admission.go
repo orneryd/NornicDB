@@ -2,13 +2,11 @@
 package bolt
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
-	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/memory"
 )
 
@@ -67,11 +65,7 @@ func (s *Session) sendApplicationAdmissionFailure(err error) error {
 	if cleanupErr != nil && !nornicerrors.HasStatusDiagnostic(cleanupErr) {
 		return cleanupErr
 	}
-	message := localization.ApplicationMemoryPressure()
-	if errors.Is(err, memory.ErrStaleSample) {
-		message = localization.ApplicationMemoryUnavailable()
-	}
-	primary := nornicerrors.WithStatus(err, "Neo.TransientError.General.MemoryPoolOutOfMemoryError", message)
+	primary := nornicerrors.WithStatus(err, memory.RefusalCode, memory.RefusalMessage(err))
 	outcome := nornicerrors.CombineTerminalOutcomes(primary, cleanupErr)
 	code, text := nornicerrors.RenderStatus(outcome, s.localize)
 	if err := s.sendRunFailure(code, text); err != nil {

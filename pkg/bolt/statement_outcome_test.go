@@ -142,7 +142,7 @@ func TestStatementOutcomeIsLoggedOnceWhenItIsKnown(t *testing.T) {
 
 					atRun := ""
 					succeeded := deliver(t, conn, query, delivery, func() { atRun = last.seen() })
-					if kind.waits && (!result.large || strings.Contains(result.tail, "ORDER BY") || delivery == "transaction") {
+					if kind.waits && (!result.large || strings.Contains(result.tail, "ORDER BY")) {
 						require.Equal(t, []bool{!result.fails}, outcomes(t, atRun, query), "the whole result is known at RUN: on the disk when its answer left")
 					}
 					// Whoever leaves in the middle of a large result ends the statement.
@@ -178,7 +178,7 @@ func TestResultAbandonedAfterItsStatementFinished(t *testing.T) {
 		requireNoError(t, SendRun(t, conn, query, nil, nil))
 		_, _, failure := readBatch(t, conn)
 		require.Empty(t, failure)
-		// The server asks for one batch of 1,100 rows and gets the 149 that follow
+		// The server asks for a batch of 1,000 rows and gets the 149 that follow
 		// the first 1,001 only when the statement has ended.
 		_, success, failure := pullBatch(t, conn, map[string]any{"n": int64(1100)})
 		require.Empty(t, failure)

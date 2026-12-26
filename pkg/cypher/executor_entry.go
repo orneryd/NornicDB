@@ -167,10 +167,17 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			running.enterOwner()
 			defer running.leaveOwner(ctx)
 		}
+		clientStream := passedResultStream(ctx)
 		defer func() {
 			if cause := recover(); cause != nil {
 				e.failTransaction(ctx, fmt.Errorf("statement panicked: %v", cause))
 				panic(cause)
+			}
+			if clientStream.streamed() && !EndsTransaction(retErr) {
+				// The client has not reached this error, and may give the
+				// answer up before it does: the caller fails the transaction
+				// where it reports the error, as Neo4j does.
+				return
 			}
 			e.failTransaction(ctx, retErr)
 		}()
@@ -232,7 +239,26 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	}()
 	// A result stream the caller passed is for this statement only, not for
 	// the statements it runs on its behalf (#939).
-	stream, ctx := takeResultStream(ctx)
+	stream := passedResultStream(ctx)
+	if stream != nil {
+		stream.taken = true
+	}
+	if stream != nil && stream.held.limit != nil {
+		// A complete result is counted as the caller gets it, whichever route
+		// made it. A refusal is the statement's error, also when a stage's
+		// caller has recovered from it.
+		heldStatements.Add(1)
+		defer func() {
+			heldStatements.Add(-1)
+			if stream.held.refused != nil {
+				result, retErr = nil, stream.held.refused
+			} else if retErr == nil && result != nil && !stream.streamed() {
+				if err := stream.Settle(result.Rows); err != nil {
+					result, retErr = nil, err
+				}
+			}
+		}()
+	}
 	e.resetHotPathTrace()
 	// A result served from the result cache that returns no node or
 	// relationship has no access to record (resultHasMaterializedEntities).
@@ -1115,10 +1141,19 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 	}
 
+	// The result-limit truncation and the restores of rewritten rows below
+	// need the whole result, so a statement with either keeps it. A streamed
+	// result is not cached.
+	streamable := stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0
+
 	// If in explicit transaction, execute within it
 	if e.txContext != nil && e.txContext.active {
 		ctx = withExpressionFailureSlot(ctx)
 		ctx = withStatementClausePlans(ctx, cypher)
+		if streamable {
+			e.armClientStream(stream, delivery, cypher, rewrite)
+			stream.transaction = e.txContext.running
+		}
 
 		held := e.explicitOperations()
 		result, err := e.executeInTransaction(ctx, cypher, upperQuery)
@@ -1156,20 +1191,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return result, nil
 	}
 
-	// An auto-commit read hands its rows to the caller's result stream as it
-	// produces them (#939). The result-limit truncation and the restores of
-	// rewritten rows below need the whole result, so a statement with
-	// either keeps it. A streamed result is not cached.
-	if stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0 {
-		// Capture the access context by value. Capturing the reassigned ctx
-		// variable here moves it to the heap even for non-streaming queries.
-		accessCtx := ctx
-		ctx = armResultStream(ctx, stream, cypher, func(ctx context.Context, columns []string) []string {
-			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
-			return restored.Columns
-		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(accessCtx, &ExecuteResult{Rows: rows})
-		})
+	if streamable {
+		e.armClientStream(stream, delivery, cypher, rewrite)
 	}
 
 	// Auto-commit single query through the implicit-transaction write path.
@@ -1196,6 +1219,17 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 	}
 
+	// Nobody keeps an answer that the memory limit refuses, nor a large one: a
+	// stream is not cached either.
+	if err == nil && resultCacheKey != "" && result != nil && stream != nil && stream.held.limit != nil && !stream.streamed() {
+		if err := stream.Settle(result.Rows); err != nil {
+			return nil, err
+		}
+		if stream.held.values.Bytes() > resultFirstBytes {
+			resultCacheKey = ""
+		}
+	}
+
 	// A later embedded cache reader must also receive independent rows,
 	// even if a read-only transport populated this entry. Do this before
 	// cache admission: the cache itself preserves aliases within its input.
@@ -1215,6 +1249,17 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	e.invalidateCachesForQuery(ctx, info, cypher)
 
 	return result, err
+}
+
+// armClientStream lets the client's read, the text Execute routes, hand its rows
+// to stream as it produces them (#939). rewrite maps the columns back to the client's text. A
+// transport that borrows its result reads the rows of a statement that ended
+// before it streamed as they are; rows it reads beside the running statement
+// are always its own.
+func (e *StorageExecutor) armClientStream(stream *ResultStream, delivery resultDelivery, statement string, rewrite *queryRewrite) {
+	stream.borrows = delivery == transportDelivery
+	stream.statement, stream.owner, stream.rewrite = statement, e, rewrite
+	stream.armed = true
 }
 
 // maxResults is the database's result-row limit (0 for none): the result of

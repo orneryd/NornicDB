@@ -64,12 +64,12 @@ func TestRetiredCreatePlanTailCollectible(t *testing.T) {
 }
 
 func TestRetiredResultStreamRowsCollectible(t *testing.T) {
-	owner := &ResultStream{}
+	owner := &ResultStream{exhausted: true}
 	reference := func() weak.Pointer[storage.Node] {
 		node := &storage.Node{ID: "test:retired"}
-		rows := [][]any{{node}, {"pending"}}
+		owner.buffered = [][]any{{node}, {"pending"}}
 		ref := weak.Make(node)
-		out := owner.take(nil, rows, 1, &owner.buffered)
+		out, _ := owner.Next(1)
 		require.Same(t, node, out[0][0], "delivery must preserve the returned row")
 		require.Equal(t, "pending", owner.buffered[0][0])
 		return ref

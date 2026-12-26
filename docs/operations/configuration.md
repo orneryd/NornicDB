@@ -550,7 +550,7 @@ server:
 | `NORNICDB_BOLT_TLS_CLIENT_AUTH_MODE`        | `none`   | `none` / `request` / `request_verify` / `require_verify`  |
 | `NORNICDB_BOLT_SNIFF_TIMEOUT`               | `5s`     | bound on transport-sniff peek                             |
 | `NORNICDB_BOLT_AUTH_TIMEOUT`                | `30s`    | bound on pre-HELLO handshake/auth                         |
-| `NORNICDB_BOLT_STATEMENT_TIMEOUT`           | disabled | fallback cap for a Bolt `RUN` without client `tx_timeout` |
+| `NORNICDB_BOLT_STATEMENT_TIMEOUT`           | disabled | fallback cap for a Bolt `RUN` without client `tx_timeout`, up to the last row of its answer |
 | `NORNICDB_BOLT_WEBSOCKET_ENABLED`           | `true`   | set `false` for purely-TCP deployments                    |
 | `NORNICDB_BOLT_WEBSOCKET_ALLOWED_ORIGINS`   | `*`      | comma-separated; `*` = any                                |
 | `NORNICDB_BOLT_WEBSOCKET_MAX_MESSAGE_SIZE`  | `65536`  | bytes; matches Neo4j `MAX_WEBSOCKET_FRAME_SIZE`           |

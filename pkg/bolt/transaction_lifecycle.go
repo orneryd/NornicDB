@@ -267,6 +267,27 @@ func (l *transactionLifecycle) finishRun() error {
 	return l.finishOperation()
 }
 
+// closedSignal is the signal of something that has happened already.
+var closedSignal = func() <-chan struct{} {
+	signal := make(chan struct{})
+	close(signal)
+	return signal
+}()
+
+// canceled is closed once the open transaction's timeout, or the end of its
+// connection, has cancelled it; nil when none is open.
+func (l *transactionLifecycle) canceled() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case l.state == transactionStateTimingOut || l.state == transactionStateTimedOut:
+		return closedSignal
+	case l.ctx == nil:
+		return nil
+	}
+	return l.ctx.Done()
+}
+
 // isTimedOut reports whether timeout owns cleanup or has completed it.
 func (l *transactionLifecycle) isTimedOut() bool {
 	l.mu.Lock()

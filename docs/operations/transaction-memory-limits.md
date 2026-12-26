@@ -202,6 +202,22 @@ fresh physical sample with sufficient capacity admits new work. An unavailable
 sample continues to reject. This is a soft limit, with cooperative accounting and
 sampling delay, rather than a guarantee against an OS OOM kill.
 
+A Bolt read asks this limit while its rows grow, with what they really hold: the
+size of the values, nodes, relationships and paths, each counted once however many
+rows share it. Rows that go to the client as they are made hold a few MiB, whatever
+the size of the answer. Rows that a read has to collect (`ORDER BY`, `DISTINCT`, a
+`WITH`, a `CALL` subquery, `UNION`, the page of a `LIMIT`) count one by one, so a read
+that does not fit is refused long before it is complete, also when its answer would be
+small: a sort holds all its rows, whatever the `LIMIT` after it. A `MATCH` that
+collects its matches and a procedure are asked for when they hand over their rows,
+and aggregation (`collect()` and grouping) with its result; these can take more
+memory before they are refused.
+
+A refusal ends the transaction when it happens. The client gets
+`Neo.TransientError.General.MemoryPoolOutOfMemoryError` as the answer to `RUN` or,
+after `RUN` was answered, to its next message, `COMMIT` included. See
+[large answers](../user-guides/connecting-bolt.md#large-answers).
+
 No cgroup-derived transaction or application admission default is enabled. In the
 8 GiB concurrency reproduction, a 5 GiB aggregate estimate limit let two copies
 finish but did not prevent the three/four-copy OOM kills. A 2 GiB pool rejected

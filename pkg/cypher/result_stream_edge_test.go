@@ -22,7 +22,8 @@ func TestResultStreamStopsOnCancelledContext(t *testing.T) {
 	require.True(t, stream.streamed())
 	cancel()
 	require.False(t, stream.emit(ctx, owner, []interface{}{3}), "waiting for demand")
-	stream.want = 1
+	stream.running = true
+	stream.want.Store(1)
 	require.False(t, stream.emit(ctx, owner, []interface{}{4}), "waiting to hand over a batch")
 }
 

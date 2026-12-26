@@ -1986,6 +1986,7 @@ func (e *StorageExecutor) executeUnion(ctx context.Context, cypher string, union
 		operator = "UnionAll"
 	}
 	ctx, unionRecord := profileRuntimeInvocation(ctx, operator, cypher, 0)
+	held := heldMemoryFromContext(ctx).stage()
 
 	for i, query := range queries {
 		branchCtx, branchRecord := profileRuntimeInvocation(ctx, "UnionBranch", query, i)
@@ -2025,11 +2026,19 @@ func (e *StorageExecutor) executeUnion(ctx context.Context, cypher string, union
 		// Add rows from this query
 		if unionAll {
 			// UNION ALL - include all rows
+			for _, row := range result.Rows {
+				if err := held.keep(row); err != nil {
+					return nil, err
+				}
+			}
 			combinedResult.Rows = append(combinedResult.Rows, result.Rows...)
 		} else {
 			// UNION (distinct) - deduplicate rows
 			for _, row := range result.Rows {
 				if _, exists := seen.addTupleByContract(row, cypherEquivalenceContract); !exists {
+					if err := held.keep(row); err != nil {
+						return nil, err
+					}
 					combinedResult.Rows = append(combinedResult.Rows, row)
 				}
 			}

@@ -253,14 +253,7 @@ func EstimateNodeReadCacheBytes(node *Node) int64 {
 	if node == nil {
 		return 0
 	}
-	bytes := estimateNodeBodyCacheBytes(node)
-	for _, chunk := range node.ChunkEmbeddings {
-		bytes += 24 + int64(len(chunk))*4
-	}
-	for name, vector := range node.NamedEmbeddings {
-		bytes += 48 + int64(len(name)) + int64(len(vector))*4
-	}
-	return bytes
+	return node.EstimatedBytes(util.EstimateCacheValueBytes)
 }
 
 // deleteNodeReadCacheLocked is the sole per-image removal/accounting owner.
@@ -576,6 +569,25 @@ func estimateEdgeBodyBytes(edge *Edge, size func(any) int64) int64 {
 	bytes := int64(160 + len(edge.ID) + len(edge.StartNode) + len(edge.EndNode) + len(edge.Type))
 	return bytes + estimateEntityPropertyBytes(edge.Properties, size)
 }
+
+// EstimatedBytes is what the node holds, its vectors included
+// (util.SizedValue).
+func (n *Node) EstimatedBytes(size func(any) int64) int64 {
+	if n == nil {
+		return 0
+	}
+	bytes := estimateNodeBodyBytes(n, size)
+	for _, chunk := range n.ChunkEmbeddings {
+		bytes += 24 + int64(len(chunk))*4
+	}
+	for name, vector := range n.NamedEmbeddings {
+		bytes += 48 + int64(len(name)) + int64(len(vector))*4
+	}
+	return bytes
+}
+
+// EstimatedBytes is what the relationship holds (util.SizedValue).
+func (e *Edge) EstimatedBytes(size func(any) int64) int64 { return estimateEdgeBodyBytes(e, size) }
 
 func estimateEntityPropertyBytes(properties map[string]any, size func(any) int64) int64 {
 	var bytes int64

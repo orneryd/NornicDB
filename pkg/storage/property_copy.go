@@ -192,9 +192,9 @@ func (w *callerCopyWalker) value(value any) any {
 	}
 	switch value := value.(type) {
 	case *Node:
-		return copyNode(value)
+		return copyShared(w, value, copyNode)
 	case *Edge:
-		return copyEdge(value)
+		return copyShared(w, value, copyEdge)
 	case callerCopier:
 		// The one protocol dispatch (copierCopy) keeps the input's type.
 		return w.reference(reflect.ValueOf(value)).Interface()
@@ -231,6 +231,21 @@ func (w *callerCopyWalker) value(value any) any {
 		// caller-owned and unexported state is copied without being interpreted.
 		return w.reference(reflect.ValueOf(value)).Interface()
 	}
+}
+
+// copyShared copies an entity once: a path, or a row that returns a node in
+// several columns, refers to one copy as it referred to one node.
+func copyShared[E any](w *callerCopyWalker, entity *E, copyEntity func(*E) *E) *E {
+	if entity == nil {
+		return copyEntity(entity)
+	}
+	key := w.referenceKey(reflect.ValueOf(entity))
+	if previous, ok := w.copied(key); ok {
+		return previous.Interface().(*E)
+	}
+	copied := copyEntity(entity)
+	w.remember(key, reflect.ValueOf(copied))
+	return copied
 }
 
 func (w *callerCopyWalker) mapping(m map[string]any) map[string]any {
@@ -321,9 +336,9 @@ func (w *callerCopyWalker) reference(value reflect.Value) reflect.Value {
 		}
 		switch entity := boxed.(type) {
 		case *Node:
-			return reflect.ValueOf(copyNode(entity))
+			return reflect.ValueOf(copyShared(w, entity, copyNode))
 		case *Edge:
-			return reflect.ValueOf(copyEdge(entity))
+			return reflect.ValueOf(copyShared(w, entity, copyEdge))
 		case map[string]any:
 			return reflect.ValueOf(w.mapping(entity))
 		case []any, [][]any:

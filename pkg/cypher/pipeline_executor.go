@@ -106,6 +106,8 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
+	// held is set by a read whose nodes become the answer (collectHeldNodes).
+	held *heldRows
 	// Retain only the clauses after this MATCH. A later, proven mutation of
 	// its binding may admit a peer-created target; opaque effects cannot.
 	writeTail []pipelineClause
@@ -829,6 +831,8 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	}
 	// Parameters remain typed bindings through every clause.
 	params := getParamsFromContext(ctx)
+	stream := armedResultStream(ctx)
+	stream.bind(ctx, e, statement, clauses)
 	// The statement shortcuts read the store as if every variable were
 	// unbound, so a correlated body (EXISTS / COUNT / COLLECT over an
 	// imported variable) takes the row pipeline, which is seeded with the
@@ -863,8 +867,6 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 		scope = make(map[string]struct{})
 	}
 
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
-	stream.bind(statement, clauses)
 	clauseRowsRan = true
 	result, handled, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, originalClauses, nil, preparedUnwind)
 	return newPipelineDispatchOutcome(result, handled, err)
@@ -895,7 +897,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		}()
 	}
 	ctx = withMutationStatement(ctx, clauses)
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
+	stream := armedResultStream(ctx)
 	programClauses := originalClauses
 	// Projections and effects are looked up by the executing clause's syntax.
 	// When whitespace normalization re-read the statement, bind that source.
@@ -998,6 +1000,11 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 	// The rows a MATCH, OPTIONAL MATCH or WITH builds count against the
 	// statement's memory limit (#1343).
 	memory := memoryScopeFromContext(ctx)
+	// The same rows with what they really hold: a clause's rows are given back
+	// when the next clause has made its own from them.
+	held := heldMemoryFromContext(ctx)
+	heldMark := held.mark()
+	defer held.releaseSince(heldMark)
 	var callChain boundCallChain
 	callChainEnd := 0
 	programCtx := ctx
@@ -1040,17 +1047,30 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		}
 		// A lookup page's RETURN streams its source when the rows arrive in the
 		// page's order; every other RETURN keeps the materializing route below.
-		pageReturn := clause.kind == pipelineClauseReturn && source != nil && lookupPage != nil &&
-			lookupPage.window == idx && lookupPage.streaming()
+		pageReturn := false
+		var returnPlan *returnProjectionPlan
+		if clause.kind == pipelineClauseReturn {
+			// Fused input operators can change clause indexes; each retained
+			// syntax node still names its own canonical projection.
+			if returnPlan = returnProjectionPlanFor(ctx, clause.text, clause); returnPlan == nil {
+				return nil, true, unresolvedStatementError()
+			}
+			pageReturn = source != nil && lookupPage != nil && lookupPage.window == idx && lookupPage.streaming() &&
+				returnPlan.valid && !returnPlan.star && !returnPlan.hasAggregate && !returnPlan.distinct
+			returnPlan, rows, source = e.openReturnWindow(ctx, returnPlan, stream.windowOf(&clauses[idx]), pageReturn, rows, source)
+		}
 		if source != nil && clause.kind != pipelineClauseMatch && clause.kind != pipelineClauseWith &&
 			clause.kind != pipelineClauseLet && clause.kind != pipelineClauseFilter &&
 			!(clause.kind == pipelineClauseCreate && independentCreate) &&
-			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseAggregates(ctx, clause) || stream.forClause(ctx, &clauses[idx]) != nil)) {
+			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseAggregates(ctx, clause) || stream.forClause(&clauses[idx]) != nil)) {
 			var completed bool
 			rows, completed = materializePipelineSource(ctx, source)
 			source = nil
 			if !completed {
 				return pipelineDecline(ctx, wrote, clause.text)
+			}
+			if err := held.keepLast(heldMark, rows); err != nil {
+				return nil, true, err
 			}
 		}
 		if own != nil {
@@ -1143,6 +1163,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
 			}
+			if err := held.handOverRows(heldMark, newRows); err != nil {
+				return nil, true, err
+			}
 			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "MATCH")
 			rows = newRows
 			own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
@@ -1157,6 +1180,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return nil, true, err
 			}
 			if err := memory.growRows(newRows); err != nil {
+				return nil, true, err
+			}
+			if err := held.handOverRows(heldMark, newRows); err != nil {
 				return nil, true, err
 			}
 			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "OPTIONAL MATCH")
@@ -1331,6 +1357,12 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 					}
 				}
 			}
+			var windowed bool
+			if source == nil {
+				if rows, windowed = e.openWithWindow(ctx, clause, rows); !windowed && getExpressionFailure(ctx) != nil {
+					return pipelineDecline(ctx, wrote, clause.text)
+				}
+			}
 			if err := e.validatePipelineWithRows(ctx, rows, clause); err != nil {
 				return nil, true, err
 			}
@@ -1340,12 +1372,15 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if source == nil {
 				source = pipelineRowsSource(rows)
 			}
-			newRows, ok := e.pipelineApplyWith(ctx, rows, clause, source, rowsValidated)
+			newRows, ok := e.pipelineApplyOpenedWith(ctx, rows, clause, source, rowsValidated, windowed)
 			source = nil
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
 			if err := memory.growRows(newRows); err != nil {
+				return nil, true, err
+			}
+			if err := held.keepLast(heldMark, newRows); err != nil {
 				return nil, true, err
 			}
 			rows = newRows
@@ -1385,7 +1420,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				scope = next
 			}
 			idx += consumed
-			if idx+1 < len(clauses) && (pipelineClauseAggregates(ctx, clauses[idx+1]) || stream.forClause(ctx, &clauses[idx+1]) != nil) {
+			if idx+1 < len(clauses) && (pipelineClauseAggregates(ctx, clauses[idx+1]) || stream.forClause(&clauses[idx+1]) != nil) {
 				source = profileRuntimeClauseOutputSource(ctx, collector, unwound)
 				rows = nil
 				continue
@@ -1435,6 +1470,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
+			if err := held.handOverRows(heldMark, newRows); err != nil {
+				return nil, true, err
+			}
 			rows = newRows
 			if len(yielded) != 0 {
 				e.holdRowEntities(ctx, newRows, yielded...)
@@ -1470,6 +1508,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
+			if err := held.keepLast(heldMark, newRows); err != nil {
+				return result, true, err
+			}
 			rows = newRows
 			terminalCallColumns = append(terminalCallColumns[:0], callMetadata.columns...)
 			for _, name := range callMetadata.columns {
@@ -1493,8 +1534,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			addQueryStats(result.Stats, stats)
 			wrote = true
 		case pipelineClauseReturn:
-			if stream.forClause(ctx, &clauses[idx]) != nil {
-				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream.forClause(ctx, &clauses[idx]), rows, source, clauses, originalClauses, idx, scope, wrote)
+			if stream.forClause(&clauses[idx]) != nil {
+				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream, rows, source, clauses, originalClauses, idx, scope, wrote)
 				if !handled || err != nil {
 					return nil, handled, err
 				}
@@ -1512,27 +1553,10 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if source == nil {
 				source = pipelineRowsSource(rows)
 			}
-			// Fused input operators can change clause indexes; each retained
-			// syntax node still names its own canonical projection.
-			original := clause
-			plan := returnProjectionPlanFor(ctx, original.text, original)
-			if plan == nil {
-				return nil, true, unresolvedStatementError()
+			if pageReturn {
+				rows = nil // the page's rows come from source, in the clause's order
 			}
-			if pageReturn && plan.valid && !plan.star && !plan.hasAggregate && !plan.distinct {
-				final, ok := e.pipelineApplyReturnPageSource(ctx, plan, source, lookupPage)
-				source = nil
-				if !ok {
-					if failure := getExpressionFailure(ctx); failure != nil && final != nil {
-						return final, true, failure
-					}
-					return pipelineDecline(ctx, wrote, clause.text)
-				}
-				result.Columns, result.Rows = final.Columns, final.Rows
-				profileRuntimeClauseOutputRows(ctx, collector, len(final.Rows))
-				return result, true, nil
-			}
-			final, ok := e.pipelineApplyReturnPlan(ctx, rows, plan, source, rowsValidated)
+			final, ok := e.pipelineApplyReturnPlan(ctx, rows, returnPlan, source, rowsValidated)
 			source = nil
 			if !ok {
 				if failure := getExpressionFailure(ctx); failure != nil && final != nil {
@@ -2152,7 +2176,7 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 		return nodes, whereApplied, err
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
+	nodes, err = e.collectHeldNodes(ctx, hint.held, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}

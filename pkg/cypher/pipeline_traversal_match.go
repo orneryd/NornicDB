@@ -407,11 +407,11 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if !containsFold(clause.text, "LIMIT") || !stablePagination(ctx, clause.text) {
 			return hint
 		}
-		limit, hasLimit := e.parseIntModifier(ctx, clause.text, "LIMIT")
-		skip, _ := e.parseIntModifier(ctx, clause.text, "SKIP")
-		if !hasLimit || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+		window, ok := e.clauseWindow(ctx, clause.text, nil)
+		if _, bounded := window.prefix(); !ok || !bounded || window.limit == 0 {
 			return hint
 		}
+		skip, limit := window.skip, window.limit
 		if orderIndex >= 0 {
 			// This narrow pushdown preserves the one projected node's order.
 			// An alias, expression, multiple projections or SKIP stays on the
@@ -460,11 +460,11 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	// The keyword readers need RETURN in front of the projection item: without
 	// it a keyword-named variable before ORDER BY, SKIP or LIMIT is read as a
 	// keyword and the modifier after it as its name.
-	skip, _ := e.parseIntModifier(ctx, terminalReturn, "SKIP")
-	limit, hasLimit := e.parseIntModifier(ctx, terminalReturn, "LIMIT")
-	if !hasLimit || limit < 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+	window, ok := e.clauseWindow(ctx, terminalReturn, nil)
+	if _, bounded := window.prefix(); !ok || !bounded {
 		return hint
 	}
+	skip, limit := window.skip, window.limit
 	hint.limit = limit
 	if orderIndex := topLevelKeywordIndex(ctx, terminalReturn, "ORDER BY"); orderIndex >= 0 {
 		if skip != 0 {
