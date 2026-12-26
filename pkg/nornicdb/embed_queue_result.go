@@ -28,7 +28,7 @@ func documentNodeEmbeddingResult(document *embed.DocumentChunkResult, err error)
 
 // persistEmbeddedNode is the acceptance owner for every node dispatch shape.
 // No node mutation or outcome commit precedes complete vector validation.
-func (ew *EmbedWorker) persistEmbeddedNode(node *storage.Node, source embeddingutil.EmbedText, result nodeEmbeddingResult, provider embed.Embedder) bool {
+func (ew *EmbedWorker) persistEmbeddedNode(node *storage.Node, source embeddingutil.EmbedText, result nodeEmbeddingResult, provider embed.Background) bool {
 	if result.err != nil {
 		fmt.Printf("⚠️ Failed to embed node %s: %s\n", node.ID, compactWorkerError(result.err, 300))
 		return ew.failNodeEmbedding(node, result.err)
@@ -44,17 +44,14 @@ func (ew *EmbedWorker) persistEmbeddedNode(node *storage.Node, source embeddingu
 		fmt.Printf("⚠️ Failed to embed node %s: %s\n", node.ID, compactWorkerError(err, 300))
 		return ew.failNodeEmbedding(node, err)
 	}
-	propertyProvider, usesProperties := provider.(embed.DocumentPropertyChunkEmbedder)
-	if err := ew.revalidateEmbeddingResult(node, usesProperties && propertyProvider.UsesDocumentProperties()); err != nil {
+	if err := ew.revalidateEmbeddingResult(node, provider.TakesProperties()); err != nil {
 		ew.recordEmbeddingRefusal(node, err)
 		return true
 	}
 	chunks, embeddings, providerMeta := result.chunks, result.vectors, result.metadata
 	embeddingutil.ApplyManagedEmbedding(node, embeddings, provider.Model(), dimensions, time.Now())
-	if spaceProvider, ok := provider.(embed.EmbeddingSpaceProvider); ok {
-		if space := spaceProvider.EmbeddingSpace(); space != "" {
-			node.EmbedMeta["embedding_space"] = space
-		}
+	if space := provider.EmbeddingSpace(); space != "" {
+		node.EmbedMeta["embedding_space"] = space
 	}
 	for key, value := range providerMeta {
 		node.EmbedMeta[key] = value
@@ -65,9 +62,7 @@ func (ew *EmbedWorker) persistEmbeddedNode(node *storage.Node, source embeddingu
 	consumed, present, _ := embeddingsource.Read(providerMeta)
 	if !present {
 		consumed = embeddingsource.Source{Text: true}
-		if structured, ok := provider.(embed.DocumentPropertyChunkEmbedder); ok && structured.UsesDocumentProperties() {
-			consumed.AllProperties = true
-		}
+		consumed.AllProperties = provider.TakesProperties()
 	}
 	consumed.Include, consumed.Exclude, consumed.IncludeLabels = source.Policy.Include, source.Policy.Exclude, source.Policy.IncludeLabels
 	if len(consumed.Include) != 0 || len(consumed.Exclude) != 0 {

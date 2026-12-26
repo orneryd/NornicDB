@@ -1,0 +1,294 @@
+package nornicdb
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/orneryd/nornicdb/pkg/embed"
+	"github.com/orneryd/nornicdb/pkg/embeddingutil"
+	"github.com/orneryd/nornicdb/pkg/multidb"
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
+
+// embeddingRefusal is why the text of a claimed node may not leave now.
+type embeddingRefusal struct {
+	decision embeddingDecision // if the decision says so; else embeddingSend, and cause tells:
+	// storage.ErrEmbeddingSourceChanged: the node is not the one that was claimed any more.
+	// ErrEmbeddingSubmissionRefused: its caller does not permit it. Any other: the store
+	// can't tell.
+	cause error
+}
+
+// submission is the question of one call to a provider, for the nodes whose texts it has.
+// ask answers it before every request of the call. A refusal is noted for each node, since
+// a call can fail for other reasons as well.
+type submission struct {
+	ew            *EmbedWorker
+	nodes         []*storage.Node
+	allProperties bool
+
+	mu      sync.Mutex // a provider may make its requests side by side
+	refused map[int]embeddingRefusal
+	left    int // requests that have left
+}
+
+// ask reports whether the next request may leave, with the nodes as they are stored now. The
+// callers are asked first and without a lock, as that can take long. Then the versions are
+// compared and the decision is made while claimMu is held: a pause, a stop, a switch and a
+// changed label policy take it once before they answer (awaitQuestions). So when one of
+// them has answered, no request leaves any more that it forbids.
+func (s *submission) ask() error {
+	if err := s.ew.ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unauthorized := s.ew.unauthorizedSubmissions(s.nodes, s.allProperties)
+	s.ew.claimMu.Lock()
+	defer s.ew.claimMu.Unlock()
+	for i, node := range s.nodes {
+		refusal, refused := s.ew.refusalLocked(node)
+		if !refused && unauthorized[i] != nil {
+			refusal, refused = embeddingRefusal{cause: unauthorized[i]}, true
+		}
+		if refused {
+			if s.refused == nil {
+				s.refused = make(map[int]embeddingRefusal)
+			}
+			s.refused[i] = refusal
+		}
+	}
+	if len(s.refused) > 0 {
+		return embed.ErrNotSent
+	}
+	s.left++
+	return nil
+}
+
+// whileSending is ask for a text that is not of a claimed node.
+func (ew *EmbedWorker) whileSending(sends func() bool) error {
+	ew.claimMu.Lock()
+	defer ew.claimMu.Unlock()
+	if ew.restoreHolds.Load() > 0 || !sends() {
+		return embed.ErrNotSent
+	}
+	return nil
+}
+
+func (ew *EmbedWorker) refusalLocked(node *storage.Node) (embeddingRefusal, bool) {
+	ew.applyNodeDeletionsLocked()
+	attempt := ew.claimedNodes[string(node.ID)]
+	switch {
+	case attempt == nil || attempt.token != node.EmbeddingAttempt() || !ew.currentAttemptLocked(attempt):
+		return embeddingRefusal{cause: storage.ErrEmbeddingSourceChanged}, true
+	case ew.restoreHolds.Load() > 0:
+		return embeddingRefusal{decision: embeddingPaused}, true // its store is being replaced
+	}
+	engine, err := ew.storeOf(node.ID)
+	if err == nil {
+		node, err = storage.EmbeddingInputNow(ew.ctx, engine, node)
+	}
+	switch {
+	case errors.Is(err, storage.ErrEmbeddingSourceChanged):
+		return embeddingRefusal{cause: err}, true
+	case errors.Is(err, multidb.ErrDatabaseOffline):
+		return embeddingRefusal{decision: embeddingStopped}, true
+	case nodeGone(node, err):
+		return embeddingRefusal{decision: embeddingLeftOut}, true
+	case err != nil:
+		return embeddingRefusal{cause: err}, true
+	}
+	decision := ew.decide(node.ID, node)
+	return embeddingRefusal{decision: decision}, decision != embeddingSend
+}
+
+// awaitQuestions waits for the claims and questions that began before. Whoever has changed
+// an answer calls it, and answers itself after that.
+func (ew *EmbedWorker) awaitQuestions() {
+	ew.claimMu.Lock()
+	ew.claimMu.Unlock() //nolint:staticcheck // Only waits.
+}
+
+// takeBack ends the claim of a node whose text has not left. It reports whether the search
+// for work goes on.
+func (ew *EmbedWorker) takeBack(node *storage.Node, refusal embeddingRefusal) bool {
+	switch {
+	case refusal.decision == embeddingLeftOut:
+		ew.dropNodeEmbeddingRetry(node.ID)
+		ew.releaseNodeClaim(node.ID)
+	case refusal.decision != embeddingSend:
+		ew.handBack(node.ID, false)
+	case errors.Is(refusal.cause, storage.ErrEmbeddingSourceChanged):
+		ew.handBack(node.ID, true)
+	case errors.Is(refusal.cause, ErrEmbeddingSubmissionRefused):
+		ew.refuseSubmission(node, refusal.cause)
+	default:
+		ew.claimMu.Lock()
+		ew.failNodeReadLocked(node.ID, refusal.cause)
+		ew.claimMu.Unlock()
+		ew.releaseNodeClaim(node.ID)
+	}
+	return refusal.decision != embeddingPaused
+}
+
+// handBack ends a claim whose text was not sent. The node waits as before: in the pending
+// index, or for its next attempt if it has failed, with the authority of its caller. One
+// that was written meanwhile is read anew, after the next other node (nextEmbeddingNodeID).
+func (ew *EmbedWorker) handBack(id storage.NodeID, written bool) {
+	ew.claimMu.Lock()
+	job := ew.callerJobs[string(id)]
+	if attempt := ew.claimedNodes[string(id)]; attempt != nil && (written || ew.nodeRetries[id] == nil) {
+		attempt.invalidated = true // the release puts it back into the index
+	}
+	if written {
+		if ew.writtenMeanwhile == nil {
+			ew.writtenMeanwhile = make(map[storage.NodeID]struct{})
+		}
+		ew.writtenMeanwhile[id] = struct{}{}
+	}
+	ew.claimMu.Unlock()
+	ew.releaseNodeClaim(id, job)
+}
+
+// sendNodes is the way of claimed nodes to their provider, and it ends their claims. If a
+// request may not leave, only the nodes for which it may not go back. The others are called
+// again in the same way, so each round has fewer.
+func (ew *EmbedWorker) sendNodes(provider embed.Background, nodes []*storage.Node, batch bool) (progressed bool) {
+	opts := embeddingutil.EmbedTextOptionsFromFields(ew.config.PropertiesInclude, ew.config.PropertiesExclude, ew.config.IncludeLabels)
+	structured := provider.TakesProperties()
+	sources := make([]embeddingutil.EmbedText, len(nodes))
+	texts := make([]string, len(nodes))
+	properties := make([]map[string]any, len(nodes))
+	indexes := make([]int, len(nodes))
+	for i, node := range nodes {
+		indexes[i] = i
+		sources[i] = embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts)
+		texts[i] = sources[i].Text
+		if structured {
+			properties[i] = ew.providerProperties(node)
+		}
+	}
+	answered := func(i int, document *embed.DocumentChunkResult, err error) {
+		progressed = ew.persistEmbeddedNode(nodes[i], sources[i], documentNodeEmbeddingResult(document, err), provider) || progressed
+		ew.releaseNodeClaim(nodes[i].ID)
+	}
+	call := func(indexes []int) ([]*embed.DocumentChunkResult, []int, error) {
+		question := &submission{ew: ew, nodes: selected(nodes, indexes), allProperties: structured}
+		documents, err := ew.callProvider(provider, question.ask, question.nodes, selected(texts, indexes), selected(properties, indexes), batch)
+		if len(question.refused) == 0 {
+			return documents, nil, err
+		}
+		again := []int{}
+		for i, index := range indexes {
+			refusal, refused := question.refused[i]
+			switch {
+			case i < len(documents) && documents[i] != nil: // its requests had left before
+				answered(index, documents[i], nil)
+			case refused:
+				progressed = ew.takeBack(nodes[index], refusal) || progressed
+			default:
+				again = append(again, index)
+			}
+		}
+		if question.left > 0 && len(again) > 0 {
+			ew.waitAfterProviderRequest()
+		}
+		return nil, again, nil
+	}
+	if batch {
+		ew.callIsolated(indexes, call, answered)
+	} else {
+		for i := range indexes {
+			fmt.Printf("🔄 Processing node %s for embedding...\n", nodes[i].ID)
+			ew.callIsolated(indexes[i:i+1], call, answered)
+		}
+	}
+	return progressed
+}
+
+func selected[T any](all []T, indexes []int) []T {
+	result := make([]T, len(indexes))
+	for i, index := range indexes {
+		result[i] = all[index]
+	}
+	return result
+}
+
+// callIsolated gets an answer for each index. A call that fails for its content is split, so
+// that one document does not fail the others. again holds those that call wants called once
+// more; it has seen to the rest itself.
+func (ew *EmbedWorker) callIsolated(indexes []int, call func(indexes []int) (documents []*embed.DocumentChunkResult, again []int, err error), answered func(index int, document *embed.DocumentChunkResult, err error)) {
+	if len(indexes) == 0 {
+		return
+	}
+	documents, again, err := call(indexes)
+	if again != nil {
+		ew.callIsolated(again, call, answered)
+		return
+	}
+	if err == nil && len(documents) != len(indexes) {
+		err = fmt.Errorf("embedding document count mismatch: got %d, expected %d", len(documents), len(indexes))
+	}
+	if retryable, classified := embeddingErrorRetryability(err); err != nil && len(indexes) > 1 && !(classified && retryable) {
+		mid := len(indexes) / 2
+		ew.callIsolated(indexes[:mid], call, answered)
+		ew.callIsolated(indexes[mid:], call, answered)
+		return
+	}
+	for i, index := range indexes {
+		if err != nil {
+			answered(index, nil, err)
+		} else {
+			answered(index, documents[i], nil)
+		}
+	}
+}
+
+// callProvider makes one call for one document or, with batch, for several.
+func (ew *EmbedWorker) callProvider(provider embed.Background, ask func() error, nodes []*storage.Node, texts []string, properties []map[string]any, batch bool) (documents []*embed.DocumentChunkResult, err error) {
+	size, overlap := ew.config.ChunkSize, ew.config.ChunkOverlap
+	switch {
+	case !batch && !provider.TakesProperties():
+		document, err := ew.embedDocument(provider, ask, texts[0], nodes[0].ID)
+		return []*embed.DocumentChunkResult{document}, err
+	case !batch:
+		var document *embed.DocumentChunkResult
+		document, err = provider.SendProperties(ew.ctx, ask, texts[0], properties[0], size, overlap)
+		documents = []*embed.DocumentChunkResult{document}
+	case provider.TakesProperties():
+		documents, err = provider.SendPropertyBatch(ew.ctx, ask, texts, properties, size, overlap)
+	default:
+		documents, err = provider.SendDocuments(ew.ctx, ask, texts, size, overlap)
+	}
+	ew.afterCall(err)
+	return documents, err
+}
+
+// embedDocument has the text of a node or relationship embedded: by the provider as a whole,
+// or cut here and sent in requests of at most EmbedBatchSize pieces. If one of these may not
+// leave, the vectors of those before are lost, unless the provider keeps them, as a
+// CachedEmbedder does.
+func (ew *EmbedWorker) embedDocument(provider embed.Background, ask func() error, text string, id storage.NodeID) (*embed.DocumentChunkResult, error) {
+	if provider.TakesDocuments() {
+		document, err := provider.SendDocument(ew.ctx, ask, text, ew.config.ChunkSize, ew.config.ChunkOverlap)
+		ew.afterCall(err)
+		return document, err
+	}
+	pieces, err := provider.Cut(text, ew.config.ChunkSize, ew.config.ChunkOverlap)
+	if err != nil {
+		return nil, err
+	}
+	vectors, err := ew.embedPieces(provider, ask, pieces, id)
+	if err != nil {
+		return nil, err
+	}
+	return &embed.DocumentChunkResult{Chunks: pieces, Embeddings: vectors}, nil
+}
+
+// afterCall keeps the distance to the next request, if one has left.
+func (ew *EmbedWorker) afterCall(err error) {
+	if !errors.Is(err, embed.ErrNotSent) {
+		ew.waitAfterProviderRequest()
+	}
+}

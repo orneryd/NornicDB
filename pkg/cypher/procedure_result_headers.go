@@ -82,6 +82,7 @@ var (
 	queryStatisticsRetrieveColumns = []ProcedureColumn{{Name: "section", Type: "STRING", Description: "The section retrieved."}, {Name: "data", Type: "MAP", Description: "Data pertaining to the retrieved statistics."}}
 	queryStatisticsStatusColumns   = []ProcedureColumn{{Name: "section", Type: "STRING", Description: "String with the message \"QUERIES\"."}, {Name: "status", Type: "STRING", Description: "The status of the QueryCollector: \"idle\" or \"collecting\"."}, {Name: "data", Type: "MAP", Description: "data :: MAP"}}
 	dbClearQueryCachesColumns      = []ProcedureColumn{{Name: "value", Type: "STRING", Description: "Information about the number of cleared query caches."}}
+	embeddingControlColumns        = []ProcedureColumn{{Name: "paused", Type: "BOOLEAN", Description: "Whether automatic embedding is paused."}, {Name: "pending", Type: "INTEGER", Description: "The number of nodes that wait to be embedded, those included that are being embedded."}}
 	dbmsInfoColumns                = []ProcedureColumn{
 		{Name: "id", Type: "STRING", Description: "The id of the DBMS."},
 		{Name: "name", Type: "STRING", Description: "The name of the DBMS."},

@@ -25,7 +25,7 @@ func ReadEdgeForEmbedding(ctx context.Context, engine Engine, id EdgeID, selecti
 		return nil, err
 	}
 	filtered := len(selection.Include) != 0 || len(selection.Exclude) != 0
-	switch e := engine.(type) {
+	switch e := ConcreteEngine(engine).(type) {
 	case *WALEngine:
 		return ReadEdgeForEmbedding(ctx, e.engine, id, selection)
 	case *NamespacedEngine:

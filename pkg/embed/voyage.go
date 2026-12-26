@@ -224,7 +224,7 @@ func (e *VoyageEmbedder) embedBatchWithUsage(ctx context.Context, texts []string
 		return nil
 	})
 	if err != nil {
-		return nil, usage, err
+		return answered(results, err), usage, err
 	}
 	return results, usage, nil
 }
@@ -271,7 +271,7 @@ func (e *VoyageEmbedder) embedContextualizedTexts(ctx context.Context, texts []s
 		return nil
 	})
 	if err != nil {
-		return nil, usage, err
+		return answered(results, err), usage, err
 	}
 	return results, usage, nil
 }
@@ -308,7 +308,7 @@ func (e *VoyageEmbedder) embedMultimodalBatch(ctx context.Context, inputs []any,
 		return nil
 	})
 	if err != nil {
-		return nil, usage, err
+		return answered(results, err), usage, err
 	}
 	return results, usage, nil
 }
@@ -384,16 +384,21 @@ func (e *VoyageEmbedder) EmbedDocumentPropertyBatchChunks(ctx context.Context, f
 		return []*DocumentChunkResult{}, nil
 	}
 	embeddings, usage, err := e.embedMultimodalBatch(ctx, inputs, InputTypeDocument)
-	if err != nil {
+	if err != nil && len(answered(embeddings, err)) == 0 {
 		return nil, err
 	}
 	results := make([]*DocumentChunkResult, len(inputs))
 	for index := range inputs {
+		if embeddings[index] == nil {
+			continue // its request did not leave
+		}
 		_, structured := properties[index][voyageapi.MultimodalContentProperty]
 		results[index] = &DocumentChunkResult{Chunks: textChunks[index], Embeddings: [][]float32{embeddings[index]}, Model: e.Model(), Source: &embeddingsource.Source{Text: !structured, Properties: []string{voyageapi.MultimodalContentProperty}}}
 	}
-	attributeDocumentUsage(results, usage)
-	return results, nil
+	if err == nil {
+		attributeDocumentUsage(results, usage)
+	}
+	return results, err
 }
 
 func (e *VoyageEmbedder) EmbedDocumentChunks(ctx context.Context, text string, maxTokens, overlap int) (*DocumentChunkResult, error) {
@@ -462,18 +467,18 @@ func (e *VoyageEmbedder) EmbedDocumentBatchChunks(ctx context.Context, texts []s
 	for i, text := range texts {
 		if len(text) > VoyageContextualizedSafeRequestBytes {
 			if err := flush(); err != nil {
-				return nil, err
+				return answered(results, err), err
 			}
 			result, err := e.embedLongContextualizedDocument(ctx, text, e.contextModel, voyageContextualizedChunkSize(maxTokens), overlap)
 			if err != nil {
-				return nil, err
+				return answered(results, err), err
 			}
 			results[i] = result
 			continue
 		}
 		if len(shortTexts) >= VoyageContextualizedMaxInputs || requestBytes+len(text) > VoyageContextualizedSafeRequestBytes {
 			if err := flush(); err != nil {
-				return nil, err
+				return answered(results, err), err
 			}
 		}
 		requestBytes += len(text)
@@ -481,7 +486,7 @@ func (e *VoyageEmbedder) EmbedDocumentBatchChunks(ctx context.Context, texts []s
 		shortIndexes = append(shortIndexes, i)
 	}
 	if err := flush(); err != nil {
-		return nil, err
+		return answered(results, err), err
 	}
 	return results, nil
 }

@@ -642,16 +642,14 @@ func (db *DB) deleteNodeInDatabase(ctx context.Context, target DatabaseAndStorag
 		return ErrClosed
 	}
 	storageEngine := target.Storage
-	embedQueue := db.embedQueue
 
 	db.mu.RUnlock()
 
 	if err := storageEngine.DeleteNode(ctx, storage.NodeID(id)); err != nil {
 		return err
 	}
-	if embedQueue != nil && target.Name == db.defaultDatabaseName() {
-		embedQueue.Enqueue(id)
-	}
+	// With write-behind, the storage reports the deletion only once it is in the store.
+	db.embeddingNodesGone(storage.QualifiedEntityID(storageEngine, id), false)
 	// The refresh reads the deletion, and waits for any in-flight build to
 	// finish so a stale scan cannot re-add the deleted node.
 	if err := search.RefreshIndexes(ctx, dbRefreshScope{db: db, dbName: target.Name, storage: storageEngine}, search.RefreshRequest{Node: storage.NodeID(id)}); err != nil && !db.shouldIgnoreSearchIndexingError(err) {
@@ -1445,6 +1443,7 @@ const restoreEmbeddingDrainTimeout = 30 * time.Second
 // the current engine does not provide native restore support. The embedding
 // worker is held for the duration, so it neither reads nor drops pending
 // nodes of a store being replaced, and scans the restored store afterwards.
+// A pause of automatic embedding, or its absence, stays as it was before.
 //
 // Example:
 //
@@ -1472,6 +1471,7 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 			return localizedError(localization.NornicDBCoreBackupReadFailed(err), err)
 		}
 		if !isJSON {
+			replaced := false
 			err = db.withRestoreWriteLock(func() error {
 				// Rebuilds need physical reads, but queries cannot safely use
 				// incomplete temporal indexes or MVCC heads.
@@ -1499,6 +1499,7 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 					}
 					return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
 				}
+				replaced = true
 				// The replacement has committed. A disconnected request must not
 				// interrupt the derived state needed to serve the restored store.
 				settleCtx := db.LifetimeContext()
@@ -1540,6 +1541,9 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 				}
 				return nil
 			})
+			if replaced && embedQueue != nil {
+				embedQueue.storeReplaced(db.nodesIn(db.storage)) // the one that restorable is
+			}
 			if errors.Is(err, storage.ErrNotImplemented) {
 				goto legacyJSONRestore
 			}
@@ -1547,7 +1551,7 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 				return err
 			}
 			db.restartSearchAfterRestore()
-			return nil
+			return db.keepEmbeddingPause(db.LifetimeContext())
 		}
 	}
 

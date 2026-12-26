@@ -76,7 +76,7 @@ export async function fixture(page) {
    data=state.queryGraph&&!query.includes('SHOW DATABASES')?{results:[{columns:['n','r','m'],data:[{row:[{elementId:'4:catalog:record-1',labels:node.labels,properties:node.properties},{elementId:'5:catalog:edge-1',type:'LINKS_TO',startNodeElementId:'4:catalog:record-1',endNodeElementId:'4:catalog:record-2',properties:{weight:2}},{elementId:'4:catalog:record-2',labels:['Guide'],properties:{title:'Vector indexing'}}]}]}],errors:[]}:query.includes('SHOW DATABASES') ? {results:[{columns:['name'],data:databases.map(db=>({row:[db.name]}))}],errors:[]} : {results:[{columns:['n'],data:[{row:[{elementId:'record-1',labels:node.labels,properties:node.properties}],meta:[]}]}],errors:[]};
    }
   }
-  else if(p==='/nornicdb/embed/stats')data={enabled:true,total_embeddings:12800,pending_nodes:40,stats:{running:false,processed:120,failed:0}};
+  else if(p==='/nornicdb/embed/stats')data={enabled:true,total_embeddings:12800,pending_nodes:40,stats:{running:false,processed:120,failed:0,paused:Boolean(state.embedPaused)}};
   else if(p==='/nornicdb/embed/trigger'){state.requests.push(url);data={accepted:true,database:url.searchParams.get('database'),message:'Regeneration accepted'};status=202;}
   else if(p.endsWith('/neighborhood')){const id=request.postDataJSON()?.node_ids?.[0]||node.id;data={nodes:[id===node.id?node:{...node,id,properties:{title:'Vector indexing'}}],edges:[],meta:{database:'catalog',node_count:1,edge_count:0,truncated:false}};}
   else if(p.endsWith('/mvcc/status'))data={database:'catalog',enabled:true,running:true,automatic:true,paused:false,cycle_interval:'30s',pressure_band:'normal',snapshot_readers:[]};

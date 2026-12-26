@@ -88,6 +88,8 @@
   other: "el cuerpo del procedimiento no puede estar vacío"
 - id: cypherprocedures.already_exists
   other: "el procedimiento {{.Procedure}} ya existe"
+- id: cypherprocedures.built_in_only
+  other: "el procedimiento {{.Procedure}} está integrado y no se puede reemplazar"
 - id: cypherprocedures.encode_record_failed
   other: "no se pudo codificar el registro del procedimiento: {{.Cause}}"
 - id: cypherprocedures.update_catalog_failed

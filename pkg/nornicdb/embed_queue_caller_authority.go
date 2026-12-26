@@ -3,8 +3,8 @@ package nornicdb
 import (
 	"context"
 	"errors"
+	"slices"
 
-	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -121,59 +121,35 @@ func (ew *EmbedWorker) clearCallerAuthoritiesLocked() {
 	ew.callerJobCount.Store(0)
 }
 
-// admitSubmission is the single owner of the caller-authority revalidation
-// performed at the provider submission boundary. Service-originated nodes pass
-// through unchanged. When the batch carries caller provenance, each caller
-// operation represented in it revalidates its own nodes once; a refusal records
-// the refusal on the existing terminal-failure owner and releases the claim
-// without sending any text. Nodes from other operations and from managed work
-// are unaffected.
-func (ew *EmbedWorker) admitSubmission(nodes []*storage.Node, allProperties bool) ([]*storage.Node, bool) {
-	if len(nodes) == 0 {
-		return nodes, false
+// unauthorizedSubmissions is the single owner of the caller-authority check performed
+// before a provider request. Service-originated nodes have no caller to ask. Each caller
+// operation represented in nodes revalidates its own nodes once. The result names, by
+// index, the nodes that a caller does not permit, and why; nodes from other operations and
+// from managed work are unaffected.
+func (ew *EmbedWorker) unauthorizedSubmissions(nodes []*storage.Node, allProperties bool) map[int]error {
+	if ew.callerJobCount.Load() == 0 && !slices.ContainsFunc(nodes, interruptedCallerAttempt) {
+		return nil
 	}
-	if ew.callerJobCount.Load() == 0 {
-		anyCaller := false
-		for _, node := range nodes {
-			anyCaller = anyCaller || interruptedCallerAttempt(node)
-		}
-		if !anyCaller {
-			return nodes, false
-		}
-	}
-	groups := make(map[*callerEmbeddingJob][]*storage.Node)
-	admitted := make([]*storage.Node, 0, len(nodes))
-	var interrupted []*storage.Node
+	refused := make(map[int]error)
+	asked := make(map[*callerEmbeddingJob][]int)
 	ew.claimMu.Lock()
-	for _, node := range nodes {
-		job := ew.callerJobs[string(node.ID)]
-		if job == nil {
-			if interruptedCallerAttempt(node) {
-				interrupted = append(interrupted, node)
-			} else {
-				admitted = append(admitted, node)
-			}
-			continue
+	for i, node := range nodes {
+		if job := ew.callerJobs[string(node.ID)]; job != nil {
+			asked[job] = append(asked[job], i)
+		} else if interruptedCallerAttempt(node) {
+			refused[i] = ErrEmbeddingSubmissionRefused
 		}
-		groups[job] = append(groups[job], node)
 	}
 	ew.claimMu.Unlock()
-	refused := len(interrupted) > 0
-	for _, node := range interrupted {
-		ew.refuseSubmission(node, ErrEmbeddingSubmissionRefused)
-	}
 	ctx := ew.embeddingAuthorityContext(allProperties)
-	for job, callerNodes := range groups {
-		if err := job.authority.RevalidateEmbeddingJob(ctx, callerNodes); err != nil {
-			refused = true
-			for _, node := range callerNodes {
-				ew.refuseSubmission(node, err)
+	for job, indexes := range asked {
+		if err := job.authority.RevalidateEmbeddingJob(ctx, selected(nodes, indexes)); err != nil {
+			for _, i := range indexes {
+				refused[i] = submissionRefusal(err)
 			}
-			continue
 		}
-		admitted = append(admitted, callerNodes...)
 	}
-	return admitted, refused
+	return refused
 }
 
 func (ew *EmbedWorker) revalidateEmbeddingResult(node *storage.Node, allProperties bool) error {
@@ -200,13 +176,14 @@ func (ew *EmbedWorker) refuseSubmission(node *storage.Node, cause error) {
 }
 
 func (ew *EmbedWorker) recordEmbeddingRefusal(node *storage.Node, cause error) {
-	if cause == nil {
-		cause = ErrEmbeddingSubmissionRefused
+	ew.markNodeEmbeddingFailed(ew.ctx, node.ID, submissionRefusal(cause), node)
+}
+
+func submissionRefusal(cause error) error {
+	if errors.Is(cause, ErrEmbeddingSubmissionRefused) {
+		return cause
 	}
-	if !errors.Is(cause, ErrEmbeddingSubmissionRefused) {
-		cause = errors.Join(ErrEmbeddingSubmissionRefused, cause)
-	}
-	ew.markNodeEmbeddingFailed(ew.ctx, node.ID, cause, node)
+	return errors.Join(ErrEmbeddingSubmissionRefused, cause)
 }
 
 // RegenerateDatabaseEmbeddingsForCaller queues existing managed vectors for
@@ -241,26 +218,29 @@ func (ew *EmbedWorker) regenerateEmbeddingsForCaller(ctx context.Context, databa
 		if err := ctx.Err(); err != nil {
 			return queued, err
 		}
+		if decision := ew.decide(id, nil); decision == embeddingLeftOut || decision.passedOver() {
+			continue // the whole database: no provider is asked for
+		}
 		node, err := ew.readEmbeddingNode(ctx, id, true)
-		if errors.Is(err, storage.ErrNotFound) {
+		if nodeGone(node, err) {
 			continue
 		}
 		if err != nil {
 			return queued, err
 		}
-		if !ew.admitsEmbedding(id) {
-			continue
-		}
 		provider, err := ew.selectEmbeddingProvider().resolve(id)
 		if err != nil {
 			return queued, ew.redactFailure(id, err)
 		}
-		if provider == nil {
+		if !provider.Loaded() {
 			continue
 		}
-		properties, consumesProperties := provider.(embed.DocumentPropertyChunkEmbedder)
-		if err := authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(consumesProperties && properties.UsesDocumentProperties()), []*storage.Node{node}); err != nil {
+		if err := authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(provider.TakesProperties()), []*storage.Node{node}); err != nil {
 			continue
+		}
+		embeddingutil.InvalidateManagedEmbeddings(node) // judged as it is after the reset
+		if decision := ew.decide(id, node); decision == embeddingLeftOut || decision.passedOver() {
+			continue // its vectors would not be made again
 		}
 		if err := ew.resetCallerEmbedding(node, job); errors.Is(err, storage.ErrEmbeddingSourceChanged) {
 			continue
@@ -273,14 +253,15 @@ func (ew *EmbedWorker) regenerateEmbeddingsForCaller(ctx context.Context, databa
 	return queued, nil
 }
 
+// resetCallerEmbedding stores a node whose managed embeddings were invalidated, and queues it.
 func (ew *EmbedWorker) resetCallerEmbedding(node *storage.Node, job *callerEmbeddingJob) error {
-	embeddingutil.InvalidateManagedEmbeddings(node)
 	if job != nil {
 		node.EmbedMeta = map[string]any{storage.EmbeddingCallerPendingKey: true}
 	}
 	if err := ew.commitNodeReset(node, job); err != nil {
 		return err
 	}
+	ew.forgetRecentEmbeddings(embeddingNodes{id: string(node.ID)})
 	ew.addNodeToPendingEmbeddings(node.ID)
 	return nil
 }

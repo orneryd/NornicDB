@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -23,10 +25,6 @@ const (
 	defaultEmbedChunkSize    = 8192
 	defaultEmbedChunkOverlap = 50
 )
-
-type deterministicTextChunker interface {
-	ChunkText(text string, maxTokens, overlap int) ([]string, error)
-}
 
 // EmbedWorker manages async embedding generation using a pull-based model.
 // Enqueue wakes sleeping workers; a long recovery scan finds missed writes.
@@ -75,13 +73,17 @@ type EmbedWorker struct {
 	// while one does, it claims no nodes and doesn't scan the store.
 	restoreHolds         atomic.Int32
 	pendingScanRequested atomic.Bool
-	embeddingAdmission   atomic.Pointer[func(storage.NodeID) bool] // per-database generation gate
+	embeddingAdmission   atomic.Pointer[func(storage.NodeID, *storage.Node) embeddingDecision] // DB.decideNodeEmbedding
 
 	// Recently processed node IDs to prevent re-processing before DB commit is visible
 	// This prevents the same node being processed multiple times in quick succession
 	recentlyProcessed  map[string]recentNodeEmbedding
 	nodeUpdates        map[string]struct{} // mu; mutation notifications consumed by retry owner
 	nodeUpdatesPending atomic.Bool
+	// nodeDeletions journals what the storage has deleted until claimMu is free: the ID
+	// of a node, or a prefix (true) of the IDs of all of them.
+	nodeDeletions        map[string]bool // mu
+	nodeDeletionsPending atomic.Bool
 
 	// Track nodes we've already logged as skipped (to avoid log spam)
 	loggedSkip map[string]bool
@@ -98,11 +100,14 @@ type EmbedWorker struct {
 	claimMu       sync.Mutex
 	claimedNodes  map[string]*nodeEmbeddingAttempt
 	claimSequence uint64
+	// writtenMeanwhile are nodes that were written between their claim and their request.
+	writtenMeanwhile map[storage.NodeID]struct{} // claimMu
 	// Provider setters linearize against sidecar commit and publication.
 	providerWriteMu sync.RWMutex
 
 	nodeRetries   map[storage.NodeID]*nodeEmbeddingRetry // claimMu: retry ownership until an accepted outcome
 	retrySequence uint64                                 // claimMu: FIFO failure order, independent of deadline
+	retryCount    atomic.Int64                           // of nodeRetries, for a write (nodeWritten)
 
 	// callerJobs records the caller operation that caused a requeued attempt.
 	// Nodes without a record are service (managed) work. callerJobCount lets the
@@ -127,6 +132,7 @@ type EmbedWorker struct {
 	// potentially expensive on large datasets and can contend with write traffic.
 	refreshMu     sync.Mutex
 	lastRefreshAt time.Time
+	refreshFailed bool // the last scan; its request is still open
 
 	// shouldYield reports whether foreground request pressure is high enough that
 	// background embedding should pause. This keeps tx/commit hot path prioritized.
@@ -176,6 +182,10 @@ type EmbedWorkerConfig struct {
 	// DeferWorkerStart, when true, creates the queue but does not start worker goroutines.
 	// Call StartWorkers() once startup configuration is ready.
 	DeferWorkerStart bool
+
+	// Paused, when set, reports an administrator's pause (DB.SetEmbeddingPaused).
+	// While it does, workers claim no node; its owner calls pauseChanged.
+	Paused func() bool
 }
 
 // DefaultEmbedWorkerConfig returns sensible defaults.
@@ -311,10 +321,6 @@ func (ew *EmbedWorker) SetEmbedderResolver(resolver func(storage.NodeID) (embed.
 	ew.signalTrigger()
 }
 
-func (ew *EmbedWorker) resolveEmbedder(nodeID storage.NodeID) (embed.Embedder, error) {
-	return ew.selectEmbeddingProvider().resolve(nodeID)
-}
-
 // SetOnEmbedded sets a callback to be called after a node is embedded.
 // Use this to update search indexes. Publication finishes before a provider
 // change can take effect, so the callback must not wait for a provider change.
@@ -335,6 +341,19 @@ func (ew *EmbedWorker) SetShouldYield(fn func() bool) {
 	ew.mu.Lock()
 	ew.shouldYield = fn
 	ew.mu.Unlock()
+	ew.signalAllWorkers()
+}
+
+// pausedByAdministrator asks the one owner of the pause, so a queue has no state of
+// its own that a new queue would have to take over.
+func (ew *EmbedWorker) pausedByAdministrator() bool {
+	return ew.config != nil && ew.config.Paused != nil && ew.config.Paused()
+}
+
+// pauseChanged tells the workers that the answer of config.Paused has changed. After a
+// pause no request leaves any more. Those that have left are still answered and saved.
+func (ew *EmbedWorker) pauseChanged() {
+	ew.awaitQuestions()
 	ew.signalAllWorkers()
 }
 
@@ -425,6 +444,7 @@ type WorkerStats struct {
 	Processed int  `json:"processed"`
 	Failed    int  `json:"failed"`
 	Parked    int  `json:"parked"`
+	Paused    bool `json:"paused"` // by an administrator (DB.SetEmbeddingPaused)
 }
 
 // EmbeddingFailure describes a node parked after a terminal provider error.
@@ -483,6 +503,7 @@ func (ew *EmbedWorker) statsWithPending(pending int) WorkerStats {
 		Processed: int(ew.processed.Load()),
 		Failed:    int(ew.failed.Load()),
 		Parked:    int(ew.parked.Load()),
+		Paused:    ew.pausedByAdministrator(),
 	}
 }
 
@@ -551,8 +572,8 @@ func (ew *EmbedWorker) RetryParkedEmbeddingFailures(ctx context.Context, ids []s
 		}
 		node, err := ew.readEmbeddingNode(ctx, failure.NodeID, callerBound)
 		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
+			if nodeGone(node, err) || errors.Is(err, multidb.ErrDatabaseOffline) {
+				continue // the marker of a node that can't be read now stays for a later retry
 			}
 			return retried, err
 		}
@@ -560,6 +581,7 @@ func (ew *EmbedWorker) RetryParkedEmbeddingFailures(ctx context.Context, ids []s
 		if node.EmbedMeta["embedding_failed"] != true {
 			return retried, storage.ErrEmbeddingSourceChanged
 		}
+		embeddingutil.InvalidateManagedEmbeddings(node)
 		if err := ew.resetCallerEmbedding(node, job); err != nil {
 			return retried, err
 		}
@@ -855,14 +877,17 @@ func (ew *EmbedWorker) worker(gen *lifecycle.WorkLifetime) {
 		if ew.work.Closing() || ew.ctx.Err() != nil {
 			return
 		}
-		paused := ew.embeddingPaused()
+		// An administrator's pause does not keep the index from being refreshed:
+		// the nodes found count as waiting.
+		yielded := ew.mustYield()
+		paused := yielded
 		if ew.currentEmbedder() != nil && !paused {
 			// Refresh the pending embeddings index on startup to catch any nodes
 			// that need embedding (e.g., after restart, bulk import, or cleared embeddings).
 			// Run this once for the whole worker pool to avoid duplicate startup scans/logs.
 			ew.initialScanMu.Lock()
 			ew.mu.Lock()
-			requestedScan := ew.pendingScanRequested.Swap(false)
+			requestedScan := ew.takeScanRequest()
 			doInitialScan := !ew.initialScanDone || requestedScan
 			if doInitialScan {
 				ew.initialScanDone = true
@@ -883,12 +908,17 @@ func (ew *EmbedWorker) worker(gen *lifecycle.WorkLifetime) {
 
 		// Only the foreground-pressure callback needs a readiness recheck: its
 		// owner can change the answer without sending a notification. This does
-		// not read storage. Model loading, restore release and writes signal us.
+		// not read storage. Model loading, restore release, the end of an
+		// administrator's pause and writes signal us.
 		// A pass that observed pressure must retain its bounded readiness retry
 		// even if the pressure clears before this final sample.
+		// During an administrator's pause that is so only if the scan above had to wait.
 		paused = ew.embeddingPaused() || paused
 		delay := recoveryInterval
-		if paused && ew.restoreHolds.Load() == 0 {
+		if ew.scanFailed() {
+			delay = minRefreshOnEmptyInterval
+		}
+		if paused && ew.restoreHolds.Load() == 0 && (yielded || !ew.pausedByAdministrator()) {
 			delay = time.Second
 		}
 		if !paused {
@@ -929,8 +959,14 @@ func (ew *EmbedWorker) waitForWorkDelay(delay time.Duration) bool {
 }
 
 // embeddingPaused is shared by every provider/batching path, so none can
-// claim nodes while a restore or foreground-pressure pause is active.
+// claim nodes while a restore, foreground-pressure or administrator's pause
+// is active.
 func (ew *EmbedWorker) embeddingPaused() bool {
+	return ew.pausedByAdministrator() || ew.mustYield()
+}
+
+// mustYield reports whether a restore or foreground requests need the store.
+func (ew *EmbedWorker) mustYield() bool {
 	if ew.restoreHolds.Load() > 0 {
 		return true
 	}
@@ -955,7 +991,7 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 			ew.reconcileClusteringProgress(batchProcessed, false)
 			return embedBatchIdle
 		}
-		if !ew.embeddingPaused() && ew.pendingScanRequested.Swap(false) {
+		if !ew.embeddingPaused() && ew.takeScanRequest() {
 			ew.refreshEmbeddingIndexIfDue(true)
 		}
 		select {
@@ -993,9 +1029,10 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 	}
 }
 
-// nodeGone reports whether a pending node's read found it deleted: not
-// found, or no node without an error. A failed read (for example while a
-// restore replaces the store) isn't, and the node stays pending.
+// nodeGone is the one place that tells a deleted node from one that can't be read or
+// saved now: its database is stopped, being opened or closed, a restore replaces the
+// store, or the read has failed. Only a deleted one is dropped; any other stays where it is
+// and is embedded later. A database that was dropped has no nodes any more.
 func nodeGone(node *storage.Node, err error) bool {
 	return errors.Is(err, storage.ErrNotFound) || err == nil && node == nil
 }
@@ -1044,6 +1081,9 @@ func (ew *EmbedWorker) processNextBatchResult() embedBatchResult {
 		return embedBatchPaused
 	}
 	worked, err := ew.processNextReadyBatch()
+	if errors.Is(err, storage.ErrPendingNodeUnreadable) {
+		return embedBatchIdle // the scan after an empty pass reports it and is repeated
+	}
 	if err != nil {
 		return embedBatchPaused
 	}
@@ -1053,47 +1093,29 @@ func (ew *EmbedWorker) processNextBatchResult() embedBatchResult {
 	return embedBatchIdle
 }
 
+// processNextReadyBatch claims nodes, finds the provider of each, and sends those of one
+// provider together if it takes several documents in a call.
 func (ew *EmbedWorker) processNextReadyBatch() (bool, error) {
 	selection := ew.selectEmbeddingProvider()
-	hasResolver, embedder := selection.resolver != nil, selection.provider
-	if hasResolver {
-		return ew.processNextResolvedBatch(selection)
-	}
-	if provider, ok := embedder.(embed.DocumentPropertyChunkEmbedder); ok && provider.UsesDocumentProperties() {
-		return ew.processNextNode(selection)
-	}
-	if batcher, ok := embedder.(embed.DocumentBatchChunkEmbedder); ok && ew.config.EmbedBatchSize > 1 {
-		if _, indexed := ew.storage.(EmbeddingIndexManager); indexed {
-			return ew.processNextDocumentBatch(embedder, batcher, selection)
+	limit := max(1, ew.config.EmbedBatchSize)
+	if selection.resolver == nil {
+		provider := embed.InBackground(selection.provider)
+		if _, indexed := ew.storage.(EmbeddingIndexManager); !indexed || provider.TakesProperties() || !provider.TakesBatches() {
+			limit = 1
 		}
 	}
-	return ew.processNextNode(selection)
-}
-
-func (ew *EmbedWorker) processNextResolvedBatch(selections ...embeddingSelection) (bool, error) {
-	limit := ew.config.EmbedBatchSize
-	if limit < 1 {
-		limit = 1
-	}
-	nodes, skipped, err := ew.claimNodeBatch(limit, ew.embeddingSelection(selections))
+	nodes, progressed, err := ew.claimNodeBatch(limit, selection)
 	if err != nil {
 		return false, err
 	}
-	if len(nodes) == 0 {
-		return skipped, nil
+	type group struct {
+		provider embed.Background
+		nodes    []*storage.Node
 	}
-
-	progressed := skipped
-	type resolvedGroup struct {
-		provider        embed.Embedder
-		batcher         embed.DocumentBatchChunkEmbedder
-		propertyBatcher embed.DocumentPropertyBatchChunkEmbedder
-		nodes           []*storage.Node
-	}
-	groups := make(map[string]*resolvedGroup)
+	var groups []*group
 	for _, node := range nodes {
 		provider, err := ew.resolveAttemptEmbedder(node)
-		if err != nil || provider == nil {
+		if err != nil || !provider.Loaded() {
 			if err == nil {
 				err = errors.New("embedding provider is not configured")
 			}
@@ -1101,255 +1123,19 @@ func (ew *EmbedWorker) processNextResolvedBatch(selections ...embeddingSelection
 			ew.releaseNodeClaim(node.ID)
 			continue
 		}
-		if structured, ok := provider.(embed.DocumentPropertyChunkEmbedder); ok && structured.UsesDocumentProperties() {
-			propertyBatcher, batchOK := provider.(embed.DocumentPropertyBatchChunkEmbedder)
-			if !batchOK || limit == 1 {
-				progressed = ew.processClaimedNode(node, provider) || progressed
-				continue
-			}
-			key := fmt.Sprintf("%T:%p", provider, provider)
-			group := groups[key]
-			if group == nil {
-				group = &resolvedGroup{provider: provider, propertyBatcher: propertyBatcher}
-				groups[key] = group
-			}
-			group.nodes = append(group.nodes, node)
-			continue
-		}
-		batcher, ok := provider.(embed.DocumentBatchChunkEmbedder)
-		if !ok || limit == 1 {
-			progressed = ew.processClaimedNode(node, provider) || progressed
-			continue
-		}
-		key := fmt.Sprintf("%T:%p", provider, provider)
-		group := groups[key]
-		if group == nil {
-			group = &resolvedGroup{provider: provider, batcher: batcher}
-			groups[key] = group
-		}
-		group.nodes = append(group.nodes, node)
-	}
-
-	opts := embeddingutil.EmbedTextOptionsFromFields(ew.config.PropertiesInclude, ew.config.PropertiesExclude, ew.config.IncludeLabels)
-	for _, group := range groups {
-		admittedNodes, admittedRefusal := ew.admitSubmission(group.nodes, group.propertyBatcher != nil)
-		group.nodes = admittedNodes
-		progressed = progressed || admittedRefusal
-		if len(group.nodes) == 0 {
-			continue
-		}
-
-		sources := make([]embeddingutil.EmbedText, len(group.nodes))
-		texts := make([]string, len(group.nodes))
-		for index, node := range group.nodes {
-			sources[index] = embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts)
-			texts[index] = sources[index].Text
-		}
-		var results []*embed.DocumentChunkResult
-		var resultErrors []error
-		if group.propertyBatcher != nil {
-			properties := make([]map[string]any, len(group.nodes))
-			for index, node := range group.nodes {
-				properties[index] = ew.providerProperties(node)
-			}
-			results, resultErrors = ew.embedDocumentPropertyBatchIsolated(group.propertyBatcher, texts, properties)
+		if known := slices.IndexFunc(groups, func(g *group) bool { return g.provider.Key() == provider.Key() }); known >= 0 {
+			groups[known].nodes = append(groups[known].nodes, node)
 		} else {
-			results, resultErrors = ew.embedDocumentBatchIsolated(group.batcher, texts)
-		}
-		for _, resultErr := range resultErrors {
-			if resultErr != nil {
-				diagnosticErr := resultErr
-				for _, node := range group.nodes {
-					diagnosticErr = ew.redactFailure(node.ID, diagnosticErr)
-				}
-				fmt.Printf("⚠️  Failed to embed %d-node batch: %s\n", len(group.nodes), compactWorkerError(diagnosticErr, 300))
-				break
-			}
-		}
-		for index, node := range group.nodes {
-			result := documentNodeEmbeddingResult(results[index], resultErrors[index])
-			progressed = ew.persistEmbeddedNode(node, sources[index], result, group.provider) || progressed
-			ew.releaseNodeClaim(node.ID)
+			groups = append(groups, &group{provider, []*storage.Node{node}})
 		}
 	}
-	if progressed {
+	for _, group := range groups {
+		progressed = ew.sendNodes(group.provider, group.nodes, limit > 1 && group.provider.TakesBatches()) || progressed
+	}
+	if progressed && limit > 1 { // a single node does so when it is saved
 		ew.signalTrigger()
 	}
 	return progressed, nil
-}
-
-func (ew *EmbedWorker) processNextNode(selections ...embeddingSelection) (bool, error) {
-	// Check for cancellation at the start
-	select {
-	case <-ew.ctx.Done():
-		return false, nil
-	default:
-	}
-
-	if ew.embeddingPaused() {
-		return false, nil
-	}
-
-	node, progressed, err := ew.claimNextNodeResult(ew.embeddingSelection(selections))
-	if err != nil {
-		return false, err
-	}
-	if node == nil {
-		return progressed, nil
-	}
-
-	// Check for cancellation before processing
-	select {
-	case <-ew.ctx.Done():
-		ew.releaseNodeClaim(node.ID)
-		return false, nil
-	default:
-	}
-
-	fmt.Printf("🔄 Processing node %s for embedding...\n", node.ID)
-
-	provider, resolveErr := ew.resolveAttemptEmbedder(node)
-	if resolveErr != nil || provider == nil {
-		if resolveErr == nil {
-			resolveErr = errors.New("embedding provider is not configured")
-		}
-		progressed := ew.failNodeEmbedding(node, resolveErr)
-		ew.releaseNodeClaim(node.ID)
-		return progressed, nil
-	}
-	return ew.processClaimedNode(node, provider), nil
-}
-
-func (ew *EmbedWorker) processClaimedNode(node *storage.Node, provider embed.Embedder) bool {
-	propertyEmbedder, usesProperties := provider.(embed.DocumentPropertyChunkEmbedder)
-	usesProperties = usesProperties && propertyEmbedder.UsesDocumentProperties()
-
-	// Caller-caused input is revalidated at the submission boundary; a refusal
-	// is a durable outcome and never reaches the provider.
-	if admitted, refused := ew.admitSubmission([]*storage.Node{node}, usesProperties); len(admitted) == 0 {
-		return refused // refuseSubmission already released the claim.
-	}
-	defer ew.releaseNodeClaim(node.ID)
-
-	// Build text for embedding (labels and properties per config include/exclude)
-	opts := embeddingutil.EmbedTextOptionsFromFields(ew.config.PropertiesInclude, ew.config.PropertiesExclude, ew.config.IncludeLabels)
-	source := embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts)
-	text := source.Text
-
-	// Embed documents through the provider-managed document path when available.
-	// Voyage contextualized mode uses this to return provider-generated chunks;
-	// other providers fall back to deterministic local chunking + micro-batches.
-	var result nodeEmbeddingResult
-	if usesProperties {
-		document, err := propertyEmbedder.EmbedDocumentPropertyChunks(ew.ctx, text, ew.providerProperties(node), ew.config.ChunkSize, ew.config.ChunkOverlap)
-		ew.waitAfterProviderRequest()
-		result = documentNodeEmbeddingResult(document, err)
-	} else {
-		result.chunks, result.vectors, result.metadata, result.err = ew.embedDocumentWith(provider, text, node.ID)
-	}
-
-	return ew.persistEmbeddedNode(node, source, result, provider)
-}
-
-// processNextDocumentBatch embeds a batch of nodes with batcher, the batch
-// interface of provider. The whole batch is attributed to that one provider
-// (retry gate, outcome, persisted metadata), even if SetEmbedder replaces the
-// worker's embedder meanwhile.
-func (ew *EmbedWorker) processNextDocumentBatch(provider embed.Embedder, batcher embed.DocumentBatchChunkEmbedder, selections ...embeddingSelection) (bool, error) {
-	select {
-	case <-ew.ctx.Done():
-		return false, nil
-	default:
-	}
-
-	limit := ew.config.EmbedBatchSize
-	nodes, skipped, err := ew.claimNodeBatch(limit, ew.embeddingSelection(selections))
-	if err != nil {
-		return false, err
-	}
-	if len(nodes) == 0 {
-		return skipped, nil
-	}
-
-	progressed := skipped
-	nodes, admittedRefusal := ew.admitSubmission(nodes, false)
-	progressed = progressed || admittedRefusal
-	if len(nodes) == 0 {
-		if progressed {
-			ew.signalTrigger()
-		}
-		return progressed, nil
-	}
-	opts := embeddingutil.EmbedTextOptionsFromFields(ew.config.PropertiesInclude, ew.config.PropertiesExclude, ew.config.IncludeLabels)
-	sources := make([]embeddingutil.EmbedText, len(nodes))
-	texts := make([]string, len(nodes))
-	for i, node := range nodes {
-		sources[i] = embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts)
-		texts[i] = sources[i].Text
-	}
-	results, resultErrors := ew.embedDocumentBatchIsolated(batcher, texts)
-	for i, node := range nodes {
-		result := documentNodeEmbeddingResult(results[i], resultErrors[i])
-		progressed = ew.persistEmbeddedNode(node, sources[i], result, provider) || progressed
-		ew.releaseNodeClaim(node.ID)
-	}
-	if progressed {
-		ew.signalTrigger()
-	}
-	return progressed, nil
-}
-
-func (ew *EmbedWorker) embedDocumentBatchIsolated(batcher embed.DocumentBatchChunkEmbedder, texts []string) ([]*embed.DocumentChunkResult, []error) {
-	return ew.embedDocumentResultsIsolated(len(texts), func(start, end int) ([]*embed.DocumentChunkResult, error) {
-		return batcher.EmbedDocumentBatchChunks(ew.ctx, texts[start:end], ew.config.ChunkSize, ew.config.ChunkOverlap)
-	})
-}
-
-func (ew *EmbedWorker) embedDocumentPropertyBatchIsolated(batcher embed.DocumentPropertyBatchChunkEmbedder, texts []string, properties []map[string]any) ([]*embed.DocumentChunkResult, []error) {
-	return ew.embedDocumentResultsIsolated(len(texts), func(start, end int) ([]*embed.DocumentChunkResult, error) {
-		return batcher.EmbedDocumentPropertyBatchChunks(
-			ew.ctx,
-			texts[start:end],
-			properties[start:end],
-			ew.config.ChunkSize,
-			ew.config.ChunkOverlap,
-		)
-	})
-}
-
-func (ew *EmbedWorker) embedDocumentResultsIsolated(count int, request func(start, end int) ([]*embed.DocumentChunkResult, error)) ([]*embed.DocumentChunkResult, []error) {
-	results := make([]*embed.DocumentChunkResult, count)
-	errs := make([]error, count)
-	if count == 0 {
-		return results, errs
-	}
-	var run func(start, end int)
-	run = func(start, end int) {
-		batch, err := request(start, end)
-		ew.waitAfterProviderRequest()
-		if err == nil && len(batch) == end-start {
-			copy(results[start:end], batch)
-			return
-		}
-		if retryable, classified := embeddingErrorRetryability(err); err != nil && classified && retryable {
-			for i := start; i < end; i++ {
-				errs[i] = err
-			}
-			return
-		}
-		if end-start > 1 {
-			mid := start + (end-start)/2
-			run(start, mid)
-			run(mid, end)
-			return
-		}
-		if err == nil {
-			err = fmt.Errorf("embedding document count mismatch: got %d, expected 1", len(batch))
-		}
-		errs[start] = err
-	}
-	run(0, count)
-	return results, errs
 }
 
 func (ew *EmbedWorker) waitAfterProviderRequest() {
@@ -1391,7 +1177,7 @@ func (ew *EmbedWorker) writeEmbeddedNode(node *storage.Node) bool {
 		fmt.Printf("🔁 Node %s changed while it was being embedded; re-embedding its new content\n", node.ID)
 		return true // releaseNodeClaim alone restores MAIN, exactly once.
 	}
-	if errors.Is(updateErr, storage.ErrNotFound) {
+	if nodeGone(node, updateErr) {
 		// Node was deleted - remove from pending index and skip.
 		fmt.Printf("⚠️  Node %s was deleted before embedding could be saved - skipping\n", node.ID)
 		ew.markNodeEmbedded(node.ID)
@@ -1526,6 +1312,11 @@ func (ew *EmbedWorker) markNodeEmbeddingFailed(ctx context.Context, nodeID stora
 			ew.rejectNodeOutcome(nodeID)
 			return
 		}
+		if nodeGone(node, updateErr) {
+			ew.markNodeEmbedded(nodeID)
+			ew.dropNodeEmbeddingRetry(nodeID)
+			return
+		}
 		fmt.Printf("⚠️  Failed to persist permanent embedding failure for node %s: %s; re-queuing\n", nodeID, compactWorkerError(updateErr, 300))
 		// The attempt owner keeps this DLQ entry retryable until the marker
 		// commits. Re-added MAIN markers cannot hide it from draining.
@@ -1564,7 +1355,8 @@ func (ew *EmbedWorker) claimNextNodeResultFrom(mainOnly bool, selections ...embe
 	ew.claimMu.Lock()
 	defer ew.claimMu.Unlock()
 	ew.applyNodeUpdatesLocked()
-	if selection.generation != ew.embeddingEpoch.Load() {
+	// The pause is asked for each claim: it can come while a batch is filled.
+	if selection.generation != ew.embeddingEpoch.Load() || ew.pausedByAdministrator() {
 		return nil, false, nil
 	}
 
@@ -1585,16 +1377,27 @@ func (ew *EmbedWorker) claimNextNodeResultFrom(mainOnly bool, selections ...embe
 
 	// Caller predicates may inspect properties outside the provider's input.
 	node, err := ew.readEmbeddingNode(ew.ctx, pendingID, ew.callerJobs[id] != nil)
-	if err != nil || node == nil {
-		// A deleted node needs no embedding; one that couldn't be read (for
-		// example while a restore replaces the store) stays pending, as in
-		// markNodeEmbeddingFailed.
-		if nodeGone(node, err) {
-			ew.dropNodeEmbeddingRetryLocked(pendingID)
-			ew.markNodeEmbedded(pendingID)
-			return nil, true, nil
-		}
-		return nil, false, err
+	decision := embeddingLeftOut // a deleted node
+	switch {
+	case errors.Is(err, multidb.ErrDatabaseOffline):
+		decision = embeddingStopped
+	case nodeGone(node, err):
+	case ew.storeUnusable(err):
+		return nil, false, err // no node can be read now
+	case err != nil:
+		ew.failNodeReadLocked(pendingID, err)
+		return nil, true, nil
+	default:
+		decision = ew.decide(pendingID, node)
+	}
+	switch {
+	case decision == embeddingLeftOut:
+		ew.dropNodeEmbeddingRetryLocked(pendingID)
+		ew.dropCallerAuthorityLocked(id)
+		ew.markNodeEmbedded(pendingID)
+		return nil, true, nil
+	case decision != embeddingSend: // since it was selected
+		return nil, decision.passedOver(), nil
 	}
 	if ew.wasRecentlyProcessed(node.ID) {
 		return nil, false, nil
@@ -1631,9 +1434,12 @@ func (ew *EmbedWorker) releaseNodeClaim(nodeID storage.NodeID, nextJob ...*calle
 		}
 	}
 	if claimed && (attempt.invalidated || attempt.token.ProviderGeneration != ew.embeddingEpoch.Load() || ew.ctx.Err() != nil) {
-		// An update needs another attempt; a deletion must not recreate its
-		// pending marker when the invalidated claim finishes.
-		if node, err := ew.embeddingSnapshot(nodeID); !nodeGone(node, err) {
+		// An update needs another attempt, unless the node is not embedded any more; a
+		// deletion must not recreate its pending marker when the invalidated claim finishes.
+		node, err := ew.embeddingSnapshot(nodeID)
+		if nodeGone(node, err) || err == nil && ew.decide(nodeID, node) == embeddingLeftOut {
+			ew.dropCallerAuthorityLocked(id)
+		} else {
 			ew.addNodeToPendingEmbeddings(nodeID)
 		}
 	}
@@ -1683,30 +1489,54 @@ func (ew *EmbedWorker) wasRecentlyProcessed(nodeID storage.NodeID) bool {
 // forgetDatabaseRecentEmbeddings allows explicitly cleared nodes to run again
 // without resetting workers or another database's recently-processed state.
 func (ew *EmbedWorker) forgetDatabaseRecentEmbeddings(database string) {
-	ew.mu.Lock()
-	defer ew.mu.Unlock()
-	for id := range ew.recentlyProcessed {
-		if strings.HasPrefix(id, database+":") {
-			delete(ew.recentlyProcessed, id)
-			delete(ew.loggedSkip, id)
-		}
-	}
+	ew.forgetRecentEmbeddings(nodesUnder(database + ":"))
 }
 
 // findNodeWithoutEmbedding finds a single node that needs embedding.
 // Uses efficient streaming iteration if available, falls back to AllNodes.
 func (ew *EmbedWorker) findNodeWithoutEmbedding(ctx context.Context) (*storage.Node, error) {
-	return storage.FindEmbeddingCandidate(ctx, ew.storage)
+	return storage.FindAdmittedEmbeddingCandidate(ctx, ew.storage, func(id storage.NodeID) bool {
+		return !ew.decide(id, nil).passedOver()
+	})
+}
+
+// takeScanRequest takes the request for a scan of the pending index, if one is open. The
+// request of a failed scan is taken again after the interval of the other scans, so a
+// lasting failure does not make the worker scan all the time.
+func (ew *EmbedWorker) takeScanRequest() bool {
+	ew.refreshMu.Lock()
+	defer ew.refreshMu.Unlock()
+	if ew.refreshFailed && time.Since(ew.lastRefreshAt) < minRefreshOnEmptyInterval {
+		return false
+	}
+	return ew.pendingScanRequested.Swap(false)
+}
+
+func (ew *EmbedWorker) scanFailed() bool {
+	ew.refreshMu.Lock()
+	defer ew.refreshMu.Unlock()
+	return ew.refreshFailed
 }
 
 // refreshEmbeddingIndex refreshes the pending embeddings index
 // to catch any nodes that were added during processing.
-// Returns the number of stale entries removed.
+// Returns the number of entries added. If it fails, nodes can be missing in the index,
+// so the scan is still asked for.
 func (ew *EmbedWorker) refreshEmbeddingIndex() int {
-	if mgr, ok := ew.storage.(EmbeddingIndexManager); ok {
-		return mgr.RefreshPendingEmbeddingsIndex()
+	if _, indexed := ew.storage.(EmbeddingIndexManager); !indexed {
+		return 0
 	}
-	return 0
+	added, err := storage.RefreshPendingEmbeddings(ew.ctx, ew.storage)
+	ew.refreshMu.Lock()
+	ew.refreshFailed = err != nil
+	ew.refreshMu.Unlock()
+	if err != nil {
+		ew.pendingScanRequested.Store(true)
+		if ew.ctx.Err() == nil {
+			fmt.Printf("⚠️  Scan for nodes needing embeddings failed, it will be repeated: %s\n", compactWorkerError(err, 300))
+		}
+	}
+	return added
 }
 
 // refreshEmbeddingIndexIfDue runs a full pending-index refresh at most once per
@@ -1737,94 +1567,42 @@ func (ew *EmbedWorker) addNodeToPendingEmbeddings(nodeID storage.NodeID) {
 	}
 }
 
-// embedChunksInBatches embeds chunks using bounded request sizes.
-// This avoids sending massive single EmbedBatch requests for large files.
-func (ew *EmbedWorker) embedChunksInBatches(chunks []string, nodeID storage.NodeID) ([][]float32, error) {
-	return ew.embedChunksInBatchesWith(ew.currentEmbedder(), chunks, nodeID)
-}
-
-func (ew *EmbedWorker) embedChunksInBatchesWith(provider embed.Embedder, chunks []string, nodeID storage.NodeID) ([][]float32, error) {
-	if len(chunks) == 0 {
-		return nil, nil
+// embedPieces has the pieces of one text embedded in requests of at most EmbedBatchSize.
+func (ew *EmbedWorker) embedPieces(provider embed.Background, ask func() error, pieces []string, id storage.NodeID) ([][]float32, error) {
+	size := ew.config.EmbedBatchSize
+	if size < 1 {
+		size = 32
 	}
-	batchSize := ew.config.EmbedBatchSize
-	if batchSize < 1 {
-		batchSize = 32
-	}
-	allEmbeddings := make([][]float32, 0, len(chunks))
-	for start := 0; start < len(chunks); start += batchSize {
-		end := start + batchSize
-		if end > len(chunks) {
-			end = len(chunks)
-		}
-		batch := chunks[start:end]
-		batchEmbeddings, err := ew.embedBatchWithRetryFor(provider, batch)
+	vectors := make([][]float32, 0, len(pieces))
+	for start := 0; start < len(pieces); start += size {
+		batch := pieces[start:min(start+size, len(pieces))]
+		answer, err := ew.sendPieces(provider, ask, batch)
 		if err != nil {
-			return nil, localizedError(localization.NornicDBCoreEmbedBatchFailed(start+1, end, len(chunks), string(nodeID), err), err)
+			return nil, localizedError(localization.NornicDBCoreEmbedBatchFailed(start+1, start+len(batch), len(pieces), string(id), err), err)
 		}
 		// Preserve response/input association before flattening. A later
 		// underfull response cannot cancel an earlier overfull one. This
 		// transport error is carried to the common result-acceptance owner;
 		// it does not certify vector usability or publish an outcome.
-		if len(batchEmbeddings) != len(batch) {
-			return nil, localizedError(localization.NornicDBCoreEmbeddingCountMismatch(string(nodeID), len(batchEmbeddings), len(batch)), nil)
+		if len(answer) != len(batch) {
+			return nil, localizedError(localization.NornicDBCoreEmbeddingCountMismatch(string(id), len(answer), len(batch)), nil)
 		}
-		allEmbeddings = append(allEmbeddings, batchEmbeddings...)
+		vectors = append(vectors, answer...)
 	}
-	return allEmbeddings, nil
+	return vectors, nil
 }
 
-func (ew *EmbedWorker) embedDocumentWith(provider embed.Embedder, text string, nodeID storage.NodeID) ([]string, [][]float32, map[string]any, error) {
-	if documentEmbedder, ok := provider.(embed.DocumentChunkEmbedder); ok {
-		result, err := documentEmbedder.EmbedDocumentChunks(ew.ctx, text, ew.config.ChunkSize, ew.config.ChunkOverlap)
-		ew.waitAfterProviderRequest()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		meta := documentResultMeta(result)
-		if result != nil {
-			return result.Chunks, result.Embeddings, meta, nil
-		}
-		return nil, nil, meta, nil
-	}
-
-	chunker, ok := provider.(deterministicTextChunker)
-	if !ok {
-		return nil, nil, nil, fmt.Errorf("embedder %T does not support deterministic token chunking", provider)
-	}
-	chunks, err := chunker.ChunkText(text, ew.config.ChunkSize, ew.config.ChunkOverlap)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	embeddings, err := ew.embedChunksInBatchesWith(provider, chunks, nodeID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return chunks, embeddings, nil, nil
-}
-
-// embedBatchWithRetry retries a single micro-batch with backoff.
-func (ew *EmbedWorker) embedBatchWithRetry(chunks []string) ([][]float32, error) {
-	return ew.embedBatchWithRetryFor(ew.currentEmbedder(), chunks)
-}
-
-func (ew *EmbedWorker) embedBatchWithRetryFor(provider embed.Embedder, chunks []string) ([][]float32, error) {
+// sendPieces is one request per queue attempt. The call stays in the joined worker: DB.Close
+// must not release its provider while this request still runs.
+func (ew *EmbedWorker) sendPieces(provider embed.Background, ask func() error, pieces []string) ([][]float32, error) {
 	if err := ew.ctx.Err(); err != nil {
 		return nil, err
 	}
-	// One request per queue attempt. Keep the call in the joined worker:
-	// DB.Close must not release its provider while this request still runs.
-	var vectors [][]float32
-	var err error
-	if typed, ok := provider.(embed.TypedEmbedder); ok {
-		vectors, err = typed.EmbedBatchWithInputType(ew.ctx, chunks, embed.InputTypeDocument)
-	} else {
-		vectors, err = provider.EmbedBatch(ew.ctx, chunks)
-	}
+	vectors, err := provider.SendPieces(ew.ctx, ask, pieces)
 	if canceled := ew.ctx.Err(); canceled != nil {
 		return nil, canceled
 	}
-	ew.waitAfterProviderRequest()
+	ew.afterCall(err)
 	return vectors, err
 }
 
@@ -1865,6 +1643,7 @@ func (s WorkerStats) MarshalJSON() ([]byte, error) {
 		"processed": s.Processed,
 		"failed":    s.Failed,
 		"parked":    s.Parked,
+		"paused":    s.Paused,
 	})
 }
 
@@ -1933,17 +1712,15 @@ func NewEmbedQueue(embedder embed.Embedder, storage storage.Engine, config *Embe
 // Enqueue is a wakeup/read hint. Only an observed body-revision change resets
 // attempts or bypasses the processed-body wait, even when notifications repeat.
 func (ew *EmbedWorker) Enqueue(nodeID string) {
-	if ew.work.Closing() {
+	// While an administrator's pause holds, no claim consumes the hints, and an
+	// import would pile them up. The resume wakes the workers, which read the
+	// pending index and every body afresh. What concerns a node that the queue keeps
+	// reaches it all the same, from the storage (nodesGone, nodeWritten).
+	if ew.work.Closing() || ew.pausedByAdministrator() {
 		return
 	}
 	// Do not wait on claimMu/storage: updates also wake an idle empty claim.
-	ew.mu.Lock()
-	if ew.nodeUpdates == nil {
-		ew.nodeUpdates = make(map[string]struct{})
-	}
-	ew.nodeUpdates[nodeID] = struct{}{}
-	ew.nodeUpdatesPending.Store(true)
-	ew.mu.Unlock()
+	ew.noteNodeUpdate(nodeID)
 	ew.Trigger()
 }
 

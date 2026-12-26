@@ -42,3 +42,9 @@ test('an older refresh cannot undo a confirmed switch change',async({page})=>{
  await toggle(page,'catalog').click();await expect(toggle(page,'catalog')).toHaveAttribute('aria-checked','false');
  release();await expect(toggle(page,'catalog')).toHaveAttribute('aria-checked','false');
 });
+test('the worker statistics say that embedding is paused, until it is resumed',async({page})=>{
+ const state=await fixture(page);state.embedPaused=true;await page.goto('/embeddings?embeddingStats=open');
+ const status=page.locator('dl > div').filter({has:page.getByText('Status',{exact:true})}).locator('dd');
+ await expect(status).toHaveText('Paused');
+ state.embedPaused=false;await expect(status).toHaveText('Idle');
+});

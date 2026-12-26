@@ -197,12 +197,25 @@ func (r *ProcedureRegistry) registerBuiltIn(spec ProcedureSpec, handler Procedur
 	return nil
 }
 
+// builtInOnlyProcedures administer the whole server. A user-defined or plugin
+// procedure replaces the built-in one of its name and brings its own mode, and
+// so its own right. These names are refused to it, in any letter case.
+var builtInOnlyProcedures = map[string]bool{
+	"apoc.embedding.pause": true, "apoc.embedding.resume": true, "apoc.embedding.status": true,
+}
+
+func isBuiltInOnlyProcedure(name string) bool { return builtInOnlyProcedures[lowerASCII(name)] }
+
 // RegisterUser registers a user-defined or plugin procedure through the public
 // API. The handler's read-observation policy is opaque, whatever name the
-// registration takes, including the name of a reviewed built-in.
+// registration takes, including the name of a reviewed built-in. The names in
+// builtInOnlyProcedures are refused.
 func (r *ProcedureRegistry) RegisterUser(spec ProcedureSpec, handler ProcedureHandler) error {
 	if err := validateProcedureSpec(spec); err != nil {
 		return err
+	}
+	if isBuiltInOnlyProcedure(spec.Name) {
+		return localizedError(localization.CypherProceduresBuiltInOnly(spec.Name), nil)
 	}
 	// A user-defined or plugin procedure declares a mode, not an admin
 	// flag: an ADMIN or DBMS one is admin-only.

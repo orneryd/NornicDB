@@ -23,7 +23,7 @@ before assigning access to it.
 | **write** | Write | Write data: Cypher CREATE/DELETE/SET/MERGE (when ResolvedAccess.Write for that DB), `/nornicdb/embed/trigger`, `/nornicdb/embed/retry-failures`, `/nornicdb/search/rebuild`, Bifrost/GraphQL mutations, MCP write. |
 | **create** | Create | Create operations (resource creation where distinguished from write). |
 | **delete** | Delete | Delete operations: e.g. `/gdpr/delete`. |
-| **admin** | Admin | Admin-only: `/auth/roles`, `/auth/roles/*`, `/auth/access/databases`, `/auth/access/privileges`, `/nornicdb/embed/clear`, `/admin/*` (stats, config, backup, GPU), Qdrant snapshots. Implies full system control. |
+| **admin** | Admin | Admin-only: `/auth/roles`, `/auth/roles/*`, `/auth/access/databases`, `/auth/access/privileges`, `/nornicdb/embed/clear`, `/nornicdb/embed/pause`, `/nornicdb/embed/resume`, `/nornicdb/embed/status`, `/admin/*` (stats, config, backup, GPU), Qdrant snapshots. Implies full system control. |
 | **schema** | Schema | Schema operations: Bolt INDEX/CONSTRAINT Cypher. Required for creating/dropping indexes and constraints. |
 | **user_manage** | User management | User management: `/auth/users`, `/auth/users/*` (list, create, update, delete users). Distinct from admin (roles/DB access). |
 

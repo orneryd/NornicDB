@@ -48,6 +48,7 @@ const (
 	MessageCypherProceduresCreateInvalidSyntax                   MessageID = "cypherprocedures.create_invalid_syntax"
 	MessageCypherProceduresBodyRequired                          MessageID = "cypherprocedures.body_required"
 	MessageCypherProceduresAlreadyExists                         MessageID = "cypherprocedures.already_exists"
+	MessageCypherProceduresBuiltInOnly                           MessageID = "cypherprocedures.built_in_only"
 	MessageCypherProceduresEncodeRecordFailed                    MessageID = "cypherprocedures.encode_record_failed"
 	MessageCypherProceduresUpdateCatalogFailed                   MessageID = "cypherprocedures.update_catalog_failed"
 	MessageCypherProceduresPersistCatalogFailed                  MessageID = "cypherprocedures.persist_catalog_failed"
@@ -223,6 +224,9 @@ func CypherProceduresBodyRequired() Message {
 }
 func CypherProceduresAlreadyExists(procedure string) Message {
 	return cypherProceduresMessage(MessageCypherProceduresAlreadyExists, "procedure "+procedure+" already exists", map[string]any{"Procedure": procedure})
+}
+func CypherProceduresBuiltInOnly(procedure string) Message {
+	return cypherProceduresMessage(MessageCypherProceduresBuiltInOnly, "procedure "+procedure+" is built in and cannot be replaced", map[string]any{"Procedure": procedure})
 }
 func CypherProceduresEncodeRecordFailed(cause error) Message {
 	return cypherProceduresCause(MessageCypherProceduresEncodeRecordFailed, "failed to encode procedure record: ", cause)

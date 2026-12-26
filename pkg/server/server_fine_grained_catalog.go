@@ -85,7 +85,7 @@ func fineGrainedCatalogActions() []auth.FineGrainedAction {
 	actions := auth.FineGrainedCoreActions()
 	for _, id := range []string{
 		"embedding.status.read", "embedding.failures.list", "embedding.failures.retry",
-		"embedding.trigger", "embedding.regenerate", "embedding.clear",
+		"embedding.trigger", "embedding.regenerate", "embedding.clear", "embedding.pause", "embedding.resume",
 		"database.mvcc.status", "database.mvcc.debt", "database.mvcc.prune",
 		"database.mvcc.pause", "database.mvcc.resume", "database.mvcc.schedule",
 		"retention.policy.list", "retention.policy.read", "retention.policy.create", "retention.policy.update", "retention.policy.delete",

@@ -28,7 +28,7 @@ NornicDB provides vector search with:
 
 Open **Embeddings** in the browser to compare database generation settings. Each standard database has an immediate On/Off switch, name/status filters, and save feedback. Database administrators can change these settings without restarting. System databases are excluded; configure each constituent of a composite database separately.
 
-Turning generation off does not delete existing embeddings. Work already claimed may finish. Turning it on requests a background pending-index scan, including eligible records written while generation was off. Label inclusion/exclusion rules still apply. The server must have an enabled, configured embedding worker; a database switch does not start or configure the provider.
+Turning generation off does not delete existing embeddings. Work already claimed may finish. Relationships and the retries of failed nodes wait as well. To stop generation in all databases at once, use [Pause and Resume Automatic Embedding](../features/vector-embeddings.md#pause-and-resume-automatic-embedding); a database is embedded only if it is on and the server is not paused. Turning it on requests a background pending-index scan, including eligible records written while generation was off. Label inclusion/exclusion rules still apply, for new nodes and for retries. A stopped database is not embedded until it is started. The server must have an enabled, configured embedding worker; a database switch does not start or configure the provider.
 
 The API uses the same setting. `PATCH` changes only submitted overrides and preserves other settings:
 

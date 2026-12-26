@@ -17,6 +17,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// isolatedWALEngine is the store of a database of its own: a WALEngine that also ends its
+// lifecycle and records the clean shutdown when it is closed.
 type isolatedWALEngine struct {
 	*storage.WALEngine
 	indexesHealthy bool
@@ -24,6 +26,9 @@ type isolatedWALEngine struct {
 	closeOnce      sync.Once
 	closeErr       error
 }
+
+// AliasedEngine implements storage.EngineAlias.
+func (e *isolatedWALEngine) AliasedEngine() storage.Engine { return e.WALEngine }
 
 func (e *isolatedWALEngine) Close() error {
 	e.closeOnce.Do(func() {
@@ -72,7 +77,10 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 	}
 	root := db.config.Database.DataDir
 	return &multidb.IsolatedStoreConfig{
-		RetireSearch:     db.DropSearchServiceState,
+		RetireSearch: func(name string) {
+			db.DropSearchServiceState(name)
+			db.embeddingNodesGone(name+":", true)
+		},
 		DefaultPlaintext: !db.encryptionEnabled && !hasStorageKeySettings(db.config),
 		ValidateEncryption: func(options map[string]string, isolated bool) error {
 			return db.validateDatabaseEncryptionOptions(options, isolated)
@@ -350,6 +358,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	}
 	engine := storage.NewWALEngine(native, wal)
 	configureEmbeddingStore(native, db.config)
+	native.ShareEmbeddingPolicies(db.embeddingPolicies())
 	native.SetChangeCapture(name, storage.ParseChangeCaptureMode(options[multidb.OptionTxLogEnrichment]))
 	if _, err := storage.RecoverBufferedCommitsAtOpen(native, wal); err != nil {
 		return nil, errors.Join(err, engine.Close())

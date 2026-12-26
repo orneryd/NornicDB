@@ -261,6 +261,16 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.recoverySnapshotVisitor.nodeBytes": {class: "recovery snapshot batch byte budget"},
 	"pkg/storage.recoverySnapshotVisitor.edgeBytes": {class: "recovery snapshot batch byte budget"},
 
+	// The write budget of one transaction of a maintenance pass: how many records it
+	// takes, halved after a conflict or an overflow. It is local to the pass and decides
+	// no entity count and no order.
+	"pkg/storage.chunkBudget.limit": {class: "maintenance transaction budget of a new chunk"},
+	"pkg/storage.chunkBudget.size":  {class: "maintenance transaction budget of this attempt"},
+
+	// The database whose answer a pass over waiting nodes remembers, so that it asks once
+	// for each. It is local to the pass and decides no entity count and no order.
+	"pkg/storage.EmbeddingDatabaseFilter.database": {class: "database of the last ID in one pass over waiting nodes"},
+
 	// The bulk read owns this stack-local polling countdown. It controls only
 	// when ctx.Err is observed; it is neither an entity count nor a persisted,
 	// quota, suppression or publication-order value. Classify the exact field,
