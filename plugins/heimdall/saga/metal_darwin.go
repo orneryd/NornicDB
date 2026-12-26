@@ -22,13 +22,14 @@ int saga_sublayer(void *,void *,const void *,void *,unsigned);
 int saga_hybrid_attention(void *,void *,const void *,void *,unsigned,void *,void *,unsigned,unsigned,const float *,float *);
 void saga_beta(float *,const float *,const float *);
 int saga_head(void *,void *,void *,unsigned);
-int saga_logits(void *,void *,const void *,unsigned,void *);
+void *saga_logits(void *,void *,const void *,unsigned);
 */
 import "C"
 import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"slices"
 	"unsafe"
 )
 
@@ -81,29 +82,35 @@ func (p *metalProjector) prepareToken(m *model) error {
 	if C.saga_head(p.device, unsafe.Pointer(&m.heads.residual.weights[0]), unsafe.Pointer(&index[0]), C.uint(len(m.heads.ids))) == 0 {
 		return errors.New("Metal dialogue head setup failed")
 	}
-	m.batchHead = func(xs [][]float32) ([][]float32, error) {
-		const stride = 2*width + 2
-		input := make([]float32, len(xs)*stride)
-		for i, x := range xs {
-			a, scale := quantizedInput(x, m.norms["lm_head.norm"])
-			z, d := m.heads.residual.centered(x)
-			packed := input[i*stride : (i+1)*stride]
-			copy(packed, a)
-			copy(packed[width:], z)
-			packed[2*width], packed[2*width+1] = scale, m.heads.scale/d
-		}
-		y := make([]float32, vocabSize*len(xs))
-		if C.saga_logits(p.device, p.weights["lm_head"].ptr, unsafe.Pointer(&input[0]), C.uint(len(xs)), unsafe.Pointer(&y[0])) == 0 {
+	logits := func(input []float32, count int) ([]float32, error) {
+		if count == 0 {
 			return nil, errors.New("Metal vocabulary projection failed")
 		}
-		return logitRows(y, len(xs)), nil
+		out := C.saga_logits(p.device, p.weights["lm_head"].ptr, unsafe.Pointer(&input[0]), C.uint(count))
+		if out == nil {
+			return nil, errors.New("Metal vocabulary projection failed")
+		}
+		return unsafe.Slice((*float32)(out), vocabSize*count), nil
+	}
+	headInput := make([]float32, headInputStride)
+	m.transientHead = func(x []float32) ([]float32, error) {
+		m.packHeadInput(headInput, x)
+		return logits(headInput, 1)
 	}
 	m.outputHead = func(x []float32) ([]float32, error) {
-		out, err := m.batchHead([][]float32{x})
+		out, err := m.transientHead(x)
+		return slices.Clone(out), err
+	}
+	m.batchHead = func(xs [][]float32) ([][]float32, error) {
+		input := make([]float32, len(xs)*headInputStride)
+		for i, x := range xs {
+			m.packHeadInput(input[i*headInputStride:(i+1)*headInputStride], x)
+		}
+		out, err := logits(input, len(xs))
 		if err != nil {
 			return nil, err
 		}
-		return out[0], nil
+		return logitRows(slices.Clone(out), len(xs)), nil
 	}
 	return nil
 }
@@ -154,6 +161,11 @@ func (p *metalProjector) prepareELR(m *model) error {
 	// Generation serializes access to the backend, so both graph entry
 	// points can reuse these pointer-free staging vectors.
 	scratch := make([]float32, 4*width)
+	m.layerInput = make([]float32, width)
+	// A backbone sublayer's output is merged before another backbone
+	// sublayer runs. The intervening expert matvecs use their own output.
+	sublayerOut := make([]float32, width)
+	attentionOut := make([]float32, hybridQueryWidth(0)+latentWidth)
 	m.blockStep = func(start, end int, xs [][]float32, state *[layers][width]float32, pass *elrPass) error {
 		condition := p.conditions[pass]
 		if state == nil || (pass != nil && condition == nil) {
@@ -181,7 +193,6 @@ func (p *metalProjector) prepareELR(m *model) error {
 		return nil
 	}
 	m.sublayerStep = func(layer int, z []float32, state *[width]float32) ([]float32, error) {
-		out := make([]float32, width)
 		var staging unsafe.Pointer
 		if state != nil {
 			// A channel vector may be a field of a sequence containing Go
@@ -189,13 +200,13 @@ func (p *metalProjector) prepareELR(m *model) error {
 			copy(scratch, state[:])
 			staging = unsafe.Pointer(&scratch[0])
 		}
-		if C.saga_sublayer(p.device, unsafe.Pointer(&out[0]), unsafe.Pointer(&z[0]), staging, C.uint(layer)) == 0 {
+		if C.saga_sublayer(p.device, unsafe.Pointer(&sublayerOut[0]), unsafe.Pointer(&z[0]), staging, C.uint(layer)) == 0 {
 			return nil, errors.New("Metal hybrid backbone sublayer execution failed")
 		}
 		if state != nil {
 			copy(state[:], scratch)
 		}
-		return out, nil
+		return sublayerOut, nil
 	}
 	m.hybridAttentionStep = func(layer int, z []float32, state *[width]float32, hybrid hybridLayer, rows [2]int) ([]float32, [2][]float32, error) {
 		names := [2]string{hybrid.query, hybrid.kv}
@@ -203,20 +214,20 @@ func (p *metalProjector) prepareELR(m *model) error {
 		if err != nil {
 			return nil, [2][]float32{}, err
 		}
-		projections := make([]float32, rows[0]+rows[1])
+		projections := attentionOut[:rows[0]+rows[1]]
 		if a == nil {
+			clear(projections)
 			out, err := m.sublayerStep(layer, z, state)
 			return out, splitHybridPair(projections, rows[0]), err
 		}
-		out := make([]float32, width)
 		copy(scratch, state[:])
-		if C.saga_hybrid_attention(p.device, unsafe.Pointer(&out[0]), unsafe.Pointer(&z[0]), unsafe.Pointer(&scratch[0]), C.uint(layer),
+		if C.saga_hybrid_attention(p.device, unsafe.Pointer(&sublayerOut[0]), unsafe.Pointer(&z[0]), unsafe.Pointer(&scratch[0]), C.uint(layer),
 			p.weights[names[0]].ptr, p.weights[names[1]].ptr, C.uint(rows[0]), C.uint(rows[1]), (*C.float)(&a[0]), (*C.float)(&projections[0])) == 0 {
 			return nil, [2][]float32{}, errors.New("Metal hybrid attention execution failed")
 		}
 		copy(state[:], scratch)
 		pair, err := rescaleHybridPair(names, projections, rows[0], [2]float32{scale, scale})
-		return out, pair, err
+		return sublayerOut, pair, err
 	}
 	m.elr.betaMul = func(y, weights, x []float32) error {
 		C.saga_beta((*C.float)(&y[0]), (*C.float)(&weights[0]), (*C.float)(&x[0]))

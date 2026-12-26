@@ -4,6 +4,7 @@ package saga
 
 import (
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/gpu/vulkan"
@@ -47,21 +48,19 @@ func (g *gpu) prepareToken(m *model) error {
 	if err := g.PrepareSAGAHead(m.heads.ids, m.heads.residual.weights); err != nil {
 		return err
 	}
+	headInput := make([]float32, headInputStride)
+	m.transientHead = func(x []float32) ([]float32, error) {
+		m.packHeadInput(headInput, x)
+		return g.SAGALogitsView(headInput)
+	}
 	m.outputHead = func(x []float32) ([]float32, error) {
-		a, scale := quantizedInput(x, m.norms["lm_head.norm"])
-		z, d := m.heads.residual.centered(x)
-		return g.SAGALogits(a, z, scale, m.heads.scale/d)
+		out, err := m.transientHead(x)
+		return slices.Clone(out), err
 	}
 	m.batchHead = func(xs [][]float32) ([][]float32, error) {
-		const stride = 2*width + 2
-		input := make([]float32, len(xs)*stride)
+		input := make([]float32, len(xs)*headInputStride)
 		for i, x := range xs {
-			a, scale := quantizedInput(x, m.norms["lm_head.norm"])
-			z, d := m.heads.residual.centered(x)
-			row := input[i*stride : (i+1)*stride]
-			copy(row, a)
-			copy(row[width:], z)
-			row[2*width], row[2*width+1] = scale, m.heads.scale/d
+			m.packHeadInput(input[i*headInputStride:(i+1)*headInputStride], x)
 		}
 		out, err := g.SAGALogitsBatch(input)
 		if err != nil {
@@ -80,6 +79,7 @@ func (g *gpu) prepareToken(m *model) error {
 }
 
 func (g *gpu) prepareELR(m *model) error {
+	m.layerInput = make([]float32, width)
 	enabled, err := g.PrepareSAGAMLP()
 	if err != nil {
 		return err
@@ -91,6 +91,9 @@ func (g *gpu) prepareELR(m *model) error {
 		m.sharedMLPStep = g.SAGASharedMLPInput
 		m.recurrentStep = func(layer int, input []float32, state *[width]float32) ([]float32, error) {
 			return g.SAGARecurrentInput(layer, input, state[:])
+		}
+		if err := g.prepareOrdinary(m); err != nil {
+			return err
 		}
 	}
 	prepareOrderedFiLM(m.elr)
@@ -115,6 +118,70 @@ func (g *gpu) prepareELR(m *model) error {
 			})
 			return nil
 		}
+	}
+	return nil
+}
+
+func (g *gpu) prepareOrdinary(m *model) error {
+	weights := make([]float32, 0, elrLayers*4*width*elrRank)
+	for _, layer := range m.elr.passes[0][0].layers {
+		for _, film := range layer {
+			for col := range width {
+				for row := range elrRank {
+					weights = append(weights, film.down[row*width+col])
+				}
+			}
+			weights = append(weights, film.up...)
+		}
+	}
+	const conditionSize = 3*width + elrRank
+	banks := map[*elrPass]int{nil: -1}
+	spans := []vulkan.SAGAOrdinarySpan{{Start: 0, End: m.ordinaryBlockEnd(0, loopRecurrentStart), Bank: -1}}
+	for _, budget := range []int{1, m.loops} {
+		for turn := range budget {
+			pass := &m.elr.passes[budget-1][turn]
+			if _, exists := banks[pass]; exists {
+				continue
+			}
+			bank := len(banks) - 1
+			banks[pass] = bank
+			spans = append(spans, vulkan.SAGAOrdinarySpan{
+				Start: loopRecurrentStart, End: m.ordinaryBlockEnd(loopRecurrentStart, loopRecurrentEnd), Bank: bank,
+			})
+			if turn+1 == budget {
+				spans = append(spans, vulkan.SAGAOrdinarySpan{
+					Start: loopOutputStart, End: m.ordinaryBlockEnd(loopOutputStart, layers), Bank: bank,
+				})
+			}
+			condition := make([]float32, elrLayers*2*conditionSize)
+			for i := range pass.layers {
+				layer := &pass.layers[i]
+				if layer[0].scale == nil {
+					continue
+				}
+				for j, film := range layer {
+					start := (2*i + j) * conditionSize
+					row := condition[start : start+conditionSize]
+					for k := range width {
+						row[k], row[2*width+k] = 1+film.scale[k], 1+film.residual[k]
+					}
+					copy(row[width:2*width], film.shift)
+					copy(row[3*width:], film.gate)
+				}
+			}
+			weights = append(weights, condition...)
+		}
+	}
+	if err := g.PrepareSAGAOrdinary(weights, spans); err != nil {
+		return err
+	}
+	m.ordinaryBlockStep = func(start, end int, x []float32, state *[layers][width]float32, pass *elrPass) (bool, error) {
+		bank, exists := banks[pass]
+		if !exists {
+			return false, nil
+		}
+		span := vulkan.SAGAOrdinarySpan{Start: start, End: end, Bank: bank}
+		return g.SAGAOrdinary(span, x, unsafe.Slice(&state[start][0], (end-start)*width))
 	}
 	return nil
 }

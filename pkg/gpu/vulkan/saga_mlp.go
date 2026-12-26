@@ -57,13 +57,7 @@ func (t *Ternary) PrepareSAGAMLP() (bool, error) {
 	raw := [...]bufferCopy{{DstOffset: exactRawInput * 4, Size: sagaDim * 4}}
 	for layer := range g.mlpCmd {
 		record := func(r exactLayerRecording, outputQuant uint32) {
-			r.dispatch(g.project, g.exactProjection[layer][4], exactProjectMLPGate, sagaGroups(13824, d.sagaSubgroup))
-			r.barrier()
-			r.dispatch(g.exactQuant, set, exactActivateMLP, 6912/128)
-			r.barrier()
-			r.dispatch(g.exactQuant, set, outputQuant, 1)
-			r.barrier()
-			r.dispatch(g.project, g.exactProjection[layer][5], exactProjectMLPDown, sagaGroups(sagaDim, d.sagaSubgroup))
+			t.recordExactMLP(r, outputQuant)
 			r.readback(g.scratch, t.y, readback[:])
 		}
 		if err := d.recordExactLayer(&g.mlpCmd[layer], layer, func(r exactLayerRecording) {
@@ -82,6 +76,18 @@ func (t *Ternary) PrepareSAGAMLP() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func (t *Ternary) recordExactMLP(r exactLayerRecording, outputQuant uint32) {
+	g := t.token
+	subgroup := t.context.device.sagaSubgroup
+	r.dispatch(g.project, g.exactProjection[r.layer][4], exactProjectMLPGate, sagaGroups(13824, subgroup))
+	r.barrier()
+	r.dispatch(g.exactQuant, g.exactNorms, exactActivateMLP, 6912/128)
+	r.barrier()
+	r.dispatch(g.exactQuant, g.exactNorms, outputQuant, 1)
+	r.barrier()
+	r.dispatch(g.project, g.exactProjection[r.layer][5], exactProjectMLPDown, sagaGroups(sagaDim, subgroup))
 }
 
 // SAGASharedMLPInput quantizes the unprojected input on the device.

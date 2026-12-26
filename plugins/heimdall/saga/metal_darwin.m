@@ -260,10 +260,10 @@ int saga_head(void *device,void *weights,void *indices,unsigned rows) {
     }
 }
 
-int saga_logits(void *device,void *weights,const void *input,unsigned count,void *out) {
+void *saga_logits(void *device,void *weights,const void *input,unsigned count) {
     @autoreleasepool {
         SagaT64 *s=(__bridge SagaT64 *)device;
-        if (!count || count > MaxHeadBatch) return 0;
+        if (!count || count > MaxHeadBatch) return NULL;
         for(unsigned t=0;t<count;t++){
             const float *a=(const float*)input+t*HeadStride;
             uint32_t *packed=(uint32_t*)s.input.contents+t*HeadPackedStride;
@@ -272,7 +272,7 @@ int saga_logits(void *device,void *weights,const void *input,unsigned count,void
         }
         id<MTLCommandBuffer> cmd=[s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-        if (!enc) return 0;
+        if (!enc) return NULL;
         [enc setComputePipelineState:s.logits];
         [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:0];
         [enc setBuffer:s.input offset:0 atIndex:1];
@@ -281,9 +281,8 @@ int saga_logits(void *device,void *weights,const void *input,unsigned count,void
         [enc setBuffer:s.lookup offset:0 atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(32000/8,count,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         [enc endEncoding];
-        if (!saga_submit(s,cmd)) return 0;
-        memcpy(out,s.output.contents,count*32000*sizeof(float));
-        return 1;
+        if (!saga_submit(s,cmd)) return NULL;
+        return s.output.contents;
     }
 }
 

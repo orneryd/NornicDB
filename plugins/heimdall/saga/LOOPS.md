@@ -189,6 +189,49 @@ back to `math.Exp` if the error interval crosses a float32 rounding boundary.
 Attention reduction, expert selection, and authorization checks run in Go
 on both devices.
 
+### Trained two-loop decode with fused Vulkan spans and buffer reuse
+
+Vulkan records contiguous backbone layers up to each hybrid boundary. The
+span reads FiLM weights and per-pass conditions from device memory, and
+keeps the residual and recurrent updates in scratch until the final
+rounding check. An ambiguous result leaves the host state untouched and
+replays the span through the existing layer path. The FiLM down projection
+packs weights by activation index to give neighboring lanes contiguous
+reads without changing any row's accumulation order.
+On the trained two-loop path, four successful spans cover 40 layers and
+replace up to 80 staged sublayer submissions with four span submissions.
+
+Both backends reuse the vocabulary input and read the mapped output
+directly during greedy generation. The exact verifier still owns the
+logit rows it retains. Reusing layer normalization and Metal's hybrid
+projection staging further reduces Go allocations.
+
+| Hardware | Decode before → after (tokens/s) | Go allocation before → after (MB/token) | Go allocations/token |
+|---|---:|---:|---:|
+| Radeon VII, Vulkan | 25.15 → 28.26 | 2.65 → 0.70 | 2,435 → 1,018 |
+| Apple M2 Max, Metal | 49.48 → 49.59 | 1.00 → 0.49 | 115 → 69 |
+
+These are medians of five interleaved 32-step runs per build against
+`2732ec8d4`, using the same trained sidecars, one stream, and drafting off.
+Select `-run '^TestArchitectureThroughput$/ELR_and_hybrid$'` in the commands
+above to reproduce the workload. The updated test reports Go allocation
+counters for the timed decode interval. These measure allocation volume,
+not GC pause time. Model loading and prefill are excluded; aggregate
+throughput was not measured. Metal's decode difference is within run-to-run
+variation.
+
+`TestVulkanOrdinarySpanParity` compares the residual and each recurrent
+state against the staged path on trained weights. The Radeon run matched
+128 spans bit for bit and left all four rejected spans untouched before
+fallback. Both devices matched logits and residuals over a separate
+256-step greedy trace against `2732ec8d4`. In that diagnostic run the
+33-token prefill took 1.23 s on Vulkan and 0.475 s on Metal. On Metal the
+instrumented commands accounted for 11.3 ms/token on GPU and 17.6 ms/token
+in the encompassing submit-and-wait calls. These are diagnostic timings,
+separate from the interleaved decode medians.
+
+### Earlier decode and memory-bandwidth measurements
+
 A two-loop token applies 48 backbone layers and the vocabulary head. They
 use about 972 MB of packed weight data per token if streamed once, or about
 354 GB/s at 364 tokens/s. Including FP32 FiLM and dense loop gates brings

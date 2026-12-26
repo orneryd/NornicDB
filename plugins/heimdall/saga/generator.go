@@ -436,7 +436,7 @@ func (m *model) decodeDirect(ctx context.Context, seq *sequence, x []float32, p 
 		first = nil
 		var err error
 		if scores == nil {
-			scores, err = m.logits(x)
+			scores, err = m.decodeLogits(x)
 			if err != nil {
 				return "", err
 			}

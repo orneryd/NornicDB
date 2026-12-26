@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -222,6 +223,17 @@ func TestArchitectureCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if m.transientHead != nil {
+		scratch, err := m.decodeLogits(x)
+		if err != nil || !slices.Equal(scratch, got) {
+			t.Fatalf("transient vocabulary scores differ: %v", err)
+		}
+		scratch[0] = float32(math.NaN())
+		restored, err := m.decodeLogits(x)
+		if err != nil || !slices.Equal(restored, got) {
+			t.Fatalf("vocabulary scratch mutation leaked into a later projection or an owned result: %v", err)
+		}
+	}
 	batchSeq, serialSeq := seq.clone(), seq.clone()
 	suffix := []int{28725, 10983}
 	batch, err := batchSeq.stepBatch(t.Context(), suffix)
@@ -385,9 +397,11 @@ func TestArchitectureThroughput(t *testing.T) {
 				t.Fatal(err)
 			}
 			const tokens = 32
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 			start := time.Now()
 			for range tokens {
-				logits, err := g.model.logits(x)
+				logits, err := g.model.decodeLogits(x)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -401,7 +415,9 @@ func TestArchitectureThroughput(t *testing.T) {
 				}
 			}
 			elapsed := time.Since(start)
+			runtime.ReadMemStats(&after)
 			t.Logf("%d tokens, %.2f tokens/s, %v/token", tokens, tokens/elapsed.Seconds(), elapsed/tokens)
+			t.Logf("Go allocations: %d bytes/token, %d allocs/token", (after.TotalAlloc-before.TotalAlloc)/tokens, (after.Mallocs-before.Mallocs)/tokens)
 		})
 	}
 }

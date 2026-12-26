@@ -127,7 +127,7 @@ void normalizeGate(uint t) {
     }
 }
 
-void advanceRecurrent(uint t) {
+void advanceRecurrent(uint t,uint stateBase) {
     if(t==0) ambiguous=uint(s[RecurrentStatus]);
     barrier();
     uint group=gl_WorkGroupID.x;
@@ -136,8 +136,8 @@ void advanceRecurrent(uint t) {
     precise float lo=norms[base+8*D+j];
     precise float forget=lo+(1.0-lo)*logistic(s[F+j]);
     float u=s[I+j];
-    precise float h=forget*s[State+j]+(1.0-forget)*u*logistic(u);
-    s[State+j]=finiteActivation(h);
+    precise float h=forget*s[stateBase+j]+(1.0-forget)*u*logistic(u);
+    s[stateBase+j]=finiteActivation(h);
     precise float weighted=s[G+j]*norms[base+4*D+j];
     precise double normalized=double(weighted)/double(s[RecurrentRMS]);
     precise float value=float(normalized)*(h*logistic(h));
@@ -259,10 +259,11 @@ void main() {
     if(stage==0) activateMLP(t);
     else if(stage==1) quantize(t,H,Pair,9*D,0);
     else if(stage==2) normalizeGate(t);
-    else if(stage==3) advanceRecurrent(t);
+    else if(stage==3) advanceRecurrent(t,State);
     else if(stage==4) quantize(t,D,G,5*D,0);
     else if(stage==5) prepareInput(t,(1+gl_WorkGroupID.x)*D);
     else if(stage==6) prepareInput(t,7*D);
     else if(stage==7) quantize(t,D,G,5*D,3);
-    else quantize(t,H,Pair,9*D,1);
+    else if(stage==8) quantize(t,H,Pair,9*D,1);
+    else advanceRecurrent(t,2*33540+layer*D);
 }

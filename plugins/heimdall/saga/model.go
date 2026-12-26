@@ -37,6 +37,7 @@ type model struct {
 	headerReplay        *prefixReplay
 	publicPrefix        []int
 	outputHead          func([]float32) ([]float32, error)
+	transientHead       func([]float32) ([]float32, error)
 	batchHead           func([][]float32) ([][]float32, error)
 	tokenStep           func([]float32, *[layers][width]float32) error
 	blockStep           func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
@@ -44,6 +45,8 @@ type model struct {
 	hybridAttentionStep func(int, []float32, *[width]float32, hybridLayer, [2]int) ([]float32, [2][]float32, error)
 	sharedMLPStep       func(int, []float32) ([]float32, error)
 	recurrentStep       func(int, []float32, *[width]float32) ([]float32, error)
+	ordinaryBlockStep   func(int, int, []float32, *[layers][width]float32, *elrPass) (bool, error)
+	layerInput          []float32 // reusable only while holding the generator gate
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -102,21 +105,45 @@ func magnitude(x []float32) float64 {
 
 func norm(x, w []float32, eps float64) []float32 {
 	z := make([]float32, len(x))
+	normInto(z, x, w, eps)
+	return z
+}
+
+func normInto(z, x, w []float32, eps float64) {
 	d := float32(math.Sqrt(magnitude(x)/float64(len(x)) + eps))
 	for i, v := range x {
 		z[i] = v * w[i] / d
 	}
-	return z
 }
 
 func (h head) centered(x []float32) ([]float32, float32) {
-	d := float32(math.Sqrt(max(magnitude(x), 1e-16)))
 	z := make([]float32, len(x))
+	return z, h.centerInto(z, x)
+}
+
+func (h head) centerInto(z, x []float32) float32 {
+	d := float32(math.Sqrt(max(magnitude(x), 1e-16)))
 	for i, v := range x {
 		z[i] = v/d - h.center[i]
 	}
-	d = float32(math.Sqrt(max(magnitude(z), 1e-16)))
-	return z, d
+	return float32(math.Sqrt(max(magnitude(z), 1e-16)))
+}
+
+const headInputStride = 2*width + 2
+
+func (m *model) packHeadInput(dst, x []float32) {
+	scale := quantizeInputInto(dst[:width], x, m.norms["lm_head.norm"], projectionDenominator(x))
+	d := m.heads.residual.centerInto(dst[width:2*width], x)
+	dst[2*width], dst[2*width+1] = scale, m.heads.scale/d
+}
+
+// decodeLogits is consumed before the next vocabulary projection. Batch
+// verification retains logits and must use the owned output instead.
+func (m *model) decodeLogits(x []float32) ([]float32, error) {
+	if m.outputHead != nil && m.transientHead != nil {
+		return m.transientHead(x)
+	}
+	return m.logits(x)
 }
 func (h head) scores(x []float32) []float32 {
 	z, d := h.centered(x)
@@ -220,6 +247,21 @@ func (s *sequence) fused() bool {
 }
 
 func (s *sequence) runBlock(ctx context.Context, start, end int, x []float32, state *[layers][width]float32, pass *elrPass, recurrent *latentCache, event LoopEvent) error {
+	m := s.m
+	if state != nil && m.ordinaryBlockStep != nil && m.layerStep == nil {
+		if next := m.ordinaryBlockEnd(start, end); next > start {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			done, err := m.ordinaryBlockStep(start, next, x, state, pass)
+			if err != nil {
+				return err
+			}
+			if done {
+				start = next
+			}
+		}
+	}
 	for i := start; i < end; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -259,6 +301,10 @@ func (m *model) deviceBlockEnd(start, end int) int {
 	if m.blockStep == nil || m.elr == nil || m.layerStep != nil {
 		return start
 	}
+	return m.ordinaryBlockEnd(start, end)
+}
+
+func (m *model) ordinaryBlockEnd(start, end int) int {
 	if m.hybrid == nil {
 		return end
 	}
@@ -287,7 +333,11 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	if film != nil {
 		attnFilm, mlpFilm = &film[0], &film[1]
 	}
-	z := norm(x, m.norms[b+"attn_norm"], 1e-6)
+	z := m.layerInput
+	if z == nil {
+		z = make([]float32, width)
+	}
+	normInto(z, x, m.norms[b+"attn_norm"], 1e-6)
 	attnFilm.input(z)
 	var y []float32
 	var attention [2][]float32
@@ -320,7 +370,7 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 		}
 	}
 	attnFilm.add(x, y)
-	z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
+	normInto(z, x, m.norms[b+"mlp_norm"], 1e-6)
 	mlpFilm.input(z)
 	var routes []float32
 	if hybrid != nil && member == 1 {
@@ -336,7 +386,7 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 				if err := s.applyConsultation(ctx, event, x); err != nil {
 					return err
 				}
-				z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
+				normInto(z, x, m.norms[b+"mlp_norm"], 1e-6)
 				mlpFilm.input(z)
 				routes = elrLinear(hybrid.router, z)
 			}

@@ -93,6 +93,20 @@ func (t *Ternary) SAGALogits(a, z []float32, scale, delta float32) ([]float32, e
 // SAGALogitsBatch projects up to four packed (input, adapter, scale, delta)
 // rows in one submission. Each output row has 32,000 scores.
 func (t *Ternary) SAGALogitsBatch(input []float32) ([]float32, error) {
+	out, err := t.sagaLogits(input)
+	return slices.Clone(out), err
+}
+
+// SAGALogitsView returns a single writable scratch row, invalidated by the
+// stream's next vocabulary projection or release.
+func (t *Ternary) SAGALogitsView(input []float32) ([]float32, error) {
+	if len(input) != sagaHeadStride {
+		return nil, errors.New("invalid SAGA vocabulary input")
+	}
+	return t.sagaLogits(input)
+}
+
+func (t *Ternary) sagaLogits(input []float32) ([]float32, error) {
 	n := len(input) / sagaHeadStride
 	if n < 1 || n > sagaHeadBatch || len(input)%sagaHeadStride != 0 || t.headInput == nil || t.headOutput == nil {
 		return nil, errors.New("invalid SAGA vocabulary batch")
@@ -113,7 +127,8 @@ func (t *Ternary) SAGALogitsBatch(input []float32) ([]float32, error) {
 	if err := t.dispatch(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.headX, t.headY, t.weights["saga_adapter"]}, nil, groups, uint32(n), 1); err != nil {
 		return nil, err
 	}
-	return slices.Clone(t.headOutput[:n*32000]), nil
+	size := n * 32000
+	return t.headOutput[:size:size], nil
 }
 
 // UploadSAGAHead keeps the legacy packed matrix on devices without subgroup
@@ -147,6 +162,10 @@ type tokenGraph struct {
 	mlpInputCmd            [sagaLayers]VkCommandBuffer
 	recurrentCmd           [sagaLayers]VkCommandBuffer
 	recurrentInputCmd      [sagaLayers]VkCommandBuffer
+	ordinary               *ComputePipeline
+	ordinaryCmd            map[SAGAOrdinarySpan]VkCommandBuffer
+	ordinaryIO             *Buffer
+	ordinaryMapped         []float32
 	exactNorms             VkDescriptorSet
 	load, save             VkCommandBuffer
 	ready                  bool
@@ -166,13 +185,21 @@ func (g *tokenGraph) release(d *Device) {
 			}
 		}
 	}
+	for _, cmd := range g.ordinaryCmd {
+		if cmd != 0 {
+			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+		}
+	}
+	if g.ordinaryMapped != nil {
+		vkUnmapMemory(d.device, g.ordinaryIO.memory)
+	}
 	d.mu.Unlock()
-	for _, p := range []*ComputePipeline{g.quant, g.project, g.prompt, g.exactQuant} {
+	for _, p := range []*ComputePipeline{g.quant, g.project, g.prompt, g.exactQuant, g.ordinary} {
 		if p != nil {
 			p.Release()
 		}
 	}
-	for _, b := range []*Buffer{g.scratch, g.io, g.norms} {
+	for _, b := range []*Buffer{g.scratch, g.io, g.norms, g.ordinaryIO} {
 		if b != nil {
 			b.Release()
 		}

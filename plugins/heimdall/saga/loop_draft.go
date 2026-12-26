@@ -44,7 +44,7 @@ func (d *loopDrafter) propose(ctx context.Context, count int) error {
 		seq, x = tail.after, tail.x
 	}
 	for range count {
-		scores, err := seq.m.logits(x)
+		scores, err := seq.m.decodeLogits(x)
 		if err != nil {
 			return err
 		}

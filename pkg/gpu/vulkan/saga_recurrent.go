@@ -38,22 +38,11 @@ func (t *Ternary) PrepareSAGARecurrent() error {
 		{Size: exactStateReadback * 4},
 		{SrcOffset: exactStateOffset * 4, DstOffset: exactStateReadback * 4, Size: sagaDim * 4},
 	}
-	groups := sagaGroups(sagaDim, d.sagaSubgroup)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for layer := range g.recurrentCmd {
 		record := func(r exactLayerRecording, outputQuant uint32) {
-			for op := range 3 {
-				r.dispatch(g.project, g.exactProjection[layer][op], uint32(exactProjectRecurrentInputs+op), groups)
-			}
-			r.barrier()
-			r.dispatch(g.exactQuant, g.exactNorms, exactNormalizeGate, 1)
-			r.barrier()
-			r.dispatch(g.exactQuant, g.exactNorms, exactAdvanceState, sagaDim/128)
-			r.barrier()
-			r.dispatch(g.exactQuant, g.exactNorms, outputQuant, 1)
-			r.barrier()
-			r.dispatch(g.project, g.exactProjection[layer][3], exactProjectRecurrentOutput, groups)
+			t.recordExactRecurrent(r, exactAdvanceState, outputQuant)
 			r.readback(g.scratch, t.y, readback[:])
 		}
 		if err := d.recordExactLayer(&g.recurrentCmd[layer], layer, func(r exactLayerRecording) {
@@ -72,6 +61,22 @@ func (t *Ternary) PrepareSAGARecurrent() error {
 		}
 	}
 	return nil
+}
+
+func (t *Ternary) recordExactRecurrent(r exactLayerRecording, advance, outputQuant uint32) {
+	g := t.token
+	groups := sagaGroups(sagaDim, t.context.device.sagaSubgroup)
+	for op := range 3 {
+		r.dispatch(g.project, g.exactProjection[r.layer][op], uint32(exactProjectRecurrentInputs+op), groups)
+	}
+	r.barrier()
+	r.dispatch(g.exactQuant, g.exactNorms, exactNormalizeGate, 1)
+	r.barrier()
+	r.dispatch(g.exactQuant, g.exactNorms, advance, sagaDim/128)
+	r.barrier()
+	r.dispatch(g.exactQuant, g.exactNorms, outputQuant, 1)
+	r.barrier()
+	r.dispatch(g.project, g.exactProjection[r.layer][3], exactProjectRecurrentOutput, groups)
 }
 
 // SAGARecurrentInput quantizes the three recurrent inputs on the device.
