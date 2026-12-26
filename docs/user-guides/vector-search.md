@@ -548,6 +548,30 @@ measure the full corpus before choosing a compressed mode. Native ARM64 int8
 scoring and portable Go scoring use the same exact signed-integer accumulation.
 CUDA/Vulkan construction still requires device validation on those platforms.
 
+### Vectors in files and exact searches
+
+With `NORNICDB_PERSIST_SEARCH_INDEXES=true` the vectors stay in a file, four bytes
+for each number, and are read through the operating system's file cache. An exact
+search (`params.exact=true`, and every search by dot product or Euclidean distance) goes
+over all of them, and so does any search while the vector graph is being built.
+
+- **While the file fits in memory** an exact search reads the vectors themselves.
+- **When it does not fit** (Linux), the server makes an int8 code of each vector in the
+  background, beside the searches. An exact search then goes over the codes and reads
+  only the vectors that can be hits. Hits, order and scores are exactly the same.
+  Searches never wait for the codes: until they are ready, and for vectors written
+  since, the vectors themselves are read.
+
+The codes take a quarter of the size of the vector file on the same disk, while the
+server runs. They lie in a file without a name, so a directory listing does not show
+them, and they are made again after a restart when they are needed. If they cannot be
+made, for example because the disk is full, the server logs a warning once and goes on
+without them. In an encrypted store they are encrypted like the vectors.
+
+Every hit needs its own vector for the exact score, so the codes help most when few
+vectors are hits, by about half at 10 % and not at all when half of the vectors are
+hits. On other systems than Linux exact searches always read the vectors themselves.
+
 ### Dimensions
 
 | Dimensions | Speed    | Quality | Model Examples    |

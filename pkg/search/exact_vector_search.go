@@ -21,7 +21,8 @@ import (
 // whether the vectors are in memory or in the vector file:
 //
 //   - The pass gives each vector an upper bound of its score, by one fast dot
-//     product with its normalized copy. It keeps the vectors that can reach
+//     product with its normalized copy, or with its int8 code when the file does not
+//     fit in memory (vectorRowCodes). It keeps the vectors that can reach
 //     spec.MinScore, by their place, and looks nothing up.
 //   - The selection takes them best bound first, as far as hits are needed. Only
 //     for these it looks up the node, whether the vector represents it for the
@@ -49,15 +50,17 @@ import (
 
 // exactVectors are the vectors an exact search goes over. at is where a vector is.
 type exactVectors[at any] interface {
-	// sweep calls visit with each vector's normalized copy, which is borrowed until
-	// visit returns, and its length (vectorRowLengths). The copy is nil when it
-	// cannot be read.
-	sweep(ctx context.Context, visit func(place at, normalized []float32, length float32)) error
+	// sweep calls visit with each vector's normalized copy or with its code, which are
+	// borrowed until visit returns, and its length (vectorRowLengths). Both are nil
+	// when the copy cannot be read. visit returns whether the search may need the
+	// vector; it needs most vectors at most.
+	sweep(ctx context.Context, most int, visit func(place at, normalized []float32, code rowCode, length float32) (needed bool)) error
 	// keys appends the entry keys of the vectors at places of the last sweep.
 	keys(keys []vectorEntryID, places []exactBound[at]) ([]vectorEntryID, error)
 	// score calls score with the vector at each place that the index can score
-	// without the stored node.
-	score(ctx context.Context, places []at, score func(i int, vec []float32)) error
+	// without the stored node. After a pass over codes it calls sharpen with the
+	// normalized copy and the length of the others, of all when byNode is set.
+	score(ctx context.Context, places []at, byNode bool, score func(i int, vec []float32), sharpen func(i int, normalized []float32, length float32)) error
 }
 
 // errVectorsMoved ends an exact search whose places are no longer valid, because
@@ -171,24 +174,42 @@ type exactSearch[at any] struct {
 	images  int  // how many of known have an image
 	learned bool // a length that the saved file lacks
 	counter *queryprofile.ReadCounter
+	// normalized is the query of length 1.
+	normalized []float32
 }
 
 // sweep makes the pass.
 func (e *exactSearch[at]) sweep(ctx context.Context) error {
-	query := vector.Normalize(e.prepared.query)
+	e.normalized = vector.Normalize(e.prepared.query)
 	usable := normalizesInFloat32(e.prepared.length)
-	slack := 2 * exactScoreSlack(len(query))
-	return e.vectors.sweep(ctx, func(place at, normalized []float32, length float32) {
+	var coded *codedQuery
+	return e.vectors.sweep(ctx, e.spec.end(), func(place at, normalized []float32, code rowCode, length float32) bool {
 		bound := math.Inf(1)
-		// Without a length only the copy itself can tell whether it has the
-		// direction of its vector: it has length 1 then.
-		if usable && normalized != nil && (length != 0 || math.Abs(float64(vector.DotProductSIMD(normalized, normalized))-1) <= slack) {
-			bound = e.prepared.rowBound(float64(vector.DotProductSIMD(query, normalized)), length)
+		if usable && code != nil {
+			if coded == nil {
+				coded = newCodedQuery(e.normalized)
+			}
+			_, highest := coded.product(code, func(highest float64) bool { return e.spec.reaches(e.prepared.rowBound(highest, length)) })
+			bound = e.prepared.rowBound(highest, length)
+		} else if usable && normalized != nil {
+			bound = e.copyBound(normalized, length)
 		}
-		if e.spec.reaches(bound) {
-			e.bounds = append(e.bounds, exactBound[at]{place: place, bound: atLeast32(bound)})
+		if !e.spec.reaches(bound) {
+			return false
 		}
+		e.bounds = append(e.bounds, exactBound[at]{place: place, bound: atLeast32(bound)})
+		return true
 	})
+}
+
+// copyBound is the bound that the normalized copy of a vector of this length gives.
+// Without a length only the copy itself can tell whether it has the direction of its
+// vector: it has length 1 then.
+func (e *exactSearch[at]) copyBound(normalized []float32, length float32) float64 {
+	if length == 0 && !hasUnitLength(normalized) {
+		return math.Inf(1)
+	}
+	return e.prepared.rowBound(float64(vector.DotProductSIMD(e.normalized, normalized)), length)
 }
 
 // atLeast32 is the lowest float32 that is not below x.
@@ -420,18 +441,20 @@ func (e *exactSearch[at]) resolve(ctx context.Context, bounds []exactBound[at]) 
 				return err
 			}
 		}
-		if !e.byNode {
-			err := e.vectors.score(ctx, places, func(i int, vec []float32) {
-				score := e.prepared.hitScore(vec)
-				if found[i].others && math.IsInf(score, -1) {
-					return // the whole node tells
-				}
-				found[i].scored = true
-				e.keep(exactHit{id: found[i].id, again: found[i].again, score: score})
-			})
-			if err != nil {
-				return err
+		if err := e.vectors.score(ctx, places, e.byNode, func(i int, vec []float32) {
+			score := e.prepared.hitScore(vec)
+			if found[i].others && math.IsInf(score, -1) {
+				return // the whole node tells
 			}
+			found[i].scored = true
+			e.keep(exactHit{id: found[i].id, again: found[i].again, score: score})
+		}, func(i int, normalized []float32, length float32) {
+			// The stored node is read for these: only when the copy cannot rule it out.
+			bound := e.copyBound(normalized, length)
+			found[i].score = math.Min(found[i].score, float64(atLeast32(bound)))
+			found[i].scored = !e.spec.reaches(bound)
+		}); err != nil {
+			return err
 		}
 		for _, node := range found {
 			if !node.scored {
@@ -834,7 +857,7 @@ type memoryPlace struct {
 	scored *float32
 }
 
-func (m memoryVectors) sweep(ctx context.Context, visit func(memoryPlace, []float32, float32)) error {
+func (m memoryVectors) sweep(ctx context.Context, _ int, visit func(memoryPlace, []float32, rowCode, float32) bool) error {
 	if err := exactStep(ctx, "pass"); err != nil {
 		return err
 	}
@@ -867,7 +890,7 @@ func (m memoryVectors) sweep(ctx context.Context, visit func(memoryPlace, []floa
 		if normalized[0] == 0 && vectorLength(normalized) == 0 {
 			length = lengthOutOfRange
 		}
-		visit(memoryPlace{key: vectorEntryIdentity(id), scored: &scored[0]}, normalized, length)
+		visit(memoryPlace{key: vectorEntryIdentity(id), scored: &scored[0]}, normalized, nil, length)
 	}
 	return nil
 }
@@ -879,7 +902,10 @@ func (m memoryVectors) keys(keys []vectorEntryID, places []exactBound[memoryPlac
 	return keys, nil
 }
 
-func (m memoryVectors) score(_ context.Context, places []memoryPlace, score func(int, []float32)) error {
+func (m memoryVectors) score(_ context.Context, places []memoryPlace, byNode bool, score func(int, []float32), _ func(int, []float32, float32)) error {
+	if byNode {
+		return nil
+	}
 	for i, place := range places {
 		score(i, unsafe.Slice(place.scored, m.dimensions))
 	}
@@ -891,11 +917,12 @@ func (m memoryVectors) score(_ context.Context, places []memoryPlace, score func
 type fileVectors struct {
 	store  *VectorFileStore
 	layout uint64
+	coded  bool // some of the bounds come from codes
 }
 
-func (f *fileVectors) sweep(ctx context.Context, visit func(uint32, []float32, float32)) (err error) {
-	f.layout, err = f.store.sweepRows(ctx, func(row vfsCandidateOffset, normalized []float32) {
-		visit(uint32(row.ordinal), normalized, row.length)
+func (f *fileVectors) sweep(ctx context.Context, most int, visit func(uint32, []float32, rowCode, float32) bool) (err error) {
+	f.layout, f.coded, err = f.store.sweepRows(ctx, most, func(row vfsCandidateOffset, normalized []float32, code rowCode) bool {
+		return visit(uint32(row.ordinal), normalized, code, row.length)
 	})
 	return err
 }
@@ -909,8 +936,16 @@ func (f *fileVectors) keys(keys []vectorEntryID, places []exactBound[uint32]) ([
 	return keys, err
 }
 
-func (f *fileVectors) score(ctx context.Context, places []uint32, score func(int, []float32)) error {
-	return f.store.visitUnitRows(ctx, f.layout, places, score)
+// score reads the rows. One of length 1 stands for its vector.
+func (f *fileVectors) score(ctx context.Context, places []uint32, byNode bool, score func(int, []float32), sharpen func(int, []float32, float32)) error {
+	stands := func(length float32) bool { return length == 1 && !byNode }
+	return f.store.visitPlaces(ctx, f.layout, places, func(length float32) bool { return f.coded || stands(length) }, f.coded, func(i int, row []float32, length float32) {
+		if stands(length) {
+			score(i, row)
+		} else {
+			sharpen(i, row, length)
+		}
+	})
 }
 
 // rowBound is at least score(v) for every vector v of this length whose normalized
