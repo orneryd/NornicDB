@@ -96,10 +96,11 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 	usage := indexCapacityUsage{}
 	nodeID := string(node.ID)
 	previous, recorded := s.indexCapacityByNode[nodeID]
-	if fulltext.index && fulltext.unchanged && recorded {
+	measured := fulltext.index && s.indexMemoryBudgetConfigured() // else nothing reads it (chargeIndexLocked)
+	if measured && fulltext.unchanged && recorded {
 		usage.bm25Resident = previous.bm25Resident
 		usage.bm25Metadata = previous.bm25Metadata
-	} else if fulltext.index {
+	} else if measured {
 		size := fulltext.text.size()
 		usage.bm25Resident = int64(size)
 		if size > 0 {
@@ -175,25 +176,26 @@ func (s *Service) indexCapacityLocked(previous, usage indexCapacityUsage) (text,
 	return text, vector, first
 }
 
-func (s *Service) commitNodeIndexCapacityLocked(nodeID string, usage indexCapacityUsage) {
-	previous := s.indexCapacityByNode[nodeID]
+// chargeIndexLocked charges usage for a node (records is indexCapacityByNode) or a
+// relationship (indexCapacityByEdge) instead of what it was charged before; nothing
+// is charged for one that goes. It alone writes the records and their sums. A record
+// is kept only for what something reads: the index memory budgets, which a service
+// has from its start or never, read all of it, and without one there is only the
+// figure of the vectors in memory (VectorStorageStatus.ResidentBytes).
+func (s *Service) chargeIndexLocked(records map[string]indexCapacityUsage, id string, usage indexCapacityUsage) {
+	if !s.indexMemoryBudgetConfigured() {
+		usage = indexCapacityUsage{vectorResident: usage.vectorResident}
+	}
+	previous := records[id]
 	s.bm25ResidentBytes += usage.bm25Resident - previous.bm25Resident
 	s.vectorResidentBytes += usage.vectorResident - previous.vectorResident
 	s.bm25MetadataBytes += usage.bm25Metadata - previous.bm25Metadata
 	s.vectorMetadataBytes += usage.vectorMetadata - previous.vectorMetadata
-	s.indexCapacityByNode[nodeID] = usage
-}
-
-func (s *Service) releaseNodeIndexCapacityLocked(nodeID string) {
-	previous, exists := s.indexCapacityByNode[nodeID]
-	if !exists {
-		return
+	if usage == (indexCapacityUsage{}) {
+		delete(records, id)
+	} else {
+		records[id] = usage
 	}
-	s.bm25ResidentBytes -= previous.bm25Resident
-	s.vectorResidentBytes -= previous.vectorResident
-	s.bm25MetadataBytes -= previous.bm25Metadata
-	s.vectorMetadataBytes -= previous.vectorMetadata
-	delete(s.indexCapacityByNode, nodeID)
 }
 
 func (s *Service) checkEdgeIndexCapacityLocked(edge *storage.Edge, vectors map[string][]float32) (indexCapacityUsage, error) {
@@ -226,21 +228,4 @@ func admittedUsage(usage indexCapacityUsage, text, vector error) indexCapacityUs
 		usage.vectorResident, usage.vectorMetadata = 0, 0
 	}
 	return usage
-}
-
-func (s *Service) commitEdgeIndexCapacityLocked(edgeID string, usage indexCapacityUsage) {
-	previous := s.indexCapacityByEdge[edgeID]
-	s.vectorResidentBytes += usage.vectorResident - previous.vectorResident
-	s.vectorMetadataBytes += usage.vectorMetadata - previous.vectorMetadata
-	s.indexCapacityByEdge[edgeID] = usage
-}
-
-func (s *Service) releaseEdgeIndexCapacityLocked(edgeID string) {
-	previous, exists := s.indexCapacityByEdge[edgeID]
-	if !exists {
-		return
-	}
-	s.vectorResidentBytes -= previous.vectorResident
-	s.vectorMetadataBytes -= previous.vectorMetadata
-	delete(s.indexCapacityByEdge, edgeID)
 }

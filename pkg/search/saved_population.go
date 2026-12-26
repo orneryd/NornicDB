@@ -149,10 +149,7 @@ func (p *savedPopulation) install(batch []*storage.Node) error {
 		id := string(node.ID)
 		delete(p.unmet, id)
 		if s.nodeIndexedAsStoredLocked(node) {
-			if _, labeled := s.nodeLabels[id]; !labeled {
-				s.keepFilterValuesLocked(id, node) // they are saved with vectors only
-			}
-			s.rememberChunkSpansLocked(id, node)
+			s.keepHitValuesLocked(id, node) // they are saved with vectors only
 			p.kept++
 		} else {
 			if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {

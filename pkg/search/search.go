@@ -965,7 +965,10 @@ type Service struct {
 
 	// cypherMetadata is a small, in-memory view of node embedding availability and labels.
 	// It allows Cypher-compatible vector queries to execute without scanning storage.
+	// What is kept of a node beside its entries is kept only while it has one
+	// (keepHitValuesLocked).
 	nodeLabels       map[string][]string          // nodeID -> labels
+	labelLists       labelLists                   // the lists in nodeLabels
 	nodeTypes        map[string]string            // nodeID -> lower-case legacy "type" property
 	documentKinds    documentKinds                // number of a document's labels and type, for types filters
 	hitPresence      hitPresence                  // which documents' nodes storage was seen to hold
@@ -3485,7 +3488,6 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// accounts for the change against the node as it was before it.
 	defer s.endClusterNodeChangeLocked(string(node.ID), s.beginClusterNodeChangeLocked(string(node.ID)))
 	nodeIDStr := string(node.ID)
-	defer s.rememberChunkSpansLocked(nodeIDStr, node)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
 		fulltext.index = s.bm25Enabled.Load()
@@ -3494,7 +3496,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		// The text of a node that is not to be indexed goes, unchanged or not.
 		fulltext.unchanged = unchanged && shouldIndex
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
-		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
+		if fulltext.text.size() != 0 && (!fulltext.unchanged || (s.indexMemoryBudgetConfigured() && !recorded)) {
 			fulltext.prepare(s, node)
 		}
 	}
@@ -3542,10 +3544,11 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		return nil
 	}
 	if nodeIDStr != "" && !withdrawVectors {
-		if labels, _, _ := nodeFilterValues(node); skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labels) {
+		labels, _, _ := nodeFilterValues(node)
+		if kept, known := s.nodeLabels[nodeIDStr]; skipFulltext || skipVectorMutation && known && !slices.Equal(kept, labels) {
 			s.noteChangeLocked(nodeIDStr) // otherwise removeNodeEntriesLocked did
 		}
-		s.keepFilterValuesLocked(nodeIDStr, node)
+		defer s.keepHitValuesLocked(nodeIDStr, node)
 	}
 
 	// Per-DB master switch: when vector is disabled, skip every vector-side
@@ -3624,7 +3627,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	if !skipFulltext && !fulltext.unchanged && fulltext.text.size() != 0 {
 		s.installNodeFulltext(node, &fulltext)
 	}
-	s.commitNodeIndexCapacityLocked(nodeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, capacityUsage)
 
 	return errors.Join(indexErr, refused)
 }
@@ -3812,7 +3815,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		return
 	}
 	s.noteChangeLocked(nodeIDStr)
-	s.releaseNodeIndexCapacityLocked(nodeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, indexCapacityUsage{})
 
 	// Remove the same main key the entry writer stored.
 	mainKey := nodeMainVectorKey(nodeIDStr)
@@ -3830,9 +3833,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 	// Also remove from cluster index if enabled
 	s.retireClusterVectorLocked(mainKey)
 
-	delete(s.nodeLabels, nodeIDStr)
-	delete(s.nodeTypes, nodeIDStr)
-	s.documentKinds.forget(nodeIDStr)
+	s.forgetHitValuesLocked(nodeIDStr)
 
 	// Remove property vectors tracked for Cypher compatibility.
 	if props := s.nodePropVector[nodeIDStr]; len(props) > 0 {
@@ -3877,7 +3878,6 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		}
 	}
 	delete(s.nodeChunkVectors, nodeIDStr)
-	delete(s.nodeChunkSpans, nodeIDStr)
 }
 
 // RemoveNode removes a node from all search indexes. Also removes all chunk
@@ -4207,7 +4207,7 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		s.edgeTypes[edgeIDStr] = edge.Type
 	}
 	s.mu.Unlock()
-	s.commitEdgeIndexCapacityLocked(edgeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, capacityUsage)
 	return refused
 }
 
@@ -4216,7 +4216,7 @@ func (s *Service) removeEdgeLocked(edgeIDStr string) {
 	if edgeIDStr == "" {
 		return
 	}
-	s.releaseEdgeIndexCapacityLocked(edgeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, indexCapacityUsage{})
 	s.mu.Lock()
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
@@ -4357,6 +4357,10 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 		delete(props, propertyKey)
 		if len(props) == 0 {
 			delete(s.nodePropVector, nodeID)
+		}
+		if !s.nodeIndexedLocked(nodeID) {
+			s.forgetHitValuesLocked(nodeID)
+			s.chargeIndexLocked(s.indexCapacityByNode, nodeID, indexCapacityUsage{})
 		}
 		s.publishNodeMembersLocked(nodeID)
 		s.endClusterNodeChangeLocked(nodeID, before)
@@ -4730,16 +4734,9 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 		if admissionErr == nil && candidate != nil {
 			s.beginSavedLoad()
-			labels, types, named, properties, chunks, complete := candidate.NodeQueryMetadataWithTypes()
 			s.mu.Lock()
 			s.replaceVectorFileStoreLocked(candidate)
-			if complete {
-				s.nodeLabels, s.nodeTypes = labels, types
-				s.documentKinds.reset()
-				s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-				s.rebuildNodeMembersLocked()
-				clear(s.nodeChunkSpans)
-			}
+			s.takeSavedNodesLocked(candidate)
 			s.mu.Unlock()
 		}
 		s.indexMu.Unlock()

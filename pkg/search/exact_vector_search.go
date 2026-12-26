@@ -161,8 +161,9 @@ type exactSearch[at any] struct {
 	// stored values can score, a heap with the bound as the score.
 	bounds boundHeap[at]
 	nodes  hitHeap
-	// whole are the nodes to be scored as a whole from the start.
-	whole map[string]int
+	// whole are the nodes to be scored as a whole from the start. false is for one
+	// that is read like the others, but has nothing in the indexes (indexedNodes).
+	whole map[string]bool
 	// known are the hits found and not given out yet, a heap once ordered is set.
 	known   hitHeap
 	ordered bool
@@ -204,13 +205,20 @@ func atLeast32(x float64) float32 {
 // place by the same rules as one of the page, but its node is read only for a filter,
 // and only its ID and score are kept.
 func (e *exactSearch[at]) hits(ctx context.Context) ([]VectorQueryHit, error) {
-	for id := range e.whole {
-		if err := e.scoreNode(ctx, id); err != nil {
-			return nil, err
+	for id, indexed := range e.whole {
+		if indexed {
+			if err := e.scoreNode(ctx, id); err != nil {
+				return nil, err
+			}
+		} else if e.changed.count(id) == 0 {
+			if _, err := e.readNode(ctx, id); err != nil {
+				return nil, err
+			}
+			delete(e.read, id) // the index has no score for it, unless it is written meanwhile
 		}
 	}
 	for id := range e.changed.all() {
-		if _, listed := e.whole[id]; listed {
+		if e.whole[id] {
 			continue
 		}
 		if e.whole != nil && e.spec.Label != "" {
@@ -621,6 +629,11 @@ func (s *Service) holdsNodeVectors(id string) bool {
 	defer s.indexMu.RUnlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.holdsNodeVectorsLocked(id)
+}
+
+// holdsNodeVectorsLocked is holdsNodeVectors for a caller that holds indexMu.
+func (s *Service) holdsNodeVectorsLocked(id string) bool {
 	return len(s.nodeNamedVector[id])+len(s.nodePropVector[id])+len(s.nodeChunkVectors[id]) > 0
 }
 
@@ -746,19 +759,25 @@ func (s *Service) learnRowLengths(node *storage.Node) (learned bool) {
 }
 
 // exactHits answers an exact search. everyNode reads and scores every node of the
-// index instead of going over its vectors: for a client that may not read the
-// whole graph, because vectors hidden from it must not decide how much work its
-// search does, and while the index is being built from a file.
-func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode bool) ([]VectorQueryHit, error) {
+// index instead of going over its vectors, while the index is being built from a
+// file. hidden is for a client that may not read the whole graph: vectors hidden
+// from it must not decide how much work its search does, so that it reads every
+// stored node with the label.
+func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode, hidden bool) ([]VectorQueryHit, error) {
 	if !search.prepared.valid {
 		return nil, nil
 	}
 	for {
 		attempt := search
-		if everyNode {
+		if everyNode || hidden {
 			var err error
 			if attempt.whole, err = search.service.indexedNodes(ctx, search.spec.Label, search.changed); err != nil {
 				return nil, err
+			}
+			if hidden {
+				if err := search.service.addStoredNodes(ctx, search.spec.Label, attempt.whole); err != nil {
+					return nil, err
+				}
 			}
 		} else if err := attempt.sweep(ctx); err != nil {
 			if errors.Is(err, errVectorsMoved) {
@@ -781,14 +800,14 @@ func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode bo
 
 // indexedNodes returns the nodes of the index with this label, or all, and starts
 // the list of changed ones, which has those that come or go on the way.
-func (s *Service) indexedNodes(ctx context.Context, label string, changed *changedNodes) (map[string]int, error) {
+func (s *Service) indexedNodes(ctx context.Context, label string, changed *changedNodes) (map[string]bool, error) {
 	if err := exactStep(ctx, "nodes"); err != nil {
 		return nil, err
 	}
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
 	s.watchChangesLocked(changed)
-	nodes := make(map[string]int)
+	nodes := make(map[string]bool)
 	step := 0
 	for id, labels := range s.nodeLabels {
 		if step++; step%exactBlock == 0 {
@@ -800,10 +819,28 @@ func (s *Service) indexedNodes(ctx context.Context, label string, changed *chang
 			}
 		}
 		if label == "" || slices.Contains(labels, label) {
-			nodes[id] = 0
+			nodes[id] = true
 		}
 	}
 	return nodes, nil
+}
+
+// addStoredNodes adds the stored nodes with this label, or all, that have nothing in
+// the indexes. That a node is read must not tell whether it has a vector. The
+// question is the search's own and not in the client's profile (waitsWithLabel).
+func (s *Service) addStoredNodes(ctx context.Context, label string, nodes map[string]bool) error {
+	ctx = queryprofile.WithObserver(ctx, nil)
+	if label == "" {
+		return storage.StreamNodesWithFallback(ctx, s.engine, storage.StreamChunkSize, func(node *storage.Node) error {
+			nodes[string(node.ID)] = nodes[string(node.ID)]
+			return nil
+		})
+	}
+	ids, err := storage.NodeIDsByLabel(ctx, s.engine, label, 0)
+	for _, id := range ids {
+		nodes[string(id)] = nodes[string(id)]
+	}
+	return err
 }
 
 // readsEveryNodeVector proves that the client can read every node with its

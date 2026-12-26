@@ -29,7 +29,7 @@ func TestLivePrivateDocumentCounts(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, want, got)
 	require.Equal(t, reference.Search("z a b å", 10), idx.Search("z a b å", 10))
-	require.EqualValues(t, len("doc")+16+len("zabå")+4*8, s.bm25MetadataBytes)
+	require.Zero(t, s.bm25MetadataBytes, "no limit asks for the size; TestLivePrivateDocumentCountsHonorsExactBudget has it")
 }
 
 func TestBudgetedWritesPrepareProvenanceOnlyAfterAdmission(t *testing.T) {
