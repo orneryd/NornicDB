@@ -270,8 +270,9 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	switch plan.route {
 	case nodeCandidateOrderWindow:
 		// The ordered window read its window when it was prepared: its ordered
-		// read is the window, so nothing is left to hydrate.
-		return plan.nodes, false, true, nil
+		// read is the window, so nothing is left to hydrate. It has tested the
+		// whole WHERE on what it counted, and nothing tests it again.
+		return plan.nodes, true, true, nil
 	case nodeCandidateIDEquality, nodeCandidateIDIn:
 		// Both identity routes — an id()/elementId() equality and its IN
 		// list — hydrate through the one identity admission, and a route that

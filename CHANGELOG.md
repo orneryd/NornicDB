@@ -390,6 +390,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
   A result without rows is an empty list, also that of an aggregate that has no group.
+- **`LIMIT` no longer costs rows when the condition uses the path or a random number
+  (N152-1277).** `MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n LIMIT 5`
+  read five nodes and tested them afterwards, so it could return none.
+  `WHERE rand() < 0.5 … LIMIT 5` tested each node twice and returned too few. Both
+  hold for `ORDER BY` an indexed property as well.
 
 ### Performance
 
@@ -401,6 +406,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written keeps its finished blocks. Before, every uncompressed block stayed until
   the file was complete, synced and opened, with Snappy and Zstd also a worst-case
   output buffer for each of them (N152-1213, N152-1200, N152-1201, N152-1212).
+- **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
+  `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
+  with the value written out it stopped after five.
 
 ## [1.5.6]
 

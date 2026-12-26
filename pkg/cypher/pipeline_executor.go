@@ -1748,18 +1748,20 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 	}
 	candidateCache := make(map[string]initialCandidates)
 	template := e.pipelineNodeMatchTemplateFor(ctx, shape.clause)
-	whereReads := textReferencesFor(ctx, whereClause)
+	verdict := newMatchVerdict(ctx, whereClause, pathVariable)
 	// The path can expose the node through nodes(path), beyond demand on the
 	// node variable. Keep its complete image when the path is read as a value;
 	// unrelated named paths retain projected scans. A WHERE that reads the path
-	// is tested where the path is bound; the candidates are collected without it.
-	rowHint, candidateWhere, whereReadsPath := hint, whereClause, false
+	// is tested where the path is bound; the candidates are collected without it, so
+	// no limit can count them.
+	rowHint, candidateWhere := hint, whereClause
 	if pathVariable != "" {
 		_, pathDemandComplete := pipelineTailDemand(ctx, pathVariable, hint.readTail, nil)
-		if whereReadsPath = whereReads.has(pathVariable); whereReadsPath {
+		if verdict.path {
 			candidateWhere = ""
+			rowHint.limit, rowHint.earlyLimit = -1, -1
 		}
-		if !pathDemandComplete || whereReadsPath {
+		if !pathDemandComplete || verdict.path {
 			rowHint.readTail = nil
 		}
 	}
@@ -1804,13 +1806,10 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		}
 		// Only a later row can ask for the same candidates again, and only while
 		// nothing but the pattern's properties tells the rows apart.
-		candidateHint, reusable := rowHint, templated && len(rows) > 1 && !whereReadsPath
-		for name := range row {
-			if name != nodePattern.variable && whereReads.has(name) {
-				reusable = false
-				candidateHint.earlyLimit = -1
-				break
-			}
+		candidateHint, reusable := rowHint, templated && len(rows) > 1 && !verdict.path
+		if verdict.ofRow(row, nodePattern.variable) {
+			reusable = false
+			candidateHint.earlyLimit = -1
 		}
 		cacheKey := ""
 		if reusable {
@@ -1825,7 +1824,8 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			if err != nil {
 				return nil, true, err
 			}
-			if cacheKey != "" {
+			// Candidates that have passed a drawn condition are this row's alone.
+			if cacheKey != "" && !(candidates.whereApplied && verdict.drawn) {
 				candidateCache[cacheKey] = candidates
 			}
 		}
@@ -1988,7 +1988,9 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
-	return nodes, false, err
+	// Under a limit the scan has tested the whole WHERE. Its verdict is final: a
+	// second test could refuse a node that was counted (rand(), timestamp()).
+	return nodes, hint.earlyLimit > 0, err
 }
 
 // visitPipelineInitialNodeCandidates is collectPipelineInitialNodeCandidates

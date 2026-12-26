@@ -23,6 +23,64 @@ func finalReadStore(t *testing.T) *StorageExecutor {
 	return exec
 }
 
+// Every function of the catalog that a result cache must not keep is either drawn anew at
+// each call or the same all through a statement. A new one has to be put in one of the two.
+func TestVolatileFunctionsAreDrawnOrStatementConstant(t *testing.T) {
+	drawn := map[string]bool{"rand": true, "randomUUID": true, "uuid": true, "apoc.create.uuid": true,
+		"date.realtime": true, "datetime.realtime": true, "localdatetime.realtime": true, "localtime.realtime": true, "time.realtime": true, "gds.graph.exists": true, "gds.util.nodeProperty": true}
+	constant := map[string]bool{"timestamp": true, "decay": true, "decayScore": true, "graph.byName": true, "graph.byElementId": true,
+		"date": true, "datetime": true, "localdatetime": true, "localtime": true, "time": true, "local_datetime": true, "local_time": true, "zoned_datetime": true, "zoned_time": true,
+		"date.statement": true, "datetime.statement": true, "localdatetime.statement": true, "localtime.statement": true, "time.statement": true,
+		"date.transaction": true, "datetime.transaction": true, "localdatetime.transaction": true, "localtime.transaction": true, "time.transaction": true,
+		"date.truncate": true, "datetime.truncate": true, "localdatetime.truncate": true, "localtime.truncate": true, "time.truncate": true,
+		"gds.alpha.linkprediction.adamicAdar": true, "gds.alpha.linkprediction.commonNeighbors": true, "gds.alpha.linkprediction.preferentialAttachment": true, "gds.alpha.linkprediction.resourceAllocation": true, "gds.alpha.linkprediction.sameCommunity": true, "gds.alpha.linkprediction.totalNeighbors": true,
+		"gds.graph.project": true, "gds.util.NaN": true, "gds.util.asNode": true, "gds.util.asNodes": true, "gds.util.infinity": true, "gds.util.isFinite": true, "gds.util.isInfinite": true, "gds.version": true}
+	for _, function := range cypherFunctionCatalog {
+		require.Equal(t, drawn[function.name], function.drawnPerCall, function.name)
+		if function.cacheVolatility == functionStable {
+			require.False(t, function.drawnPerCall, "%s gives another value at each call and a result cache keeps it", function.name)
+		} else {
+			require.True(t, drawn[function.name] || constant[function.name], "%s is volatile: does its value change within a statement?", function.name)
+		}
+	}
+	for expression, want := range map[string]bool{"rand()": true, "toInteger(RAND ( ) * 2)": true, "randomUUID()": true, "uuid()": true, "uuid('0-0')": false, "datetime.realtime()": true, "apoc.create.uuid()": true, "gds.graph.exists(n.s)": true,
+		"timestamp()": false, "datetime()": false, "$rand": false, "'rand()'": false, "`rand` + 1": false, "[1, rand()]": true} {
+		got, unknown := callsInStatement(t.Context(), expression)
+		require.Equal(t, want, got, expression)
+		require.False(t, unknown, expression)
+	}
+	_, unknown := callsInStatement(t.Context(), "my.own.function(1)")
+	require.True(t, unknown)
+}
+
+// A condition that chance decides is asked once for every row and node: the candidates of an
+// earlier row do not answer it for the next. A value for an index is another matter, that
+// one is drawn before the read.
+func TestDrawnConditionIsAskedForEachRow(t *testing.T) {
+	exec := finalReadStore(t)
+	params := map[string]interface{}{"p": 0.5}
+	for _, statement := range []string{
+		"MATCH (n:V) WHERE n.h = toInteger(rand()*2) RETURN n.h LIMIT 400", "MATCH (n:V) WHERE rand() < $p RETURN n.g LIMIT 400",
+		"MATCH (n:V) WHERE n.q > 0 AND rand() < $p RETURN n.g ORDER BY n.q LIMIT 400",
+		"UNWIND range(1, 400) AS i MATCH (n:V {q: 1}) WHERE rand() < $p RETURN i % 2 LIMIT 400", "UNWIND range(1, 400) AS i MATCH (n:V {q: 1}) WHERE rand() < 0.5 RETURN i % 2 LIMIT 400",
+		"UNWIND range(1, 400) AS i MATCH (n:V {q: 1}) WHERE rand() < $p WITH i LIMIT 400 RETURN i % 2", "UNWIND range(1, 400) AS i MATCH (n:V) WHERE n.q = 1 AND rand() < $p RETURN i % 2 LIMIT 400",
+		"UNWIND range(1, 400) AS i OPTIONAL MATCH (n:V {q: 1}) WHERE rand() < $p WITH i, n WHERE n IS NOT NULL RETURN i % 2 LIMIT 400",
+		"UNWIND range(1, 400) AS i MATCH (n:V) WHERE n.q > 399 AND rand() < $p RETURN i % 2 ORDER BY n.q LIMIT 400",
+	} {
+		for range 3 {
+			result, err := exec.Execute(t.Context(), statement, params)
+			require.NoError(t, err, statement)
+			require.Greater(t, len(result.Rows), 130, statement)
+			require.Less(t, len(result.Rows), 270, statement)
+			seen := map[interface{}]bool{}
+			for _, row := range result.Rows {
+				seen[row[0]] = true
+			}
+			require.Len(t, seen, 2, statement)
+		}
+	}
+}
+
 // An index orders and bounds the rows only for the very node and property the statement names.
 func TestOrderedReadNamesTheMatchedNode(t *testing.T) {
 	exec := finalReadStore(t)

@@ -1,0 +1,161 @@
+package cypher
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
+
+// readCounters is an observer that counts what a statement reads, by kind of read.
+type readCounters struct {
+	mu       sync.Mutex
+	counters map[string]*queryprofile.ReadCounter
+}
+
+func (r *readCounters) WithLifetime(lifetime, _ context.Context) context.Context {
+	return queryprofile.WithObserver(lifetime, r)
+}
+
+func (*readCounters) UnobservedRead(context.Context, string, string) {}
+
+func (r *readCounters) Access(_ context.Context, kind, _ string) *queryprofile.ReadCounter {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.counters[kind] == nil {
+		r.counters[kind] = &queryprofile.ReadCounter{}
+	}
+	return r.counters[kind]
+}
+
+func (r *readCounters) scanned() (nodes int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, kind := range []string{queryprofile.KindNodeByLabelScan, queryprofile.KindAllNodesScan} {
+		if counter := r.counters[kind]; counter != nil {
+			_, hits := counter.Values()
+			nodes += hits
+		}
+	}
+	return nodes
+}
+
+// limitedReadStore holds 60 nodes :L with q from 1 to 60, each with a relationship to a
+// node :T with the same q, two nodes :A, and no index.
+func limitedReadStore(t *testing.T) *StorageExecutor {
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"))
+	for _, statement := range []string{
+		"UNWIND range(1, 60) AS i CREATE (:L {q: i, s: 'w', key: 'k' + toString(i)})-[:R]->(:T {q: i})",
+		"CREATE (:A {id: 1}), (:A {id: 2})",
+	} {
+		_, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+	}
+	return exec
+}
+
+// The LIMIT behind a MATCH ends its read, with a parameter in the condition as with the
+// value written out.
+func TestLimitEndsTheReadOfTheNodes(t *testing.T) {
+	params := map[string]interface{}{"x": int64(0), "y": int64(20), "w": "w", "l": int64(5), "k": int64(2), "id": int64(1), "ids": []interface{}{int64(1), int64(2)}}
+	for _, test := range []struct {
+		statement string
+		rows      int
+		read      int64 // at most
+	}{
+		{"MATCH (n:L) WHERE n.q > 0 RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.s = $w RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n:L) WHERE n.s = 'w' AND n.q > $x RETURN n.key LIMIT 5", 5, 5},
+		{"MATCH (n) WHERE n.q > $x RETURN n.q LIMIT 5", 5, 7},
+		{"MATCH (n:L) WHERE n.q > $x RETURN n.key SKIP $k LIMIT $l", 5, 7},
+		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 RETURN n.key", 5, 5},
+		{"MATCH (n:L) WHERE n.q > $x WITH n LIMIT 5 SET n.done = 1 RETURN n.key", 5, 5},
+		{"MERGE (a:A {id: $id}) WITH a MATCH (n:L) WHERE n.q > $x RETURN n.key LIMIT 5", 5, 7},
+		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $x RETURN i, n.key LIMIT 5", 5, 10},
+	} {
+		for name, parser := range map[string]func() func(){"ordinary": config.WithNornicParser, "ANTLR": config.WithANTLRParser} {
+			t.Run(name+"/"+test.statement, func(t *testing.T) {
+				defer parser()()
+				exec := limitedReadStore(t)
+				reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+				result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), test.statement, params)
+				require.NoError(t, err)
+				require.Len(t, result.Rows, test.rows)
+				require.LessOrEqual(t, reads.scanned(), test.read, "nodes read for the LIMIT")
+			})
+		}
+	}
+}
+
+// A LIMIT never costs a row: what the read hands on and the statement refuses
+// afterwards does not count.
+func TestLimitReturnsEveryRowThereIs(t *testing.T) {
+	params := map[string]interface{}{"x": int64(0), "y": int64(20), "last": int64(58), "none": int64(99), "p": 0.5, "zero": int64(0), "ids": []interface{}{int64(1), int64(2)}}
+	for _, test := range []struct {
+		statement string
+		rows      int
+	}{
+		{"MATCH (n:L) WHERE n.q > $last RETURN n.key LIMIT 5", 2},
+		{"MATCH (n:L) WHERE n.q > $none RETURN n.key LIMIT 5", 0},
+		{"MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n.key LIMIT 5", 5},
+		{"MATCH p = (n:L) WHERE n.q > $y AND length(p) = 0 RETURN n.key LIMIT 5", 5},
+		{"MATCH (n:L) WHERE rand() < 0.5 RETURN n.key LIMIT 5", 5},
+		{"MATCH (n:L) WHERE rand() < $p RETURN n.key LIMIT 5", 5},
+		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $last RETURN i, n.key LIMIT 5", 4},
+		{"UNWIND $ids AS i MATCH (n:L) WHERE n.q > $last + i RETURN i, n.key LIMIT 5", 1},
+		{"WITH $last AS y MATCH (n:L) WHERE n.q > y RETURN n.key LIMIT 5", 2},
+		{"MATCH (n:L) WITH n WHERE n.q > $last RETURN n.key LIMIT 5", 2},
+	} {
+		t.Run(test.statement, func(t *testing.T) {
+			exec := limitedReadStore(t)
+			for range 5 { // rand() is another one each time
+				result, err := exec.Execute(t.Context(), test.statement, params)
+				require.NoError(t, err)
+				require.Len(t, result.Rows, test.rows)
+			}
+		})
+	}
+	exec := limitedReadStore(t)
+	for statement, passed := range map[string]func(q int64) bool{
+		"MATCH (n:L) WHERE n.q > $y RETURN n.q AS q LIMIT 30": func(q int64) bool { return q > 20 },
+	} {
+		result, err := exec.Execute(t.Context(), statement, params)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(result.Rows), 30)
+		require.NotEmpty(t, result.Rows)
+		for _, row := range result.Rows {
+			require.True(t, passed(row[0].(int64)), "%s: %v", statement, row)
+		}
+	}
+}
+
+// The window of an ordered index read counts only what has passed the whole WHERE too.
+func TestOrderedLimitReturnsEveryRowThereIs(t *testing.T) {
+	exec := limitedReadStore(t)
+	_, err := exec.Execute(t.Context(), "CREATE INDEX FOR (n:L) ON (n.q)", nil)
+	require.NoError(t, err)
+	params := map[string]interface{}{"x": int64(0), "y": int64(20), "p": 0.5}
+	for range 5 {
+		for _, statement := range []string{
+			"MATCH (n:L) WHERE n.q > 0 AND rand() < 0.5 RETURN n.q ORDER BY n.q LIMIT 5", "MATCH (n:L) WHERE n.q > $x AND rand() < $p RETURN n.q ORDER BY n.q DESC LIMIT 5",
+			"MATCH (n:L) WHERE n.q > $x AND rand() < $p WITH n ORDER BY n.q LIMIT 5 RETURN n.q",
+		} {
+			result, err := exec.Execute(t.Context(), statement, params)
+			require.NoError(t, err, statement)
+			require.Len(t, result.Rows, 5, statement)
+		}
+	}
+	for _, statement := range []string{
+		"MATCH p = (n:L) WHERE n.q > 0 AND nodes(p)[0].q > 20 RETURN n.q ORDER BY n.q LIMIT 2", "MATCH p = (n:L) WHERE n.q > $x AND nodes(p)[0].q > $y RETURN n.q ORDER BY n.q LIMIT 2",
+	} {
+		result, err := exec.Execute(t.Context(), statement, params)
+		require.NoError(t, err, statement)
+		require.Equal(t, [][]interface{}{{int64(21)}, {int64(22)}}, result.Rows, statement)
+	}
+}
