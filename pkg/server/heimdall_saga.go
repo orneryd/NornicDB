@@ -2,8 +2,9 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
-	"path/filepath"
+	"plugin"
 	"strings"
 
 	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
@@ -38,30 +39,31 @@ func sagaTokenBudget(features *nornicConfig.FeatureFlagsConfig) *nornicConfig.Fe
 }
 
 func newSagaManager(ctx context.Context, cfg heimdall.Config, router heimdall.DatabaseRouter) (*heimdall.Manager, heimdall.HeimdallPlugin, error) {
-	model := strings.TrimSpace(cfg.Model)
-	if model != "" && !filepath.IsAbs(model) {
-		dir := cfg.ModelsDir
-		if dir == "" {
-			dir = strings.TrimSpace(os.Getenv("NORNICDB_MODELS_DIR"))
-		}
-		if dir != "" {
-			model = filepath.Join(dir, model)
-		}
-	}
-	var plugin *saga.Plugin
+	var provider saga.Provider
 	manager, err := heimdall.NewManagerWithProvider(cfg, func(heimdall.Config) (heimdall.Generator, error) {
-		o, err := saga.ReadOptions(os.Getenv("NORNICDB_HEIMDALL_SAGA_CONFIG"), model, router)
-		if err != nil {
-			return nil, err
-		}
-		plugin, err = saga.New(ctx, o)
-		if err != nil {
-			return nil, err
-		}
-		return plugin, nil
+		var err error
+		provider, err = openSagaProvider(ctx, cfg, router)
+		return provider, err
 	})
-	if err != nil || plugin == nil {
-		return manager, nil, err
+	return manager, provider, err
+}
+
+func openSagaProvider(ctx context.Context, cfg heimdall.Config, router heimdall.DatabaseRouter) (saga.Provider, error) {
+	path := strings.TrimSpace(os.Getenv("NORNICDB_HEIMDALL_SAGA_PLUGIN"))
+	if path == "" {
+		return saga.NewProvider(ctx, cfg, router)
 	}
-	return manager, plugin, nil
+	library, err := plugin.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("load SAGA provider (host and plugin must have matching Go build settings): %w", err)
+	}
+	symbol, err := library.Lookup("NewProvider")
+	if err != nil {
+		return nil, fmt.Errorf("load SAGA provider entry point: %w", err)
+	}
+	factory, ok := symbol.(func(context.Context, heimdall.Config, heimdall.DatabaseRouter) (saga.Provider, error))
+	if !ok {
+		return nil, fmt.Errorf("load SAGA provider: incompatible NewProvider signature")
+	}
+	return factory(ctx, cfg, router)
 }

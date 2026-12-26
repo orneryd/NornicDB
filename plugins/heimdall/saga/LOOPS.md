@@ -3,6 +3,25 @@
 For a copy-and-paste setup with the public pilot weights, see
 [Quickstart](QUICKSTART.md).
 
+## Loadable Heimdall provider
+
+Build the NornicDB host and SAGA shared object from the same source revision,
+Go toolchain, architecture, and build tags. On Linux or macOS:
+
+```bash
+CGO_ENABLED=1 go build -tags 'noui nolocalllm' -o ./nornicdb ./cmd/nornicdb
+CGO_ENABLED=1 go build -tags 'noui nolocalllm' -buildmode=plugin -o ./saga.so \
+  ./plugins/heimdall/plugin-src/saga/saga_plugin.go
+export NORNICDB_HEIMDALL_SAGA_PLUGIN="$PWD/saga.so"
+```
+
+Start the host with `NORNICDB_HEIMDALL_PROVIDER=saga` and the same model
+configuration as the quickstart. The host opens the configured shared object
+and passes its authorization-aware database router to the plugin. The
+shared object belongs outside the generic plugins directory: its entry point
+constructs the inference backend and plugin together. Leave the environment
+variable unset to use the built-in provider.
+
 The default checkpoint is the pretrained SAGA 2.7B HGRNBit gated recurrence:
 32 layers of width 2560, packed T64 ternary projections, 2,048 positions and
 no attention KV cache. It is not a transformer or a DeepSeek-style
