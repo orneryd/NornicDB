@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
+  in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
+  in a statement equals the one computed outside the database. A NornicDB extension.
+
 ## [1.5.6]
 
 ### Added

@@ -79,6 +79,10 @@ var valueTypeNames = [...]valueTypeName{
 	valueKindUUID:          {cypher: "UUID", runtime: "UUID", typeSystem: "UUID", apoc: "UUID"},
 }
 
+// byteArrayTypeName is Neo4j's name for a byte array, for a message about its
+// bytes. It is no Cypher type of its own: cypherTypeName calls it a List.
+const byteArrayTypeName = "ByteArray"
+
 // pathTypeMarker names a path value (paths are carried as maps holding a
 // _pathResult) for the classifier.
 type pathTypeMarker struct{}
