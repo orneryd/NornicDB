@@ -168,20 +168,10 @@ func pipelineRowFromTraversalOptionalRow(row traversalOptRow) pipelineRow {
 // candidate are preserved with null bindings for the new variables — the
 // Apply + Optional contract.
 func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows []traversalOptRow, clause optionalMatchClause) ([]traversalOptRow, error) {
-	pattern := ensureLeadingNodeNamed(ctx, clause.pattern)
-	nodeVars := extractNodeVariables(matchPatternStructure(ctx, pattern))
-	relVars := extractRelationshipVariables(matchPatternStructure(ctx, pattern))
-	pathVar := extractPathAssignmentVariable(pattern)
-	allVars := append(append([]string{}, nodeVars...), relVars...)
-	if pathVar != "" {
-		allVars = appendUniquePipelineBinding(allVars, pathVar)
-	}
+	reading := clause.reading(ctx)
+	allVars := reading.variables
 	if len(rows) == 0 || len(allVars) == 0 {
 		return rows, nil
-	}
-	matchClause := "MATCH " + pattern
-	if strings.TrimSpace(clause.where) != "" {
-		matchClause += " WHERE " + clause.where
 	}
 	out := make([]traversalOptRow, 0, len(rows))
 	for _, row := range rows {
@@ -193,12 +183,12 @@ func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows [
 		if !patternVariableBoundToNull(scope, allVars) {
 			var handled bool
 			var err error
-			matched, handled, err = e.pipelineApplyMatch(withValueBindings(ctx, scope), []pipelineRow{scope}, matchClause)
+			matched, handled, err = e.pipelineApplyMatch(withValueBindings(ctx, scope), []pipelineRow{scope}, reading.matchClause)
 			if err != nil {
 				return nil, err
 			}
 			if !handled {
-				return nil, unsupportedOptionalMatchShapeError(matchClause)
+				return nil, unsupportedOptionalMatchShapeError(reading.matchClause)
 			}
 		}
 		for _, binding := range matched {
@@ -224,16 +214,15 @@ func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows [
 			if candidate.values == nil {
 				candidate.values = make(map[string]interface{})
 			}
-			variableLength := variableLengthRelationshipVariableSet(pattern)
 			for _, name := range allVars {
 				if _, bound := scope[name]; bound {
 					continue
 				}
-				if name == pathVar {
+				if name == reading.path {
 					candidate.values[name] = nil
-				} else if containsString(nodeVars, name) {
+				} else if containsString(reading.nodes, name) {
 					candidate.nodes[name] = nil
-				} else if _, list := variableLength[name]; list {
+				} else if _, list := reading.lists[name]; list {
 					candidate.values[name] = nil
 				} else {
 					candidate.rels[name] = nil

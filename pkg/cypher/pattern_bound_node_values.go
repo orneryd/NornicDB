@@ -21,11 +21,20 @@ func validateBoundPatternNodes(ctx context.Context, rows []pipelineRow, body str
 	if len(rows) == 0 || len(rows) == 1 && len(rows[0]) == 0 {
 		return nil
 	}
+	return validateBoundNodeVariables(rows, boundPatternNodeVariables(ctx, body))
+}
+
+// boundPatternNodeVariables are the node variables of a MATCH body.
+func boundPatternNodeVariables(ctx context.Context, body string) []string {
 	variables, cached := patternNodeVariables.get(body)
 	if !cached {
 		variables = extractNodeVariables(matchPatternStructure(ctx, body))
 		patternNodeVariables.put(body, variables)
 	}
+	return variables
+}
+
+func validateBoundNodeVariables(rows []pipelineRow, variables []string) error {
 	for _, row := range rows {
 		for _, variable := range variables {
 			if value, bound := row[variable]; bound {

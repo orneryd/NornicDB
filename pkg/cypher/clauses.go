@@ -1946,10 +1946,11 @@ func normalizeMultiMatchWhereClauses(ctx context.Context, query string) string {
 // Supports both single UNION (query1 UNION query2) and chained UNIONs (query1 UNION query2 UNION query3 ...)
 // Handles UNION with flexible whitespace (spaces, newlines, tabs)
 func (e *StorageExecutor) executeUnion(ctx context.Context, cypher string, unionAll bool, runBranch func(context.Context, string) (*ExecuteResult, error)) (*ExecuteResult, error) {
-	queries, splitAll, mixed, ok := parseTopLevelUnionBranches(ctx, cypher)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	split := unionSplitFor(ctx, cypher)
+	queries, splitAll, mixed, ok := split.branches, split.all, split.mixed, split.union
 	if !ok || len(queries) < 2 {
 		// A failed product is diagnostic framing only: no branch executes.
 		if syntax, parseErr := cypherantlr.ParseSyntax(ctx, cypher, cypherantlr.StatementEntry, cypherVersionFromContext(ctx) == "25", cypherantlr.AcceptedSource); parseErr != nil && syntax.Valid() {

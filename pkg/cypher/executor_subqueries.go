@@ -1411,9 +1411,47 @@ func parseOrderByModifier(ctx context.Context, modifiers string) (column string,
 // ok is false when the keyword is absent or the value is not a non-negative
 // integer.
 func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keyword string) (value int, ok bool) {
+	modifier := intModifierFor(ctx, modifiers, keyword)
+	if modifier.expression == "" {
+		return modifier.value, modifier.literal
+	}
+	return e.evaluatePipelinePagination(ctx, keyword, modifier.expression, nil)
+}
+
+// intModifier is a SKIP or LIMIT as written: a number, an expression, or
+// neither when the text has none.
+type intModifier struct {
+	value      int
+	literal    bool
+	expression string
+}
+
+// intModifierFor returns the statement's reading of a SKIP or LIMIT.
+func intModifierFor(ctx context.Context, modifiers, keyword string) intModifier {
+	return clauseAnalysisFor(ctx, paginationAnalysis(keyword), modifiers, func(text string) intModifier {
+		return readIntModifier(ctx, text, keyword)
+	})
+}
+
+// intModifierIsFixed reports whether a statement gives the SKIP or LIMIT one value:
+// none, a number or a parameter.
+func intModifierIsFixed(ctx context.Context, modifiers, keyword string) bool {
+	expression := intModifierFor(ctx, modifiers, keyword).expression
+	return expression == "" || expression[0] == '$' && cyphertext.IsIdentifier(expression[1:])
+}
+
+// paginationAnalysis is the analysis that keeps a text's SKIP or LIMIT.
+func paginationAnalysis(keyword string) pipelineClauseAnalysis {
+	if keyword == "SKIP" {
+		return clauseAnalysisSkipModifier
+	}
+	return clauseAnalysisLimitModifier
+}
+
+func readIntModifier(ctx context.Context, modifiers, keyword string) intModifier {
 	idx := topLevelKeywordIndex(ctx, modifiers, keyword)
 	if idx == -1 {
-		return 0, false
+		return intModifier{}
 	}
 	kwPart := strings.TrimSpace(modifiers[idx+len(keyword):])
 	nextKw := len(kwPart)
@@ -1427,12 +1465,9 @@ func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keywo
 	}
 	vs := strings.TrimSpace(kwPart[:nextKw])
 	if v, err := strconv.Atoi(vs); err == nil {
-		return v, true
+		return intModifier{value: v, literal: true}
 	}
-	if vs == "" {
-		return 0, false
-	}
-	return e.evaluatePipelinePagination(ctx, keyword, vs, nil)
+	return intModifier{expression: vs}
 }
 
 func findColumnIndexByName(cols []string, name string) int {

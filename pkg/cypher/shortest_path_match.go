@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"strings"
+	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -48,10 +49,34 @@ type shortestPathMatch struct {
 // parseShortestPathMatch reads the body of a MATCH clause (after MATCH or
 // OPTIONAL MATCH). ok is false when no comma-separated part of its pattern is
 // a shortestPath or allShortestPaths call.
+//
+// The clause's rows and runs share one reading: it holds the search as written,
+// and an endpoint's properties and a selector's count get their values from the
+// row. A reading that failed is not kept: its error may be the context's.
 func (e *StorageExecutor) parseShortestPathMatch(ctx context.Context, body string) (*shortestPathMatch, bool, error) {
 	if indexASCIIFold(body, "shortestpath") < 0 {
 		return nil, false, nil
 	}
+	kept := clauseAnalysisFor(ctx, clauseAnalysisShortestPath, body, func(string) *atomic.Pointer[shortestPathMatch] {
+		return &atomic.Pointer[shortestPathMatch]{}
+	})
+	if match := kept.Load(); match != nil {
+		return match, true, nil
+	}
+	match, ok, err := e.readShortestPathMatch(ctx, body)
+	if err == nil {
+		err = ctx.Err() // A cancelled reading may be half of one.
+	}
+	if err != nil {
+		return nil, ok, err
+	}
+	if ok {
+		kept.Store(match)
+	}
+	return match, ok, nil
+}
+
+func (e *StorageExecutor) readShortestPathMatch(ctx context.Context, body string) (*shortestPathMatch, bool, error) {
 	pattern := strings.TrimSpace(body)
 	where := ""
 	if index := topLevelKeywordIndex(ctx, pattern, "WHERE"); index >= 0 {

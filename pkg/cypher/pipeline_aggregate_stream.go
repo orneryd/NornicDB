@@ -49,14 +49,19 @@ func pipelineClauseProjection(ctx context.Context, clause pipelineClause) *retur
 	if clause.kind != pipelineClauseWith && clause.kind != pipelineClauseReturn {
 		return nil
 	}
-	body := pipelineClauseBody(clause.text, "RETURN")
-	if clause.kind == pipelineClauseWith {
-		body = pipelineClauseBody(clause.text, "WITH")
+	if ctx.Err() != nil {
+		return &returnProjectionPlan{}
 	}
-	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
-		body = body[:where]
-	}
-	return returnProjectionPlanFor(ctx, "RETURN "+body)
+	return clauseAnalysisFor(ctx, clauseAnalysisProjection, clause.text, func(text string) *returnProjectionPlan {
+		body := pipelineClauseBody(text, "RETURN")
+		if clause.kind == pipelineClauseWith {
+			body = pipelineClauseBody(text, "WITH")
+		}
+		if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
+			body = body[:where]
+		}
+		return returnProjectionPlanFor(ctx, "RETURN "+body)
+	})
 }
 
 func pipelineRowsSource(rows []pipelineRow) pipelineRowSource {
@@ -91,6 +96,40 @@ type pipelineAggregateRun struct {
 	rows   rowEstimator
 }
 
+// aggregateProjection is a projected expression with its aggregate calls taken
+// out: each call, and the expression over their results.
+type aggregateProjection struct {
+	calls      []aggregateCall
+	expression string
+	// validate reports a form whose arguments are checked for every row.
+	validate, ok bool
+}
+
+type aggregateCall struct {
+	name, argument string
+	distinct       bool
+}
+
+func readAggregateProjection(expression string) (read aggregateProjection) {
+	var rewritten strings.Builder
+	last := 0
+	for offset, span := range findAggregateSpans(expression) {
+		name, inner, distinct, ok := parsePipelineAggregate(expression[span.start:span.end])
+		if !ok {
+			return aggregateProjection{}
+		}
+		read.calls = append(read.calls, aggregateCall{name: name, argument: inner, distinct: distinct})
+		read.validate = read.validate || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc"
+		rewritten.WriteString(expression[last:span.start])
+		rewritten.WriteString(traversalAggPlaceholder(offset))
+		last = span.end
+	}
+	rewritten.WriteString(expression[last:])
+	read.expression, read.ok = rewritten.String(), true
+	read.validate = read.validate || strings.ContainsAny(read.expression, "([")
+	return read
+}
+
 // pipelineAggregateGroups aggregates the rows of source into groups. Rows are
 // validated as they stream in, unless rowsValidated says the caller already
 // validated exactly these rows; validating them again doubled the cost of
@@ -105,23 +144,15 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 		if !projection.isAggr {
 			groupingCount++
 		}
-		needsValidation := false
-		var rewritten strings.Builder
-		last := 0
-		for offset, span := range findAggregateSpans(projection.expr) {
-			name, inner, distinct, ok := parsePipelineAggregate(projection.expr[span.start:span.end])
-			if !ok {
-				return nil, false
-			}
-			templates[index].states = append(templates[index].states, pipelineAggregateState{name: name, expression: inner, distinct: distinct, memory: memoryAccount{scope: memory}})
-			needsValidation = needsValidation || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc"
-			rewritten.WriteString(projection.expr[last:span.start])
-			rewritten.WriteString(traversalAggPlaceholder(offset))
-			last = span.end
+		read := clauseAnalysisFor(ctx, clauseAnalysisAggregates, projection.expr, readAggregateProjection)
+		if !read.ok {
+			return nil, false
 		}
-		rewritten.WriteString(projection.expr[last:])
-		templates[index].expression = rewritten.String()
-		if !rowsValidated && (needsValidation || strings.ContainsAny(templates[index].expression, "([")) {
+		for _, call := range read.calls {
+			templates[index].states = append(templates[index].states, pipelineAggregateState{name: call.name, expression: call.argument, distinct: call.distinct, memory: memoryAccount{scope: memory}})
+		}
+		templates[index].expression = read.expression
+		if !rowsValidated && read.validate {
 			validationExpressions = append(validationExpressions, projection.expr)
 		}
 	}

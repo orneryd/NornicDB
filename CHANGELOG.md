@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement, wherever they stand (N152-689). Until now each row split the body
+  into its clauses, bound its names and chose how to run it anew.
+- Prepare the body of `CALL { }`, also of one inside another, and an
+  `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
+  instead of once for each row (N15-21).
+- Set the body of a subquery or a `CALL { }` up once for each statement that only
+  reads (N152-689, N15-21): its executor, its context and the operator of each
+  `MATCH` serve one row after the other. A row only puts its values in, and they
+  are taken out again when it ends.
+
 ## [1.5.6]
 
 ### Added

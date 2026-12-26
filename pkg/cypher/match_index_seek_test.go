@@ -364,7 +364,7 @@ func TestMatchUsesPropertyIndexForInParamList(t *testing.T) {
 	require.NoError(t, lookupErr)
 	require.NotEmpty(t, lookup)
 	nodePattern := nodePatternInfo{variable: "n", labels: []string{"MongoDocument"}}
-	seek, planned, idxErr := exec.planPropertyIndexInParam(context.Background(), nodePattern, "n.translationId IN $keys", map[string]interface{}{"keys": []interface{}{"src-a", "src-c"}}, nil)
+	seek, planned, idxErr := exec.inSeekOfText(context.Background(), nodePattern, "n.translationId IN $keys", map[string]interface{}{"keys": []interface{}{"src-a", "src-c"}}, nil)
 	nodes, used, idxErr := planCandidateSeekNodes(exec, context.Background(), seek, planned, idxErr)
 	require.NoError(t, idxErr)
 	require.True(t, used)
@@ -446,7 +446,7 @@ func TestParseSimpleIndexedInLiteral(t *testing.T) {
 	exec := NewStorageExecutor(newTestMemoryEngine(t))
 	ctx := context.Background()
 
-	prop, vals, ok := exec.parseSimpleIndexedInLiteral(ctx, "n", "n.translationId IN ['src-a','src-c']")
+	prop, vals, ok := exec.inLiteralOfText(ctx, "n", "n.translationId IN ['src-a','src-c']")
 	require.True(t, ok)
 	require.Equal(t, "translationId", prop)
 	require.Len(t, vals, 2)

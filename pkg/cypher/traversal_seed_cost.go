@@ -77,7 +77,7 @@ func (s *traversalSeedStatistics) read(ctx context.Context, store storage.Engine
 // node a start-side walk still binds (boundEndNodeID).
 func (e *StorageExecutor) chooseTraversalEndSeeds(ctx context.Context, match *TraversalMatch, startNodes []*storage.Node, startDecided bool, where string, statistics *traversalSeedStatistics) ([]*storage.Node, bool, error) {
 	end := match.EndNode
-	if len(end.properties) == 0 && (end.variable == "" || where == "" || !referencesVariable(where, end.variable)) {
+	if len(end.properties) == 0 && (end.variable == "" || where == "" || !textReferencesFor(ctx, where).has(end.variable)) {
 		return nil, false, nil
 	}
 	if startDecided && len(startNodes) == 0 {

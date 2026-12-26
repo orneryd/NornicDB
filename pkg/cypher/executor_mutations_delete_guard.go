@@ -149,24 +149,35 @@ func hasTopLevelDeleteLabelQualifier(expression string) bool {
 }
 
 func addPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {
-	// A correlated CALL replays the same OPTIONAL MATCH text for every outer
-	// row. Its bindings depend only on that text, not on the row's values.
-	// Keep the ordinary and canceled paths on the existing reader, and never
-	// publish a partial analysis from a canceled context into the plan.
-	if keyword == "OPTIONAL MATCH" && ctx.Err() == nil {
+	// A correlated body replays the same clause for every outer row. Its
+	// bindings depend only on the text, not on the row's values. Keep the
+	// ordinary and canceled paths on the existing reader, and never publish a
+	// partial analysis from a canceled context into the plan.
+	if ctx.Err() == nil {
 		if plan := pipelineClausePlanFor(ctx, clause); plan != nil {
-			bindings := plannedAnalysis(plan, clauseAnalysisPatternBindingsOptionalMatch, clause, func(text string) map[string]struct{} {
+			for variable := range plannedAnalysis(ctx, plan, patternBindingsAnalysis(keyword), clause, func(text string) map[string]struct{} {
 				parsed := make(map[string]struct{})
 				readPipelinePatternBindings(context.WithoutCancel(ctx), executor, parsed, text, keyword)
 				return parsed
-			})
-			for variable := range bindings {
+			}) {
 				scope[variable] = struct{}{}
 			}
 			return
 		}
 	}
 	readPipelinePatternBindings(ctx, executor, scope, clause, keyword)
+}
+
+func patternBindingsAnalysis(keyword string) pipelineClauseAnalysis {
+	switch keyword {
+	case "OPTIONAL MATCH":
+		return clauseAnalysisPatternBindingsOptionalMatch
+	case "CREATE":
+		return clauseAnalysisPatternBindingsCreate
+	case "MERGE":
+		return clauseAnalysisPatternBindingsMerge
+	}
+	return clauseAnalysisPatternBindingsMatch
 }
 
 func readPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {

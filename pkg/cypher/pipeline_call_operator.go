@@ -16,32 +16,79 @@ type pipelineCallMetadata struct {
 	batch   *boundTransactionBatch
 }
 
+// callClausePlan is what the operator reads from a CALL { … } and its compiled
+// program. A CALL inside another body runs once for each of that body's rows.
+type callClausePlan struct {
+	batch    *transactionBatchSpec
+	bodyErr  error
+	body     queryBody
+	retained bool
+	scope    callSubqueryScopeClause
+	// text is the body's text, projected from the retained product. It serves
+	// the owners that still take source (USE admission, write detection, UNION
+	// execution and transaction batches). Imports and branch locals read the
+	// body itself: the retained clauses of the text those owners run.
+	text string
+
+	bound lazyReading[boundCallInputs]
+}
+
+// boundCallInputs are the input names of the compiled CALL's branches.
+type boundCallInputs struct {
+	call             *resultmetadata.Call
+	inputs, retained [][]string
+}
+
+func readCallClausePlan(clause pipelineClause) *callClausePlan {
+	plan := &callClausePlan{batch: cypherantlr.DescribeCall(clause.syntax).Batch, scope: scopeClauseFromSyntax(clause.syntax)}
+	plan.bodyErr = validateCallSubqueryBody(strings.TrimSpace(queryBodyWindow(clause)))
+	if plan.body, plan.retained = callBodyFromSyntax(clause); plan.retained {
+		plan.text = queryBodyText(plan.body)
+	}
+	return plan
+}
+
+// inputsOf are the branch inputs of call, the program's compilation of the
+// clause. Names.Visit protects compiled metadata by copying its slice: resolve
+// the immutable selection once for a program rather than for every call. The
+// compiler owns each branch's input identities. A nested CALL can declare the
+// same name in its own body without importing an outer value; source-name scans
+// cannot distinguish those bindings.
+func (p *callClausePlan) inputsOf(ctx context.Context, call *resultmetadata.Call) boundCallInputs {
+	read := func() boundCallInputs {
+		branches := call.Statement.Branches
+		if len(branches) == 0 {
+			branches = []resultmetadata.Statement{*call.Statement}
+		}
+		bound := boundCallInputs{call: call, inputs: make([][]string, len(branches)), retained: make([][]string, len(branches))}
+		for index, branch := range branches {
+			branch.Incoming.Visit(func(names []string) { bound.inputs[index] = names }, func() {})
+			branch.Retained.Visit(func(names []string) {
+				bound.retained[index] = names
+				bound.inputs[index] = append(bound.inputs[index], names...)
+			}, func() {})
+		}
+		return bound
+	}
+	if bound := p.bound.get(ctx, read); bound.call == call {
+		return bound
+	}
+	return read()
+}
+
 func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Context, rows []pipelineRow, clause pipelineClause, metadata *pipelineCallMetadata) ([]pipelineRow, *QueryStats, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, true, err
 	}
-	call := cypherantlr.DescribeCall(clause.syntax)
-	inTransactions, batchExpression := call.Batch != nil, call.Batch
-	if err := validateCallSubqueryBody(strings.TrimSpace(queryBodyWindow(clause))); err != nil {
-		return nil, nil, true, err
+	plan := clauseTailFor(ctx, []pipelineClause{clause}).callPlan(ctx)
+	inTransactions, batchExpression := plan.batch != nil, plan.batch
+	if plan.bodyErr != nil {
+		return nil, nil, true, plan.bodyErr
 	}
-	body, retainedBody := callBodyFromSyntax(clause)
-	if !retainedBody {
+	if !plan.retained {
 		return nil, nil, true, unresolvedStatementError()
 	}
-	// CALL's body text, projected from the retained product, serves the owners
-	// that still take source (USE admission, write detection, UNION execution
-	// and transaction batches). Imports and branch locals read the body itself:
-	// the retained clauses of the text those owners run.
-	bodyText := ""
-	bodyTextLoaded := false
-	text := func() string {
-		if !bodyTextLoaded {
-			bodyText, bodyTextLoaded = queryBodyText(body), true
-		}
-		return bodyText
-	}
-	importBody := body
+	body, bodyText, importBody := plan.body, plan.text, plan.body
 	// A transactional body keeps the text admission: its batch owner reads the
 	// CALL's text, and each batch runs the body's clauses from that text.
 	useBody := inTransactions
@@ -69,15 +116,14 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		return nil, nil, true, unresolvedStatementError()
 	}
 	compiledCall := compiled.call
-	callScope := scopeClauseFromSyntax(clause.syntax)
-	scopedImports, scoped := callScope.names, callScope.scoped
+	scopedImports, scoped := plan.scope.names, plan.scope.scoped
 
 	targetExec := e
 	if body.branches[0].useStart >= 0 {
 		// A USE-bearing body keeps the explicit text admission: USE selects the
 		// graph its remaining clauses run on, and that remaining text stays the
 		// body the pipeline reads for this one form.
-		use, remaining, hasUse, err := parseAcceptedSubqueryUseClause(ctx, text())
+		use, remaining, hasUse, err := parseAcceptedSubqueryUseClause(ctx, bodyText)
 		if err != nil {
 			return nil, nil, true, err
 		}
@@ -91,7 +137,7 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 			}
 			targetExec = scoped
 			ctx = scopedCtx
-			bodyText, bodyTextLoaded, useBody = remaining, true, true
+			bodyText, useBody = remaining, true
 			// The remaining source is the body those clauses now are: it is admitted
 			// once, here, so the post-USE imports and branch-local keys describe the
 			// text that runs rather than the original USE-bearing statement.
@@ -135,32 +181,17 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 	// The body's effect is the statement-effect owner's answer for the text that
 	// runs: a registered WRITE procedure is a write of an uncorrelated body, so
 	// the body runs where the input rows are instead of once for all of them.
-	bodyInfo, bodyInfoErr := e.analyzer.Analyze(ctx, text())
+	bodyInfo, bodyInfoErr := e.analyzer.Analyze(ctx, bodyText)
 	if bodyInfoErr != nil {
 		return nil, nil, true, bodyInfoErr
 	}
 	write := bodyInfo.Writes()
 	independentRead := len(scopedImports) == 0 && !hasLegacyImports && len(imports) == 0 && !write
-	_, unionAll, _, isUnion := parseTopLevelUnionBranches(ctx, text())
+	split := unionSplitFor(ctx, bodyText)
+	isUnion, unionAll := split.union, split.all
 
-	// Names.Visit protects compiled metadata by copying its slice. Resolve the
-	// immutable selection once per call, rather than allocating once per row.
-	// The compiler owns each branch's input identities. A nested CALL can
-	// declare the same name in its own body without importing an outer value;
-	// source-name scans cannot distinguish those bindings.
-	branches := compiledCall.Statement.Branches
-	if len(branches) == 0 {
-		branches = []resultmetadata.Statement{*compiledCall.Statement}
-	}
-	branchInputs := make([][]string, len(branches))
-	branchRetained := make([][]string, len(branchInputs))
-	for index, branch := range branches {
-		branch.Incoming.Visit(func(names []string) { branchInputs[index] = names }, func() {})
-		branch.Retained.Visit(func(names []string) {
-			branchRetained[index] = names
-			branchInputs[index] = append(branchInputs[index], names...)
-		}, func() {})
-	}
+	bound := plan.inputsOf(ctx, compiledCall)
+	branchInputs, branchRetained := bound.inputs, bound.retained
 
 	run := func(runExec *StorageExecutor, runCtx context.Context, outerRows []pipelineRow) ([]pipelineRow, *QueryStats, bool, error) {
 		if useBody {
@@ -175,7 +206,7 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		}
 		clauses, ok := pipelineClausesForBody(runCtx, body)
 		if useBody {
-			clauses, ok = pipelineClausesFor(runCtx, text())
+			clauses, ok = pipelineClausesFor(runCtx, bodyText)
 		}
 		if !ok && !isUnion {
 			return nil, nil, false, nil
@@ -189,9 +220,10 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		kept := memoryAccount{scope: memory}
 		keptRows := rowEstimator{known: memory.knownLists()}
 		defer kept.close()
+		input := pipelineRow{}
 		for _, outer := range outerRows {
 			rowMark := memory.mark()
-			input := pipelineRow{}
+			clear(input)
 			bindParameterRow(runCtx, input)
 			if hasLegacyImports {
 				for name, value := range outer {
@@ -228,27 +260,11 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 				if currentBranch >= len(branchInputs) {
 					return nil, unresolvedStatementError()
 				}
-				branchInput := make(pipelineRow, len(branchInputs[currentBranch]))
-				scope := make(map[string]struct{}, len(branchInputs[currentBranch]))
-				for name, value := range input {
-					if strings.HasPrefix(name, "$") {
-						branchInput[name] = value
-					}
+				run := runExec.callRun(runCtx, branchClauses, input, branchInputs[currentBranch], branchRetained[currentBranch])
+				inner, handled, execErr := runExec.runPipelineClauses(run.ctx, run.firstRows(), run.scope, branchClauses, branchClauses, &pipelineRowOutput{}, nil, run)
+				if execErr == nil && handled {
+					run.give()
 				}
-				for _, name := range branchInputs[currentBranch] {
-					if value, exists := input[name]; exists {
-						branchInput[name] = value
-						scope[name] = struct{}{}
-					}
-				}
-				carried := pipelineRow{}
-				for _, name := range branchRetained[currentBranch] {
-					carried[name] = branchInput[name]
-				}
-
-				branchCtx := withPipelineImports(withValueBindings(runCtx, branchInput), carried)
-
-				inner, handled, execErr := runExec.runPipelineClauseRows(branchCtx, []pipelineRow{branchInput}, scope, branchClauses, branchClauses, &pipelineRowOutput{}, nil)
 				if execErr == nil {
 					execErr = getExpressionFailure(runCtx)
 				}
@@ -261,14 +277,10 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 			var execErr error
 			// UNION selects its retained branches by ordinal; other bodies run
 			// the retained clauses directly. Neither path derives scope from text.
-			branchText := ""
 			if isUnion {
-				branchText = text()
-			}
-			if isUnion {
-				inner, execErr = runExec.executeUnion(runCtx, branchText, unionAll, runBranch)
+				inner, execErr = runExec.executeUnion(runCtx, bodyText, unionAll, runBranch)
 			} else {
-				inner, execErr = runBranch(runCtx, branchText)
+				inner, execErr = runBranch(runCtx, "")
 			}
 			memory.releaseSince(rowMark)
 			if memory != nil && execErr == nil && hasReturn && inner != nil {

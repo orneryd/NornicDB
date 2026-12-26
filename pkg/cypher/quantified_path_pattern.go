@@ -133,6 +133,19 @@ func parseQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPath
 	if !hasQuantifiedGroup(body) {
 		return nil, false, nil
 	}
+	type reading struct {
+		match *quantifiedPathMatch
+		ok    bool
+		err   error
+	}
+	read := clauseAnalysisFor(ctx, clauseAnalysisQuantifiedPath, body, func(body string) (read reading) {
+		read.match, read.ok, read.err = readQuantifiedPathMatch(ctx, body)
+		return read
+	})
+	return read.match, read.ok, read.err
+}
+
+func readQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPathMatch, bool, error) {
 	pattern, where := body, ""
 	if index := topLevelKeywordIndex(ctx, body, "WHERE"); index >= 0 {
 		pattern, where = strings.TrimSpace(body[:index]), strings.TrimSpace(body[index+len("WHERE"):])
@@ -590,7 +603,7 @@ func matchPatternStructure(ctx context.Context, body string) string {
 	if plan == nil || ctx.Err() != nil {
 		return parseMatchPatternStructure(ctx, body)
 	}
-	return plannedAnalysis(plan, clauseAnalysisPatternStructure, body, func(text string) string {
+	return plannedAnalysis(ctx, plan, clauseAnalysisPatternStructure, body, func(text string) string {
 		return parseMatchPatternStructure(context.WithoutCancel(ctx), text)
 	})
 }

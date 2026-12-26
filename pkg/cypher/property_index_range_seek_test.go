@@ -121,7 +121,7 @@ func TestPropertyIndexSeedsAreUsed(t *testing.T) {
 	ctx := context.Background()
 	item := nodePatternInfo{variable: "n", labels: []string{"Item"}}
 
-	ids, used, err := exec.resolvePropertyIndexRangeCandidates(ctx, item, "n.v >= 2 AND n.v < 4 AND n.w > 0", nil)
+	ids, used, err := exec.resolvePropertyIndexRangeCandidates(ctx, item, nodeSeekPlanFor(ctx, "n.v >= 2 AND n.v < 4 AND n.w > 0", item.variable), nil)
 	nodes, used, err := readResolvedCandidateNodes(exec, ctx, item, nodeCandidateIndexedProperty, ids, used, err)
 	require.NoError(t, err)
 	require.True(t, used)
@@ -131,7 +131,7 @@ func TestPropertyIndexSeedsAreUsed(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"2", "2.5", "3"}, values, "the seed holds every value within the bounds; the rest of the WHERE is applied later")
 
-	ids, used, err = exec.resolvePropertyIndexRangeCandidates(ctx, item, "n.v < 0 OR n.v > 10", nil)
+	ids, used, err = exec.resolvePropertyIndexRangeCandidates(ctx, item, nodeSeekPlanFor(ctx, "n.v < 0 OR n.v > 10", item.variable), nil)
 	_, used, err = readResolvedCandidateNodes(exec, ctx, item, nodeCandidateIndexedProperty, ids, used, err)
 	require.NoError(t, err)
 	require.False(t, used, "a disjunction places no bound")

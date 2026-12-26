@@ -21,6 +21,12 @@ type removeItem struct {
 	key string
 }
 
+// removeClausePlan is the reading of a REMOVE clause.
+type removeClausePlan struct {
+	items []removeItem
+	err   error
+}
+
 // parseRemoveItems splits a REMOVE body at its top-level commas into items.
 // Labels are read by the one label-chain reader (setLabelChainItems), so a
 // malformed chain is an error, as is text that is none of the item forms
@@ -98,10 +104,14 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 // that SET and DELETE use. A stale committed image the admission no longer
 // admits drops that row before anything is removed for it.
 func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult, admitted []pipelineClause) ([]pipelineRow, error) {
-	items, err := parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
-	if err != nil {
-		return rows, err
+	plan := clauseAnalysisFor(ctx, clauseAnalysisRemove, clause, func(clause string) (plan removeClausePlan) {
+		plan.items, plan.err = parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
+		return plan
+	})
+	if plan.err != nil {
+		return rows, plan.err
 	}
+	items := plan.items
 	store := e.getStorage(ctx)
 	// Only a dynamic label or key reads the row's other values.
 	dynamic := false

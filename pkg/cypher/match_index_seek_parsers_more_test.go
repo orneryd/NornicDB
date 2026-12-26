@@ -95,14 +95,14 @@ func TestMatchIndexSeek_ParserAdditionalBranches(t *testing.T) {
 	_, _, ok = exec.parseSimpleIndexedInParam(ctx, "n", "n.k IN $keys AND n.x = 1", map[string]interface{}{"keys": []interface{}{"a"}})
 	require.False(t, ok)
 
-	prop, vals, ok = exec.parseSimpleIndexedInLiteral(ctx, "n", "n.k IN ['a','a',null,'b']")
+	prop, vals, ok = exec.inLiteralOfText(ctx, "n", "n.k IN ['a','a',null,'b']")
 	require.True(t, ok)
 	require.Equal(t, "k", prop)
 	require.Equal(t, []interface{}{"a", "b"}, vals)
 
-	_, _, ok = exec.parseSimpleIndexedInLiteral(ctx, "n", "n.k IN 'a'")
+	_, _, ok = exec.inLiteralOfText(ctx, "n", "n.k IN 'a'")
 	require.False(t, ok)
-	_, _, ok = exec.parseSimpleIndexedInLiteral(ctx, "n", "n.k IN ['a'] OR n.x = 1")
+	_, _, ok = exec.inLiteralOfText(ctx, "n", "n.k IN ['a'] OR n.x = 1")
 	require.False(t, ok)
 
 	p, ok := exec.parseSimpleIndexedIsNotNull(ctx, "n", "n.k IS NOT NULL")
@@ -123,23 +123,23 @@ func TestMatchIndexSeek_IDEqualityCompoundAndIDInAdditionalBranches(t *testing.T
 
 	// The value side `'n1' OR` is no constant: the seek leaves the predicate
 	// to the row filter instead of looking up its text (#844).
-	ids, used, err := exec.resolveIDEqualityCompoundCandidates(ctx, nodePatternInfo{variable: "n"}, "(id(n) = 'n1' OR )", nil)
+	ids, used, err := exec.idEqualitiesOfText(ctx, nodePatternInfo{variable: "n"}, "(id(n) = 'n1' OR )", nil)
 	require.NoError(t, err)
 	require.False(t, used)
 	require.Zero(t, ids.len(), "no listing")
 
-	ids, used, err = exec.resolveIDEqualityCompoundCandidates(ctx, nodePatternInfo{variable: "n"}, "(id(n) = 'n1' AND elementId(n) = '4:nornic:n2')", nil)
+	ids, used, err = exec.idEqualitiesOfText(ctx, nodePatternInfo{variable: "n"}, "(id(n) = 'n1' AND elementId(n) = '4:nornic:n2')", nil)
 	require.NoError(t, err)
 	require.True(t, used)
 	require.Equal(t, 1, ids.len())
 	require.Equal(t, []storage.NodeID{"n1"}, ids.ids())
 
-	ids, used, err = exec.resolveIDInCandidates(ctx, nodePatternInfo{variable: "n"}, "id(n) IN $ids OR n.k='v1'", map[string]interface{}{"ids": []interface{}{"n1"}})
+	ids, used, err = exec.idInOfText(ctx, nodePatternInfo{variable: "n"}, "id(n) IN $ids OR n.k='v1'", map[string]interface{}{"ids": []interface{}{"n1"}})
 	require.NoError(t, err)
 	require.False(t, used)
 	require.Zero(t, ids.len(), "the predicate is no IN list")
 
-	ids, used, err = exec.resolveIDInCandidates(ctx, nodePatternInfo{variable: "n"}, "id(n) IN $ids", map[string]interface{}{"ids": []interface{}{nil, 7, "", "n2"}})
+	ids, used, err = exec.idInOfText(ctx, nodePatternInfo{variable: "n"}, "id(n) IN $ids", map[string]interface{}{"ids": []interface{}{nil, 7, "", "n2"}})
 	require.NoError(t, err)
 	require.True(t, used)
 	require.Equal(t, 1, ids.len())

@@ -17,9 +17,9 @@ type impliedBound struct {
 	set       bool
 }
 
-// impliedPropertyBounds returns the range of variable.property values that
-// where leaves possible: a row whose value falls outside it can't satisfy
-// where. A comparison of the property with a number or string literal or
+// impliedRange is what a WHERE clause says about the range of one property's
+// values, read once: a row whose value falls outside the range can't satisfy
+// the clause. A comparison of the property with a number or string literal or
 // parameter bounds it (n.t > $last, 5 <= n.t < 9, n.t = 'x'); AND keeps the
 // tightest bound, and OR the loosest, present on every side, so the keyset
 // predicate n.t > $t OR (n.t = $t AND n.id > $id) gives n.t >= $t. Anything
@@ -27,67 +27,84 @@ type impliedBound struct {
 // only let an ordered index scan skip values that can't match
 // (VisitPropertyIndexGroupsInRange); the caller still evaluates where on
 // every row (#939).
-func impliedPropertyBounds(ctx context.Context, variable, property, where string, params map[string]interface{}) storage.PropertyIndexBounds {
-	lower, upper := impliedBounds(ctx, variable, property, where, params)
+type impliedRange struct {
+	alternatives []impliedRange // of an OR
+	conjuncts    []impliedRange // of an AND
+	comparisons  []rangeSeekTerm
+	nullTest     string // the parameter of an alternative that is $p IS NULL
+}
+
+func readImpliedRange(ctx context.Context, variable, property, expression string) (read impliedRange) {
+	expression = unwrapOuterParens(strings.TrimSpace(expression))
+	if expression == "" {
+		return read
+	}
+	if disjuncts := splitTopLevelOrTerms(expression); len(disjuncts) > 1 {
+		for _, disjunct := range disjuncts {
+			alternative := readImpliedRange(ctx, variable, property, disjunct)
+			alternative.nullTest = parameterNullTest(disjunct)
+			read.alternatives = append(read.alternatives, alternative)
+		}
+		return read
+	}
+	if conjuncts := splitTopLevelAndConjuncts(ctx, expression); len(conjuncts) > 1 {
+		for _, conjunct := range conjuncts {
+			read.conjuncts = append(read.conjuncts, readImpliedRange(ctx, variable, property, conjunct))
+		}
+		return read
+	}
+	for _, term := range readRangeSeekTerms(ctx, variable, expression) {
+		if term.property == property {
+			read.comparisons = append(read.comparisons, term)
+		}
+	}
+	return read
+}
+
+// propertyBounds are the bounds under params.
+func (r *impliedRange) propertyBounds(params map[string]interface{}) storage.PropertyIndexBounds {
+	lower, upper := r.bounds(params)
 	return storage.PropertyIndexBounds{
 		Lower: lower.value, HasLower: lower.set, LowerInclusive: lower.inclusive,
 		Upper: upper.value, HasUpper: upper.set, UpperInclusive: upper.inclusive,
 	}
 }
 
-func impliedBounds(ctx context.Context, variable, property, expression string, params map[string]interface{}) (lower, upper impliedBound) {
-	expression = unwrapOuterParens(strings.TrimSpace(expression))
-	if expression == "" {
-		return lower, upper
-	}
-	if disjuncts := splitTopLevelOrTerms(expression); len(disjuncts) > 1 {
-		hasPossible := false
-		for _, disjunct := range disjuncts {
-			if isTrue, known := constantParameterNullTest(disjunct, params); known {
-				if isTrue {
+func (r *impliedRange) bounds(params map[string]interface{}) (lower, upper impliedBound) {
+	hasPossible := false
+	for index := range r.alternatives {
+		alternative := &r.alternatives[index]
+		// $p IS NULL is constant for this statement. A missing parameter is left
+		// to normal expression evaluation and cannot narrow the index scan.
+		if alternative.nullTest != "" {
+			if value, exists := params[alternative.nullTest]; exists {
+				if value == nil {
 					return impliedBound{}, impliedBound{}
 				}
 				continue
 			}
-			disjunctLower, disjunctUpper := impliedBounds(ctx, variable, property, disjunct, params)
-			if !hasPossible {
-				lower, upper = disjunctLower, disjunctUpper
-				hasPossible = true
-				continue
-			}
-			lower = looserBound(lower, disjunctLower, false)
-			upper = looserBound(upper, disjunctUpper, true)
 		}
-		return lower, upper
-	}
-	if conjuncts := splitTopLevelAndConjuncts(ctx, expression); len(conjuncts) > 1 {
-		for _, conjunct := range conjuncts {
-			conjunctLower, conjunctUpper := impliedBounds(ctx, variable, property, conjunct, params)
-			lower = tighterBound(lower, conjunctLower, false)
-			upper = tighterBound(upper, conjunctUpper, true)
+		alternativeLower, alternativeUpper := alternative.bounds(params)
+		if !hasPossible {
+			lower, upper = alternativeLower, alternativeUpper
+			hasPossible = true
+			continue
 		}
-		return lower, upper
+		lower = looserBound(lower, alternativeLower, false)
+		upper = looserBound(upper, alternativeUpper, true)
 	}
-	operands, operators, isChain := splitComparisonChain(expression)
-	if !isChain {
-		return lower, upper
+	for index := range r.conjuncts {
+		conjunctLower, conjunctUpper := r.conjuncts[index].bounds(params)
+		lower = tighterBound(lower, conjunctLower, false)
+		upper = tighterBound(upper, conjunctUpper, true)
 	}
-	for index, operator := range operators {
-		left, right := strings.TrimSpace(operands[index]), strings.TrimSpace(operands[index+1])
-		operand := right
-		if leftProperty, isProperty := parseVariableProperty(left, variable); !isProperty || leftProperty != property {
-			rightProperty, isProperty := parseVariableProperty(right, variable)
-			if !isProperty || rightProperty != property {
-				continue
-			}
-			operand, operator = left, mirroredComparison(operator)
-		}
-		value, resolved := rangeBoundValue(operand, params)
+	for _, term := range r.comparisons {
+		value, resolved := term.operand.value(params)
 		if !resolved || !seekableBoundValue(value) {
 			continue
 		}
-		bound := impliedBound{value: value, inclusive: operator != ">" && operator != "<", set: true}
-		switch operator {
+		bound := impliedBound{value: value, inclusive: term.operator != ">" && term.operator != "<", set: true}
+		switch term.operator {
 		case ">", ">=":
 			lower = tighterBound(lower, bound, false)
 		case "<", "<=":
@@ -100,19 +117,14 @@ func impliedBounds(ctx context.Context, variable, property, expression string, p
 	return lower, upper
 }
 
-// constantParameterNullTest proves a whole OR arm constant for this statement.
-// A missing parameter is left to normal expression evaluation and cannot
-// narrow the index scan.
-func constantParameterNullTest(expression string, params map[string]interface{}) (isTrue, known bool) {
+// parameterNullTest is the parameter of an expression that is $p IS NULL and
+// nothing else, or "".
+func parameterNullTest(expression string) string {
 	parts := strings.Fields(unwrapOuterParens(strings.TrimSpace(expression)))
 	if len(parts) != 3 || !strings.HasPrefix(parts[0], "$") || !strings.EqualFold(parts[1], "IS") || !strings.EqualFold(parts[2], "NULL") {
-		return false, false
+		return ""
 	}
-	value, exists := params[strings.TrimPrefix(parts[0], "$")]
-	if !exists {
-		return false, false
-	}
-	return value == nil, true
+	return strings.TrimPrefix(parts[0], "$")
 }
 
 // seekableBoundValue reports whether value can bound an index range: a

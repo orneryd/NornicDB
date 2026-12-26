@@ -40,6 +40,84 @@ type traversalOptRow struct {
 type optionalMatchClause struct {
 	pattern string
 	where   string
+	// read keeps the clause's reading for the rows of the statement.
+	read *lazyReading[optionalMatchReading]
+}
+
+// optionalMatchReading is what the left outer join reads from a clause's text.
+type optionalMatchReading struct {
+	// matchClause runs the clause as a MATCH of one row.
+	matchClause string
+	// nodes, relationships and path are the variables the pattern binds, and
+	// variables all of them; lists are the variable-length relationships.
+	nodes, variables []string
+	path             string
+	lists            map[string]struct{}
+}
+
+func (clause optionalMatchClause) reading(ctx context.Context) optionalMatchReading {
+	read := clause.read
+	if read == nil {
+		read = &lazyReading[optionalMatchReading]{}
+	}
+	return read.get(ctx, func() (reading optionalMatchReading) {
+		pattern := ensureLeadingNodeNamed(ctx, clause.pattern)
+		structure := matchPatternStructure(ctx, pattern)
+		reading.nodes = extractNodeVariables(structure)
+		reading.variables = append(append([]string{}, reading.nodes...), extractRelationshipVariables(structure)...)
+		if reading.path = extractPathAssignmentVariable(pattern); reading.path != "" {
+			reading.variables = appendUniquePipelineBinding(reading.variables, reading.path)
+		}
+		reading.lists = variableLengthRelationshipVariableSet(pattern)
+		reading.matchClause = "MATCH " + pattern
+		if strings.TrimSpace(clause.where) != "" {
+			reading.matchClause += " WHERE " + clause.where
+		}
+		return reading
+	})
+}
+
+// optionalMatchClausesFor returns the statement's split of section
+// (splitOptionalMatchClauses), which its callers only read.
+func optionalMatchClausesFor(ctx context.Context, section string) []optionalMatchClause {
+	return clauseAnalysisFor(ctx, clauseAnalysisOptionalMatches, section, func(section string) []optionalMatchClause {
+		clauses := splitOptionalMatchClauses(ctx, section)
+		for index := range clauses {
+			clauses[index].read = &lazyReading[optionalMatchReading]{}
+		}
+		return clauses
+	})
+}
+
+// optionalMatchShape is what the pipeline reads from an OPTIONAL MATCH before it
+// joins the rows.
+type optionalMatchShape struct {
+	body       string // without a REPEATABLE ELEMENTS marker
+	repeatable bool
+	shortest   bool
+	variables  []string // the node variables a row may already bind
+	// nodes and relationships are the names that hold null of their kind.
+	nodes, relationships map[string]struct{}
+}
+
+func optionalMatchShapeFor(ctx context.Context, clause string) *optionalMatchShape {
+	return clauseAnalysisFor(ctx, clauseAnalysisOptionalMatch, clause, func(clause string) *optionalMatchShape {
+		shape := &optionalMatchShape{nodes: make(map[string]struct{}), relationships: make(map[string]struct{})}
+		shape.body, shape.repeatable = stripRepeatableElements(ctx, pipelineClauseBody(clause, "OPTIONAL MATCH"))
+		if shape.repeatable {
+			clause = "OPTIONAL MATCH " + shape.body
+		}
+		shape.shortest = indexASCIIFold(shape.body, "shortestpath") >= 0
+		shape.variables = boundPatternNodeVariables(ctx, shape.body)
+		structure := matchPatternStructure(ctx, clause)
+		for _, variable := range extractNodeVariables(structure) {
+			shape.nodes[variable] = struct{}{}
+		}
+		for _, variable := range extractRelationshipVariables(structure) {
+			shape.relationships[variable] = struct{}{}
+		}
+		return shape
+	})
 }
 
 // optionalClauseEndpoints is the fully parsed form of one OPTIONAL MATCH

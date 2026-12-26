@@ -2,7 +2,9 @@ package cypher
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 )
@@ -33,6 +35,41 @@ func (e *StorageExecutor) traversalUnusedPropertyVariables(ctx context.Context, 
 		expressions = append(expressions, whereClause)
 	}
 	return e.traversalUnusedPropertyVariablesForExpressions(ctx, match, expressions)
+}
+
+// unusedProperties are the answers of traversalUnusedPropertyVariables for one
+// pattern text, by the condition and the items behind it.
+type unusedProperties struct {
+	mu    sync.Mutex
+	known []unusedPropertiesOf
+}
+
+type unusedPropertiesOf struct {
+	where  string
+	items  []returnItem
+	unused map[string]bool
+}
+
+// unusedPropertyVariablesFor returns the statement's reading for pattern, which
+// callers must not change. A cancelled reading is not kept.
+func (e *StorageExecutor) unusedPropertyVariablesFor(ctx context.Context, pattern string, match *TraversalMatch, returnItems []returnItem, whereClause string) map[string]bool {
+	plan := pipelineClausePlanFor(ctx, pattern)
+	if plan == nil {
+		return e.traversalUnusedPropertyVariables(ctx, match, returnItems, whereClause)
+	}
+	kept := plannedAnalysis(ctx, plan, clauseAnalysisUnusedProperties, pattern, func(string) *unusedProperties { return &unusedProperties{} })
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	for _, known := range kept.known {
+		if known.where == whereClause && slices.Equal(known.items, returnItems) {
+			return known.unused
+		}
+	}
+	unused := e.traversalUnusedPropertyVariables(ctx, match, returnItems, whereClause)
+	if ctx.Err() == nil && len(kept.known) < 8 {
+		kept.known = append(kept.known, unusedPropertiesOf{where: whereClause, items: slices.Clone(returnItems), unused: unused})
+	}
+	return unused
 }
 
 // traversalUnusedPropertyVariablesForTail is the pipeline form of the same

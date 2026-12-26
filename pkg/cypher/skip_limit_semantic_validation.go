@@ -107,18 +107,16 @@ func stablePagination(ctx context.Context, expression string) bool {
 
 // validateRuntimePaginationClause checks only the projection operator opening
 // now. Nested subqueries and later clauses keep their own runtime boundary.
-func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) error {
-	if !containsFold(clause, "SKIP") && !containsFold(clause, "LIMIT") {
-		return nil
-	}
+func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) (bounded bool, err error) {
 	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		if topLevelKeywordIndex(ctx, clause, keyword) >= 0 {
-			if err := e.validateRuntimePaginationExpressions(ctx, paginationExpression{keyword: keyword, value: pipelinePaginationExpression(ctx, clause, keyword)}); err != nil {
-				return err
+		if value := pipelinePaginationExpression(ctx, clause, keyword); value != "" {
+			bounded = true
+			if err := e.validateRuntimePaginationExpressions(ctx, paginationExpression{keyword: keyword, value: value}); err != nil {
+				return bounded, err
 			}
 		}
 	}
-	return nil
+	return bounded, nil
 }
 
 func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
