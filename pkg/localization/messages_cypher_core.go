@@ -107,6 +107,9 @@ const (
 	MessageCypherCoreTrimCharacterLength                    MessageID = "cyphercore.trim_character_length"
 	MessageCypherCoreTrimSpecificationUnknown               MessageID = "cyphercore.trim_specification_unknown"
 	MessageCypherCoreNormalizeFormInvalid                   MessageID = "cyphercore.normalize_form_invalid"
+	MessageCypherCorePythonJSONProfileUnknown               MessageID = "cyphercore.python_json_profile_unknown"
+	MessageCypherCorePythonJSONValueTooDeep                 MessageID = "cyphercore.python_json_value_too_deep"
+	MessageCypherCorePythonJSONValueUnsupported             MessageID = "cyphercore.python_json_value_unsupported"
 	MessageCypherCoreProcedureOutputShadowsVariable         MessageID = "cyphercore.procedure_output_shadows_variable"
 	MessageCypherCoreVariableDeclaredInOuterScope           MessageID = "cyphercore.variable_declared_in_outer_scope"
 	MessageCypherCorePatternNodeValueType                   MessageID = "cyphercore.pattern_node_value_type"
@@ -622,6 +625,18 @@ func CypherCoreTrimSpecificationUnknown() Message {
 
 func CypherCoreNormalizeFormInvalid(form string) Message {
 	return cypherCoreMessage(MessageCypherCoreNormalizeFormInvalid, "normalize() normal form must be one of NFC, NFD, NFKC or NFKD, got: "+form, map[string]any{"Form": form})
+}
+
+func CypherCorePythonJSONProfileUnknown(profile string) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONProfileUnknown, "apoc.convert.toPythonJson() profile must be python-canonical or python-sorted, got: "+profile, map[string]any{"Profile": profile})
+}
+
+func CypherCorePythonJSONValueTooDeep(limit int) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONValueTooDeep, "apoc.convert.toPythonJson() can't write lists and maps nested more than "+strconv.Itoa(limit)+" levels deep", map[string]any{"Limit": limit})
+}
+
+func CypherCorePythonJSONValueUnsupported(profile string, valueType string) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONValueUnsupported, "apoc.convert.toPythonJson() can't write "+valueType+" in the "+profile+" profile", map[string]any{"Profile": profile, "Type": valueType})
 }
 
 func CypherCoreProcedureOutputShadowsVariable(variable string) Message {

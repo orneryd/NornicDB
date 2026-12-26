@@ -126,11 +126,7 @@ func temporalTruncationParts(value interface{}) (time.Time, string, bool, bool, 
 	case CypherDateTime:
 		return typed.Time, typed.ZoneID, true, true, true
 	case time.Time:
-		zoneID := ""
-		if strings.Contains(typed.Location().String(), "/") {
-			zoneID = typed.Location().String()
-		}
-		return typed, zoneID, true, true, true
+		return typed, NamedZone(typed), true, true, true
 	case *CypherDate:
 		if typed != nil {
 			return temporalTruncationParts(*typed)
