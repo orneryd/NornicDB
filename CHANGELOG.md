@@ -279,6 +279,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   valid while its write still waits for the search index (N152-1171).
 - A search build that failed and is tried again no longer counts vectors of nodes
   deleted meanwhile against the index memory limits (N152-1171).
+- `MATCH (n:L) RETURN n LIMIT k` counts the nodes that match when they are read. Over a
+  store that lists the IDs of a label but does not stream its nodes, a hidden node ended
+  the statement with "not found", and a node that had just lost the label took the place
+  of another. The server's own stores stream them (N152-1171).
 
 ### Performance
 
