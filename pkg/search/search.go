@@ -448,8 +448,9 @@ type SearchOptions struct {
 
 	// HitImage returns each hit of an exact node vector query with its stored node
 	// (VectorQueryHit.Node), as the client may see it: the very image that gave the
-	// score and that Where has judged. Other searches do not set it.
-	HitImage bool
+	// score and that Where has judged. HitPayload is the same without the vectors of the
+	// node, for an answer that does not show them. Other searches set neither.
+	HitImage, HitPayload bool
 
 	// HNSWEf is this search's HNSW beam width (ef), as Qdrant's per-request
 	// hnsw_ef: 0 uses the configured preset (NORNICDB_VECTOR_HNSW_EF_SEARCH and

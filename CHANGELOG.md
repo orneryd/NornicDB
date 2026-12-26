@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than 1,536 hits can share the read among up to eight goroutines, its own among them.
   All searches together get at most half of `GOMAXPROCS` as helpers, and they stop while
   a garbage collection is due.
+- An exact Qdrant search that returns payloads without vectors no longer holds the vectors
+  of all its hits until it answers (N152-1173).
 
 ### Added
 

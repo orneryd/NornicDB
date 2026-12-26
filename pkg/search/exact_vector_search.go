@@ -39,8 +39,8 @@ import (
 //     search has seen: it has the nodes whose write waited when the search began,
 //     and those written since. These are scored from the stored node instead.
 //   - One read of the stored node. It gives the score, the label, the verdict of
-//     the filter and the node that is returned (SearchOptions.HitImage). A search
-//     with a filter or with HitImage takes each hit it gives out from such a read,
+//     the filter and the node that is returned (SearchOptions.HitImage, HitPayload). A
+//     search with one of them takes each hit it gives out from such a read,
 //     so it needs no notice of a write for that.
 //
 // So a write that was committed before the search is in its answer; of a later one
@@ -153,9 +153,10 @@ type exactSearch[at any] struct {
 	vectorName string
 	// byNode takes every score from the stored node, as the client may see it.
 	byNode bool
-	// admits is the filter. returns is set when the hits are to have their nodes.
-	admits  func(node *storage.Node) (bool, error)
-	returns bool
+	// admits is the filter. returns is set when the hits are to have their nodes, and
+	// returnsVectors when these are to have their vectors.
+	admits                  func(node *storage.Node) (bool, error)
+	returns, returnsVectors bool
 
 	// bounds are the vectors not looked at yet. nodes are the nodes that only their
 	// stored values can score, a heap with the bound as the score.
@@ -352,7 +353,9 @@ func (e *exactSearch[at]) hits(ctx context.Context) ([]VectorQueryHit, error) {
 		}
 		hit := VectorQueryHit{ID: next.id, Score: next.score}
 		if returned {
-			hit.Node = next.image
+			if hit.Node = next.image; !e.returnsVectors {
+				hit.Node = withoutVectors(next.image)
+			}
 		}
 		hits = append(hits, hit)
 	}
@@ -490,6 +493,13 @@ func (e *exactSearch[at]) scoreNode(ctx context.Context, id string) error {
 	}
 	e.keep(hit)
 	return nil
+}
+
+// withoutVectors is node without the vectors that it holds beside its properties.
+func withoutVectors(node *storage.Node) *storage.Node {
+	image := *node
+	image.NamedEmbeddings, image.ChunkEmbeddings = nil, nil
+	return &image
 }
 
 // readNode reads a node and returns it as a hit with its score.
