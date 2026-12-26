@@ -140,3 +140,91 @@ func TestProfile(t *testing.T) {
 		t.Log(fmt.Sprint(results[len(results)-1]))
 	}
 }
+
+// TestLoopProfile compares the default single pass with Dory recurrence and
+// conditioning on the native GPU backend. Set SAGA_LOOP_PROFILE to a JSON
+// output path. Optional SAGA_LOOP_WEIGHTS loads the fitted SAGALOOP table.
+func TestLoopProfile(t *testing.T) {
+	dest := os.Getenv("SAGA_LOOP_PROFILE")
+	if dest == "" {
+		t.Skip("set SAGA_LOOP_PROFILE to write loop measurements")
+	}
+	g, err := Open(t.Context(), Options{
+		Directory: os.Getenv("SAGA_MODEL"),
+		Vulkan:    os.Getenv("SAGA_VULKAN") == "1",
+		Metal:     os.Getenv("SAGA_METAL") == "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	var cond *loopConditioning
+	if path := os.Getenv("SAGA_LOOP_WEIGHTS"); path != "" {
+		cond, err = loadLoopConditioning(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	type config struct {
+		name  string
+		loops int
+		cache loopCacheMode
+		cond  *loopConditioning
+	}
+	configs := []config{
+		{"single_pass", 1, loopCacheLast, nil},
+		{"dory2_last_zero", 2, loopCacheLast, nil},
+		{"dory2_perloop_zero", 2, loopCachePerLoop, nil},
+	}
+	if cond != nil {
+		configs = append(configs, config{"dory2_last_fitted", 2, loopCacheLast, cond})
+	}
+	m := g.model
+	q := "Please look up readiness using the available tools."
+	report := map[string]any{
+		"threads": runtime.GOMAXPROCS(0), "go": runtime.Version(),
+		"before": sample(), "loaded": sample(), "configs": []map[string]any{},
+	}
+	results := report["configs"].([]map[string]any)
+	for _, cfg := range configs {
+		m.loops, m.loopCache, m.loopCond = cfg.loops, cfg.cache, cfg.cond
+		runtime.GC()
+		item := map[string]any{"name": cfg.name, "loops": cfg.loops, "cache": int(cfg.cache), "cond": cfg.cond != nil, "resident": sample()}
+		var runs []map[string]any
+		for range 3 {
+			var emitted []time.Time
+			start := time.Now()
+			text, err := g.GenerateWithHook(t.Context(), q, h.GenerateParams{MaxTokens: 64}, func(_ context.Context, e TokenEvent) (Decision, error) {
+				if e.Token != 2 {
+					emitted = append(emitted, time.Now())
+				}
+				return Decision{}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			elapsed := time.Since(start)
+			if len(emitted) < 2 {
+				t.Fatal("too few tokens", text)
+			}
+			decode := emitted[len(emitted)-1].Sub(emitted[0])
+			runs = append(runs, map[string]any{
+				"first_s": emitted[0].Sub(start).Seconds(), "total_s": elapsed.Seconds(),
+				"decode_tps":     float64(len(emitted)-1) / decode.Seconds(),
+				"end_to_end_tps": float64(len(emitted)) / elapsed.Seconds(),
+				"output_tokens":  len(emitted), "text": text,
+			})
+		}
+		item["runs"] = runs
+		item["memory"] = sample()
+		results = append(results, item)
+	}
+	report["configs"] = results
+	b, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

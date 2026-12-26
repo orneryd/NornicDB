@@ -299,14 +299,6 @@ github.com/onsi/gomega v1.10.1/go.mod h1:iN09h71vgCQne3DLsj+A5owkum+a2tYe+TOCB1y
 github.com/onsi/gomega v1.16.0/go.mod h1:HnhC7FXeEQY45zxNK3PPoIUhzk/80Xly9PcubAlGdZY=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd h1:JlNNi+Q7R0VzA6UivnuDHphyRxg2pKhTwqpd1j3hryA=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd/go.mod h1:RthGEXzQqswFJ7+diFa5fDOZTLzPQXbFpIcfJWFzlwA=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3 h1:9KY9kSR8atUwqq6MoBuADq3PgV4cCHnKGht0ROOmukg=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261204035910-7d6852c36c9d h1:Vi5h8739h9D0jqHnIJCqKJGeceZnvvGdO31YI+AStmQ=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261204035910-7d6852c36c9d/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261208012905-34595579ede6 h1:3j7x7C7OMUcZynv9NuBTEESq6tLWfU1B+S8iaflhKZY=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261208012905-34595579ede6/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2 h1:P3ot/ZgoBXWdRfoUwwyQnwKWemuXnG8CYKR0MKxO6Ao=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261213122247-f93ed6dc55cc h1:Xreed8gtBulOIjvU6NzPvdtjUwyt1a1VYj9/8zIQY+A=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261213122247-f93ed6dc55cc/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
@@ -354,6 +346,8 @@ github.com/spf13/pflag v1.0.9/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An
 github.com/spf13/pflag v1.1.0 h1:6W6MbVUrnMb8PEhjkqwsVLY7ryuzRfFHF4mQd7L94ag=
 github.com/spf13/pflag v1.1.0/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
+github.com/stretchr/objx v0.5.3 h1:jmXUvGomnU1o3W/V5h2VEradbpJDwGrzugQQvL0POH4=
+github.com/stretchr/objx v0.5.3/go.mod h1:rDQraq+vQZU7Fde9LOZLr8Tax6zZvy4kuNKF+QYS+U0=
 github.com/stretchr/testify v1.2.2/go.mod h1:a8OnRcib4nhh0OaRAV+Yts87kKdq0PP7pXfy6kDkUVs=
 github.com/stretchr/testify v1.5.1/go.mod h1:5W2xD1RspED5o8YsWQXVCued0rvSQ+mT+I5cxcmMvtA=
 github.com/stretchr/testify v1.7.2/go.mod h1:R6va5+xMeoiuVRoj+gSkQ7d3FALtqAAGI1FQKckRals=
@@ -401,6 +395,8 @@ github.com/vmihailenco/tagparser/v2 v2.0.0 h1:y09buUbR+b5aycVFQs/g70pqKVZNBmxwAh
 github.com/vmihailenco/tagparser/v2 v2.0.0/go.mod h1:Wri+At7QHww0WTrCBeu4J6bNtoV6mEfg5OIWRZA9qds=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
+github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
+github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 github.com/zeebo/assert v1.3.0 h1:g7C04CbJuIDKNPFHmsk4hwZDO5O+kntRxzaUoNXj+IQ=

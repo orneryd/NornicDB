@@ -32,10 +32,28 @@ type Options struct {
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
 	ClarifyHead string
 	Directory   string
-	// Loops sets recurrent passes through the 32 blocks per token (1..4;
-	// 0 means 1). The pretrained checkpoint was trained with one pass, so
-	// additional passes are an untrained recurrent-depth ablation.
+	// Loops sets Elastic Latent Recurrence passes through the shared
+	// recurrent block (1..4; 0 selects 1). Without LoopWeights the released
+	// checkpoint's single-pass path is unchanged and extra passes are
+	// untrained ablations. With LoopWeights the shared block uses Dory2.0
+	// input-block re-injection and learned position/budget conditioning.
 	Loops int
+	// LoopWeights is an optional path to a native Go loop conditioning file
+	// (SAGALOOP v1). The base checkpoint is never modified.
+	LoopWeights string
+	// LoopCache selects "last_loop" (default, one recurrent state footprint)
+	// or "per_loop" (independent recurrent state per loop).
+	LoopCache string
+	// LoopDatabase wires a read-only authorization-checked NornicDB lookup
+	// into live Plugin generation for unknown/untrained-token loop passes.
+	// LoopQuery is a trusted fixed MATCH ... RETURN ... query receiving
+	// $text (latest user message) and $piece (flagged token piece), and must
+	// return a string column named value. Requires LoopDatabase; the
+	// principal's request context supplies DatabaseAccessMode and
+	// ResolvedAccess. Empty disables the adapter.
+	LoopDatabase     h.DatabaseRouter
+	LoopDatabaseName string
+	LoopQuery        string
 	// UntrainedToken optionally marks additional token IDs as untrained.
 	// Unknown IDs and byte-fallback tokens are always flagged; BOS/EOS are not.
 	UntrainedToken func(int) bool
@@ -69,6 +87,17 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	loops := o.Loops
 	if loops == 0 {
 		loops = 1
+	}
+	cacheMode, err := parseLoopCacheMode(o.LoopCache)
+	if err != nil {
+		return nil, err
+	}
+	var loopCond *loopConditioning
+	if o.LoopWeights != "" {
+		loopCond, err = loadLoopConditioning(o.LoopWeights)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var bank *expertBank
 	if o.ScienceExperts != "" {
@@ -106,6 +135,8 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 		return nil, err
 	}
 	m.loops = loops
+	m.loopCond = loopCond
+	m.loopCache = cacheMode
 	m.untrainedToken = o.UntrainedToken
 	life, cancel := context.WithCancel(context.Background())
 	return &Generator{experts: bank, path: o.Directory, model: m, gate: make(chan struct{}, 1), life: life, cancel: cancel}, nil

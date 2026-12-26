@@ -128,6 +128,10 @@ func propose(tools []h.MCPTool, name, key, value string) (string, []h.ParsedTool
 // GenerateWithTools selects a learned action, then binds only supported
 // arguments. Tool execution remains with Heimdall, including authorization.
 func (g *Generator) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, p h.GenerateParams) (string, []h.ParsedToolCall, error) {
+	return g.generateWithTools(ctx, msg, tools, p, nil)
+}
+
+func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, p h.GenerateParams, loopHook LoopHook) (string, []h.ParsedToolCall, error) {
 	hist, err := parseHistory(msg)
 	if err != nil {
 		return "", nil, err
@@ -192,7 +196,7 @@ func (g *Generator) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMess
 			return fmt.Sprint(hist.counts[n-2]), nil, nil
 		}
 	case "answer", "refuse":
-		text, err := g.model.decode(ctx, ids, p, nil)
+		text, err := g.model.decodeWith(ctx, ids, p, nil, loopHook)
 		if strings.Contains(text, "<tool_call>") {
 			return "", nil, errRound
 		}

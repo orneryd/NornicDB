@@ -19,7 +19,10 @@ func (g *gpu) Upload(key string, data []byte) error {
 	if key == "lm_head" {
 		return g.Ternary.Upload(key, data)
 	}
-	return g.UploadSAGA(key, data)
+	if err := g.UploadSAGA(key, data); err != nil {
+		return err
+	}
+	return g.StoreFull(key, data)
 }
 
 func (g *gpu) prepareToken(m *model) error {

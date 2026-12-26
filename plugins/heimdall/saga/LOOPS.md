@@ -2,29 +2,79 @@
 
 This package implements the pretrained SAGA 2.7B HGRNBit gated recurrence:
 32 layers of width 2560, packed T64 ternary projections, 2,048 positions and
-no attention KV cache. It is not a DeepSeek-style compressed-MoE attention
-model. `Options.ProblemExperts` and `Options.ScienceExperts` swap a final-layer
-ternary down projection per request; they are not sparse MoE routing.
+no attention KV cache. It is not a transformer or a DeepSeek-style
+compressed-MoE attention model. `Options.ProblemExperts` and
+`Options.ScienceExperts` swap a final-layer ternary down projection per
+request; they are not sparse MoE routing.
 
-## Recurrent depth
+## Dory2.0-style recurrent blocks
 
-`Options.Loops` runs 1..4 passes through all 32 blocks for each token (0 selects
-1). Passes after the first re-inject the token embedding before traversing the
-same blocks. The released checkpoint was trained with one pass; values above 1
-are an untrained recurrent-depth ablation. With no loop hook, the default
-`Loops: 0` path is unchanged.
+The opt-in recurrent path follows the block structure of Dory2.0 / Elastic
+Latent Recurrence (arXiv:2610.12582) adapted to the fixed 32-layer SAGA
+backbone:
+
+* **Input block:** layers 0..7 run once per token and produce the anchor
+  `h_in` (the residual immediately before layer 8).
+* **Shared recurrent block:** layers 8..23 run `Loops` times (1..4; 0 selects
+  1). On loops after the first, `h_in` is added to the residual before the
+  block. This is the paper's re-injection of the input-block output.
+* **Output block:** layers 24..31 run once on the final loop residual.
+* **Conditioning:** before each loop pass, an optional additive
+  width-2560 vector `c[budget-1][loop]` is added to the shared-block input.
+  `Options.LoopWeights` loads these vectors from a native `SAGALOOP` version 1
+  file (little-endian header: 8-byte magic `SAGALOOP`, uint32 version 1,
+  uint32 budgets 4, uint32 width 2560, followed by 4×4×2560 float32 values;
+  no external format, Python or conversion tool is used). The base checkpoint
+  is never edited.
+
+`Loops: 1` with no conditioning and no hook takes the exact original fused
+device token path on Metal and Vulkan, and the same 32 layers in order on CPU.
+Any other combination uses the shared per-layer projector interface.
+
+### Deviations from the paper
+
+This is a bounded native-Go adaptation, not a full replica of Dory2.0:
+
+* The first loop keeps the released single-pass function: it starts at `h_in`
+  without an extra `Init` block or `h_in` addition. Only loops after the first
+  add `h_in` to the previous residual. This preserves compatibility with the
+  published SAGA checkpoint for the first pass.
+* Conditioning is a direct additive vector per `(budget, loop)`, not the
+  paper's sinusoidal MLP `c_i = MLP([φ(i/k); φ(k/K)])` producing per-layer
+  FiLM scale/shift/low-rank modulation and exit gates.
+* There is no learned adaptive-delta gate `β_i`, conditional output-block
+  modulation, or self-speculative `loop_draft` decoding.
+* The checkpoint was trained with one pass. No Dory2.0 conditioning, FiLM,
+  gate or draft weights exist in the public release. Extra loops and any
+  conditioning file are opt-in research controls until trained and measured
+  with single-pass, no-hook and single-expert controls; no quality gain is
+  established.
+
+### Cache modes
+
+`Options.LoopCache` selects how the shared recurrent state is stored:
+
+* `last_loop` (default): one recurrent state per layer (the same footprint as
+  single-pass inference). Earlier loops execute against a scratch copy of the
+  committed state; only the final loop retains its writes, analogous to the
+  paper keeping only the last loop's KV cache. With `Loops: 1` this is exactly
+  the original single state.
+* `per_loop`: an independent recurrent state bank per loop
+  (`maxLoops × layers × width`). Shared-header prefix caching is disabled in
+  this mode so state banks are never shared across sequences. Sequence clones
+  deep-copy the per-loop bank.
+
+### In-loop hook contract
 
 `GenerateWithLoopHook` and `GenerateWithHooks` attach a request-scoped
 `LoopHook` for one generation. `GenerateWithHooks` combines the existing
 before-token `Hook` with the in-loop `LoopHook`.
 
-## In-loop hook contract
+`LoopHook` is called under the generator admission gate before each recurrent
+pass for a token classified as unknown or untrained:
 
-`LoopHook` is called under the generator admission gate before each pass for a
-token classified as unknown or untrained:
-
-- `Unknown`: token id 0 (`<unk>`) or an invalid/out-of-range id.
-- `Untrained`: byte-fallback ids 3..258, or a token id for which
+* `Unknown`: token id 0 (`<unk>`) or an invalid/out-of-range id.
+* `Untrained`: byte-fallback ids 3..258, or a token id for which
   `Options.UntrainedToken(id)` returns true.
 
 BOS (1) and EOS (2) are never flagged. Normal text falls back to byte tokens
@@ -40,18 +90,18 @@ so `Loops: 2` produces two calls for a flagged token.
 A `LoopDecision` injects authorized knowledge into the residual stream before
 that pass:
 
-- `Knowledge` is tokenized after BOS (at most 512 bytes and 64 tokens). Its
+* `Knowledge` is tokenized after BOS (at most 512 bytes and 64 tokens). Its
   mean token embedding is added with `Weight` (0 selects 1; finite,
   `|Weight| <= 8`).
-- `Delta` is an optional width-2560 additive vector with finite values and L2
+* `Delta` is an optional width-2560 additive vector with finite values and L2
   norm at most 32.
 
 Invalid decisions, non-finite values, hook errors and cancellation fail closed
 and discard buffered output. The hook must not reenter the generator. Any
 loop hook disables batched prompt prefill so every token position is visited;
-a hook that performs remote database I/O therefore holds the generator gate
-for the duration of that I/O. Authorize and bound the lookup in the host, keep
-results small, and never execute generated text.
+a hook that performs database I/O therefore holds the generator gate for the
+duration of that I/O. Authorize and bound the lookup in the host, keep results
+small, and never execute generated text.
 
 Minimal host wiring:
 
@@ -68,6 +118,39 @@ hook := func(ctx context.Context, e saga.LoopEvent) (saga.LoopDecision, error) {
 reply, err := p.GenerateWithLoopHook(ctx, question, params, hook)
 ```
 
+### Built-in authorization-aware NornicDB adapter
+
+`Options.LoopDatabase`, `Options.LoopDatabaseName` (defaults to the router's
+default database) and `Options.LoopQuery` wire a read-only NornicDB lookup into
+live `Plugin` generation (`Generate`, `GenerateStream`, and the generative
+fallthrough of `GenerateWithTools`). It is disabled when all three are empty.
+Configuration is validated at construction: the database router must be
+present, the database name nonempty, and `LoopQuery` a single fixed
+`MATCH ... RETURN ...` statement of at most 1024 bytes with no `;`/NUL and no
+write/DDL/`CALL`/`LOAD`/`UNION` keywords.
+
+The query is operator-supplied, never derived from model output or user text.
+It receives two parameters:
+
+* `$text`: the latest user message, UTF-8 validated and bounded to 512 bytes
+  without splitting a rune.
+* `$piece`: the flagged token piece, bounded to 64 bytes on a rune boundary.
+
+It must return a string column named `value`. Up to four distinct, trimmed,
+nonempty values (total at most 512 bytes including separators) are joined with
+`"; "` and returned as `LoopDecision.Knowledge`; empty results continue with
+no injection. Oversized results are an error and fail closed.
+
+Authorization uses the request context already attached by Heimdall
+(`DatabaseAccessMode` and `ResolvedAccess`). Both must be present; the
+logical database is resolved through the router and read access is checked
+with `auth.ResolveDatabaseReadAccess` before the query and again after it
+returns. Any missing/denied/revoked permission, resolve error, query error,
+invalid UTF-8 or oversized result fails closed and discards generation. The
+adapter performs no writes and does not cache results across requests. The
+existing deterministic lookup/consultation host policies (`lookup`,
+`directory`, `state`) still answer without the loop hook.
+
 The hook is inference-time knowledge injection; it does not train the model
 or establish that retrieved text answers the question.
 
@@ -76,15 +159,17 @@ or establish that retrieved text answers the question.
 From a NornicDB checkout on `research/saga-development`:
 
 ```bash
-CGO_ENABLED=0 go test -count=1 -run 'TestLoop' ./plugins/heimdall/saga -v
+CGO_ENABLED=0 go test -count=1 -run 'TestLoop|TestDory|TestLatestUserText' ./plugins/heimdall/saga -v
 CGO_ENABLED=0 SAGA_MODEL=/path/to/SAGA-Heimdall go test -count=1 ./plugins/heimdall/saga
-CGO_ENABLED=0 SAGA_MODEL=/path/to/SAGA-Heimdall go test -count=1 -run '^(TestLoopsCheckpoint|TestLoopHookCheckpoint|TestLoopsBackendParity)$' ./plugins/heimdall/saga -v
+CGO_ENABLED=0 SAGA_MODEL=/path/to/SAGA-Heimdall go test -count=1 \
+  -run '^(TestLoopsCheckpoint|TestLoopWeightsCheckpoint|TestLoopHookCheckpoint|TestLoopsBackendParity)$' \
+  ./plugins/heimdall/saga -v
 ```
 
 Set `SAGA_VULKAN=1` on Vulkan or `SAGA_METAL=1` on macOS (with
-`CGO_ENABLED=1 -tags nolocalllm`) for the parity test. On the Radeon
-workstation the test binary runs through the private loader and ICD, for
-example:
+`CGO_ENABLED=1 -tags nolocalllm`) for the parity and checkpoint tests. On the
+Radeon workstation the test binary runs through the private loader and ICD,
+for example:
 
 ```bash
 driver=$HOME/radeon-embedding/native
@@ -92,5 +177,55 @@ sudo -n -u tj -g render env SAGA_MODEL="$PWD/SAGA-Heimdall" SAGA_VULKAN=1 \
   VK_DRIVER_FILES="$driver/radeon-local-icd.json" \
   "$driver/lib/ld-linux-x86-64.so.2" --library-path "$driver/lib" \
   /tmp/saga-loop-test -test.v \
-  -test.run '^(TestLoopsCheckpoint|TestLoopHookCheckpoint|TestLoopsBackendParity)$'
+  -test.run '^(TestLoopsCheckpoint|TestLoopWeightsCheckpoint|TestLoopHookCheckpoint|TestLoopsBackendParity)$'
 ```
+
+On Vulkan the fused single-pass kernel keeps the stripped 16-byte-per-64
+weight layout; blockwise Dory loops also keep the original 18-byte T64 copy
+through `StoreFull`, so expert swaps update both copies and `Loops: 1` fused
+inference is unchanged.
+
+## Native dataset validation and fitting
+
+`plugins/heimdall/saga/cmd/saga-data` is a native-Go research CLI with no
+Python or shell inference dependency:
+
+```bash
+CGO_ENABLED=0 go build -o /tmp/saga-data ./plugins/heimdall/saga/cmd/saga-data
+/tmp/saga-data validate -root /path/to/saga -out validation.json
+/tmp/saga-data fit-router -root /path/to/saga -skip-malformed \
+  -out router-clean.bin -report router-report.json
+SAGA_VULKAN=1 /tmp/saga-data fit-loop -root /path/to/saga -skip-malformed \
+  -model /path/to/SAGA-Heimdall -budget 2 -steps 8 -samples 1 \
+  -eval-samples 2 -max-tokens 48 -eval-every 4 \
+  -out loops-fit.bin -report loop-fit.json
+```
+
+`validate` checks JSONL/TSV/Parquet readability and structure, checksum
+manifests, reason examples and token ids, formal/logic labels, CLARIFY
+conflicts, and SciFact packet/role invariants. It exits non-zero when any
+error is found and reports issue counts beyond the printed cap. The last full
+run found 6 errors and 14 warnings in 217 files (1,635,981 rows, 25
+manifests): a stale `scifact/V4-SHA256SUMS` hash for `scifact/run.sh`, two
+raw `reason/logic-train.jsonl` rows with an empty `hypothesis`, one of those
+malformed rows propagated into `reason/v2/examples.jsonl` and the v3/moe
+examples links, plus duplicate IDs/records, CLARIFY label conflicts and seven
+duplicate SciFact packet IDs. These datasets are not clean. `fit-router` and
+`fit-loop` fail closed on empty labeled prompt fields by default;
+`-skip-malformed` quarantines only that row and records the count.
+
+`fit-router` trains the same 4096-modulo prompt feature, four-class signed-byte
+router natively with full-batch SGD and binds expert SHA-256 digests. After
+dropping the malformed example it reaches 1511/1511 train, 168/168 tune and
+168/168 validation, differing from the earlier `reason/moe/router.bin` in
+45/16384 feature bytes (the earlier file included the malformed example).
+
+`fit-loop` freezes the backbone and optimizes only the selected budget's
+additive `SAGALOOP` v1 conditioning vectors using derivative-free SPSA with
+Adam and a bounded norm. In an 8-step Vulkan smoke run (2 tuning examples,
+48 max tokens) evaluation loss moved from 5.324708 to 5.324435 while fixed
+training-probe loss worsened from 4.030230 to 4.059865. The selected nonzero
+conditioning differs only in a 0.00027-nat improvement on two examples and
+does not demonstrate a reasoning or quality gain. FiLM, adaptive-delta
+gates, loop drafts, attention/MLA compression and sparse token-level MoE are
+not implemented or trained.

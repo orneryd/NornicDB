@@ -149,7 +149,7 @@ func (g *Generator) ConsultScienceWithFinding(parent context.Context, q string, 
 		word, _, e := m.scienceChoice(scores, "true", "false", "unknown")
 		return word, event, e
 	}
-	draft := seq
+	draft := seq.clone()
 	before, event, err := verdict(&draft, "")
 	if err != nil {
 		return ScienceConsult{}, err
@@ -179,7 +179,7 @@ func (g *Generator) ConsultScienceWithFinding(parent context.Context, q string, 
 		body = sentences[i]
 		finding = &FindingTrace{Index: i}
 	}
-	control := seq
+	control := seq.clone()
 	after, _, err := verdict(&control, body)
 	if err != nil {
 		return ScienceConsult{}, err
@@ -187,7 +187,7 @@ func (g *Generator) ConsultScienceWithFinding(parent context.Context, q string, 
 	if finding != nil {
 		finding.First = after
 		if finding.Index != 0 {
-			first := seq
+			first := seq.clone()
 			finding.First, _, err = verdict(&first, sentences[0])
 			if err != nil {
 				return ScienceConsult{}, err

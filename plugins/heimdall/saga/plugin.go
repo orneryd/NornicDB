@@ -21,6 +21,9 @@ type Plugin struct {
 	consult         *head
 	planDirectory   bool
 	clarify         *clarificationHead
+	loopDB          h.DatabaseRouter
+	loopDatabase    string
+	loopQuery       string
 	// Accessed only under Generator.gate. Never cache subjects or results.
 	lastPlan     string
 	lastTemplate [32]byte
@@ -57,11 +60,20 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 			return nil, err
 		}
 	}
+	loopDatabase := o.LoopDatabaseName
+	if o.LoopDatabase != nil && loopDatabase == "" {
+		loopDatabase = o.LoopDatabase.DefaultDatabaseName()
+	}
+	if o.LoopDatabase != nil || o.LoopDatabaseName != "" || o.LoopQuery != "" {
+		if o.LoopDatabase == nil || loopDatabase == "" || !validLoopQuery(o.LoopQuery) {
+			return nil, errors.New("invalid SAGA loop database lookup configuration")
+		}
+	}
 	g, err := Open(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	return &Plugin{Generator: g, consult: policy, clarify: clarify, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
+	return &Plugin{Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase, loopQuery: o.LoopQuery, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
 }
 
 const stateTool = "heimdall_saga_state"
@@ -70,7 +82,7 @@ const stateTool = "heimdall_saga_state"
 // from the immediately preceding user request, never from assistant prose.
 func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, params h.GenerateParams) (string, []h.ParsedToolCall, error) {
 	if p.readingDatabase == "" || len(msg) == 0 {
-		return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+		return p.generateWithLoopDatabase(ctx, msg, tools, params)
 	}
 	last := msg[len(msg)-1]
 	if p.clarify != nil {
@@ -100,7 +112,7 @@ func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage
 		}
 	}
 	if last.Role != "user" {
-		return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+		return p.generateWithLoopDatabase(ctx, msg, tools, params)
 	}
 	q := last.Content
 	if !stateQuestion.MatchString(q) {
@@ -112,7 +124,7 @@ func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage
 			}
 		}
 		if !stateQuestion.MatchString(prior) || !refreshQuestion.MatchString(q) {
-			return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+			return p.generateWithLoopDatabase(ctx, msg, tools, params)
 		}
 		c, release, err := p.acquire(ctx)
 		if err != nil {
@@ -192,6 +204,24 @@ func (*Plugin) Configure(settings map[string]any) error {
 		return errors.New("SAGA options are fixed at load time")
 	}
 	return nil
+}
+
+// Generate applies the configured authorized loop-database hook to a direct
+// generation request. Without LoopDatabase/loopQuery it is the base generator.
+func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams) (string, error) {
+	hook, err := p.loopLookup(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	return p.Generator.GenerateWithHooks(ctx, q, params, nil, hook)
+}
+
+func (p *Plugin) GenerateStream(ctx context.Context, q string, params h.GenerateParams, emit func(string) error) error {
+	text, err := p.Generate(ctx, q, params)
+	if err != nil {
+		return err
+	}
+	return emit(text)
 }
 
 func (p *Plugin) Actions() map[string]h.ActionFunc {

@@ -323,6 +323,20 @@ func (t *Ternary) SetSAGAExpert(codes []byte, norms []float32) error {
 	if e := upload(unsafe.Slice((*float32)(unsafe.Pointer(&codes[0])), len(codes)/4), w, 16); e != nil {
 		return e
 	}
+	if full := t.full["model.layers.31.mlp.down_proj"]; full != nil {
+		layout := make([]byte, len(codes)/16*18)
+		scale := t.fullScale["model.layers.31.mlp.down_proj"]
+		copy(layout[:2], scale[:])
+		for i, j := 0, 2; i < len(codes); i, j = i+16, j+18 {
+			copy(layout[j:j+16], codes[i:i+16])
+		}
+		if uint64(len(layout)) != full.size {
+			return errors.New("invalid SAGA expert full layout")
+		}
+		if e := upload(unsafe.Slice((*float32)(unsafe.Pointer(&layout[0])), len(layout)/4), full, 0); e != nil {
+			return e
+		}
+	}
 	return upload(norms, t.token.norms, uint64((sagaLayers-1)*len(norms)*4))
 }
 

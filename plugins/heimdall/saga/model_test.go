@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -273,35 +274,158 @@ func TestLoopTokenPasses(t *testing.T) {
 	for i := 0; i < 2*width; i++ {
 		le.PutUint16(m.emb[2*i:], 0x3f80) // 1.0 in BF16
 	}
-	var inputs [][]float32
-	var states []bool
-	var last float32
-	dev := new([layers][width]float32)
-	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
-		inputs = append(inputs, slices.Clone(x))
-		states = append(states, state != nil)
-		if state == nil {
-			state = dev
+	var inputs []float32
+	var state *[layers][width]float32
+	m.layerStep = func(i int, x []float32, s *[layers][width]float32) error {
+		state = s
+		if i == loopRecurrentStart {
+			inputs = append(inputs, x[0])
 		}
-		state[0][0]++
-		for i := range x {
-			x[i]++
+		s[i][0]++
+		for j := range x {
+			x[j]++
 		}
-		last = x[0]
 		return nil
 	}
 	s := sequence{m: m}
-	x, err := s.step(t.Context(), 0)
-	if err != nil || len(inputs) != 2 || s.state[0][0] != 2 {
-		t.Fatal(len(inputs), s.state[0][0], err)
+	if _, err := s.step(t.Context(), 0); err != nil {
+		t.Fatal(err)
 	}
-	if inputs[0][0] != 1 || inputs[1][0] != 3 || last != 4 || x[0] != 1 {
-		t.Fatal(inputs[0][0], inputs[1][0], last, x[0])
+	// Eight input layers bring x0 from 1 to 9. Loop 0 starts at 9; loop 1
+	// starts at 9+16 plus the 9 re-injected input-block output = 34.
+	if len(inputs) != 2 || inputs[0] != 9 || inputs[1] != 34 {
+		t.Fatal(inputs)
 	}
-	// A resident stream may only mutate device state and must still loop.
-	inputs, states = nil, nil
-	if _, err := s.advance(t.Context(), 0, true); err != nil || len(inputs) != 2 || states[0] || states[1] || dev[0][0] != 2 {
-		t.Fatal(len(inputs), states, dev[0][0], err)
+	// Last-loop caching commits the final loop's state (one update per
+	// shared layer), not an accumulation across both loop passes.
+	if state == nil {
+		t.Fatal("missing layer state")
+	}
+	if state[loopRecurrentStart][0] != 1 || state[loopRecurrentStart+1][0] != 1 || state[loopOutputStart][0] != 1 {
+		t.Fatal(state[loopRecurrentStart][0], state[loopRecurrentStart+1][0], state[loopOutputStart][0])
+	}
+	// A resident request still runs both recurrent passes and uses the
+	// host state for the Dory block split.
+	inputs = nil
+	if _, err := s.advance(t.Context(), 0, true); err != nil || len(inputs) != 2 || state[loopRecurrentStart][0] != 2 {
+		t.Fatal(len(inputs), state[loopRecurrentStart][0], err)
+	}
+}
+
+func TestDoryLoopStructure(t *testing.T) {
+	m := syntheticLoopModel(2)
+	var order []int
+	var shared [][]float32
+	m.layerStep = func(i int, x []float32, s *[layers][width]float32) error {
+		order = append(order, i)
+		if i == loopRecurrentStart {
+			shared = append(shared, slices.Clone(x))
+		}
+		s[i][0]++
+		return nil
+	}
+	m.loopCond = new(loopConditioning)
+	m.loopCond.cond[1][0][0] = 0.25
+	m.loopCond.cond[1][1][0] = 0.5
+	s := sequence{m: m}
+	if _, err := s.step(t.Context(), 5); err != nil {
+		t.Fatal(err)
+	}
+	// Input block once, shared block twice, output block once, in order.
+	if len(order) != loopInputLayers+2*loopRecurrentLayers+loopOutputLayers {
+		t.Fatal("layer call count", len(order))
+	}
+	for i := 0; i < loopInputLayers; i++ {
+		if order[i] != i {
+			t.Fatal("input block order", order[:loopInputLayers])
+		}
+	}
+	for turn := 0; turn < 2; turn++ {
+		off := loopInputLayers + turn*loopRecurrentLayers
+		for i := 0; i < loopRecurrentLayers; i++ {
+			if order[off+i] != loopRecurrentStart+i {
+				t.Fatal("shared block order")
+			}
+		}
+	}
+	for i := 0; i < loopOutputLayers; i++ {
+		if order[len(order)-loopOutputLayers+i] != loopOutputStart+i {
+			t.Fatal("output block order")
+		}
+	}
+	// Token 5 embeds to 1. Loop conditioning is added before each pass;
+	// loop 1 also receives the input-block output h_in (1.0). The synthetic
+	// layerStep does not modify x, so the shared inputs are 1+0.25=1.25 and
+	// 1.25+1.0+0.5=2.75.
+	if len(shared) != 2 || math.Abs(float64(shared[0][0]-1.25)) > 1e-6 || math.Abs(float64(shared[1][0]-2.75)) > 1e-6 {
+		t.Fatal(shared[0][0], shared[1][0])
+	}
+}
+
+func TestLoopCacheModes(t *testing.T) {
+	build := func(mode loopCacheMode) *sequence {
+		m := syntheticLoopModel(2)
+		m.loopCache = mode
+		m.layerStep = func(i int, x []float32, s *[layers][width]float32) error {
+			s[i][0]++
+			return nil
+		}
+		return &sequence{m: m}
+	}
+	last := build(loopCacheLast)
+	for range 2 {
+		if _, err := last.step(t.Context(), 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last.state[loopRecurrentStart][0] != 2 || last.loopStates != nil {
+		t.Fatal("last-loop cache", last.state[loopRecurrentStart][0], last.loopStates != nil)
+	}
+	per := build(loopCachePerLoop)
+	for range 2 {
+		if _, err := per.step(t.Context(), 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if per.loopStates == nil || per.loopStates[0][loopRecurrentStart][0] != 2 || per.loopStates[1][loopRecurrentStart][0] != 2 {
+		t.Fatal("per-loop cache", per.loopStates)
+	}
+	clone := per.clone()
+	clone.loopStates[0][loopRecurrentStart][0] = 99
+	if per.loopStates[0][loopRecurrentStart][0] != 2 {
+		t.Fatal("sequence clone shares per-loop state")
+	}
+}
+
+func TestLoopConditioningFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loops.bin")
+	lc := new(loopConditioning)
+	lc.cond[1][1][0] = 1.5
+	lc.cond[3][0][width-1] = -2
+	if err := saveLoopConditioning(path, lc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadLoopConditioning(path)
+	if err != nil || got.cond[1][1][0] != 1.5 || got.cond[3][0][width-1] != -2 {
+		t.Fatal(got, err)
+	}
+	if got := loopConditioningSummary(got); got[1][1] != 1.5 {
+		t.Fatal(got)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.bin")
+	if err := os.WriteFile(bad, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLoopConditioning(bad); err == nil {
+		t.Fatal("accepted short loop conditioning")
+	}
+	if _, err := parseLoopCacheMode("bogus"); err == nil {
+		t.Fatal("accepted bogus cache mode")
+	}
+	for _, mode := range []string{"", "last_loop", "per_loop"} {
+		if _, err := parseLoopCacheMode(mode); err != nil {
+			t.Fatal(mode, err)
+		}
 	}
 }
 
@@ -475,6 +599,131 @@ func TestLoopsBackendParity(t *testing.T) {
 	}
 }
 
+func TestLoopConditioningBudgetIndex(t *testing.T) {
+	m := syntheticLoopModel(3)
+	var inputs []float32
+	installLoopStep(m, &inputs)
+	m.loopCond = new(loopConditioning)
+	m.loopCond.cond[2][0][0] = 0.5
+	m.loopCond.cond[2][1][0] = 1
+	m.loopCond.cond[2][2][0] = 2
+	// Different budgets are independent.
+	m.loopCond.cond[1][0][0] = 100
+	s := sequence{m: m}
+	if _, err := s.step(t.Context(), 5); err != nil {
+		t.Fatal(err)
+	}
+	// Token 5 embeds to 1, the eight input layers add 8, then each shared
+	// pass adds its conditioning and passes after the first add h_in (9).
+	// The sixteen synthetic shared layers also add 16 per pass.
+	if len(inputs) != 3 || inputs[0] != 9.5 || inputs[1] != 35.5 || inputs[2] != 62.5 {
+		t.Fatal(inputs)
+	}
+}
+
+func TestLoopWeightsCheckpoint(t *testing.T) {
+	dir := os.Getenv("SAGA_MODEL")
+	if dir == "" {
+		t.Skip("set SAGA_MODEL to test loop conditioning")
+	}
+	metal, vulkan := os.Getenv("SAGA_METAL") == "1", os.Getenv("SAGA_VULKAN") == "1"
+	// Fail-closed options are rejected before loading the checkpoint.
+	if _, err := Open(t.Context(), Options{Directory: dir, LoopCache: "bogus"}); err == nil {
+		t.Fatal("accepted invalid loop cache mode")
+	}
+	bad := filepath.Join(t.TempDir(), "bad-loops.bin")
+	if err := os.WriteFile(bad, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), Options{Directory: dir, LoopWeights: bad}); err == nil {
+		t.Fatal("accepted invalid loop conditioning file")
+	}
+	zeroPath := filepath.Join(t.TempDir(), "zero-loops.bin")
+	if err := saveLoopConditioning(zeroPath, new(loopConditioning)); err != nil {
+		t.Fatal(err)
+	}
+	base, err := Open(t.Context(), Options{Directory: dir, Loops: 2, Vulkan: vulkan, Metal: metal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	zero, err := Open(t.Context(), Options{Directory: dir, Loops: 2, LoopWeights: zeroPath, Vulkan: vulkan, Metal: metal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zero.Close()
+	if zero.model.loopCond == nil || zero.model.loopCache != loopCacheLast {
+		t.Fatal("loop weights or default cache not applied")
+	}
+	promptText := prompt("Monday, Tuesday, Wednesday,")
+	scoresAt := func(m *model, text string, steps int) [][]float32 {
+		t.Helper()
+		s := sequence{m: m}
+		x, err := s.prefill(t.Context(), text, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out [][]float32
+		for step := 0; step < steps; step++ {
+			scores, err := m.logits(x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, scores)
+			id, _, err := bestScore(scores)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x, err = s.step(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	diff := func(a, b []float32) float64 {
+		t.Helper()
+		if len(a) != len(b) {
+			t.Fatal("logit length mismatch", len(a), len(b))
+		}
+		var worst float64
+		for i := range a {
+			d := math.Abs(float64(a[i] - b[i]))
+			if math.IsNaN(d) || math.IsInf(d, 0) {
+				t.Fatal("nonfinite logits")
+			}
+			worst = max(worst, d)
+		}
+		return worst
+	}
+	baseScores := scoresAt(base.model, promptText, 2)
+	zeroScores := scoresAt(zero.model, promptText, 2)
+	if d := diff(baseScores[0], zeroScores[0]); d > 1e-5 {
+		t.Fatal("zero loop conditioning changed base logits", d)
+	}
+	// A nonzero conditioning vector must influence the shared block and logits.
+	zero.model.loopCond = new(loopConditioning)
+	for turn := 0; turn < 2; turn++ {
+		zero.model.loopCond.cond[1][turn][0] = 0.5
+	}
+	condScores := scoresAt(zero.model, promptText, 2)
+	d0 := diff(baseScores[0], condScores[0])
+	if d0 <= 0 || d0 > 100 {
+		t.Fatal("loop conditioning delta", d0)
+	}
+	// Determinism and last-loop vs per-loop cache divergence after two tokens.
+	again := scoresAt(zero.model, promptText, 2)
+	if d := diff(condScores[1], again[1]); d != 0 {
+		t.Fatal("loop conditioning not deterministic", d)
+	}
+	zero.model.loopCache = loopCachePerLoop
+	perScores := scoresAt(zero.model, promptText, 2)
+	if d := diff(condScores[1], perScores[1]); d == 0 {
+		t.Fatal("per-loop cache matched last-loop cache after two tokens")
+	}
+	t.Logf("loop conditioning maxlogitdiff=%.6g cache diff=%.6g", d0, diff(condScores[1], perScores[1]))
+}
+
 func syntheticLoopModel(loops int) *model {
 	const rows = 320
 	m := &model{loops: loops, emb: make([]byte, rows*width*2), norms: map[string][]float32{"model.norm": make([]float32, width)}}
@@ -503,19 +752,17 @@ func syntheticLoopModel(loops int) *model {
 }
 
 func installLoopStep(m *model, inputs *[]float32) *[layers][width]float32 {
-	dev := new([layers][width]float32)
-	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
-		if state == nil {
-			state = dev
+	m.layerStep = func(i int, x []float32, state *[layers][width]float32) error {
+		if i == loopRecurrentStart {
+			*inputs = append(*inputs, x[0])
 		}
-		*inputs = append(*inputs, x[0])
-		state[0][0]++
-		for i := range x {
-			x[i]++
+		state[i][0]++
+		for j := range x {
+			x[j]++
 		}
 		return nil
 	}
-	return dev
+	return nil
 }
 
 func TestLoopHookTriggerAndInjection(t *testing.T) {
@@ -536,7 +783,7 @@ func TestLoopHookTriggerAndInjection(t *testing.T) {
 	if len(events) != 2 || events[0].Loop != 0 || events[1].Loop != 1 || events[0].Loops != 2 || events[0].Step != 0 || events[0].Token != 5 || events[0].Piece != "<0x02>" || events[0].Unknown || !events[0].Untrained {
 		t.Fatal(events)
 	}
-	if len(inputs) != 2 || inputs[0] != 3 || inputs[1] != 7 {
+	if len(inputs) != 2 || inputs[0] != 11 || inputs[1] != 38 {
 		t.Fatal(inputs)
 	}
 	// Known tokens and BOS/EOS never invoke consultation.
@@ -553,7 +800,7 @@ func TestLoopHookTriggerAndInjection(t *testing.T) {
 	if _, err := s2.advance(t.Context(), 5, true); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || len(inputs) != 2 || inputs[0] != 3 || inputs[1] != 7 {
+	if len(events) != 2 || len(inputs) != 2 || inputs[0] != 11 || inputs[1] != 38 {
 		t.Fatal(events, inputs)
 	}
 }
@@ -627,8 +874,9 @@ func TestLoopHookKnowledge(t *testing.T) {
 		if _, err := s.step(t.Context(), 5); err != nil {
 			t.Fatal(err)
 		}
-		// Initial embedding is 1; tokens "▁a" mean (2+4)/2 = 3.
-		if len(inputs) != 1 || math.Abs(float64(inputs[0]-tc.want)) > 1e-5 {
+		// Input block adds 8 to the unit embedding; tokens "▁a" mean (2+4)/2 = 3.
+		// The table's want includes the old unit embedding, so add 8.
+		if len(inputs) != 1 || math.Abs(float64(inputs[0]-(8+tc.want))) > 1e-5 {
 			t.Fatal(tc.weight, inputs)
 		}
 	}
@@ -661,10 +909,16 @@ func TestLoopHookValidation(t *testing.T) {
 	if err := m.applyLoopDecision(x, LoopDecision{}); err != nil {
 		t.Fatal(err)
 	}
-	// Hook failures fail closed before any recurrent pass.
+	// Hook failures fail closed before any recurrent pass. The input block is
+	// not a recurrent loop pass, so only shared-block execution is checked.
 	boom := errors.New("consultation denied")
 	ran := false
-	m.tokenStep = func([]float32, *[layers][width]float32) error { ran = true; return nil }
+	m.layerStep = func(i int, _ []float32, _ *[layers][width]float32) error {
+		if i == loopRecurrentStart {
+			ran = true
+		}
+		return nil
+	}
 	s := sequence{m: m, loopHook: func(context.Context, LoopEvent) (LoopDecision, error) { return LoopDecision{}, boom }}
 	if _, err := s.step(t.Context(), 5); !errors.Is(err, boom) || ran {
 		t.Fatal(err, ran)
@@ -686,7 +940,7 @@ func TestLoopHookGenerateChangesToken(t *testing.T) {
 		installLoopStep(m, &inputs)
 		m.outputHead = func(x []float32) ([]float32, error) {
 			scores := make([]float32, 320)
-			if x[0] > 0 {
+			if x[0] > 0.5 {
 				scores[310] = 10
 			} else {
 				scores[311] = 10
@@ -708,7 +962,7 @@ func TestLoopHookGenerateChangesToken(t *testing.T) {
 			t.Fatal(e)
 		}
 		d := LoopDecision{Delta: make([]float32, width)}
-		d.Delta[0] = -5
+		d.Delta[0] = -maxLoopDeltaNorm
 		return d, nil
 	}
 	text, err = hooked.decodeWith(t.Context(), []int{5}, h.GenerateParams{MaxTokens: 1}, nil, hook)

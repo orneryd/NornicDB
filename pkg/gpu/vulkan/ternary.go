@@ -66,6 +66,11 @@ type Ternary struct {
 	context *ComputeContext
 	x, y    *Buffer
 	weights map[string]*Buffer
+	// full keeps the original 18-byte-per-64 layout for blockwise Dory
+	// loops; weights keeps the stripped layout used by the fused 32-layer
+	// single-pass kernel.
+	full      map[string]*Buffer
+	fullScale map[string][2]byte
 }
 
 // NewTernary allocates a dedicated compute pipeline and scratch buffers.
@@ -83,7 +88,9 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 			device:    d,
 			pipelines: map[PipelineType]*ComputePipeline{PipelineTernary: pipeline},
 		},
-		weights: make(map[string]*Buffer),
+		weights:   make(map[string]*Buffer),
+		full:      make(map[string]*Buffer),
+		fullScale: make(map[string][2]byte),
 	}
 	t.x, err = d.NewEmptyBuffer(uint64(cols))
 	if err == nil {
@@ -138,9 +145,44 @@ func (t *Ternary) uploadWords(key string, data []byte) error {
 	return nil
 }
 
+// StoreFull keeps one original 18-byte-per-64 T64 copy alongside the
+// stripped fused-kernel copy. Blockwise recurrent loops use it through the
+// generic projection pipeline; single-pass inference never reads it.
+func (t *Ternary) StoreFull(key string, data []byte) error {
+	if len(data) == 0 || len(data)%36 != 0 || t.full[key] != nil || t.weights[key] == nil {
+		return errors.New("invalid full T64 buffer")
+	}
+	words := unsafe.Slice((*float32)(unsafe.Pointer(&data[0])), len(data)/4)
+	d := t.context.device
+	b, err := d.NewBuffer(words)
+	if err != nil {
+		return err
+	}
+	const deviceLocal = 1
+	local, err := d.newStorageBuffer(uint64(len(words)), deviceLocal)
+	if err != nil {
+		// Keep the original host allocation on devices with limited VRAM.
+		t.full[key] = b
+		t.fullScale[key] = [2]byte{data[0], data[1]}
+		return nil
+	}
+	if err = d.copyWeight(b, local); err != nil {
+		b.Release()
+		local.Release()
+		return err
+	}
+	b.Release()
+	t.full[key] = local
+	t.fullScale[key] = [2]byte{data[0], data[1]}
+	return nil
+}
+
 // Multiply applies a resident matrix to integral, per-token quantized activations.
 func (t *Ternary) Multiply(key string, x []float32, rows int) ([]float32, error) {
 	w := t.weights[key]
+	if f := t.full[key]; f != nil {
+		w = f
+	}
 	if w == nil || len(x) == 0 || len(x)%64 != 0 || rows <= 0 || rows > 65535 || uint64(rows*4) > t.y.size || uint64(rows*len(x)/64*18) != w.size {
 		return nil, errors.New("T64 projection shape mismatch")
 	}
@@ -167,6 +209,11 @@ func (t *Ternary) Release() {
 	for _, b := range t.weights {
 		b.Release()
 	}
+	for _, b := range t.full {
+		b.Release()
+	}
+	clear(t.full)
+	clear(t.fullScale)
 	if t.x != nil {
 		t.x.Release()
 	}
