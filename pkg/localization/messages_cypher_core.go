@@ -74,6 +74,7 @@ const (
 	MessageCypherCoreFunctionArgumentOutOfRange             MessageID = "cyphercore.function_argument_out_of_range"
 	MessageCypherCoreStringJoinElementType                  MessageID = "cyphercore.string_join_element_type"
 	MessageCypherCoreReplaceLimitNegative                   MessageID = "cyphercore.replace_limit_negative"
+	MessageCypherCorePaddedTextTooLong                      MessageID = "cyphercore.padded_text_too_long"
 	MessageCypherCoreFormatTemplateValueCount               MessageID = "cyphercore.format_template_value_count"
 	MessageCypherCoreFormatTemplateValueType                MessageID = "cyphercore.format_template_value_type"
 	MessageCypherCoreFormatTemplateVerbInvalid              MessageID = "cyphercore.format_template_verb_invalid"
@@ -429,6 +430,12 @@ func CypherCoreStringJoinElementType(value string) Message {
 // replace() limit.
 func CypherCoreReplaceLimitNegative() Message {
 	return cypherCoreMessage(MessageCypherCoreReplaceLimitNegative, "The limit needs to be greater than or equal to 0.", nil)
+}
+
+// CypherCorePaddedTextTooLong is the error for a length of lpad or rpad that no
+// string can have.
+func CypherCorePaddedTextTooLong(length, maximum int) Message {
+	return cypherCoreMessage(MessageCypherCorePaddedTextTooLong, "A string can't be longer than "+strconv.Itoa(maximum)+" characters, but a length of "+strconv.Itoa(length)+" was given", map[string]any{"Length": length, "Maximum": maximum})
 }
 
 // CypherCoreFormatTemplateValueCount is the error for NornicDB's printf

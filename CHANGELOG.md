@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Qdrant `Search` refuses a limit of 2^63 and more, and `SearchGroups` a number of
   groups and points whose product does not fit, as too large. Until now they became
   a search for 10 points; `SearchGroups` then reserved room for all the groups.
+- `lpad` and `rpad` refuse a length that no string can have, and one that goes over
+  a memory limit of the transaction, before they build the text. Until now
+  `RETURN lpad('x', 1000000000000, '0')` ended the server, and no limit stopped it.
 - A negative `offset` for all nodes or all relationships in GraphQL is an error, as
   a negative `limit` is. It ended in an internal error.
 

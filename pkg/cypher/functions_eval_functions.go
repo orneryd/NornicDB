@@ -467,64 +467,19 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		return nil
 	}
 
-	// lpad(string, length, padString) - left-pad string to specified length
-	if matchFuncStartAndSuffix(expr, "lpad") {
-		inner := extractFuncArgs(expr, "lpad")
-		args := e.splitFunctionArgs(inner)
-		if len(args) >= 2 {
-			str := fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[0]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-			length, err := strconv.Atoi(strings.TrimSpace(args[1]))
-			if err != nil {
-				return nil
-			}
-			padStr := " " // default pad character is space
-			if len(args) >= 3 {
-				padStr = fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[2]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-				// Remove quotes if present
-				padStr = strings.Trim(padStr, "'\"")
-			}
-			if len(str) >= length {
-				return str[:length]
-			}
-			// Pad to the left
-			padLen := length - len(str)
-			padding := ""
-			for len(padding) < padLen {
-				padding += padStr
-			}
-			return padding[:padLen] + str
+	// lpad and rpad(string, length, padString): fill a string to a length
+	for _, name := range []string{"lpad", "rpad"} {
+		if !matchFuncStartAndSuffix(expr, name) {
+			continue
 		}
-		return nil
-	}
-
-	// rpad(string, length, padString) - right-pad string to specified length
-	if matchFuncStartAndSuffix(expr, "rpad") {
-		inner := extractFuncArgs(expr, "rpad")
-		args := e.splitFunctionArgs(inner)
-		if len(args) >= 2 {
-			str := fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[0]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-			length, err := strconv.Atoi(strings.TrimSpace(args[1]))
-			if err != nil {
-				return nil
-			}
-			padStr := " " // default pad character is space
-			if len(args) >= 3 {
-				padStr = fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[2]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-				// Remove quotes if present
-				padStr = strings.Trim(padStr, "'\"")
-			}
-			if len(str) >= length {
-				return str[:length]
-			}
-			// Pad to the right
-			padLen := length - len(str)
-			padding := ""
-			for len(padding) < padLen {
-				padding += padStr
-			}
-			return str + padding[:padLen]
+		parts := e.splitFunctionArgs(extractFuncArgs(expr, name))
+		arguments := make([]interface{}, len(parts))
+		for i, part := range parts {
+			arguments[i] = e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(part), nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
 		}
-		return nil
+		value, _, err := padFunction(ctx, name, arguments)
+		recordExpressionFailure(ctx, err)
+		return value
 	}
 
 	// ========================================

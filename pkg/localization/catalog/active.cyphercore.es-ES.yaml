@@ -154,6 +154,8 @@
   other: "Se esperaba un valor de cadena para `string.join`, pero se obtuvo: {{.Value}}; considere convertirlo en cadena con toString()."
 - id: cyphercore.replace_limit_negative
   other: "El límite debe ser mayor o igual que 0."
+- id: cyphercore.padded_text_too_long
+  other: "Una cadena no puede tener más de {{.Maximum}} caracteres, pero se indicó una longitud de {{.Length}}"
 - id: cyphercore.format_template_value_count
   other: "format(): la plantilla toma {{.Expected}} valores pero se dieron {{.Given}}"
 - id: cyphercore.format_template_value_type
