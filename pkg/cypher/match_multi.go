@@ -605,11 +605,7 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	projection []string,
 	keysOnly ...bool,
 ) ([]*storage.Node, error) {
-	capacity := 0
-	if limit > 0 {
-		capacity = limit
-	}
-	collected := make([]*storage.Node, 0, capacity)
+	collected := make([]*storage.Node, 0, util.LimitCap(limit))
 	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, &collected, nil, len(keysOnly) > 0 && keysOnly[0]); err != nil {
 		return nil, err
 	}

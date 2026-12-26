@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/orneryd/nornicdb/internal/grpcresponse"
 	"log/slog"
+	"math"
 	"strconv"
 
 	"time"
@@ -197,10 +198,10 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 			Mode: search.SearchContinuationMode(req.Mode), GroupBy: req.GroupBy,
 		}
 		if req.MaxResults != nil {
-			continuation.MaxResults = int(*req.MaxResults)
+			continuation.MaxResults = int(min(*req.MaxResults, math.MaxInt))
 		}
 		if req.RankedLimit != nil {
-			continuation.RankedLimit = int(*req.RankedLimit)
+			continuation.RankedLimit = int(min(*req.RankedLimit, math.MaxInt))
 		}
 		page, err := continuable.SearchTextContinuation(
 			ctx, req.Query, searchOptions(req, s.maxLimit, s.rerankEnabled), continuation,

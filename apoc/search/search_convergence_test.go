@@ -1150,3 +1150,11 @@ func TestSearchPostProcessingObserveTheirCaller(t *testing.T) {
 	require.ErrorIs(t, apocCallError73, context.DeadlineExceeded)
 	require.Empty(t, apocCallValue73)
 }
+
+// A number of suggestions is an upper bound: it reserves nothing for itself.
+func TestSuggestWithTheLargestLimit(t *testing.T) {
+	functions := New(&probeStorage{nodes: []*NodeType{{Labels: []string{"Person"}, Properties: map[string]interface{}{"name": "Alice"}}}})
+	names, err := functions.Suggest(context.Background(), "Person", "name", "Al", math.MaxInt)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Alice"}, names)
+}

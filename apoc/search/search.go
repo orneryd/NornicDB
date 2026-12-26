@@ -13,6 +13,7 @@ import (
 	"github.com/orneryd/nornicdb/apoc/coll"
 	"github.com/orneryd/nornicdb/apoc/storage"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // NodeType represents a graph node.
@@ -885,12 +886,7 @@ func (f *Functions) Suggest(ctx context.Context, label, property, prefix string,
 // it publishes, so a caller that stops while its suggestions are collected
 // receives the documented empty result instead of a partial list.
 func collectStrings(ctx context.Context, nodes []*NodeType, property string, maximum int) []string {
-	var results []string
-	if maximum > 0 {
-		results = make([]string, 0, maximum)
-	} else {
-		results = make([]string, 0)
-	}
+	results := make([]string, 0, util.LimitCap(maximum, len(nodes)))
 	for index, node := range nodes {
 		if maximum >= 0 && index >= maximum {
 			break

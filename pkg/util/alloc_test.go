@@ -58,3 +58,15 @@ func TestSafePreallocProductAndSum(t *testing.T) {
 		t.Fatalf("SafePreallocSum overflow = %d, want %d", got, MaxPreallocHintCap)
 	}
 }
+
+func TestLimitCap(t *testing.T) {
+	for _, tt := range []struct {
+		limit  int
+		bounds []int
+		want   int
+	}{{-1, nil, 0}, {0, nil, 0}, {10, nil, 10}, {1000, nil, 1000}, {maxIntValue, nil, maxLimitHintCap}, {maxIntValue, []int{7}, 7}, {5, []int{7}, 5}} {
+		if got := LimitCap(tt.limit, tt.bounds...); got != tt.want {
+			t.Errorf("LimitCap(%d, %v) = %d, want %d", tt.limit, tt.bounds, got, tt.want)
+		}
+	}
+}

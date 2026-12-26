@@ -409,7 +409,8 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		}
 		limit, hasLimit := e.parseIntModifier(ctx, clause.text, "LIMIT")
 		skip, _ := e.parseIntModifier(ctx, clause.text, "SKIP")
-		if !hasLimit || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+		end, fits := util.SafeIntAdd(skip, limit)
+		if !hasLimit || limit <= 0 || !fits {
 			return hint
 		}
 		if orderIndex >= 0 {
@@ -430,7 +431,7 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 			hint.limit, hint.orderExpr = limit, orderExpr
 			return hint
 		}
-		hint.limit, hint.earlyLimit = skip+limit, skip+limit
+		hint.limit, hint.earlyLimit = end, end
 		return hint
 	}
 	var terminalReturn string
@@ -462,7 +463,8 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	// keyword and the modifier after it as its name.
 	skip, _ := e.parseIntModifier(ctx, terminalReturn, "SKIP")
 	limit, hasLimit := e.parseIntModifier(ctx, terminalReturn, "LIMIT")
-	if !hasLimit || limit < 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+	end, fits := util.SafeIntAdd(skip, limit)
+	if !hasLimit || !fits {
 		return hint
 	}
 	hint.limit = limit
@@ -490,7 +492,7 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if distinct {
 			return pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: hint.readTail}
 		}
-		hint.earlyLimit = skip + limit
+		hint.earlyLimit = end
 	}
 	return hint
 }

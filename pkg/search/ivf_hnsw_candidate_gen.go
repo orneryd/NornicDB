@@ -237,7 +237,11 @@ func (g *IVFHNSWCandidateGen) searchCandidatesWithEvidence(ctx context.Context, 
 	// Merge in route order after all workers finish, preserving error and score policy.
 	routed := true
 	bound := 0.0 // the largest of the searched graphs' score bounds
-	best := make(map[string]float64, totalLimit)
+	found := 0
+	for _, hits := range results {
+		found += len(hits)
+	}
+	best := make(map[string]float64, min(totalLimit, found))
 	for i, hits := range results {
 		if errors[i] != nil {
 			return nil, candidateEvidence{}, errors[i]

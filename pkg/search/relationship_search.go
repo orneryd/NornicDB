@@ -869,7 +869,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	if limit <= 0 {
 		limit = 10
 	}
-	depth := max(limit*5, 50)
+	depth := max(scaledCandidateLimit(limit, 5, math.MaxInt), 50)
 	if opts.RelationshipWhere != nil {
 		// A filter can reject any number of the best candidates: rank every
 		// relationship, so the admitted ones aren't cut behind them.

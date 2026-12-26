@@ -60,6 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
+  Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
+  and ended the server, for a user with read access too; from 2^62 on they broke
+  the connection. They return the rows there are, as do a vector search for more
+  hits and a GraphQL page further away than there are.
+- Qdrant `Search` refuses a limit of 2^63 and more, and `SearchGroups` a number of
+  groups and points whose product does not fit, as too large. Until now they became
+  a search for 10 points; `SearchGroups` then reserved room for all the groups.
+- A negative `offset` for all nodes or all relationships in GraphQL is an error, as
+  a negative `limit` is. It ended in an internal error.
 
 ### Performance
 

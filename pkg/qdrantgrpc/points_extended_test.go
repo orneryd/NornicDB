@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	qpb "github.com/qdrant/go-client/qdrant"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -533,4 +536,23 @@ func TestPointsServiceWideNamedVectorsInMemory(t *testing.T) {
 	for name, v := range vectors {
 		require.Equal(t, v.GetDense().GetData(), got[name].GetDense().GetData(), name)
 	}
+}
+
+// A limit that does not fit an int is too large, like every other above the
+// largest page, and not the default.
+func TestSearchRefusesALimitThatDoesNotFit(t *testing.T) {
+	svc, _, _ := newPointsServiceFixture(t, pointsFixtureSeededPayloads)
+	for _, limit := range []uint64{1 << 63, math.MaxUint64, 1 << 62} {
+		_, err := svc.Search(t.Context(), &qpb.SearchPoints{CollectionName: "test_collection", Vector: []float32{0.5, 0.5, 0, 0}, Limit: limit})
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "%d: %v", limit, err)
+		require.ErrorContains(t, err, fmt.Sprint(limit))
+	}
+}
+
+// A number of groups whose points do not fit an int is a limit that is too
+// large, not a small one with room reserved for that many groups.
+func TestSearchGroupsRefusesAProductThatDoesNotFit(t *testing.T) {
+	svc, _, _ := newPointsServiceFixture(t, pointsFixtureSeededPayloads)
+	_, err := svc.SearchGroups(t.Context(), &qpb.SearchPointGroups{CollectionName: "test_collection", Vector: []float32{0.5, 0.5, 0, 0}, Limit: math.MaxUint32, GroupBy: "category", GroupSize: math.MaxUint32})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
 }

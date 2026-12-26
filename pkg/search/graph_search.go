@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -44,7 +45,7 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 	if limit <= 0 {
 		limit = 10
 	}
-	depth := max(limit*5, 50)
+	depth := max(scaledCandidateLimit(limit, 5, math.MaxInt), 50)
 	kindOpts := *opts
 	kindOpts.Graph = false
 	kindOpts.Relationships = false
