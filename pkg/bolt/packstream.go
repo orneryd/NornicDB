@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/convert"
@@ -524,11 +523,7 @@ func encodePackStreamDateTimeIntoWithUTC(dst []byte, t time.Time, useUTCDateTime
 }
 
 func encodePackStreamZonedDateTimeIntoWithUTC(dst []byte, value time.Time, useUTCDateTimeStructs bool) []byte {
-	zoneID := value.Location().String()
-	if !strings.Contains(zoneID, "/") {
-		zoneID = ""
-	}
-	return encodePackStreamCypherDateTimeInto(dst, cypher.CypherDateTime{Time: value, ZoneID: zoneID}, useUTCDateTimeStructs)
+	return encodePackStreamCypherDateTimeInto(dst, cypher.CypherDateTime{Time: value, ZoneID: cypher.NamedZone(value)}, useUTCDateTimeStructs)
 }
 
 func encodePackStreamDateTime(t time.Time) []byte {
