@@ -884,6 +884,10 @@ func TestFailedFileKeepsTheRecordIncomplete(t *testing.T) {
 				require.Error(t, svc.lifetimeWork.Err(), "the failure is reported")
 
 				copied := func() string {
+					// Copy one completed directory state. A background save
+					// can rename a temporary file between listing and opening it.
+					svc.persistRunMu.Lock()
+					defer svc.persistRunMu.Unlock()
 					files := filepath.Join(t.TempDir(), "files")
 					require.NoError(t, os.CopyFS(files, os.DirFS(dir)))
 					require.NoError(t, os.RemoveAll(filepath.Join(files, file+".tmp")))
