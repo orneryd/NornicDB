@@ -3,6 +3,9 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 enum { ScratchStride=33540, MaxPrompt=32, MaxHeadBatch=4, HeadStride=5124 };
+typedef struct {
+    unsigned rowBytes, count, sharedInput, rows[3];
+} SagaMatvec;
 
 @interface SagaT64 : NSObject
 @property(strong) id<MTLDevice> device;
@@ -51,12 +54,12 @@ void *saga_start(const char *source) {
         if (!s.pair || s.pair.threadExecutionWidth!=32 || s.pair.maxTotalThreadsPerThreadgroup<128) return NULL;
         if (!s.project || s.project.threadExecutionWidth!=32 || s.project.maxTotalThreadsPerThreadgroup<128) return NULL;
         s.logits = [s.device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"saga_logits_kernel"] error:&error];
-        if (!s.logits || s.logits.threadExecutionWidth!=32) return NULL;
+        if (!s.logits || s.logits.threadExecutionWidth!=32 || s.logits.maxTotalThreadsPerThreadgroup<128) return NULL;
         s.scratch = [s.device newBufferWithLength:MaxPrompt*ScratchStride*sizeof(float) options:MTLResourceStorageModeShared];
         s.state = [s.device newBufferWithLength:32*2560*sizeof(float) options:MTLResourceStorageModeShared];
         s.layers = [NSMutableArray arrayWithCapacity:32];
         if (!s.scratch || !s.state) return NULL;
-        if (!s.pipeline || s.pipeline.threadExecutionWidth != 32) {
+        if (!s.pipeline || s.pipeline.threadExecutionWidth != 32 || s.pipeline.maxTotalThreadsPerThreadgroup < 128) {
             NSLog(@"SAGA needs a 32-lane Metal SIMD group: %@", error); return NULL;
         }
         s.input = [s.device newBufferWithLength:MaxHeadBatch*3*2560*sizeof(float) options:MTLResourceStorageModeShared];
@@ -103,25 +106,48 @@ void saga_profile(void *device,int enable,double *gpu,double *wait) {
 }
 
 static int saga_multiply(void *device, void *const *weights, const void *x, void *y,
-                         unsigned cols, unsigned rows, unsigned count, unsigned groups) {
+                         unsigned cols, const unsigned *rows, unsigned count, unsigned groups,
+                         BOOL sharedInput) {
     @autoreleasepool {
         SagaT64 *s = (__bridge SagaT64 *)device;
-        const size_t inputBytes=count*cols*sizeof(float), outputBytes=count*rows*sizeof(float);
-        memcpy(s.input.contents, x, groups*inputBytes);
+        const unsigned vectors=sharedInput?count:groups*count;
+        const float *input=x;
+        _Float16 *packed=s.input.contents;
+        float bias[3*MaxHeadBatch];
+        for(unsigned t=0;t<vectors;t++){
+            float sum=0;
+            for(unsigned block=0;block<cols;block+=64){
+                const float *a=input+t*cols+block;
+                _Float16 *p=packed+t*cols+block;
+                for(unsigned j=0;j<16;j++){
+                    p[4*j]=a[j];
+                    p[4*j+1]=a[16+j]*0.25f;
+                    p[4*j+2]=a[32+j]*0.0625f;
+                    p[4*j+3]=a[48+j]*0.015625f;
+                    sum+=a[j]+a[16+j]+a[32+j]+a[48+j];
+                }
+            }
+            bias[t]=sum;
+        }
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return 0;
         [enc setComputePipelineState:s.pipeline];
+        [enc setBuffer:(__bridge id<MTLBuffer>)weights[0] offset:0 atIndex:0];
         [enc setBuffer:s.input offset:0 atIndex:1];
         [enc setBuffer:s.output offset:0 atIndex:2];
-        unsigned dims[2] = {cols/64,rows};
-        [enc setBytes:dims length:sizeof(dims) atIndex:3];
+        [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>1?1:0] offset:0 atIndex:5];
+        [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>2?2:0] offset:0 atIndex:6];
+        SagaMatvec dims={cols/4,count,sharedInput,{0}};
+        unsigned maxRows=0, totalRows=0;
         for (unsigned i=0;i<groups;i++) {
-            [enc setBuffer:(__bridge id<MTLBuffer>)weights[i] offset:0 atIndex:0];
-            [enc setBufferOffset:i*inputBytes atIndex:1];
-            [enc setBufferOffset:i*outputBytes atIndex:2];
-            [enc dispatchThreadgroups:MTLSizeMake(rows,count,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+            dims.rows[i]=rows[i];
+            maxRows=MAX(maxRows,rows[i]);
+            totalRows+=rows[i];
         }
+        [enc setBytes:&dims length:sizeof(dims) atIndex:3];
+        [enc setBytes:bias length:vectors*sizeof(float) atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake((maxRows+7)/8,count,groups) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         [enc endEncoding];
         BOOL profile = s.profile;
         double begin = profile ? CFAbsoluteTimeGetCurrent() : 0;
@@ -132,18 +158,25 @@ static int saga_multiply(void *device, void *const *weights, const void *x, void
             s.gpuTime += cmd.GPUEndTime - cmd.GPUStartTime;
         }
         if (cmd.status != MTLCommandBufferStatusCompleted) return 0;
-        memcpy(y, s.output.contents, groups*outputBytes);
+        memcpy(y, s.output.contents, count*totalRows*sizeof(float));
         return 1;
     }
 }
 
 int saga_mul(void *device, void *weights, const void *x, void *y, unsigned cols, unsigned rows, unsigned count) {
-    return saga_multiply(device, &weights, x, y, cols, rows, count, 1);
+    return saga_multiply(device, &weights, x, y, cols, &rows, count, 1, NO);
 }
 
 int saga_mul_recurrent(void *device, void *f, void *i, void *g, const void *x, void *y, unsigned count) {
     void *weights[] = {f,i,g};
-    return saga_multiply(device, weights, x, y, 2560, 2560, count, 3);
+    unsigned rows[]={2560,2560,2560};
+    return saga_multiply(device, weights, x, y, 2560, rows, count, 3, NO);
+}
+
+int saga_mul_pair(void *device, void *first, void *second, const void *x, void *y, unsigned cols, unsigned firstRows, unsigned secondRows) {
+    void *weights[]={first,second};
+    unsigned rows[]={firstRows,secondRows};
+    return saga_multiply(device, weights, x, y, cols, rows, 1, 2, YES);
 }
 
 void saga_drop(void *object) { @autoreleasepool { (void)CFBridgingRelease(object); } }
@@ -171,7 +204,7 @@ int saga_logits(void *device,void *weights,const void *input,unsigned count,void
         [enc setBuffer:s.output offset:0 atIndex:2];
         [enc setBuffer:s.adapter offset:0 atIndex:3];
         [enc setBuffer:s.lookup offset:0 atIndex:4];
-        [enc dispatchThreadgroups:MTLSizeMake(32000,count,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        [enc dispatchThreadgroups:MTLSizeMake(32000/8,count,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];

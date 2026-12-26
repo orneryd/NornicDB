@@ -1,36 +1,16 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// One SIMD group per row. T64 stores one half scale then 16 interleaved bytes.
-kernel void saga_t64(device const uchar *w [[buffer(0)]],
-                     device const float *x [[buffer(1)]],
-                     device float *y [[buffer(2)]],
-                     constant uint2 &dims [[buffer(3)]],
-                     uint2 group [[threadgroup_position_in_grid]],
-                     uint lane [[thread_index_in_simdgroup]]) {
-    uint blocks=dims.x,row=group.x;
-    x+=group.y*blocks*64;
-    int total = 0;
-    for (uint b = lane; b < blocks; b += 32) {
-        uint p = (row * blocks + b + 1) * 16;
-        int sum = 0;
-        for (uint j = 0; j < 16; ++j) {
-            uint codes = w[p+j];
-            for (uint k = 0; k < 4; ++k) {
-                sum += (int(codes & 3)-1)*int(x[64*b+16*k+j]);
-                codes >>= 2;
-            }
-        }
-        total += sum;
-    }
-    float scale = float(as_type<half>(ushort(w[0] | (ushort(w[1]) << 8))));
-    float result = float(simd_sum(total))*scale;
-    if (lane == 0) y[group.y*dims.y+row] = result;
-}
-
 // Shared scratch: residual, forget/input/gate, paired MLP, attention output,
 // integral activations and a single dequantization scale.
 constant uint D=2560, F=2560, I=5120, G=7680, PAIR=10240, OUT=24064, Q=26624, SCALE=33536;
+
+inline float dialogueShift(device const char *delta, device const float *x, int index, uint lane) {
+    if(index<0) return 0;
+    float shift=0;
+    for(uint j=lane;j<D;j+=32)shift+=float(delta[index*D+j])*x[j];
+    return simd_sum(shift);
+}
 
 kernel void saga_logits_kernel(device const uchar *w [[buffer(0)]],
                                device const float *x [[buffer(1)]],
@@ -38,26 +18,30 @@ kernel void saga_logits_kernel(device const uchar *w [[buffer(0)]],
                                device const char *delta [[buffer(3)]],
                                device const int *lookup [[buffer(4)]],
                                uint2 group [[threadgroup_position_in_grid]],
+                               uint simd [[simdgroup_index_in_threadgroup]],
                                uint lane [[thread_index_in_simdgroup]]) {
-    uint row=group.x;
+    uint row=2*(4*group.x+simd);
     x+=group.y*5124;
     float4 params=((device const float4 *)x)[1280];
     device const float4 *a=(device const float4 *)x;
-    float acc=0;
+    device const uchar *codes=w+16+row*640;
+    const uint4 masks=uint4(3,12,48,192);
+    float2 acc=0;
     #pragma clang loop unroll_count(4)
     for(uint j=lane;j<640;j+=32){
-        uint code=w[16+row*640+j];
-        acc+=dot(a[j],float4(uint4(code)&uint4(3,12,48,192)));
+        float4 activation=a[j];
+        acc.x+=dot(activation,float4(uint4(codes[j])&masks));
+        acc.y+=dot(activation,float4(uint4(codes[j+640])&masks));
     }
     float scale=float(as_type<half>(ushort(w[0]|(ushort(w[1])<<8))));
-    float score=(simd_sum(acc)-params.x)*scale*params.y;
-    int idx=lookup[row]-1;
-    if(idx>=0){
-        float shift=0;
-        for(uint j=lane;j<D;j+=32)shift+=float(delta[idx*D+j])*x[D+j];
-        score+=simd_sum(shift)*params.z;
+    float2 score=(simd_sum(acc)-params.x)*scale*params.y;
+    int2 idx=int2(lookup[row],lookup[row+1])-1;
+    float2 shift=float2(dialogueShift(delta,x+D,idx.x,lane),dialogueShift(delta,x+D,idx.y,lane));
+    if(lane==0){
+        // Preserve the unadapted score even if the adapter scale overflows.
+        y[group.y*32000+row]=idx.x<0?score.x:score.x+shift.x*params.z;
+        y[group.y*32000+row+1]=idx.y<0?score.y:score.y+shift.y*params.z;
     }
-    if(lane==0)y[group.y*32000+row]=score;
 }
 inline float reduce256(float v, uint tid, threadgroup float *temp, bool peak) {
     float r = peak ? simd_max(v) : simd_sum(v);
@@ -168,18 +152,57 @@ kernel void saga_quant(device float *s [[buffer(0)]],
 // Specialize only the inner dot product. Keep one shared floating-point
 // rescale and residual update for every projection stage.
 template<uint bytes>
-inline float2 packedRows(device const uchar *start,device const half4 *activations,uint lane){
+inline float2 packedRows(device const uchar *first,device const uchar *second,
+                         device const half4 *activations,uint lane,uint size=bytes){
     float2 total=0;
     // Each four-term sum is integral with magnitude <= 4*2*127, exactly
     // representable in half. Accumulate across bytes and lanes in float.
     const uchar4 masks=uchar4(3,12,48,192);
     #pragma clang loop unroll_count(4)
-    for(uint j=lane;j<bytes;j+=32){
+    for(uint j=lane;j<size;j+=32){
         half4 a=activations[j];
-        total.x+=float(dot(a,half4(uchar4(start[j])&masks)));
-        total.y+=float(dot(a,half4(uchar4(start[j+bytes])&masks)));
+        total.x+=float(dot(a,half4(uchar4(first[j])&masks)));
+        total.y+=float(dot(a,half4(uchar4(second[j])&masks)));
     }
     return total;
+}
+
+// Decode two rows per SIMD group, sharing the packed activation loads.
+// Every masked dot and subsequent sum is integral and exact in its type.
+struct SagaMatvec {
+    uint rowBytes, count, sharedInput, rows[3];
+};
+
+kernel void saga_t64(device const uchar *primary [[buffer(0)]],
+                     device const half4 *x [[buffer(1)]],
+                     device float *y [[buffer(2)]],
+                     constant SagaMatvec &dims [[buffer(3)]],
+                     device const float *bias [[buffer(4)]],
+                     device const uchar *secondary [[buffer(5)]],
+                     device const uchar *tertiary [[buffer(6)]],
+                     uint3 group [[threadgroup_position_in_grid]],
+                     uint simd [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+    uint bytes=dims.rowBytes, count=dims.count, rows=dims.rows[group.z];
+    uint row=2*(4*group.x+simd);
+    if(row>=rows) return;
+    uint input=(dims.sharedInput?0:group.z*count)+group.y;
+    device const half4 *a=x+input*bytes;
+    device const uchar *w=group.z==0?primary:group.z==1?secondary:tertiary;
+    device const uchar *first=w+16+row*bytes;
+    device const uchar *second=first+(row+1<rows?bytes:0);
+    float2 total;
+    if(bytes==640) total=packedRows<640>(first,second,a,lane);
+    else if(bytes==1728) total=packedRows<1728>(first,second,a,lane);
+    else total=packedRows<0>(first,second,a,lane,bytes);
+    float2 result=simd_sum(total)-bias[input];
+    if(lane==0){
+        float scale=float(as_type<half>(ushort(w[0]|(ushort(w[1])<<8))));
+        uint previousRows=(group.z>0?dims.rows[0]:0)+(group.z>1?dims.rows[1]:0);
+        uint out=previousRows*count+group.y*rows+row;
+        y[out]=result.x*scale;
+        if(row+1<rows) y[out+1]=result.y*scale;
+    }
 }
 
 template<uint bytes>
@@ -246,7 +269,8 @@ kernel void saga_project(device float *s [[buffer(0)]],
     device const uchar *w=group==0?primary:group==1?input:gate;
     device const half4 *activations=(device const half4*)(s+dest);
     device const uchar *start=w+16+(2*row)*bytes;
-    float2 total=op==5?packedRows<1728>(start,activations,lane):packedRows<640>(start,activations,lane);
+    float2 total=op==5?packedRows<1728>(start,start+1728,activations,lane):
+                       packedRows<640>(start,start+640,activations,lane);
     float2 result=simd_sum(total)-s[meta+1];
     if(lane==0){
         float scale=float(as_type<half>(ushort(w[0]|(ushort(w[1])<<8))));

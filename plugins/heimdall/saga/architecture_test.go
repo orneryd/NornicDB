@@ -353,11 +353,16 @@ func TestArchitectureThroughput(t *testing.T) {
 	if os.Getenv("SAGA_ARCH_PROFILE") != "1" {
 		t.Skip("set SAGA_ARCH_PROFILE=1 to measure steady-state decode")
 	}
-	elr, hybrid := architectureFixture(t)
 	base := Options{Directory: os.Getenv("SAGA_MODEL"), Metal: os.Getenv("SAGA_METAL") == "1",
 		Vulkan: os.Getenv("SAGA_VULKAN") == "1"}
 	sidecars := base
-	sidecars.Loops, sidecars.ELRWeights, sidecars.HybridWeights = 2, elr, hybrid
+	sidecars.Loops, sidecars.LoopCache = 2, "per_loop"
+	if checkpoint := os.Getenv("SAGA_MLX_CHECKPOINT"); checkpoint != "" {
+		sidecars.ELRWeights = filepath.Join(checkpoint, "elr.bin")
+		sidecars.HybridWeights = filepath.Join(checkpoint, "hybrid.bin")
+	} else {
+		sidecars.ELRWeights, sidecars.HybridWeights = architectureFixture(t)
+	}
 	for _, mode := range []struct {
 		name string
 		opts Options

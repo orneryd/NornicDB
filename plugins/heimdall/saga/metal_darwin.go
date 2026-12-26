@@ -11,6 +11,7 @@ void saga_expert(void *,const void *,const void *);
 void *saga_upload(void *device,const void *data,size_t bytes);
 int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows,unsigned count);
 int saga_mul_recurrent(void *device,void *forget,void *input,void *gate,const void *x,void *y,unsigned count);
+int saga_mul_pair(void *device,void *first,void *second,const void *x,void *y,unsigned cols,unsigned firstRows,unsigned secondRows);
 void saga_drop(void *object);
 void saga_profile(void *device,int enable,double *gpu,double *wait);
 int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
@@ -135,6 +136,27 @@ func (m *metalProjector) Upload(key string, data []byte) error {
 }
 func (m *metalProjector) Multiply(key string, x []float32, rows int) ([]float32, error) {
 	return m.MultiplyFixedBatch(key, x, len(x), rows)
+}
+
+func (m *metalProjector) MultiplySharedPair(names [2]string, x []float32, rows [2]int) ([]float32, error) {
+	cols := len(x)
+	if cols < 64 || cols > 6912 || cols%64 != 0 {
+		return nil, errors.New("invalid Metal paired projection input")
+	}
+	var weights [2]unsafe.Pointer
+	for i, name := range names {
+		b := m.weights[name]
+		if rows[i] < 1 || rows[i] > vocabSize || b.ptr == nil || b.size != rows[i]*cols/64*18 {
+			return nil, errors.New("invalid Metal paired projection weights")
+		}
+		weights[i] = b.ptr
+	}
+	y := make([]float32, rows[0]+rows[1])
+	if C.saga_mul_pair(m.device, weights[0], weights[1], unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]),
+		C.uint(cols), C.uint(rows[0]), C.uint(rows[1])) == 0 {
+		return nil, errors.New("Metal paired projection failed")
+	}
+	return y, nil
 }
 
 func (m *metalProjector) MultiplyRecurrentInputs(names [3]string, x []float32, count int) ([]float32, error) {

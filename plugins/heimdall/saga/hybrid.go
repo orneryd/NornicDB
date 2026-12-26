@@ -204,44 +204,98 @@ func writeHybrid(w io.Writer, h *hybridModel, backend cpu) error {
 	return err
 }
 
-func hybridProject(backend projector, name string, x []float32, rows int) ([]float32, error) {
+func hybridInput(name string, x []float32) ([]float32, float32, error) {
 	var peak float32
 	for _, v := range x {
 		if !finite(v) {
-			return nil, fmt.Errorf("%s: nonfinite projection input", name)
+			return nil, 0, fmt.Errorf("%s: nonfinite projection input", name)
 		}
 		peak = max(peak, v, -v)
 	}
 	if peak == 0 {
-		return make([]float32, rows), nil
+		return nil, 0, nil
 	}
 	a := make([]float32, len(x))
 	for i, v := range x {
 		a[i] = float32(math.RoundToEven(float64(v/peak) * 127))
 	}
+	return a, peak / 127, nil
+}
+
+func rescaleHybrid(name string, y []float32, scale float32) error {
+	for j := range y {
+		y[j] *= scale
+		if !finite(y[j]) {
+			return fmt.Errorf("%s: nonfinite projection output", name)
+		}
+	}
+	return nil
+}
+
+func hybridProject(backend projector, name string, x []float32, rows int) ([]float32, error) {
+	a, scale, err := hybridInput(name, x)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return make([]float32, rows), nil
+	}
 	y, err := backend.Multiply(name, a, rows)
 	if err != nil {
 		return nil, err
 	}
-	for j := range y {
-		y[j] *= peak / 127
-		if !finite(y[j]) {
-			return nil, fmt.Errorf("%s: nonfinite projection output", name)
-		}
+	if err := rescaleHybrid(name, y, scale); err != nil {
+		return nil, err
 	}
 	return y, nil
 }
 
+type pairedProjector interface {
+	MultiplySharedPair([2]string, []float32, [2]int) ([]float32, error)
+}
+
+// Q and KV, or two selected expert gates, read the same activation. Submit
+// their independent projections together when the backend can share it.
+func hybridProjectPair(backend projector, names [2]string, x []float32, rows [2]int) ([2][]float32, error) {
+	var result [2][]float32
+	paired, ok := backend.(pairedProjector)
+	if !ok {
+		for i, name := range names {
+			y, err := hybridProject(backend, name, x, rows[i])
+			if err != nil {
+				return result, err
+			}
+			result[i] = y
+		}
+		return result, nil
+	}
+	a, scale, err := hybridInput(names[0], x)
+	if err != nil {
+		return result, err
+	}
+	if a == nil {
+		return [2][]float32{make([]float32, rows[0]), make([]float32, rows[1])}, nil
+	}
+	y, err := paired.MultiplySharedPair(names, a, rows)
+	if err != nil {
+		return result, err
+	}
+	result = [2][]float32{y[:rows[0]:rows[0]], y[rows[0]:]}
+	for i, name := range names {
+		if err := rescaleHybrid(name, result[i], scale); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
 func (g *hybridGroup) attention(backend projector, member int, z []float32, cache *latentCache) ([]float32, error) {
 	layer := g.layers[member]
-	q, err := hybridProject(backend, layer.query, z, hybridQueryWidth(member))
+	projections, err := hybridProjectPair(backend, [2]string{layer.query, layer.kv}, z, [2]int{hybridQueryWidth(member), latentWidth})
 	if err != nil {
 		return nil, err
 	}
-	kv, err := hybridProject(backend, layer.kv, z, latentWidth)
-	if err != nil {
-		return nil, err
-	}
+	q, kv := projections[0], projections[1]
 	cache.push(member, kv)
 	if member == 0 {
 		cache.selectGlobal(q[latentHeads*latentWidth:])
@@ -296,10 +350,25 @@ func (g *hybridGroup) moe(backend projector, z, shared, scores []float32, top in
 		weights[i] = float32(math.Exp(float64(weights[i] - peak)))
 		sum += weights[i]
 	}
+	var gates [sparseExperts][]float32
+	if _, ok := backend.(pairedProjector); ok {
+		for i := 0; i+1 < len(chosen); i += 2 {
+			names := [2]string{g.experts[chosen[i]][0], g.experts[chosen[i+1]][0]}
+			pair, err := hybridProjectPair(backend, names, z, [2]int{2 * expertWidth, 2 * expertWidth})
+			if err != nil {
+				return err
+			}
+			gates[i], gates[i+1] = pair[0], pair[1]
+		}
+	}
 	for i, expert := range chosen {
-		pair, err := hybridProject(backend, g.experts[expert][0], z, 2*expertWidth)
-		if err != nil {
-			return err
+		pair := gates[i]
+		if pair == nil {
+			var err error
+			pair, err = hybridProject(backend, g.experts[expert][0], z, 2*expertWidth)
+			if err != nil {
+				return err
+			}
 		}
 		for j, v := range pair[:expertWidth] {
 			pair[j] = v * sigmoid(v) * pair[j+expertWidth]

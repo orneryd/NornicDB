@@ -123,6 +123,7 @@ func TestMetalT64(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gpu.Release()
+	metal := gpu.(*metalProjector)
 	for _, cols := range []int{64, 2560, 6912} {
 		const rows = 127
 		key := strconv.Itoa(cols)
@@ -133,17 +134,33 @@ func TestMetalT64(t *testing.T) {
 				w[i+2+j] = []byte{0x64, 0x49, 0x92, 0x00, 0xaa}[(i+j)%5]
 			}
 		}
-		x := make([]float32, cols)
+		const count = 4
+		x := make([]float32, cols*count)
 		for i := range x {
-			x[i] = float32((i*41)%255 - 127)
+			x[i] = float32((i*41+i/cols*23)%255 - 127)
 		}
 		if err := gpu.Upload(key, w); err != nil {
 			t.Fatal(err)
 		}
-		want, _ := cpu{key: w}.Multiply(key, x, rows)
-		got, err := gpu.Multiply(key, x, rows)
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatal("CPU/Metal mismatch", cols, err)
+		got, err := metal.MultiplyFixedBatch(key, x, cols, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range count {
+			want, _ := cpu{key: w}.Multiply(key, x[i*cols:(i+1)*cols], rows)
+			if !slices.Equal(got[i*rows:(i+1)*rows], want) {
+				t.Fatalf("CPU/Metal mismatch: columns %d, token %d", cols, i)
+			}
+		}
+		const secondRows = 65
+		second := key + "-paired"
+		if err := metal.Upload(second, w[:secondRows*cols/64*18]); err != nil {
+			t.Fatal(err)
+		}
+		pair, err := metal.MultiplySharedPair([2]string{key, second}, x[:cols], [2]int{rows, secondRows})
+		if err != nil || len(pair) != rows+secondRows ||
+			!slices.Equal(pair[:rows], got[:rows]) || !slices.Equal(pair[rows:], got[:secondRows]) {
+			t.Fatalf("paired Metal projection mismatch: columns %d, error %v", cols, err)
 		}
 	}
 }

@@ -129,6 +129,23 @@ attention bound. `TestArchitectureReplayCheckpoint` exercises GPU prefill
 and replay of a prefix that extends beyond the sliding window.
 `SAGA_ARCH_PROFILE=1` with `TestArchitectureThroughput` compares 32 steady
 decode steps against the original one-pass path, excluding load and prefill.
+Set `SAGA_MLX_CHECKPOINT` to the directory containing the trained sidecars
+to measure the pilot rather than the seeded test weights. On Apple Silicon:
+
+```bash
+SAGA_ARCH_PROFILE=1 SAGA_METAL=1 SAGA_MODEL=/path/to/weights \
+  SAGA_MLX_CHECKPOINT=/path/to/weights/pilot \
+  CGO_ENABLED=1 go test -tags nolocalllm -count=1 -v ./plugins/heimdall/saga \
+  -run '^TestArchitectureThroughput$'
+```
+
+The Metal T64 and vocabulary projections reuse each packed activation tile
+across two output rows per SIMD group, an approach also used in
+[llama.cpp's quantized Metal matrix-vector kernels](https://github.com/ggml-org/llama.cpp/blob/9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe/ggml/src/ggml-metal/kernels/mul_mv.metal).
+The three recurrent input projections share one Metal dispatch. The hybrid
+query and latent projections also dispatch together, as do pairs of selected
+expert gates. Attention reduction, expert selection, and authorization checks
+still run through the same Go paths.
 
 For gradient-based Wikipedia continuation on Louise, use the
 [MLX training and export recipe](training/README.md). The native Go
