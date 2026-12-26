@@ -24,7 +24,7 @@ func (tx *BadgerTransaction) PendingChanges(includeEntities bool) TransactionCha
 	defer tx.mu.Unlock()
 	changes := TransactionChanges{
 		Namespace:     tx.namespace,
-		Operations:    len(tx.operations) + len(tx.connectedDeletes),
+		Operations:    tx.operationCountLocked(),
 		HoldsMergeKey: len(tx.mergeKeyReleases) > 0,
 	}
 	if !includeEntities {

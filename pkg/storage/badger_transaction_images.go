@@ -100,7 +100,13 @@ func keepSourceEmbeddings(image, source *Node) {
 // the stored values (setNodeImage), a property map it holds replaced rather
 // than modified; otherwise the image is decoded.
 func (b *BadgerEngine) writtenNodeImage(data []byte, node *Node) (*Node, error) {
-	if properties, ok := codecNodeProperties(node); ok {
+	return b.writtenImage(data, node, false)
+}
+
+// writtenImage is writtenNodeImage; with private, node is a transaction's
+// private image, and the result refers to its unchanged values.
+func (b *BadgerEngine) writtenImage(data []byte, node *Node, private bool) (*Node, error) {
+	if properties, ok := codecNodeProperties(node, private); ok {
 		setNodeImage(node, properties)
 		return node, nil
 	}
@@ -109,6 +115,9 @@ func (b *BadgerEngine) writtenNodeImage(data []byte, node *Node) (*Node, error) 
 		return nil, err
 	}
 	keepSourceEmbeddings(image, node)
+	if private {
+		referToHeld(image.Properties, node.Properties)
+	}
 	// The runtime embedding identity is never encoded; the image keeps the
 	// writer's, as an undecoded body and storage's node copies do.
 	image.CopyEmbeddingIdentityFrom(node)
@@ -200,11 +209,10 @@ func (b *BadgerEngine) storeWrittenBodies(ctx context.Context, writes map[string
 		op := &ops[i]
 		if op.Node != nil && (lastNodeWrite == nil || lastNodeWrite[op.Node.ID] == i) {
 			if data := writes[string(writtenBodyKey(keyBuf[:0], prefixNode, string(op.Node.ID)))]; len(data) != 0 {
-				node, err := b.writtenNodeImage(data, op.Node)
+				node, err := b.writtenImage(data, op.Node, true)
 				if err != nil {
 					return err
 				}
-				op.decodedFinalProps = node != op.Node
 				op.Node = node
 			}
 		}
@@ -225,7 +233,7 @@ func (b *BadgerEngine) storeWrittenBodies(ctx context.Context, writes map[string
 // node's body without decoding it (codecNodeProperties), for a body a
 // transaction has only staged.
 func writtenNodeSource(node *Node) (*Node, bool) {
-	properties, ok := codecNodeProperties(node)
+	properties, ok := codecNodeProperties(node, false)
 	if !ok {
 		return nil, false
 	}
@@ -238,12 +246,12 @@ func writtenNodeSource(node *Node) (*Node, bool) {
 // them, when the codec's image of every value is known without decoding
 // (ownRetainedMap) and node carries no embedding state the body stores
 // apart, types anew or hydrates from elsewhere.
-func codecNodeProperties(node *Node) (map[string]any, bool) {
+func codecNodeProperties(node *Node, private bool) (map[string]any, bool) {
 	if node.NamedEmbeddings != nil || node.ChunkEmbeddings != nil || node.EmbedMeta != nil ||
 		node.RuntimeMetadata().EmbeddingsStoredSeparately {
 		return nil, false
 	}
-	return ownRetainedMap(node.Properties)
+	return retainedMap(node.Properties, private)
 }
 
 // setNodeImage gives node the image's properties and the timestamps the

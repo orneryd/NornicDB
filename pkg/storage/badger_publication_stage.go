@@ -316,8 +316,11 @@ type publicationUniqueKey struct {
 }
 
 // appendNodePublicationKeys appends the keys a publication of a node write
-// is ordered on: the node, and the unique values old (the pre-write node)
-// and written hold, the ones the write frees and takes.
+// is ordered on: the node, and the unique values old (the pre-write node) and
+// written hold, the ones the write frees and takes. A value the write keeps
+// (nodeKeepsValues) is neither: a publication that takes it from this node, or
+// gives it to another after that, is ordered on the node by the commit that
+// freed it.
 //
 // view is the commit's captured constraint metadata. It supplies every rule
 // this reads and takes no lock, so late derivation from a restored operation
@@ -352,7 +355,14 @@ func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicatio
 		if rule.empty() || rule.kind != ConstraintEntityNode {
 			continue
 		}
-		// An unchanged UNIQUE value is one dependency, not two queue entries.
+		kept, err := nodeKeepsValues(ctx, rule.label, old, written, rule.property)
+		if err != nil {
+			return nil, err
+		}
+		if kept {
+			continue
+		}
+		// One key names both values when only validation tells them apart.
 		var previous uniqueConstraintLockKey
 		var havePrevious bool
 		for _, node := range [2]*Node{old, written} {

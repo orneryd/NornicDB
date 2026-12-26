@@ -412,10 +412,11 @@ func (b *BadgerEngine) projectedLabelBodyAdmission(labelled int64) bool {
 	return labelled < 0 || b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)
 }
 
-// pinnedBodyAtCut returns a detached complete body only when the same
+// pinnedBodyAtCut returns a detached complete body, or for a private image one
+// that refers to the cached texts and lists, only when the same
 // physical snapshot supplied it. A different cut must establish the item
 // version again, even if no invalidation has been observed.
-func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
+func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64, private bool) *Node {
 	b.nodeBodyCacheMu.RLock()
 	entry := b.nodeBodyCache[id]
 	if entry == nil || readTs == 0 || entry.readTs != readTs || entry.coverage != nil || entry.itemVersion == 0 || entry.itemVersion > readTs || entry.node == nil || entry.node.RuntimeMetadata().EmbeddingsStoredSeparately {
@@ -425,7 +426,12 @@ func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
 	entry.referenced.Store(true)
 	node, version := entry.node, entry.itemVersion
 	b.nodeBodyCacheMu.RUnlock()
-	result := projectCachedNodeForRead(node, nil, true)
+	var result *Node
+	if private {
+		result = privateBody(node)
+	} else {
+		result = projectCachedNodeForRead(node, nil, true)
+	}
 	b.bindNodeReadSource(result, id, version)
 	return result
 }
@@ -459,6 +465,12 @@ func (b *BadgerEngine) giveBodySecondChanceLocked() bool {
 }
 
 func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, projection ...[]string) {
+	b.keepNodeBody(id, itemVersion, node, source, false, projection...)
+}
+
+// keepNodeBody is cacheStoreNodeBody; with private, node is a private image,
+// whose texts and lists the entry refers to instead of copying them.
+func (b *BadgerEngine) keepNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, private bool, projection ...[]string) {
 	if id == "" || node == nil {
 		return
 	}
@@ -470,7 +482,12 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 	if !nodeBodyCacheable(node) {
 		return
 	}
-	cached := copyNodeWithoutEmbeddings(node)
+	var cached *Node
+	if private {
+		cached = privateBody(node)
+	} else {
+		cached = copyNodeWithoutEmbeddings(node)
+	}
 	var coverage map[string]struct{}
 	if len(projection) > 0 && projection[0] != nil {
 		// The physical identity belongs to the immutable cached image. Bind it

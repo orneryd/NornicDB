@@ -104,6 +104,21 @@ type bufferedCommit struct {
 	edgeTypeLabelDeltas map[edgeTypeLabelDelta]int64
 }
 
+// abandon gives back what a commit that never reached the buffer had taken: its
+// dictionary entries, except those another transaction adopted, and its memory.
+func (c *bufferedCommit) abandon(b *BadgerEngine) {
+	b.idDict.abandonPending(c.idEntries)
+	if c.idEntries != nil {
+		clear(c.idEntries.nodes)
+		clear(c.idEntries.edges)
+		clear(c.idEntries.claims)
+		c.idEntries.nodes, c.idEntries.edges, c.idEntries.claims = nil, nil, nil
+	}
+	if c.memoryLease != nil {
+		c.memoryLease.Release()
+	}
+}
+
 // CommitBuffer is one generation of buffered committed writes. It is
 // append-only while active and read-only while draining.
 type CommitBuffer struct {
