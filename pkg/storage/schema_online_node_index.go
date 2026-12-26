@@ -16,6 +16,12 @@ type onlineNodeIndexBuild struct {
 	tokenAdmission bool
 }
 
+// The pre-publication catch-up runs outside the engine-wide gate. Limit
+// the identity table examined at the final cut so a racing bulk write cannot
+// turn publication into another full-table pause. The declaration is still
+// private on exhaustion, so clients can retry from a fresh snapshot.
+const maxOnlineNodeIndexPublicationChanges = 1024
+
 // BuildOnlineNodeIndex fills a new ordinary node equality index from the
 // transaction's pinned physical snapshot while concurrent data writes proceed.
 // The boolean reports that this transaction owns an autocommit schema
@@ -95,7 +101,7 @@ func (tx *BadgerTransaction) PrepareOnlineSchemaCommit(ctx context.Context) erro
 		return ErrInvalidData
 	}
 	return tx.engine.withView(func(after *badger.Txn) error {
-		if err := tx.catchUpOnlineNodeIndexLocked(ctx, idx, after); err != nil {
+		if err := tx.catchUpOnlineNodeIndexLocked(ctx, idx, after, false); err != nil {
 			return err
 		}
 		tx.onlineNodeIndex.populationCut = after.ReadTs()
@@ -146,7 +152,7 @@ func (tx *BadgerTransaction) reconcileOnlineNodeIndexLocked(ctx context.Context)
 			if beforeVersion != afterVersion {
 				return fmt.Errorf("schema definition changed during the index build: %w", ErrConflict)
 			}
-			if err := tx.catchUpOnlineNodeIndexLocked(ctx, idx, after); err != nil {
+			if err := tx.catchUpOnlineNodeIndexLocked(ctx, idx, after, true); err != nil {
 				return err
 			}
 			idx.markFilled()
@@ -158,7 +164,7 @@ func (tx *BadgerTransaction) reconcileOnlineNodeIndexLocked(ctx context.Context)
 // catchUpOnlineNodeIndexLocked moves the private population from its most
 // recent cut to after. The original begin retains physical versions and the
 // complete node-change scope throughout, including between catch-up passes.
-func (tx *BadgerTransaction) catchUpOnlineNodeIndexLocked(ctx context.Context, idx *CompositeIndex, after *badger.Txn) error {
+func (tx *BadgerTransaction) catchUpOnlineNodeIndexLocked(ctx context.Context, idx *CompositeIndex, after *badger.Txn, final bool) error {
 	cut := tx.onlineNodeIndex.populationCut
 	if cut == after.ReadTs() {
 		return ctx.Err()
@@ -172,6 +178,10 @@ func (tx *BadgerTransaction) catchUpOnlineNodeIndexLocked(ctx context.Context, i
 	if cut < max(state.indexPrunedThrough, state.indexUncertainThrough) {
 		state.mu.Unlock()
 		return fmt.Errorf("index build change history was invalidated: %w", ErrConflict)
+	}
+	if final && len(state.indexNodes) > maxOnlineNodeIndexPublicationChanges {
+		state.mu.Unlock()
+		return fmt.Errorf("too many writes overlapped index publication; retry index creation: %w", ErrConflict)
 	}
 	nodes, _ := state.collectIndexChangesLocked(cut, tx.namespace, false, true, false)
 	state.mu.Unlock()
