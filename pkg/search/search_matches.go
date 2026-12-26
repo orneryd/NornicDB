@@ -123,7 +123,11 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 			vectorHits = append(vectorHits, index)
 		}
 		if len(terms) > 0 && (!query.hybrid || results[index].BM25Rank > 0) {
-			results[index].Matches = append(results[index].Matches, termMatches(nodes[index], fulltextProperties, analyzer, terms)...)
+			matches, err := termMatches(ctx, nodes[index], fulltextProperties, analyzer, terms)
+			if err != nil {
+				return err
+			}
+			results[index].Matches = append(results[index].Matches, matches...)
 		}
 	}
 	if len(vectorHits) > 0 {
@@ -396,19 +400,22 @@ func relationshipChunkMatches(scores []float64, spans []embeddingutil.ChunkSpan,
 // properties that the BM25 index reads, up to maxTermMatchesPerHit: the
 // rarest terms' first (terms holds each term's IDF), so a common word
 // doesn't crowd out the words that made the hit, each term's in the index's
-// property order.
-func termMatches(node *storage.Node, fulltextProperties []string, analyzer Analyzer, terms map[string]*queryTerm) []SearchMatch {
+// property order. It looks at ctx before each text and after the last one: they can be long, and
+// the hits many.
+func termMatches(ctx context.Context, node *storage.Node, fulltextProperties []string, analyzer Analyzer, terms map[string]*queryTerm) (matches []SearchMatch, err error) {
 	located, ok := analyzer.(locatingAnalyzer)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	var matches []SearchMatch
 	counts := make([]int, len(terms)) // no term contributes more than the cap
 	var buffer []byte
 	visitSearchableFields(node, fulltextProperties, func(key string, value any, _ bool) bool {
 		text, isString := value.(string)
 		if !isString {
 			return true
+		}
+		if err = ctx.Err(); err != nil {
+			return false
 		}
 		counted, runes := 0, 0 // code points in text[:counted]; occurrences come in order
 		buffer = located.locateIn(text, terms, buffer, func(term *queryTerm, start, end int) {
@@ -425,11 +432,17 @@ func termMatches(node *storage.Node, fulltextProperties []string, analyzer Analy
 		})
 		return true
 	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(matches, func(a, b SearchMatch) int {
 		return cmp.Compare(terms[b.Term].idf, terms[a.Term].idf)
 	})
 	if len(matches) > maxTermMatchesPerHit {
 		matches = matches[:maxTermMatchesPerHit]
 	}
-	return matches
+	return matches, nil
 }

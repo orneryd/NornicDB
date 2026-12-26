@@ -136,6 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A paged search that was asked while its index was still being filled, such as
   `db.retrieveRelationships` just after a rebuild, could end after its first page and say
   that this was all (N152-1142).
+- A time limit did not end a search while it looked up the words of the question in the
+  texts of its hits (`matches`). It took effect only after the last hit. It is looked at
+  before each text now, and after the last one (N152-1138).
 
 ### Performance
 
