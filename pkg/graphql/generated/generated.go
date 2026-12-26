@@ -1910,6 +1910,12 @@ input SearchOptions {
   Property filters (JSON object with key-value pairs)
   """
   propertyFilters: JSON
+
+  """
+  Optional temporal path selection within the ranked candidates. Uses the
+  same guided object as HTTP search and Cypher retrieval.
+  """
+  guided: JSON
 }
 
 # =============================================================================
@@ -9752,7 +9758,7 @@ func (ec *executionContext) unmarshalInputSearchOptions(ctx context.Context, obj
 		asMap["minDecayScore"] = 0.000000
 	}
 
-	fieldsInOrder := [...]string{"limit", "offset", "labels", "method", "minScore", "sortBy", "sortOrder", "includeDecayed", "minDecayScore", "propertyFilters"}
+	fieldsInOrder := [...]string{"limit", "offset", "labels", "method", "minScore", "sortBy", "sortOrder", "includeDecayed", "minDecayScore", "propertyFilters", "guided"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -9829,6 +9835,13 @@ func (ec *executionContext) unmarshalInputSearchOptions(ctx context.Context, obj
 				return it, err
 			}
 			it.PropertyFilters = data
+		case "guided":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("guided"))
+			data, err := ec.unmarshalOJSON2githubᚗcomᚋornerydᚋnornicdbᚋpkgᚋgraphqlᚋmodelsᚐJSON(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Guided = data
 		}
 	}
 	return it, nil

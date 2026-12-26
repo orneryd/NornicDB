@@ -683,6 +683,8 @@ paths:
                   description: Initial ranked retrieval depth; not a lifetime ceiling in continuation mode
                   default: 10
                   example: 10
+                guided:
+                  $ref: '#/components/schemas/GuidedTraversal'
                 filters:
                   type: object
                   additionalProperties:
@@ -1531,6 +1533,66 @@ components:
       description: Basic authentication (Neo4j compatible)
 
   schemas:
+    GuidedTraversal:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: |
+        Select paths among ranked candidates. Requires
+        NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED=true.
+        For breadth-first traversal set startId and maxDepth.
+        For a pair supply asOf and optionally both startId and firstType.
+        Put guided on the initial ranked request only. The outer limit must
+        fit within pool and must be at least two when selecting a pair.
+      properties:
+        type:
+          type: string
+          description: Relationship type to follow.
+        startId:
+          type: string
+          description: Starting node identifier in this database.
+        firstType:
+          type: string
+          description: Relationship from startId to the first hit of a pair.
+        direction:
+          type: string
+          enum: [outgoing, incoming, both]
+          default: outgoing
+        asOf:
+          type: string
+          description: |
+            Require validFrom <= asOf < validTo on each hop. Supply an ISO
+            date or timestamp. Omitting asOf in breadth-first mode disables
+            the temporal filter.
+        maxDepth:
+          type: integer
+          minimum: 1
+          maximum: 16
+          description: Breadth-first hop limit. Excludes firstType and joint scoring.
+        pool:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+          description: Size of the ranked candidate pool.
+        width:
+          type: integer
+          minimum: 1
+          maximum: 32
+          default: 8
+          description: Total number of bridges to expand, excluding the starting node.
+        joint:
+          type: boolean
+          description: Score both ends of a pair using their original ranks.
+        fields:
+          type: boolean
+          description: Require a single query embedding and readable title and body embeddings.
+      example:
+        startId: step-1
+        type: NEXT
+        maxDepth: 3
+        asOf: '2026-06-01'
+
     RevocationReceipt:
       type: object
       required: [id, scope, revoked_at]

@@ -313,7 +313,7 @@
   },
   "pkg/mcp/tools.go:getDiscoverTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
-    "sha256": "c84dbd3d1409f8e999aa9647bae046213e0eaa0770e29070869eb32b07f5aed8"
+    "sha256": "fb9626907af63039ca575568cff134a0f13b99b0b0fe00012317dc6aad8c64cc"
   },
   "pkg/mcp/tools.go:getLinkTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
@@ -438,6 +438,10 @@
   "pkg/voyage/multimodal.go:validateMultimodalInputs": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
     "sha256": "d0c62afc937b3152a7daed3d86ace16bb90a69b4e94ff5d9f9d3778689f170d8"
+  },
+  "plugins/heimdall/plugin.go:buildDiscoverInputSchema": {
+    "reason": "Static search input schema shared with MCP. Only fixed schema constants are marshaled. Caller arguments are parsed independently.",
+    "sha256": "5bbbd6823a0eb252e213977e32de3aa28bd749461c15682fd141738bebfc7d5d"
   },
   "plugins/heimdall/plugin.go:WatcherPlugin.buildSynthesisPrompt": {
     "reason": "Narrative synthesis prompt rendering, not graph property import/result transport.",

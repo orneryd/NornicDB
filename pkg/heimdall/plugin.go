@@ -86,6 +86,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/util/eventchannel"
 )
 
@@ -627,6 +628,13 @@ type DatabaseRouter interface {
 	// Discover performs semantic search with graph traversal in the specified database.
 	// Returns search results with related nodes up to the specified depth.
 	Discover(ctx context.Context, database string, query string, nodeTypes []string, limit int, depth int) (*DiscoverResult, error)
+}
+
+// GuidedDatabaseRouter is an optional DatabaseRouter capability. The guided
+// object determines which search hits qualify. Depth controls only the
+// related context attached to each selected hit.
+type GuidedDatabaseRouter interface {
+	DiscoverGuided(ctx context.Context, database, query string, nodeTypes []string, limit, depth int, guided *search.GuidedTraversal) (*DiscoverResult, error)
 }
 
 // DiscoverResult contains semantic search results with related nodes.

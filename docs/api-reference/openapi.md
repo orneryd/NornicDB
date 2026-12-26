@@ -191,6 +191,43 @@ swagger-codegen generate \
   - `meta.compare_to` = baseline timestamp or `"current"`
 - `existing_node_ids` and `existing_edge_ids` in `GraphRequest` are currently advisory-only and may be ignored by the server.
 
+### Guided search
+
+Enable `NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED=true` to select
+ranked hits by their connections. This request asks for up to three matching
+maintenance steps reachable from `step-1` within two `NEXT` hops on June 1.
+Each traversed relationship must have readable `validFrom` and `validTo`
+bounds that include that instant. The end is exclusive.
+
+```json
+{
+  "query": "maintenance",
+  "limit": 3,
+  "guided": {
+    "startId": "step-1",
+    "type": "NEXT",
+    "maxDepth": 2,
+    "asOf": "2026-06-01"
+  }
+}
+```
+
+The same `guided` object works in HTTP search, native gRPC `SearchText`,
+GraphQL `search(options: …)`, MCP `discover`, Heimdall Watcher `search` and
+[Cypher retrieval](../skills/rag-procedures.skill.md). The optional outer
+`depth` on discovery tools controls related context attached to hits.
+`guided.maxDepth` controls the paths used to select hits.
+
+Each endpoint keeps its existing ranking inputs. The GraphQL and Heimdall
+Watcher search paths use keyword ranking. They can follow paths, but they
+cannot provide the query vector required by `guided.fields`. For separate
+title and body scoring, use a vector-enabled search with one query embedding
+and readable named embeddings on every candidate.
+
+For a ranked stream supply `guided` on the first request. Resume with
+`qid` and `n`. The server rejects a new guide on a pull or discard.
+Catalogue modes `id` and `ranked_then_id` cannot use a guide.
+
 ### Testing with curl
 
 ```bash

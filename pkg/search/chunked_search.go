@@ -65,6 +65,9 @@ func SearchTextChunksWithErrorPolicy(
 	searchQuery SearchQueryFunc,
 	errorPolicy ChunkedSearchErrorPolicy,
 ) (*SearchResponse, error) {
+	if opts != nil && opts.Guided != nil {
+		return guidedTextChunks(ctx, query, opts, chunkQuery, embedQuery, searchQuery, errorPolicy)
+	}
 	response, _, err := searchTextChunks(ctx, query, opts, chunkQuery, embedQuery, searchQuery, errorPolicy)
 	return response, err
 }

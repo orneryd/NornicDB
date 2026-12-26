@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
   in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
   in a statement equals the one computed outside the database. A NornicDB extension.
+- Experimental, default-off [guided traversal](docs/skills/rag-procedures.skill.md#experimental-guided-traversal) selects evidence pairs or reachable hits by hop count across ranked retrieval APIs.
 
 ## [1.5.6]
 
