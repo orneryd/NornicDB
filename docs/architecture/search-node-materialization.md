@@ -79,7 +79,8 @@ read as well, when nothing between them can drop or reorder a row
 next.
 
 HTTP, gRPC, GraphQL and MCP searches return whole results and read whole nodes.
-Continuation pages do too.
+Continuation pages do too, but only of the hits they deliver: the search behind a
+ranked cursor asks for the identity alone.
 
 `storage.NodeSelectionReader` answers both smaller reads for all hits in one
 view: with one pass over the node records when the hits lie close together among
@@ -112,6 +113,17 @@ The properties read of up to as many hits as the node cache has entries
 (`badger_node_cache_max_entries`) stay in the node body cache, without the rest
 of the node. The next search that asks for them of the same hits reads no record.
 Every commit removes what the cache holds of the nodes it touches.
+
+A filter (`filters`, `where`) needs the nodes of its candidates before there are
+hits. The search asks for candidates in rounds: in its word and its vector branch, in
+wider steps of each, for the chunks of a long query and for the deeper pages of a
+cursor. `candidateMemory` (`pkg/search/candidate_memory.go`) keeps what the filter
+decided of each, for one request, and is asked before a node is read, so each
+candidate is read and judged once. A node that `where` has seen is whole and serves
+the hit too. A ranked cursor keeps the decisions for its later pages, of at most 4,096
+candidates and without their nodes, while the graph version of its database stays the
+same, no decay or suppression can hide a node without a write, and
+`SearchOptions.WhereHolds` says that nothing else `where` read has changed.
 
 Storage stays the authority on whether a hit exists: the index can lag behind a
 deletion. `storage.NodePresence` remembers which nodes were seen to exist, one

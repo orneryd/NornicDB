@@ -112,6 +112,8 @@ type searchContinuationState struct {
 	fallbackTriggered bool
 	fallbackReason    SearchFallbackReason
 	execution         *continuationExecution
+	// candidates is what the cursor's filter keeps of its decisions.
+	candidates *candidateMemories
 }
 
 // SearchTextContinuation starts or resumes a progressively deepened canonical
@@ -255,6 +257,7 @@ func (s *Service) startTextContinuation(
 	preparation := &cachedTextPreparation{embeds: make(map[string]cachedEmbedding)}
 	cachedChunks, cachedEmbeds := preparation.chunker(chunkQuery), preparation.embedder(embedQuery)
 	rerankMemo := newRerankMemo()
+	candidates := &candidateMemories{}
 	// Every initial or expanded search reports its actual issued depth to the
 	// same owner. Public adapters only start/pull this service-owned stream.
 	searchStep := func(stepCtx context.Context, requested int) (*SearchResponse, continuationStep, error) {
@@ -278,10 +281,17 @@ func (s *Service) startTextContinuation(
 		}
 		stepOptions := cloneContinuationSearchOptions(&ownedOptions)
 		stepOptions.Limit = step.depth
+		memory, endStep := candidates.step(stepCtx, s.engine, &stepOptions)
+		defer endStep()
+		stepOptions.candidates = memory
 		// A graph cursor reranks the admitted fused rows in stable windows.
 		// Its retrieval step must keep the whole candidate window, including
 		// rows beyond RerankTopK, for the continuation to admit later pages.
 		retrievalOptions := stepOptions
+		if request.Mode == SearchContinuationRanked && !stepOptions.Graph && !stepOptions.Relationships && !stepOptions.RerankEnabled {
+			// Of a hit the cursor keeps no more than its rank; its page reads the node.
+			retrievalOptions.HitNodes = HitNodeIdentity
+		}
 		if stepOptions.Graph {
 			retrievalOptions.RerankEnabled = false
 		}
@@ -341,7 +351,8 @@ func (s *Service) startTextContinuation(
 		compactResults[index] = compactContinuationResult(initialResults[index])
 	}
 	state := &searchContinuationState{
-		response: searchResponseMetadata(execution.response(initial)), results: compactResults,
+		candidates: candidates,
+		response:   searchResponseMetadata(execution.response(initial)), results: compactResults,
 		seen: make(map[string]struct{}, len(initialResults)), execution: execution,
 		searchMethod: initial.SearchMethod, fallbackTriggered: initial.FallbackTriggered, fallbackReason: initial.FallbackReason,
 	}
@@ -524,7 +535,7 @@ func (s *searchMetadataStream) Pull(ctx context.Context, position uint64, n int)
 func (s *searchMetadataStream) RetainedBytes() int64 {
 	s.state.mu.RLock()
 	defer s.state.mu.RUnlock()
-	var retainedBytes int64
+	retainedBytes := s.state.candidates.bytes.Load()
 	for index := range s.state.results {
 		retainedBytes += compactContinuationResultBytes(s.state.results[index])
 	}

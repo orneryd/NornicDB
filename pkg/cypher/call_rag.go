@@ -249,7 +249,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 			}
 			opts.Where, opts.RelationshipWhere = e.compileRetainedWhere(ctx, where, opts.Graph || opts.Relationships)
 			if continuationRequested && (mode == "" || mode == search.SearchContinuationRanked) {
-				opts.Where = e.memoizeRankedWhere(ctx, where, opts.Where)
+				opts.WhereHolds = e.rankedWhereHolds(ctx, where)
 			}
 		}
 	}

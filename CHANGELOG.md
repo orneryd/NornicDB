@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Many hits are read by several goroutines.** A search that uses a property of more
   than 1,024 hits shares the read among up to eight, at most half of `GOMAXPROCS` for
   all searches together.
+- **A filter reads each candidate once.** A search with `filters` or `where` read the
+  nodes of its candidates again in each branch, at each wider step, for the hits and
+  for every deeper page of a cursor.
 
 ### Fixed
 

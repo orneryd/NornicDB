@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"slices"
 	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -85,7 +86,7 @@ func (s *Service) hitResults(ctx context.Context, ids []storage.NodeID, slots []
 			return results, ctx.Err()
 		}
 	}
-	nodes, err := s.hitNodes(ctx, ids, opts, seenOrphans)
+	nodes, err := s.hitNodes(ctx, ids, opts.hitNodeRead(), opts.HitProperties, seenOrphans)
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +201,10 @@ func ScoredPage(limit, count int, score func(index int) float64) int {
 // that is not is handled as an orphaned embedding, as hitNodes does. It returns
 // nil when the engine cannot select, and the caller then reads whole nodes.
 func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots []uint32, seenOrphans map[string]bool) ([]bool, error) {
+	// Those the filter has read are there.
+	if candidates := candidatesOf(ctx); candidates.used() && !slices.ContainsFunc(ids, func(id storage.NodeID) bool { return candidates.admitted(id) == nil }) {
+		return slices.Repeat([]bool{true}, len(ids)), ctx.Err()
+	}
 	selection := storage.NodeSelection{IDs: ids}
 	if s.indexedScope(ctx) == nil {
 		selection = s.presenceSelection(ids, slots)
@@ -220,31 +225,42 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 }
 
 // hitNodes reads the nodes of the hits ids, without their embeddings: whole, or
-// with only the properties opts asks for. A missing node is nil, and handled as
-// an orphan; a failed read invalidates the entire ranking.
-func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, seenOrphans map[string]bool) ([]*storage.Node, error) {
-	read := HitNodeWhole
-	if opts.hitNodeRead() == HitNodeProperties {
-		read = HitNodeProperties
+// with only properties. What the search has read whole already is not read again. A
+// missing node is nil, and handled as an orphan; a failed read invalidates the
+// entire ranking.
+func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, read HitNodeRead, properties []string, seenOrphans map[string]bool) ([]*storage.Node, error) {
+	if read == HitNodeIdentity {
+		read = HitNodeWhole // an engine that cannot tell whether a node exists without reading it
+	}
+	candidates := candidatesOf(ctx)
+	nodes := make([]*storage.Node, len(ids))
+	positions, missing := make([]int, 0, len(ids)), make([]storage.NodeID, 0, len(ids))
+	for index, id := range ids {
+		if decision := candidates.admitted(id); decision == nil || decision.node == nil {
+			positions, missing = append(positions, index), append(missing, id)
+		} else if nodes[index] = decision.node; read == HitNodeProperties {
+			nodes[index] = selectedNodeCopy(decision.node, append([]string{}, properties...))
+		}
+	}
+	if len(missing) == 0 {
+		return nodes, ctx.Err()
 	}
 	engine := s.searchReadEngine(ctx)
-	nodes, answered, err := ReadHitNodes(ctx, engine, ids, read, opts.HitProperties)
+	stored, answered, err := ReadHitNodes(ctx, engine, missing, read, properties)
 	if err == nil && !answered && read != HitNodeWhole {
-		nodes, answered, err = ReadHitNodes(ctx, engine, ids, HitNodeWhole, nil)
+		stored, answered, err = ReadHitNodes(ctx, engine, missing, HitNodeWhole, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !answered {
-		nodes = make([]*storage.Node, len(ids))
-	}
-	for index, id := range ids {
-		if !answered {
-			if nodes[index], err = s.readHitNode(ctx, id); err != nil {
-				return nil, err
-			}
+	for index, id := range missing {
+		var node *storage.Node
+		if answered {
+			node = stored[index]
+		} else if node, err = s.readHitNode(ctx, id); err != nil {
+			return nil, err
 		}
-		if nodes[index] == nil {
+		if nodes[positions[index]] = node; node == nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}

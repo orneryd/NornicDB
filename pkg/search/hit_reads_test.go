@@ -299,22 +299,20 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		query     string
 		embedding []float32
 		change    func(*SearchOptions)
-		filters   int // the reads of its filter
+		filtered  bool // by a property
 	}{
 		"keyword":                 {query: "common"},
 		"one label":               {query: "common", change: func(o *SearchOptions) { o.Types = []string{"Article"} }},
-		"property filter":         {query: "common", change: grouped, filters: 1},
+		"property filter":         {query: "common", change: grouped, filtered: true},
 		"vector":                  {embedding: vector},
 		"hybrid":                  {query: "common", embedding: vector},
-		"hybrid, property filter": {query: "common", embedding: vector, change: grouped, filters: 2},
+		"hybrid, property filter": {query: "common", embedding: vector, change: grouped, filtered: true},
 	} {
 		for form, hits := range map[string]HitNodeRead{"whole": HitNodeWhole, "named properties": HitNodeProperties, "number or score": HitNodeIdentity} {
-			reads := fmt.Sprintf("selection %d", one.filters+1)
-			if hits == HitNodeWhole {
-				reads = "bodies 1"
-				if one.filters > 0 {
-					reads += fmt.Sprintf(", selection %d", one.filters)
-				}
+			// The filter reads each candidate once and knows then that it is there.
+			reads := map[HitNodeRead]string{HitNodeWhole: "bodies 1", HitNodeProperties: "selection 1", HitNodeIdentity: "selection 1"}[hits]
+			if one.filtered && hits != HitNodeIdentity {
+				reads = map[HitNodeRead]string{HitNodeWhole: "bodies 1, selection 1", HitNodeProperties: "selection 2"}[hits]
 			}
 			rows[name+", "+form] = row{reads: reads, ask: search(one.query, one.embedding, func(o *SearchOptions) {
 				o.HitNodes, o.HitProperties = hits, []string{"title"}
@@ -327,10 +325,10 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 	for name, one := range map[string]row{
 		"single reads":                  {reads: "body 4", single: true, ask: search("common", nil, nil)},
 		"single reads, property filter": {reads: "body 8", single: true, ask: search("common", nil, grouped)},
-		"where":                         {reads: "bodies 2", ask: search("common", nil, admitAll)},
-		"hybrid, where":                 {reads: "bodies 3", ask: search("common", vector, admitAll)},
-		"vector, where":                 {reads: "bodies 2", ask: search("", vector, admitAll)},
-		"single reads, where":           {reads: "body 8", single: true, ask: search("common", nil, admitAll)},
+		"where":                         {reads: "bodies 1", ask: search("common", nil, admitAll)},
+		"hybrid, where":                 {reads: "bodies 1", ask: search("common", vector, admitAll)},
+		"vector, where":                 {reads: "bodies 1", ask: search("", vector, admitAll)},
+		"single reads, where":           {reads: "body 4", single: true, ask: search("common", nil, admitAll)},
 		"hybrid, MMR":                   {reads: "bodies 1, node 4", ask: search("common", vector, func(o *SearchOptions) { o.MMREnabled, o.MMRLambda = true, 0.5 })},
 		"hybrid, reranker":              {reads: "bodies 1, body 4, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"vector, matches":               {reads: "bodies 1, metadata 4", ask: search("", vector, func(o *SearchOptions) { o.SkipMatches = false })},

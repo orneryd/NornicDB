@@ -39,16 +39,10 @@ func finalSearchError(err error) bool {
 }
 
 // where is Where for node under ctx, the one place a node filter is asked: its
-// error is a filter evaluation error.
+// error is a filter evaluation error. A cancelled request gets no answer from it.
 func (opts *SearchOptions) where(ctx context.Context, node *storage.Node) (bool, error) {
-	var admitted bool
-	var err error
-	if verdicts, ok := ctx.Value(filterVerdictKey{}).(*filterVerdicts); ok {
-		admitted, err = verdicts.evaluate(ctx, opts, node)
-	} else {
-		admitted, err = opts.Where(ctx, node)
-	}
-	if err != nil {
+	admitted, err := opts.Where(ctx, node)
+	if err = errors.Join(err, ctx.Err()); err != nil {
 		return false, filterEvaluationFailed(err)
 	}
 	return admitted, nil

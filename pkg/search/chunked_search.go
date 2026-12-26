@@ -97,6 +97,11 @@ func searchTextChunks(
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
+	if opts.candidates == nil && opts.filtersCandidates() {
+		shared := *opts
+		shared.candidates = &candidateMemory{}
+		opts = &shared
+	}
 	if embedQuery == nil {
 		response, err := searchQuery(ctx, query, nil, opts)
 		if !opts.fallbackEnabled() {

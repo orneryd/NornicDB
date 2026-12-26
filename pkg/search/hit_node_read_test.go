@@ -133,7 +133,7 @@ func TestSearchReadsOnlyTheUsedPartOfItsHits(t *testing.T) {
 			identity := run(HitNodeIdentity)
 			require.Equal(t, rankedHits(whole), rankedHits(identity))
 			require.Zero(t, spy.whole, "no node is read for its ID and score")
-			require.True(t, spy.selections[len(spy.selections)-1].Presence)
+			require.Equal(t, name != "property filter", spy.selections[len(spy.selections)-1].Presence, "a filter knows from its own read that they are there")
 			for _, node := range materialized(t, identity) {
 				require.Empty(t, node.Properties)
 				require.Equal(t, "docs", node.RuntimeMetadata().Database)

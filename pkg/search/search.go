@@ -446,6 +446,10 @@ type SearchOptions struct {
 	// HitProperties are the properties HitNodeProperties reads.
 	HitProperties []string
 
+	// candidates is what the filter has decided for the request so far, when its
+	// caller searches several times for it (chunks of a query, steps of a cursor).
+	candidates *candidateMemory
+
 	// HitImage returns each hit of an exact node vector query with its stored node
 	// (VectorQueryHit.Node), as the client may see it: the very image that gave the
 	// score and that Where has judged. Other searches do not set it.
@@ -470,14 +474,18 @@ type SearchOptions struct {
 	// property, a negation or a pattern from the node; nil admits every node. It
 	// is applied with Types and Filters to the candidates, before the top-K cut.
 	// A search with a Where isn't cached: what it admits can depend on more than
-	// the options. Each Search invocation evaluates a candidate once across
-	// retrieval branches and widening rounds; subsequent requests reevaluate.
+	// the options. A request evaluates a candidate once, whatever its branches,
+	// widening rounds and query chunks; a later one evaluates it again.
 	//
 	// ctx is the search that asks: for a continuation page, that page's
 	// request, not the one that started the search, so cancelling the page
 	// stops the filter. An error admits nothing and ends the search with it:
 	// a candidate the filter could not decide is never returned.
 	Where func(ctx context.Context, node *storage.Node) (bool, error)
+	// WhereHolds reports, for a step of a ranked cursor, whether what Where decided in
+	// an earlier step would be decided again now, as far as that depends on more than
+	// the graph's nodes and relationships. nil: it may not, and is asked again.
+	WhereHolds func(ctx context.Context) bool
 
 	// RelationshipWhere admits a candidate relationship of a relationship or
 	// graph search, given its start and end nodes (nil when not visible), as
@@ -5526,11 +5534,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		opts = &defaults
 	}
 
-	if opts.Where != nil {
-		// Each invocation owns a fresh decision set, even when its caller
-		// reuses options/context or invokes another search from a predicate.
-		ctx = context.WithValue(ctx, filterVerdictKey{}, &filterVerdicts{})
-	}
+	ctx = withCandidates(ctx, opts)
 
 	// Set resolved value back for downstream use
 	opts.MinSimilarity = s.resolveMinSimilarity(opts)
@@ -5927,6 +5931,7 @@ func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float3
 		return nil, localizedError(localization.SearchVectorPipelineFailed(err), err)
 	}
 
+	ctx = withCandidates(ctx, opts)
 	seenOrphans := make(map[string]bool)
 	results, _, err := s.adaptiveVectorSearch(ctx, pipeline, embedding, opts, nil, func(results []indexResult) ([]indexResult, error) {
 		if opts.filtersCandidates() {
@@ -8389,44 +8394,45 @@ func (s *Service) filterByTypeAndProperties(
 		typeSet = wantedTypesLower(types)
 	}
 
-	// Collect unique node IDs for a single batch fetch.
-	seen := make(map[string]bool, len(results))
-	ids := make([]storage.NodeID, 0, len(results))
-	for _, r := range results {
-		if !seen[r.ID] {
-			seen[r.ID] = true
-			ids = append(ids, storage.NodeID(r.ID))
-		}
+	ids := make([]storage.NodeID, len(results))
+	for index, r := range results {
+		ids[index] = storage.NodeID(r.ID)
 	}
-
-	nodes, err := s.candidateNodes(ctx, ids, opts, typesResolved)
+	// Each candidate is read and judged once for all rounds of the search.
+	decisions, err := candidatesOf(ctx).decide(ctx, ids, func(ids []storage.NodeID, settle func(int, candidateDecision)) error {
+		nodes, err := s.candidateNodes(ctx, ids, opts, typesResolved)
+		if err != nil {
+			return err
+		}
+		for index, id := range ids {
+			if err := hitCancellation(ctx, index); err != nil {
+				return err
+			}
+			node := nodes[id]
+			delete(nodes, id) // one the filter rejects is garbage from here on
+			decision := candidateDecision{exists: node != nil}
+			if node != nil && (len(typeSet) == 0 || nodeMatchesType(node, typeSet)) {
+				if decision.admitted, err = opts.admitsNode(ctx, node); err != nil {
+					return err
+				}
+				if decision.admitted && opts.Where != nil {
+					decision.node = node
+				}
+			}
+			settle(index, decision)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
 	var filtered []indexResult
 	for index, r := range results {
-		if err := hitCancellation(ctx, index); err != nil {
-			return nil, err
-		}
-		node, ok := nodes[storage.NodeID(r.ID)]
-		if !ok {
+		if !decisions[index].exists {
 			s.handleOrphanedEmbedding(ctx, r.ID, fmt.Errorf("node not found: %s", r.ID), seenOrphans)
-			continue
+		} else if decisions[index].admitted {
+			filtered = append(filtered, r)
 		}
-		if len(typeSet) > 0 && !nodeMatchesType(node, typeSet) {
-			continue
-		}
-
-		admitted, err := opts.admitsNode(ctx, node)
-		if err != nil {
-			return nil, err
-		}
-		if !admitted {
-			continue
-		}
-
-		filtered = append(filtered, r)
 	}
 	return filtered, nil
 }
