@@ -80,6 +80,29 @@ them, otherwise with one lookup for each. It applies the visibility of the batch
 read. For a limited principal the policy sees every property it needs, and a hit
 it hides is neither returned nor counted.
 
+More than 1,536 nodes are shared out in ranges of that order among at most eight
+goroutines, the caller's among them (`node_selection_workers.go`). The helpers of
+all such reads of the process together are at most half of `GOMAXPROCS`; a read
+that finds none left reads alone, and none ever waits for one. Each helper has a
+transaction of its own at the read's timestamp and hands over a few hundred nodes at
+a time, so the memory held between them and the caller stays small. Only the caller
+visits the nodes. An error, a panic or a cancellation ends all of them before the
+view closes.
+
+Helpers read only while no garbage collection is due (`helperPool.pausing`). An unpacked
+block is garbage as soon as its records are decoded, and what is allocated during a
+collection stays until the next one, so several goroutines that unpack meanwhile leave the
+process with up to two thirds more memory than one. A growing heap makes Go begin a
+collection when it has grown by seven tenths of the way from what the last one left alive to
+its goal, which `GOGC` and `GOMEMLIMIT` set. Helpers end at half of the way. Every worker asks
+how large the heap really is after each MiB it has unpacked. When a collection is due, the
+helpers give back what they have not read and end; the caller goes on alone, and takes
+helpers again once the garbage is gone. So a very large read of long records is helped in
+turns, and nothing depends on how long the first records are. This is a check at intervals:
+a helper can still be at work for a moment after it is due, and a collection that is due by
+time or that someone asks for can begin at any moment. The caller takes its first range
+before it looks for helpers, so it reads up to 1,536 nodes alone.
+
 The properties read of up to as many hits as the node cache has entries
 (`badger_node_cache_max_entries`) stay in the node body cache, without the rest
 of the node. The next search that asks for them of the same hits reads no record.
