@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -181,6 +182,28 @@ func TestNodeHasChunkEmbeddings(t *testing.T) {
 	require.True(t, (&Node{ChunkEmbeddings: [][]float32{{1}}}).HasChunkEmbeddings())
 	require.True(t, (&Node{EmbedMeta: map[string]any{"chunk_count": int64(2)}}).HasChunkEmbeddings())
 	require.False(t, (&Node{EmbedMeta: map[string]any{"chunk_count": 0}}).HasChunkEmbeddings())
+}
+
+// A batch read without vectors tells that a node has some as the single read does, also
+// when the node was written without a count of them.
+func TestBatchWithoutEmbeddingsKeepsTheEmbeddingState(t *testing.T) {
+	engine := fixtureowner.Own(t, fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed))
+	for id, vectors := range map[NodeID][][]float32{"nornic:with": {{1, 2}, {3, 4}}, "nornic:without": nil} {
+		_, err := engine.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Article"}, ChunkEmbeddings: vectors})
+		require.NoError(t, err)
+	}
+	for _, attempt := range []string{"stored", "cached"} {
+		nodes, err := engine.BatchGetNodesWithoutEmbeddings(t.Context(), []NodeID{"nornic:with", "nornic:without"})
+		require.NoError(t, err)
+		for id, node := range nodes {
+			single, err := engine.GetQueryNode(t.Context(), id)
+			require.NoError(t, err)
+			require.Empty(t, node.ChunkEmbeddings, attempt)
+			require.Equal(t, single.HasChunkEmbeddings(), node.HasChunkEmbeddings(), "%s, %s", id, attempt)
+		}
+		require.True(t, nodes["nornic:with"].HasChunkEmbeddings(), attempt)
+		require.False(t, nodes["nornic:without"].HasChunkEmbeddings(), attempt)
+	}
 }
 
 // TestTransactionGetQueryNodeKeepsEmbeddingKeyLifecycle: a node

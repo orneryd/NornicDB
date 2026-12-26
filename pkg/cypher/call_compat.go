@@ -208,7 +208,8 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
+	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	if query == "" {
 		return result, nil
 	}

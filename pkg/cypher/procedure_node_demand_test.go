@@ -444,14 +444,14 @@ func TestProcedureNodeDemandStaysWithItsCall(t *testing.T) {
 	fixture := newDemandFixture(t)
 	tail, split := splitPipelineClausesAllowingProcedureCalls(t.Context(), "RETURN count(node)")
 	require.True(t, split)
-	ctx := fixture.exec.withProcedureNodeDemand(t.Context(), demandCall+"YIELD node", tail)
+	ctx := fixture.exec.withProcedureDemand(t.Context(), demandCall+"YIELD node", tail, true)
 	inner, demand := takeProcedureNodeDemand(ctx)
 	require.Equal(t, search.HitNodeIdentity, demand.read)
 	require.True(t, demand.anonymous)
 	require.False(t, demand.yields("matches"))
 	_, left := takeProcedureNodeDemand(inner)
 	require.Equal(t, procedureNodeDemand{}, left, "a statement the handler runs has no demand of this call")
-	_, other := takeProcedureNodeDemand(fixture.exec.withProcedureNodeDemand(ctx, "CALL db.labels() YIELD label", tail))
+	_, other := takeProcedureNodeDemand(fixture.exec.withProcedureDemand(ctx, "CALL db.labels() YIELD label", tail, true))
 	require.Equal(t, procedureNodeDemand{}, other)
 
 	// The where predicate runs a statement of its own that needs whole nodes.

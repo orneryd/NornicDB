@@ -8444,7 +8444,7 @@ func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts
 			properties = append(properties, "type")
 		}
 		nodes := make(map[storage.NodeID]*storage.Node, len(ids))
-		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
 			nodes[ids[position]] = node
 		})
 		if err != nil || answered {

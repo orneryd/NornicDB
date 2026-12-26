@@ -163,32 +163,40 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 		return nil, err
 	}
 
-	seenOrphans := make(map[string]bool)
-	for _, hit := range hits {
-		node, err := e.readHitNode(ctx, storage.NodeID(hit.ID), demand.projection())
-		if err != nil {
-			return nil, err
+	seenOrphans := make(map[storage.NodeID]bool)
+	nodes, err := e.readHitNodes(ctx, vectorHitIDs(hits), demand, func(id storage.NodeID) {
+		if e.fineGrainedGraph != nil || seenOrphans[id] {
+			return
 		}
-		if node == nil {
-			if e.fineGrainedGraph == nil {
-				if !seenOrphans[hit.ID] {
-					e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
-					// Unless the node was stored again after this read.
-					if removeErr := svc.RefreshNode(ctx, storage.NodeID(hit.ID)); removeErr != nil {
-						e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
-					}
-					seenOrphans[hit.ID] = true
-				}
-			}
+		seenOrphans[id] = true
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(string(id)))
+		// Unless the node was stored again after this read.
+		if removeErr := svc.RefreshNode(ctx, id); removeErr != nil {
+			e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(string(id), removeErr))
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	for index, hit := range hits {
+		if nodes[index] == nil {
 			continue
 		}
 		result.Rows = append(result.Rows, []interface{}{
-			node,
+			nodes[index],
 			hit.Score,
 		})
 	}
 
 	return result, nil
+}
+
+func vectorHitIDs(hits []search.VectorQueryHit) []storage.NodeID {
+	ids := make([]storage.NodeID, len(hits))
+	for index, hit := range hits {
+		ids[index] = storage.NodeID(hit.ID)
+	}
+	return ids
 }
 
 // storageHasManagedNodeEmbeddings reports whether any stored node has a named

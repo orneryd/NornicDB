@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Badger's read cache is shared by the process. Installations with several busy
   stores can set `NORNICDB_BADGER_READ_CACHE_BYTES` to an integer byte budget;
   the first store selects the shared pool's capacities.
+- **`db.index.vector.queryNodes` reads its hits together, and less of them.** It read the
+  node of every hit one by one, also to return only its score or to test a label. It now
+  asks for all hits at once, and only for what the statement uses of them, as `db.retrieve` does
+  since 1.5.6. A label test (`WHERE node:Article`) needs the labels only, no longer the
+  whole node, behind every search procedure and in `MATCH`; what else the statement uses of
+  the node is read as before.
+- **Many hits are read by several goroutines.** A search that uses a property of more
+  than 1,536 hits can share the read among up to eight goroutines, its own among them.
+  All searches together get at most half of `GOMAXPROCS` as helpers, and they stop while
+  a garbage collection is due.
 
 ### Added
 
@@ -118,6 +128,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
   happened to a yielded name that is also a word of the language (`YIELD node AS end`),
   and `end {.*}` was an empty map.
+- A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
+  `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
+  `SKIP toInteger(rand() * 5)` the page could be too short.
+- `node.has_embedding` behind `db.retrieve` answered false for a node that was written
+  with vectors but without a count of them, where `MATCH` answers true.
 
 ### Performance
 
