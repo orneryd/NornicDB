@@ -470,7 +470,7 @@ func (s *Service) vectorQueryNodesIndexedWithOptions(ctx context.Context, queryE
 		quantizedIndex = h.hnswIndex
 	}
 
-	ctx = withCandidates(ctx, resolved)
+	ctx = s.withCandidates(ctx, resolved)
 	var supplement []vectorQueryScoredNode
 	supplementReady := false
 

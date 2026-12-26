@@ -117,6 +117,7 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 		// fallback keeps the order it was selected in.
 		return nil
 	}
+	ctx = s.withCandidates(ctx, opts)
 	// Repeated text has the same provider input and maximum score. Collapse
 	// it once per step, without mutating the cached split used for fusion.
 	if len(providerChunks) > 1 {
@@ -230,7 +231,7 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 				unread = append(unread, storage.NodeID(searchResultID(*row)))
 			}
 		}
-		readCtx, err := s.withRerankNodes(ctx, unread)
+		err := s.readRerankNodes(ctx, unread, seenOrphans)
 		if err != nil {
 			return err
 		}
@@ -243,9 +244,9 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 			if opts.Graph {
 				// Preserve the mixed node/relationship text selection used by
 				// non-cursor graph reranking, including relationship properties.
-				candidate.Content, err = s.graphRerankContent(readCtx, &response.Results[index], query, maxChars)
+				candidate.Content, err = s.graphRerankContent(ctx, &response.Results[index], query, maxChars)
 			} else {
-				candidate.Content, err = s.continuationRerankContent(readCtx, &response.Results[index], query, maxChars, seenOrphans)
+				candidate.Content, err = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans)
 			}
 			if err != nil {
 				return err
@@ -314,19 +315,17 @@ func (result *SearchResult) hasNodeText() bool {
 	return result.sourceNode != nil && len(result.sourceNode.Properties) > 0
 }
 
-// withRerankNodes reads the nodes ids together, for rerankNode under the context it
-// returns.
-func (s *Service) withRerankNodes(ctx context.Context, ids []storage.NodeID) (context.Context, error) {
-	nodes, err := s.readNodes(ctx, ids, HitNodeWhole, nil)
-	if err != nil {
-		return ctx, err
+// readRerankNodes reads the nodes ids together, those the search has not read whole
+// yet, for rerankNode in the same search.
+func (s *Service) readRerankNodes(ctx context.Context, ids []storage.NodeID, seenOrphans map[string]bool) error {
+	nodes, err := s.hitNodes(ctx, ids, HitNodeWhole, nil, seenOrphans)
+	if err == nil {
+		candidatesOf(ctx).keep(ids, nodes)
 	}
-	memory := &candidateMemory{}
-	memory.keep(ids, nodes)
-	return context.WithValue(ctx, candidateMemoryKey{}, memory), nil
+	return err
 }
 
-// rerankNode is the whole node id, as withRerankNodes has read it.
+// rerankNode is the whole node id, as readRerankNodes has read it.
 func (s *Service) rerankNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
 	if known := candidatesOf(ctx).admitted(id); known != nil && known.node != nil {
 		return known.node, nil

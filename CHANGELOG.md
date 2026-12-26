@@ -32,17 +32,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A search reads its hits together, and less of them.** `db.index.vector.queryNodes`
   read the node of every hit one by one, also to return only its score or to test a
   label. It now reads all hits at once, and only what the statement uses of them, as
-  `db.retrieve` does since 1.5.6. A label test (`WHERE node:Article`) asks for the
-  labels, no longer for the whole node, behind every search procedure and in `MATCH`.
-  A `LIMIT` behind the vector procedures no longer reads the hits it drops.
+  `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` do since 1.5.6. A label
+  test (`WHERE node:Article`) asks for the labels, no longer for the whole node, behind
+  these four and in `MATCH`. A `LIMIT` directly behind a vector procedure, `db.retrieve` or
+  `db.rretrieve` no longer reads the hits it drops, as behind the full-text procedures. An
+  expression that would fail for a row behind the `LIMIT` is not evaluated any more, as in
+  Neo4j.
 - **Many hits are read by several goroutines.** A search that uses a property of more
-  than 1,024 hits shares the read among up to eight, at most half of `GOMAXPROCS` for
-  all searches together.
-- **A filter reads each candidate once.** A search with `filters` or `where` read the
-  nodes of its candidates again in each branch, at each wider step, for the hits and
-  for every deeper page of a cursor.
-- A reranker's candidates, the ends of relationship hits and the hits of a client with
-  limited rights are read together, no longer one by one.
+  than 1,024 hits shares the read among up to eight, at most half of `GOMAXPROCS` helping
+  all searches together, and none while a garbage collection is due.
+- **A repeated search shows its hits as they are now.** An answer from the search result
+  cache had the nodes as they were at the first time until the index had taken in a write.
+  After a write to the database its hits are read again.
+- **A filter reads each candidate once for a question.** A search with `filters` or `where`
+  read the nodes of its candidates again in each branch, at each wider step, and for every
+  deeper page of a cursor.
+- **A fused search reads the hits it returns.** A graph search ranks at least 50
+  candidates and a question of several chunks up to 100 for each chunk. The nodes of
+  those that the fusion dropped were read for nothing.
+- A reranker's candidates, the ends of relationship hits, the hits of a client with
+  limited rights and the payload of a Qdrant search are read together, no longer one by
+  one.
 
 ### Fixed
 
@@ -83,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
   happened to a yielded name that is also a word of the language (`YIELD node AS end`),
   and `end {.*}` was an empty map.
+- A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
+  `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
+  `SKIP toInteger(rand() * 5)` the page could be too short.
+- A hit whose node had been deleted without the index knowing left its place on the page
+  empty, once. The next hit takes it now.
+- A later page of a search cursor with a filter returned a node that had been changed since
+  so that the filter excludes it, and so did a search by label while the index had not taken
+  in that the label was gone. Such a hit is left out, and the next takes its place.
 - `node.has_embedding` behind `db.retrieve` answered false for a node that was written
   with vectors but without a count of them, where `MATCH` answers true.
 

@@ -76,7 +76,7 @@ func TestSearchContinuationUsesSharedNodeMaterialization(t *testing.T) {
 	ordinary := searchResultFromNode("source", node, newResultPropertyProjection(nil, nil))
 	continuation := searchResultFromContinuationNode(node, newResultPropertyProjection(nil, nil))
 	assertMaterializedSearchNode(t, ordinary.MaterializedNode(), continuation.MaterializedNode())
-	hydrated, err := hydrateContinuationResultsContext(context.Background(), store, []SearchResult{compactContinuationResult(ordinary)}, nil, newResultPropertyProjection(nil, nil))
+	hydrated, err := hydrateContinuationResultsContext(context.Background(), store, []SearchResult{compactContinuationResult(ordinary)}, nil, newResultPropertyProjection(nil, nil), nil)
 	require.NoError(t, err)
 	require.Len(t, hydrated, 1)
 	assertMaterializedSearchNode(t, ordinary.MaterializedNode(), hydrated[0].MaterializedNode())

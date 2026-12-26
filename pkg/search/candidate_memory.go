@@ -21,7 +21,7 @@ type candidateMemoryKey struct{}
 //
 // It belongs to one question: to one set of options and one request, or to one ranked
 // cursor for as long as the graph does not change (candidateMemories). Every search
-// begins its own (withCandidates), so one that a predicate or a reranker of another
+// begins its own (Service.withCandidates), so one that a predicate or a reranker of another
 // search asks neither waits for the decisions of that one nor makes any for it.
 type candidateMemory struct {
 	mu        sync.Mutex
@@ -30,6 +30,14 @@ type candidateMemory struct {
 	order [][]storage.NodeID
 	// gone counts the hits that were gone when they were read and have left the indexes.
 	gone atomic.Int64
+	// graph is the state of the graph in which the filter decided: the one before the first
+	// of the decisions, or an unknown one.
+	graph graphState
+	begun sync.Once
+	// readsLabels is whether the filter takes the labels from the store, not from the
+	// index, which can be behind it. A ranking is asked again with it: the index would
+	// name a hit again whose label is gone.
+	readsLabels bool
 }
 
 // candidateDecision is final once its round is settled. A search over many candidates
@@ -71,11 +79,31 @@ var settledRound = func() *candidateRound {
 // withCandidates begins the question of opts under ctx. Its memory is the one opts share
 // with the other searches of the question, or a new one, and never the one on ctx, which
 // belongs to a search that this one is asked inside of.
-func withCandidates(ctx context.Context, opts *SearchOptions) context.Context {
+func (s *Service) withCandidates(ctx context.Context, opts *SearchOptions) context.Context {
 	memory := opts.candidates
 	if memory == nil {
 		memory = &candidateMemory{}
 	}
+	memory.begunIn(graphStateOf(s.engine))
+	if len(opts.Types) > 0 && !memory.readsLabels && s.nodesPending() {
+		// The index says of what type a candidate is, and it is behind the graph.
+		memory.graph = graphState{}
+	}
+	return withMemory(ctx, memory)
+}
+
+// inQuestion is ctx when it belongs to a question already, and begins that of opts otherwise.
+func (s *Service) inQuestion(ctx context.Context, opts *SearchOptions) context.Context {
+	if _, begun := ctx.Value(candidateMemoryKey{}).(*candidateMemory); begun {
+		return ctx
+	}
+	return s.withCandidates(ctx, opts)
+}
+
+// begunIn says in which state of the graph the memory begins.
+func (m *candidateMemory) begunIn(graph graphState) { m.begun.Do(func() { m.graph = graph }) }
+
+func withMemory(ctx context.Context, memory *candidateMemory) context.Context {
 	return context.WithValue(ctx, candidateMemoryKey{}, memory)
 }
 
@@ -215,6 +243,14 @@ func graphStateOf(engine storage.Engine) graphState {
 	return graphState{version: version, known: known && err == nil}
 }
 
+// and is the state when other is the same, and an unknown one otherwise.
+func (state graphState) and(other graphState) graphState {
+	if state != other {
+		return graphState{}
+	}
+	return state
+}
+
 // unchanged reports whether engine is known to be in the state still.
 func (state graphState) unchanged(engine storage.Engine) bool {
 	return state.known && graphStateOf(engine) == state
@@ -229,7 +265,6 @@ func (state graphState) unchanged(engine storage.Engine) bool {
 // best ranked candidates, as many as maxCursorCandidateBytes hold.
 type candidateMemories struct {
 	memory *candidateMemory
-	graph  graphState
 	// bytes is what memory takes. Others ask for it during a step.
 	bytes atomic.Int64
 }
@@ -252,8 +287,9 @@ func (c *candidateMemories) step(ctx context.Context, engine storage.Engine, opt
 	}
 	holds := lasting()
 	memory = c.memory
-	if memory == nil || !holds || graph != c.graph {
+	if memory == nil || !holds || graph != memory.graph {
 		memory = &candidateMemory{}
+		memory.begunIn(graph)
 	}
 	c.memory = nil
 	return memory, func() {
@@ -261,8 +297,9 @@ func (c *candidateMemories) step(ctx context.Context, engine storage.Engine, opt
 		var bytes int64
 		if holds && lasting() {
 			kept, bytes = memory.withoutNodes(maxCursorCandidateBytes)
+			kept.begunIn(graph)
 		}
-		c.memory, c.graph = kept, graph
+		c.memory = kept
 		c.bytes.Store(bytes)
 	}
 }

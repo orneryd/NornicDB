@@ -17,27 +17,36 @@ import (
 // hitReadSpy records how a search reads the nodes of its hits.
 type hitReadSpy struct {
 	*storage.NamespacedEngine
+	mu         sync.Mutex // the branches of a hybrid search read at the same time
 	whole      int
 	selections []storage.NodeSelection
 }
 
+func (s *hitReadSpy) count(nodes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.whole += nodes
+}
+
 func (s *hitReadSpy) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	s.whole++
+	s.count(1)
 	return s.NamespacedEngine.GetNode(ctx, id)
 }
 
 func (s *hitReadSpy) GetNodeWithoutEmbeddings(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	s.whole++
+	s.count(1)
 	return s.NamespacedEngine.GetNodeWithoutEmbeddings(ctx, id)
 }
 
 func (s *hitReadSpy) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	s.whole += len(ids)
+	s.count(len(ids))
 	return s.NamespacedEngine.BatchGetNodesWithoutEmbeddings(ctx, ids)
 }
 
 func (s *hitReadSpy) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
+	s.mu.Lock()
 	s.selections = append(s.selections, selection)
+	s.mu.Unlock()
 	return s.NamespacedEngine.ReadNodeSelection(ctx, selection, visit)
 }
 

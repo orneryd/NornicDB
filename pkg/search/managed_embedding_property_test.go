@@ -36,7 +36,9 @@ func TestManagedEmbeddingContentIsExcludedFromSearchTextAndResults(t *testing.T)
 	require.NoError(t, err)
 
 	opts := &SearchOptions{Limit: 1, ExcludeProperties: []string{"_embedding_content"}}
-	results, err := service.enrichResults(context.Background(), []rrfResult{{ID: string(node.ID), RRFScore: 1}}, opts, nil, hitMatchQuery{})
+	results, err := answerOf(t.Context(), service, opts, func(ctx context.Context) *ranking {
+		return service.rankFused(ctx, []rrfResult{{ID: string(node.ID), RRFScore: 1}}, opts, hitMatchQuery{})
+	})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.NotContains(t, results[0].Properties, "_embedding_content")

@@ -50,6 +50,8 @@ var pagedSearchProcedures = map[string]bool{
 	"db.index.fulltext.queryRelationships": true,
 	"db.index.vector.queryNodes":           true,
 	"db.index.vector.queryRelationships":   true,
+	"db.retrieve":                          true,
+	"db.rretrieve":                         true,
 }
 
 // searchProcedureTailLimit is how many rows of call, one of pagedSearchProcedures, the

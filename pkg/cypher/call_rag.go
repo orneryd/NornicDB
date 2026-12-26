@@ -340,7 +340,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	if procedure == "" && !continuationRequested {
 		// Matches nobody yields are not looked for: that needs the whole text.
 		opts.SkipMatches = opts.SkipMatches || !demand.yields("matches")
-		opts.HitNodes, opts.HitProperties = demand.read, demand.properties
+		opts.HitNodes, opts.HitProperties, opts.HitPage = demand.read, demand.properties, demand.page
 	}
 
 	var response *search.SearchResponse

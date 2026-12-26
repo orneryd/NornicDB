@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 const (
@@ -97,7 +98,7 @@ func searchTextChunks(
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
-	if opts.candidates == nil && opts.filtersCandidates() {
+	if opts.candidates == nil && (opts.filtersCandidates() || opts.RerankEnabled) {
 		shared := *opts
 		shared.candidates = &candidateMemory{}
 		opts = &shared
@@ -230,6 +231,27 @@ func searchSeveralQueryChunks(
 	searchQuery SearchQueryFunc,
 	errorPolicy ChunkedSearchErrorPolicy,
 ) (*SearchResponse, int, error) {
+	// Each chunk is embedded once, also when the ranking is asked again, and the embedder
+	// may use its buffer again for the next one.
+	embedQuery = (&cachedTextPreparation{embeds: make(map[string]cachedEmbedding)}).embedder(embedQuery)
+	searched := 0
+	response, err := endSearch(ctx, opts, func(ctx context.Context, opts *SearchOptions) (response *SearchResponse, err error) {
+		response, searched, err = rankSeveralQueryChunks(ctx, query, chunks, opts, embedQuery, searchQuery, errorPolicy)
+		return response, err
+	})
+	return response, searched, err
+}
+
+// rankSeveralQueryChunks ranks the hits of each chunk and fuses the rankings.
+func rankSeveralQueryChunks(
+	ctx context.Context,
+	query string,
+	chunks []string,
+	opts *SearchOptions,
+	embedQuery EmbedQueryFunc,
+	searchQuery SearchQueryFunc,
+	errorPolicy ChunkedSearchErrorPolicy,
+) (*SearchResponse, int, error) {
 	searched := 0
 	// vectorRank and bm25Rank are the best (lowest positive) rank any chunk
 	// gave the result by that method; 0 means no chunk found it that way.
@@ -237,6 +259,7 @@ func searchSeveralQueryChunks(
 	// vector, valid while vectorRank is positive.
 	type fusedResult struct {
 		best       *SearchResult
+		question   *hitMatchQuery // that found best
 		score      float64
 		vectorRank int
 		bm25Rank   int
@@ -247,6 +270,10 @@ func searchSeveralQueryChunks(
 	// Continued queries deepen every chunk, rather than repeatedly searching
 	// the same one-shot top-100 prefix, and never rerank a chunk's own list.
 	chunkOpts := chunkSearchOptions(opts, chunkCandidateLimit(opts.Limit))
+	// The fusion decides which hits are left. Only their nodes are read, after it.
+	chunkOpts.HitPage, chunkOpts.hitsUnread = 0, opts.hitNodeRead() != HitNodeIdentity
+	// origin is who ends the search, and the state in which all the hits were judged.
+	var origin resultOrigin
 	exhausted := true
 	var (
 		fusedIndexes     map[string]int
@@ -299,6 +326,12 @@ func searchSeveralQueryChunks(
 			continue
 		}
 		searched++
+		if origin.service == nil {
+			origin = response.origin
+		} else {
+			origin.graph = origin.graph.and(response.origin.graph)
+		}
+		question := &hitMatchQuery{text: chunk, embedding: embedding, hybrid: true}
 		rerankApplied = rerankApplied || response.rerankApplied
 		rerankOrderOwned = rerankOrderOwned || response.rerankOrderOwned
 		for id := range response.rerankExcluded {
@@ -331,13 +364,13 @@ func searchSeveralQueryChunks(
 			}
 			index, exists := fusedIndexes[id]
 			if !exists {
-				fused = append(fused, fusedResult{best: result})
+				fused = append(fused, fusedResult{best: result, question: question})
 				index = len(fused)
 				fusedIndexes[id] = index
 			}
 			fusedResult := &fused[index-1]
 			if exists && result.Score > fusedResult.best.Score {
-				fusedResult.best = result
+				fusedResult.best, fusedResult.question = result, question
 			}
 			fusedResult.score += 1.0 / (outerRRFK + float64(rank+1))
 			if result.VectorRank > 0 && (fusedResult.vectorRank == 0 || result.Similarity > fusedResult.vectorSimilarity) {
@@ -358,19 +391,18 @@ func searchSeveralQueryChunks(
 		}
 		return cmp.Compare(searchResultID(*left.best), searchResultID(*right.best))
 	})
-	if opts.Limit > 0 && len(fused) > opts.Limit {
-		exhausted = false
-		fused = fused[:opts.Limit]
+	limit := len(fused)
+	if opts.Limit > 0 {
+		limit = min(limit, opts.Limit)
 	}
 
 	response := &SearchResponse{
-		RetrievalExhausted:     exhausted && !budgetReached,
+		RetrievalExhausted:     exhausted && !budgetReached && limit == len(fused),
 		CandidateBudgetReached: budgetReached,
 		Status:                 "success",
 		Query:                  query,
-		Results:                make([]SearchResult, 0, len(fused)),
+		Results:                make([]SearchResult, 0, limit),
 		TotalCandidates:        len(fusedIndexes),
-		Returned:               len(fused),
 		SearchMethod:           "chunked_rrf_hybrid",
 		rerankApplied:          rerankApplied,
 		rerankOrderOwned:       rerankOrderOwned,
@@ -411,8 +443,21 @@ func searchSeveralQueryChunks(
 		}
 		return withSearchFallback(fallback, fallbackReason), searched, err
 	}
-	for _, fusedResult := range fused {
-		result := *fusedResult.best
+	ranked := &ranking{
+		service: origin.service, ids: make([]storage.NodeID, len(fused)), found: make([]SearchResult, len(fused)), questions: make([]*hitMatchQuery, len(fused)),
+		page: limit, more: !exhausted, candidates: opts.candidates, graph: origin.graph,
+	}
+	if ranked.candidates == nil {
+		ranked.candidates = &candidateMemory{}
+	}
+	if opts.HitPage > 0 {
+		ranked.page = min(limit, opts.HitPage)
+	}
+	for index := range fused {
+		ranked.ids[index], ranked.found[index], ranked.questions[index] = fused[index].best.NodeID, *fused[index].best, fused[index].question
+	}
+	ranked.score = func(index int, result *SearchResult) {
+		fusedResult := &fused[index]
 		result.Score = fusedResult.score
 		result.RRFScore = fusedResult.score
 		// A chunked result's ranks are its best per-chunk ranks, keeping
@@ -425,8 +470,8 @@ func searchSeveralQueryChunks(
 			// a vector-found result's Similarity is always a vector score.
 			result.Similarity = fusedResult.vectorSimilarity
 		}
-		response.Results = append(response.Results, result)
 	}
+	response.ranked = ranked
 	return response, searched, nil
 }
 

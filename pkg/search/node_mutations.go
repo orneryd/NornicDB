@@ -159,6 +159,13 @@ func (mutation identityMutation[ID]) startRead() storedRead {
 	return storedRead{taken: true, through: mutation.registry.pending[mutation.id], installed: lane.installed, populations: s.populations.Load()}
 }
 
+// nodesPending reports whether the index has still to take in a write of a node.
+func (s *Service) nodesPending() bool {
+	s.nodeMutationMu.Lock()
+	defer s.nodeMutationMu.Unlock()
+	return len(s.nodeMutations.pending) > 0
+}
+
 // NodeMutation is an opaque reservation for a node's next index mutation.
 // Keep the reservation with deferred work, including work already drained from
 // a queue. It belongs only to the service that issued it.

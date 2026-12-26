@@ -114,6 +114,8 @@ type searchContinuationState struct {
 	execution         *continuationExecution
 	// candidates is what the cursor's filter keeps of its decisions.
 	candidates *candidateMemories
+	// graph is the state of the graph in which the filter admitted all of results.
+	graph graphState
 }
 
 // SearchTextContinuation starts or resumes a progressively deepened canonical
@@ -288,7 +290,7 @@ func (s *Service) startTextContinuation(
 		// Its retrieval step must keep the whole candidate window, including
 		// rows beyond RerankTopK, for the continuation to admit later pages.
 		retrievalOptions := stepOptions
-		if request.Mode == SearchContinuationRanked && !stepOptions.Graph && !stepOptions.Relationships && !stepOptions.RerankEnabled {
+		if request.Mode == SearchContinuationRanked {
 			// Of a hit the cursor keeps no more than its rank; its page reads the node.
 			retrievalOptions.HitNodes = HitNodeIdentity
 		}
@@ -352,7 +354,7 @@ func (s *Service) startTextContinuation(
 	}
 	state := &searchContinuationState{
 		candidates: candidates,
-		response:   searchResponseMetadata(execution.response(initial)), results: compactResults,
+		response:   searchResponseMetadata(execution.response(initial)), results: compactResults, graph: initial.origin.graph,
 		seen: make(map[string]struct{}, len(initialResults)), execution: execution,
 		searchMethod: initial.SearchMethod, fallbackTriggered: initial.FallbackTriggered, fallbackReason: initial.FallbackReason,
 	}
@@ -390,6 +392,7 @@ func (s *Service) startTextContinuation(
 			return nil, false, err
 		}
 		state.results, rows = state.results[:execution.resultCount], rows[:execution.resultCount]
+		state.graph = state.graph.and(response.origin.graph)
 		state.response = searchResponseMetadata(execution.response(response))
 		state.searchMethod, state.fallbackTriggered, state.fallbackReason = response.SearchMethod, response.FallbackTriggered, response.FallbackReason
 		return rows, execution.status.terminal, nil
@@ -399,7 +402,7 @@ func (s *Service) startTextContinuation(
 		return nil, err
 	}
 	page, err := registry.Start(ctx, scope, ownStream(&searchMetadataStream{
-		Stream: stream, state: state, engine: s.searchReadEngine(ctx), authorizeNode: request.AuthorizeNode,
+		Stream: stream, state: state, service: s, opts: &ownedOptions, engine: s.searchReadEngine(ctx), authorizeNode: request.AuthorizeNode,
 		projection: newResultPropertyProjection(ownedOptions.IncludeProperties, ownedOptions.ExcludeProperties),
 	}), request.N)
 	if err != nil {
@@ -487,31 +490,50 @@ func (p *cachedTextPreparation) embedder(embedQuery EmbedQueryFunc) EmbedQueryFu
 type searchMetadataStream struct {
 	resultstream.Stream
 	state         *searchContinuationState
+	service       *Service
+	opts          *SearchOptions
 	engine        storage.Engine
 	authorizeNode NodeAuthorizationFunc
 	projection    resultPropertyProjection
 }
 
+// Pull returns the next n results. A hit that the filter no longer admits makes room for the
+// next one, as at the end of every search. One that is gone ends the cursor.
 func (s *searchMetadataStream) Pull(ctx context.Context, position uint64, n int) (*resultstream.Page, error) {
-	page, err := s.Stream.Pull(ctx, position, n)
-	if err != nil {
-		return nil, err
-	}
-	compact := make([]SearchResult, len(page.Rows))
-	for index := range page.Rows {
-		if len(page.Rows[index]) != 1 {
-			return nil, resultstream.ErrInvalidPosition
+	var results []SearchResult
+	first := position
+	var page *resultstream.Page
+	for {
+		var err error
+		if page, err = s.Stream.Pull(ctx, position, n-len(results)); err != nil {
+			return nil, err
 		}
-		result, ok := page.Rows[index][0].(SearchResult)
-		if !ok {
-			return nil, resultstream.ErrInvalidPosition
+		compact := make([]SearchResult, len(page.Rows))
+		for index := range page.Rows {
+			if len(page.Rows[index]) != 1 {
+				return nil, resultstream.ErrInvalidPosition
+			}
+			result, ok := page.Rows[index][0].(SearchResult)
+			if !ok {
+				return nil, resultstream.ErrInvalidPosition
+			}
+			compact[index] = result
 		}
-		compact[index] = result
+		more, err := s.current(ctx, compact)
+		if err != nil {
+			return nil, err
+		}
+		if results == nil {
+			results = more
+		} else {
+			results = append(results, more...)
+		}
+		if len(results) >= n || !page.HasMore || page.Next == position {
+			break
+		}
+		position = page.Next
 	}
-	results, err := hydrateContinuationResultsContext(ctx, s.engine, compact, s.authorizeNode, s.projection)
-	if err != nil {
-		return nil, err
-	}
+	page.Position = first
 	page.Rows = continuationRows(results)
 	s.state.mu.RLock()
 	response := s.state.response
@@ -530,6 +552,56 @@ func (s *searchMetadataStream) Pull(ctx context.Context, position uint64, n int)
 	}
 	s.state.mu.RUnlock()
 	return page, nil
+}
+
+// current is the hits compact as they are now, without those the filter no longer admits.
+func (s *searchMetadataStream) current(ctx context.Context, compact []SearchResult) ([]SearchResult, error) {
+	s.state.mu.RLock()
+	judged := s.state.graph
+	s.state.mu.RUnlock()
+	opts := *s.opts
+	opts.HitNodes, opts.SkipMatches, opts.hitsUnread = HitNodeWhole, true, false // it has its matches
+	images := &continuationImages{nodes: make(map[storage.NodeID]*storage.Node, len(compact)), edges: make(map[string]*storage.Edge)}
+	unchanged, excluded := judged.unchanged(s.service.engine), make(map[int]bool)
+	var ids []storage.NodeID
+	var positions []int
+	for index := range compact {
+		if !compact[index].relationshipHit {
+			ids, positions = append(ids, compact[index].NodeID), append(positions, index)
+			continue
+		}
+		id := storage.EdgeID(compact[index].ID)
+		var edge *storage.Edge
+		var err error
+		if unchanged {
+			edge, err = ReadHit(ctx, id, s.engine.GetEdge)
+		} else {
+			edge, excluded[index], err = s.service.admittedRelationship(ctx, &opts, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		images.edges[compact[index].ID] = edge
+	}
+	if len(ids) > 0 {
+		now, err := s.service.hitsNow(ctx, &opts, judged, ids, nil)
+		if err != nil {
+			return nil, err
+		}
+		for position, index := range positions {
+			if node := now.nodes[position]; node != nil {
+				images.nodes[ids[position]] = node
+			}
+			excluded[index] = now.excluded != nil && now.excluded[position]
+		}
+	}
+	kept := compact[:0]
+	for index := range compact {
+		if !excluded[index] {
+			kept = append(kept, compact[index])
+		}
+	}
+	return hydrateContinuationResultsContext(ctx, s.engine, kept, s.authorizeNode, s.projection, images)
 }
 
 func (s *searchMetadataStream) RetainedBytes() int64 {

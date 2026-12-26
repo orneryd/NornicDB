@@ -378,6 +378,7 @@ var comparedReads = map[string]string{
 	"Search":                    "",
 	"VectorSearchCandidates":    "",
 	"vectorQueryNodes":          "",
+	"fusedResults":              "",
 	"VectorQueryRelationships":  "",
 	"SearchRelationships":       "reads the relationship search, built from storage",
 	"ReadFulltextDocuments":     "reads documents acquired from storage",

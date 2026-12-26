@@ -181,6 +181,11 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 	if err != nil {
 		return nil
 	}
+	// Equal scores in the order of a node's chunks, whatever was scored beside them: the
+	// key of a higher chunk is longer, or greater at the same length.
+	slices.SortStableFunc(scored, func(left, right ScoredCandidate) int {
+		return cmp.Or(cmp.Compare(right.Score, left.Score), cmp.Compare(len(left.ID), len(right.ID)), cmp.Compare(left.ID, right.ID))
+	})
 	chunkScores := make(map[int][]ScoredCandidate, len(hits))
 	for _, candidate := range scored { // best first
 		nodeID, ok := vectorEntryOwner(candidate.ID)

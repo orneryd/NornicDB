@@ -21,10 +21,15 @@ func (c *graphCandidate) key() string {
 	return graphResultKey(&c.result)
 }
 
+// isRelationship reports whether the result is a relationship, whole or compact.
+func (result *SearchResult) isRelationship() bool {
+	return result.Relationship != nil || result.relationshipHit
+}
+
 // graphResultKey tells a relationship result from a node result with the
 // same ID: node and relationship IDs are separate spaces.
 func graphResultKey(result *SearchResult) string {
-	if result.Relationship != nil || result.relationshipHit {
+	if result.isRelationship() {
 		return "\x00r" + result.ID
 	}
 	return result.ID
@@ -38,8 +43,15 @@ func graphResultKey(result *SearchResult) string {
 // different statistics, are ranked by interleaving the two rankings (the first
 // node hit, the first relationship hit, …). The two rankings are fused by
 // reciprocal rank, and a requested rerank orders the fused pool's top
-// candidates in one call.
+// candidates in one call. Only the nodes it ranks and those returned are read.
 func (s *Service) searchGraph(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (*SearchResponse, error) {
+	return endSearch(ctx, opts, func(ctx context.Context, opts *SearchOptions) (*SearchResponse, error) {
+		return s.rankGraph(ctx, query, embedding, opts)
+	})
+}
+
+// rankGraph ranks the hits of a graph search.
+func (s *Service) rankGraph(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (*SearchResponse, error) {
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 10
@@ -51,10 +63,18 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 	kindOpts.Limit = depth
 	kindOpts.RerankEnabled = false
 	kindOpts.MMREnabled = false
-	nodes, err := s.Search(ctx, query, embedding, &kindOpts)
+	kindOpts.HitPage = 0
+	nodeOpts := kindOpts
+	nodeOpts.hitsUnread = true
+	if nodeOpts.candidates == nil {
+		nodeOpts.candidates = &candidateMemory{}
+	}
+	ctx = s.withCandidates(ctx, &nodeOpts)
+	nodes, err := s.Search(ctx, query, embedding, &nodeOpts)
 	if err != nil {
 		return nil, err
 	}
+	graph, more := nodes.origin.graph, len(nodes.Results) >= depth
 	var relationships []SearchResult
 	if s.RelationshipSearchEnabled() {
 		relationshipOpts := kindOpts
@@ -65,6 +85,19 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 			return nil, err
 		}
 		relationships = response.Results
+		graph, more = graph.and(response.origin.graph), more || len(relationships) >= depth
+	}
+	// rankingOf is what candidates are for the end of the search.
+	question := &hitMatchQuery{text: query, embedding: embedding, hybrid: true}
+	rankingOf := func(candidates []*graphCandidate) *ranking {
+		ranked := &ranking{
+			service: s, ids: make([]storage.NodeID, len(candidates)), found: make([]SearchResult, len(candidates)), questions: make([]*hitMatchQuery, len(candidates)),
+			page: min(limit, len(candidates)), more: more, candidates: nodeOpts.candidates, graph: graph,
+		}
+		for index, candidate := range candidates {
+			ranked.ids[index], ranked.found[index], ranked.questions[index] = candidate.result.NodeID, candidate.result, question
+		}
+		return ranked
 	}
 
 	rrfK := opts.RRFK
@@ -166,10 +199,25 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 	reranked := false
 	if opts.RerankEnabled {
 		var outcome rerankOutcome
-		var err error
+		if !opts.SkipMatches { // a passage for the reranker is centred on what matched
+			top := graphRerankTop(pool, opts)
+			hits, still, _, _, err := rankingOf(pool[:top]).fusedResults(ctx, &nodeOpts, 0, top)
+			if err != nil {
+				return nil, err
+			}
+			kept := make([]*graphCandidate, 0, len(pool))
+			for index, candidate := range pool[:top] {
+				if candidate.result = hits[index]; still[index] {
+					kept = append(kept, candidate)
+				}
+			}
+			pool = append(kept, pool[top:]...)
+		}
+		candidates := len(pool)
 		if pool, outcome, err = s.rerankGraphPool(ctx, query, pool, opts); err != nil {
 			return nil, err
 		}
+		more = more || len(pool) < candidates // it returns no more than the limit
 		reranked = outcome.Method == rerankMethodApplied
 		if outcome.FallbackTriggered {
 			response.FallbackTriggered, response.FallbackReason = true, outcome.FallbackReason
@@ -186,21 +234,24 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 	}
 	response.rerankApplied = reranked
 	response.rerankOrderOwned = opts.RerankEnabled
-	results := make([]SearchResult, 0, min(limit, len(pool)))
-	for _, candidate := range pool {
-		if len(results) >= limit {
-			break
-		}
-		result := candidate.result
+	ranked := rankingOf(pool)
+	ranked.score = func(index int, result *SearchResult) {
+		candidate := pool[index]
 		result.RRFScore, result.VectorRank, result.BM25Rank = candidate.rrf, candidate.vectorRank, candidate.bm25Rank
 		if !reranked {
 			result.Score = candidate.rrf
 		}
-		results = append(results, result)
 	}
-	response.Results = results
-	response.Returned = len(results)
+	response.ranked, response.Results = ranked, make([]SearchResult, 0, ranked.page)
 	return response, nil
+}
+
+// graphRerankTop is how many candidates of pool a reranker gets.
+func graphRerankTop(pool []*graphCandidate, opts *SearchOptions) int {
+	if opts.RerankTopK > 0 {
+		return min(opts.RerankTopK, len(pool))
+	}
+	return len(pool)
 }
 
 // rerankGraphPool orders a graph search's fused candidates with the
@@ -219,10 +270,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 	if len(pool) == 0 {
 		return pool, s.runRerank(ctx, reranker, query, nil, rerankRunOptions{resultLimit: opts.Limit}), nil
 	}
-	top := len(pool)
-	if opts.RerankTopK > 0 && top > opts.RerankTopK {
-		top = opts.RerankTopK
-	}
+	top := graphRerankTop(pool, opts)
 	maxChars := effectiveRerankMaxChars(opts)
 	var ids []storage.NodeID
 	for _, candidate := range pool[:top] {
@@ -230,8 +278,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 			ids = append(ids, storage.NodeID(searchResultID(candidate.result)))
 		}
 	}
-	readCtx, err := s.withRerankNodes(ctx, ids)
-	if err != nil {
+	if err := s.readRerankNodes(ctx, ids, make(map[string]bool)); err != nil {
 		return nil, rerankOutcome{}, err
 	}
 	byKey := make(map[string]*graphCandidate, len(pool))
@@ -241,7 +288,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 		byKey[key] = candidate
 		text := ""
 		if index < top {
-			if text, err = s.graphRerankContent(readCtx, &candidate.result, query, maxChars); err != nil {
+			if text, err = s.graphRerankContent(ctx, &candidate.result, query, maxChars); err != nil {
 				return nil, rerankOutcome{}, err
 			}
 		}

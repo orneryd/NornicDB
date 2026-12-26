@@ -230,8 +230,8 @@ func TestFailedHitReadFailsTheStatement(t *testing.T) {
 		"MATCH (a)-[r:CITES]->(b) WITH r, b, vector.similarity.cosine(r.position, [1.0, 1.0]) AS score RETURN b.title AS title, score ORDER BY score DESC LIMIT 10": {reads: "node 6, relationship 3", gone: "r0", left: 2},
 
 		"CALL db.retrieveRelationships({query: 'common', limit: 10}) " + between:                                                                                     one("nodes 1, relationship 3", 3),
-		"CALL db.retrieveGraph({query: 'common', limit: 10, minRRFScore: 0}) YIELD kind, node, relationship, start, end RETURN kind, node, relationship, start, end": one("nodes 2, relationship 3", 6),
-		"CALL db.retrieveGraph({query: 'common', limit: 10, minRRFScore: 0, n: 10})":                                                                                 one("nodes 4, relationship 9", 1),
+		"CALL db.retrieveGraph({query: 'common', limit: 10, minRRFScore: 0}) YIELD kind, node, relationship, start, end RETURN kind, node, relationship, start, end": one("nodes 2, relationship 3, selection 1", 6),
+		"CALL db.retrieveGraph({query: 'common', limit: 10, minRRFScore: 0, n: 10})":                                                                                 one("nodes 4, relationship 9, selection 1", 1),
 	} {
 		t.Run(statement, func(t *testing.T) {
 			if want.gone == "" {

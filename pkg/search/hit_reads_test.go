@@ -44,6 +44,9 @@ type hitReads struct {
 	late   bool   // a selection returns its first node before it fails
 	onFail func() // called before the read fails
 	gone   string
+
+	change   func() // called before the read changeAt, from 1
+	changeAt int
 }
 
 func (r *hitReads) GetInnerEngine() storage.Engine { return r.NamespacedEngine }
@@ -56,6 +59,9 @@ func (r *hitReads) read(kind string) error {
 		return nil
 	}
 	r.seen = append(r.seen, kind)
+	if r.change != nil && len(r.seen) == r.changeAt {
+		r.change()
+	}
 	if len(r.seen) != r.fail {
 		return nil
 	}
@@ -410,10 +416,10 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"sees some properties, relationships, unknown fields": {reads: "node 14, relationship 7", user: "some properties", gone: "r0", ask: search("common", nil, relationships), prepare: func(s *Service) {
 			clear(s.relationshipSearch().fulltext.(*FulltextIndexV2).fieldDocuments)
 		}},
-		"nodes and relationships, reranker": {reads: "bodies 2, relationship 6", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
+		"nodes and relationships, reranker": {reads: "bodies 1, relationship 6, selection 1", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
 
 		"page":                  {reads: "bodies 2", ask: page(nil, HitNodeWhole, nil)},
-		"page of relationships": {reads: "bodies 1, relationship 6", gone: "r0", ask: page(relationships, HitNodeWhole, nil)},
+		"page of relationships": {reads: "relationship 6", gone: "r0", ask: page(relationships, HitNodeWhole, nil)},
 		"page, reranker": {reads: "bodies 2, selection 1", ask: page(func(o *SearchOptions) { o.RerankEnabled = true }, HitNodeIdentity,
 			func(context.Context, string) ([]float32, error) { return vector, nil })},
 	} {
