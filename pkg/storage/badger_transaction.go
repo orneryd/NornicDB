@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -187,6 +188,21 @@ type BadgerTransaction struct {
 	commitLease          *writeBarrierLease
 	commitCountsHeld     bool
 	commitEdgeTypeCounts bool
+	// What else the commit in progress has acquired for the transaction, each
+	// recorded where it is acquired and cleared where the commit settles it. The
+	// end of the transaction gives back the rest (giveBackCommitLocked), so no
+	// caller keeps a deferred cleanup that reads the transaction. versionWriter
+	// is the native transaction the MVCC version is reserved under,
+	// countersWriter the one whose dictionary entries are being committed, and
+	// handover the commit being put together for the write-behind buffer.
+	versionWriter  *badger.Txn
+	countersWriter *badger.Txn
+	handover       *bufferedCommit
+	// buffered is set the moment the write-behind buffer has taken the commit.
+	// counterMax are the numeric-ID high-water marks a written commit still owes
+	// the store (nodes, relationships).
+	buffered   bool
+	counterMax [2]uint64
 
 	// Parent engine for constraint validation
 	engine *BadgerEngine
@@ -227,14 +243,11 @@ type BadgerTransaction struct {
 	// still keeps is not decoded again for byte-identical stored bytes.
 	// Released at close.
 	chunkDecodes embeddingChunkDecodes
-	// readingWriteTarget is set while UpdateGraphNode reads its target's
+	// readingWriteTarget is set while an update or a delete reads its target's
 	// committed predecessor. Of the transaction's own reads, only that read
 	// uses chunkDecodes, and only when it reads the pinned snapshot
 	// (readPinnedSnapshotNodeLocked) with vectors.
 	readingWriteTarget bool
-	// Only populated while reading an update target and cleared before staging.
-	chunkReadSource   *Node
-	chunkSourceReadTS uint64
 	// embeddingAbsence is this transaction's one retained "the pinned snapshot
 	// holds no embedding record" proof, with the count of the node reads that
 	// may take it (snapshotEmbeddingAbsence.recordsAbsent). It is keyed by that
@@ -286,6 +299,8 @@ type BadgerTransaction struct {
 	snapshotOutgoingAdjacency snapshotAdjacencyCache
 	snapshotIncomingAdjacency snapshotAdjacencyCache
 	operations                []Operation
+	// endedOperations is how many operations the transaction had when it ended.
+	endedOperations int
 	// Lazy index of live create operations in operations[:createsIndexedThrough].
 	pendingCreatePositions map[NodeID]int
 	createsIndexedThrough  int
@@ -326,11 +341,6 @@ type BadgerTransaction struct {
 	// the session-end flush without weakening the durability contract users
 	// actually rely on (explicit tx commit and session close).
 	commitMode EntityCommitMode
-	// bufferedStagingTransferred marks a commit that handed its staged maps
-	// and operations to the write-behind buffer (commitBufferedLocked);
-	// closeLocked then drops them instead of allocating fresh maps the
-	// dead transaction will never use.
-	bufferedStagingTransferred bool
 	// Prepared images are immutable while the detached native continuation
 	// retains entity authority. Reuse them for buffered publication accounting.
 	preparedEntityCommit *PreparedEntityCommit
@@ -559,7 +569,34 @@ func (tx *BadgerTransaction) IsActive() bool {
 	return tx.clientOwnershipError(transactionRead) == nil && tx.Status == TxStatusActive
 }
 
-func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
+// closeLocked ends the transaction. It is the one end of every path: COMMIT by
+// either route, a refused or aborted commit, ROLLBACK, an expired snapshot, and
+// a commit left by a panic.
+//
+// It first gives back everything that needs the transaction's parts, in this
+// order: what its commit acquired, its dictionary entries, its native
+// transaction and snapshots, its locks and admissions. Only then does it let go
+// of the parts themselves, so whoever keeps the ended transaction keeps none of
+// them. Locks a commit holds for the length of its own call (entity and value
+// authority, write order, notifications) are that call's, held as values. The
+// error is that of a large commit whose written portions could not be rolled
+// back; it is reported here, and a failed commit returns it too.
+//
+// A commit that has been published cannot be given back. Whoever ends its
+// transaction then, a panic included, completes it: it is committed.
+func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) error {
+	if tx.publishedLocked() {
+		status, closedErr = TxStatusCommitted, nil
+		tx.completeLeftCommitLocked()
+	}
+	abortErr := tx.giveBackCommitLocked()
+	if abortErr != nil {
+		tx.engine.log.Error("rolling back a failed large commit failed; storage refuses writes until restart",
+			"subsystem", "transaction",
+			"transaction_id", tx.ID,
+			slog.Any("rollback_error", abortErr),
+		)
+	}
 	tx.mutationSources = mutationSourceDependencies{}
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
@@ -598,29 +635,6 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	tx.releaseMergeAdmissionLocked()
 	tx.releaseEntityWriteLocksLocked()
 	tx.releaseWriteBarrierLocked()
-	tx.clearSnapshotCachesLocked()
-	tx.chunkDecodes.release()
-	tx.pendingAdjacency = nil
-	if tx.bufferedStagingTransferred {
-		// The write-behind buffer owns the staged state; the transaction is
-		// dead after close, so leaving the fields nil saves six fresh-map
-		// allocations per buffered autocommit.
-		tx.pendingWrites = nil
-		tx.pendingDeletes = nil
-		tx.pendingLabelCountDeltas = nil
-		tx.pendingNodeCountDelta = 0
-		tx.pendingEdgeTypeCountDeltas = nil
-		tx.pendingEdgeTypeLabelCountDeltas = nil
-	} else {
-		tx.pendingWrites = make(map[string][]byte)
-		tx.pendingDeletes = make(map[string]bool)
-		tx.pendingLabelCountDeltas = make(map[namespaceLabel]int64)
-		tx.pendingNodeCountDelta = 0
-		tx.pendingEdgeTypeCountDeltas = make(map[namespaceEdgeType]int64)
-		tx.pendingEdgeTypeLabelCountDeltas = make(map[edgeTypeLabelDelta]int64)
-	}
-	tx.Status = status
-	tx.closedErr = closedErr
 	tx.releaseSnapshotReaderLocked()
 	if schema := tx.schemaAdmission; schema != nil {
 		tx.schemaAdmission = nil
@@ -630,6 +644,66 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	if admission := tx.walMutationAdmission; admission != nil {
 		tx.walMutationAdmission = nil
 		admission.releaseHeld()
+	}
+
+	// Neither its commit nor its discard empties Badger's own transaction, which
+	// keeps every encoded body it was given.
+	tx.badgerTx = nil
+	tx.clearSnapshotCachesLocked()
+	tx.chunkDecodes.release()
+	tx.releaseStagedImagesLocked()
+	tx.pendingLabelCountDeltas = nil
+	tx.pendingNodeCountDelta = 0
+	tx.pendingEdgeTypeCountDeltas = nil
+	tx.pendingEdgeTypeLabelCountDeltas = nil
+	tx.Status = status
+	tx.closedErr = closedErr
+	return abortErr
+}
+
+// publishedLocked reports that the transaction's commit can no longer be taken
+// back: its writer published it, or the write-behind buffer took it.
+func (tx *BadgerTransaction) publishedLocked() bool {
+	return tx.buffered || tx.commitW != nil && tx.commitW.published
+}
+
+// giveBackCommitLocked returns what a commit in progress acquired for the
+// transaction and has not settled itself. A completed commit has settled all of
+// it but its version, whose retirement is the same either way.
+func (tx *BadgerTransaction) giveBackCommitLocked() error {
+	var abortErr error
+	published := tx.publishedLocked()
+	if writer := tx.commitW; writer != nil {
+		tx.commitW = nil
+		abortErr = writer.abort()
+	}
+	tx.releaseEdgeTypeCountLockLocked()
+	tx.endChangeCaptureLocked(published)
+	tx.retireCommitVersionLocked()
+	if writer := tx.countersWriter; writer != nil {
+		tx.countersWriter = nil
+		tx.engine.idDict.discardTxnCounters(writer)
+	}
+	if commit := tx.handover; commit != nil {
+		tx.handover = nil
+		commit.abandon(tx.engine)
+	}
+	return abortErr
+}
+
+// reserveCommitVersionLocked allocates the commit's MVCC version under the
+// transaction's present native transaction.
+func (tx *BadgerTransaction) reserveCommitVersionLocked(ctx context.Context) (MVCCVersion, error) {
+	tx.versionWriter = tx.badgerTx
+	return tx.engine.allocateMVCCVersion(ctx, tx.badgerTx, tx.namespace, time.Now())
+}
+
+// retireCommitVersionLocked retires the reserved version: its commit is
+// published, or it failed.
+func (tx *BadgerTransaction) retireCommitVersionLocked() {
+	if writer := tx.versionWriter; writer != nil {
+		tx.versionWriter = nil
+		tx.engine.mvccReservations.publishTxn(writer)
 	}
 }
 
@@ -1163,7 +1237,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// Check if node exists
 	var oldNode *Node
 	anchorEligible := false
-	var chunkReadTS uint64
 	createOpIdx := -1
 	pending, priorStaged := tx.pendingNodes[node.ID]
 	if priorStaged {
@@ -1173,18 +1246,7 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		createOpIdx = tx.pendingCreateNodeOperationIndexLocked(node.ID)
 	} else {
 		var err error
-		tx.readingWriteTarget = true
-		if committedImage {
-			oldNode, err = tx.getCommittedNodeReadLocked(ctx, node.ID, true, storedRead)
-		} else {
-			oldNode, err = tx.getCommittedNodeLocked(ctx, node.ID)
-		}
-		tx.readingWriteTarget = false
-		if oldNode != nil && tx.chunkReadSource == oldNode {
-			chunkReadTS = tx.chunkSourceReadTS
-		}
-		tx.chunkReadSource = nil
-		tx.chunkSourceReadTS = 0
+		oldNode, err = tx.readWriteTargetLocked(ctx, node.ID)
 		if err == ErrNotFound {
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
@@ -1308,12 +1370,11 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// relationships stored at it then.
 
 	// Track for read-your-writes
-	var nodeCopy *Node
-	if carriedVectors {
-		nodeCopy = copyNodeWithChunks(node, oldNode.ChunkEmbeddings)
-	} else {
-		nodeCopy = copyNode(node)
+	chunks := oldNode.ChunkEmbeddings
+	if !carriedVectors {
+		chunks = copyChunkVectors(node.ChunkEmbeddings)
 	}
+	nodeCopy := privateImage(node, chunks, oldNode.Properties)
 	if body != node {
 		// The codec promoted a body-only image; the pending full image must
 		// carry the same stored origin, including when it carries vectors.
@@ -1337,9 +1398,10 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 
 	// Predecessor validation reads labels and properties from the caller's
 	// immutable observation. Keep its provenance without retaining the
-	// caller's vectors or embedding publication state.
+	// caller's vectors or embedding publication state. An observation of the
+	// very version staging read is that predecessor: one image serves both.
 	var observed *Node
-	if before := updateRequest.Before; before != nil {
+	if before := updateRequest.Before; before != nil && !(anchorEligible && before.readsSameStoredBody(oldNode)) {
 		observed = &Node{ID: before.ID, Labels: before.Labels, Properties: before.Properties}
 		observed.SetRuntimeMetadata(before.RuntimeMetadata())
 	}
@@ -1351,8 +1413,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		OldNode:            oldNode,
 		nodeObservedBefore: observed,
 		nodeAnchorEligible: anchorEligible,
-		nodePriorStaged:    priorStaged,
-		chunkSourceReadTS:  chunkReadTS,
 	})
 
 	return nil
@@ -1576,10 +1636,11 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 	// Capture old node state for constraint bookkeeping (e.g., unique value unregister).
 	var oldNode *Node
 	if pending, exists := tx.pendingNodes[nodeID]; exists {
-		oldNode = copyNode(pending)
+		// As in updateGraphNode, the pending image belongs to the transaction.
+		oldNode = pending
 	} else {
 		var err error
-		oldNode, err = tx.getCommittedNodeLocked(ctx, nodeID)
+		oldNode, err = tx.readWriteTargetLocked(ctx, nodeID)
 		if err == ErrNotFound {
 			return ErrNotFound
 		}
@@ -2346,7 +2407,11 @@ func (tx *BadgerTransaction) OperationCount() int {
 	defer tx.mu.Unlock()
 	// A RejectConnected deletion left for the commit to finish counts:
 	// the commit deletes the node or fails.
-	return len(tx.operations) + len(tx.connectedDeletes)
+	return tx.operationCountLocked()
+}
+
+func (tx *BadgerTransaction) operationCountLocked() int {
+	return tx.endedOperations + len(tx.operations) + len(tx.connectedDeletes)
 }
 
 // RequiresCommitValidation reports whether a transaction with no physical

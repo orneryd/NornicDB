@@ -73,6 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RETURN lpad('x', 1000000000000, '0')` ended the server, and no limit stopped it.
 - A negative `offset` for all nodes or all relationships in GraphQL is an error, as
   a negative `limit` is. It ended in an internal error.
+- **A large transaction needs less memory for nodes with long texts or lists.**
+  Changing one small property of a node, or deleting it, made several copies of all
+  its properties while the transaction was open and during its COMMIT. The
+  transaction now holds an unchanged text or list of a node once, the count of nodes
+  and relationships uses the images the transaction already holds, and a unique
+  value that does not change needs no lock of its own. When it ends, the transaction
+  lets go of its images and encoded records, even if a client keeps it. What a
+  transaction sees, its conflicts and the journal's format are unchanged.
 
 ### Performance
 

@@ -223,7 +223,7 @@ func TestLargeCommitFinalBatchSelectionAfterIntentDeleteSpill(t *testing.T) {
 	lc.cacheScope = func() cacheWriteScope {
 		return cacheWriteScope{known: true, facts: finalScopeStaticFacts{{NodeID: "test:spill", Label: finalScopeLabel}}}
 	}
-	require.NoError(t, lc.finish(w))
+	require.NoError(t, lc.finish(w, nil, nil))
 	stopBatches()
 	stopActions()
 
@@ -480,7 +480,7 @@ func TestLargeCommitWithoutScopeProviderStillInvalidatesOnEveryBatch(t *testing.
 	require.NoError(t, w.write(ctx, func(txn *badger.Txn) error { return txn.Set([]byte("test:noscope-a"), []byte("a")) }))
 	require.NoError(t, w.flush(ctx))
 	require.NoError(t, w.write(ctx, func(txn *badger.Txn) error { return txn.Set([]byte("test:noscope-b"), []byte("b")) }))
-	require.NoError(t, lc.finish(w))
+	require.NoError(t, lc.finish(w, nil, nil))
 	stopBatches()
 	stopActions()
 
