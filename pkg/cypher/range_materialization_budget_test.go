@@ -132,7 +132,8 @@ func TestRangeProgressionScalarBounds(t *testing.T) {
 }
 
 func BenchmarkRangeProjectionSize(b *testing.B) {
-	executor := NewStorageExecutor(newTestMemoryEngine(b))
+	// Keep query results uncached so every iteration evaluates the range.
+	executor := NewStorageExecutor(newTestMemoryEngine(b), QueryCachePolicy{})
 	params := map[string]interface{}{"end": int64(4096)}
 	const stmt = "RETURN size(range(1, $end)) AS value"
 	b.ReportAllocs()
