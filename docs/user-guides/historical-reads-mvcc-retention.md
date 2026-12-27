@@ -22,9 +22,9 @@ MVCC history enables:
 
 Important behavior:
 
-- the current head is always preserved
+- live heads are always preserved
 - search indexes stay current-only; pruning historical versions does not change current search results
-- retention settings define the default pruning policy, but they do not start a background pruning job by themselves
+- the enabled lifecycle manager periodically prunes history and deleted entity metadata, including for stores that keep no historical versions
 
 ## Isolation and Snapshot Semantics
 
@@ -190,10 +190,10 @@ NornicDB tracks a retained floor per logical key. In documentation and operation
 
 Guaranteed behavior:
 
-- the current head is always preserved
-- pruning rewrites the persisted head metadata with a retained floor anchor
+- pruning preserves live heads and records a retained floor for their history
 - snapshot reads at or above the retained floor continue to resolve correctly
-- tombstone-chain compaction is only allowed when there are no active MVCC snapshot readers and no age-based protection keeping older tombstones alive
+- after a deletion's age protection expires and applicable readers finish, pruning removes its history, adjacency records, and stored numeric ID binding
+- the numeric ID becomes reusable after the freelist grace period
 
 Important non-guarantees:
 

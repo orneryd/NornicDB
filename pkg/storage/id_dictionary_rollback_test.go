@@ -81,20 +81,28 @@ func TestIDDictionaryPendingEntries(t *testing.T) {
 	require.Empty(t, d.txnCounters[third])
 	third.Discard()
 
-	// Deleting an entry drops its mark; marking an unknown txn is a no-op.
+	// Retirement staging must leave the pending owner in place until the
+	// transaction has an outcome. An abandoned writer removes its own marks.
 	fourth := newTxn()
-	_, err = resolveOrAllocateNumericIDInTxn(d, fourth, NodeID("p:gone"))
+	goneNodeNum, err := resolveOrAllocateNumericIDInTxn(d, fourth, NodeID("p:gone"))
 	require.NoError(t, err)
-	_, err = resolveOrAllocateNumericIDInTxn(d, fourth, EdgeID("p:gone-e"))
+	goneEdgeNum, err := resolveOrAllocateNumericIDInTxn(d, fourth, EdgeID("p:gone-e"))
 	require.NoError(t, err)
-	require.NoError(t, deleteIDEntryInTxn(fourth, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, "p:gone", 0, idPairByString))
-	require.NoError(t, deleteIDEntryInTxn(fourth, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, "p:gone-e", 0, idPairByString))
+	retired, err := d.stageRetiredNumber(fourth, freelistKindNode, goneNodeNum)
+	require.NoError(t, err)
+	require.True(t, retired)
+	retired, err = d.stageRetiredNumber(fourth, freelistKindEdge, goneEdgeNum)
+	require.NoError(t, err)
+	require.True(t, retired)
 	n, e = pending("p:gone", "p:gone-e")
-	require.False(t, n)
-	require.False(t, e)
+	require.True(t, n)
+	require.True(t, e)
 	d.markTxnCommitted(fourth)
 	d.discardTxnCounters(fourth)
 	fourth.Discard()
+	n, e = pending("p:gone", "p:gone-e")
+	require.False(t, n)
+	require.False(t, e)
 }
 
 // Two writers allocating the same ID: the one that loses the race adopts

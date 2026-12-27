@@ -313,8 +313,9 @@ type BadgerTransaction struct {
 
 	// Buffered writes - collected during transaction, flushed at commit
 	// This batches all writes together for better performance while maintaining ACID guarantees
-	pendingWrites  map[string][]byte // key -> value for Set operations
-	pendingDeletes map[string]bool   // key -> true for Delete operations
+	pendingWrites    map[string][]byte // key -> value for Set operations
+	pendingDeletes   map[string]bool   // key -> true for Delete operations
+	reusedNumericIDs map[entityWriteLockIdentity]uint64
 	// pendingLabelCountDeltas keeps derived count metadata out of Badger's
 	// optimistic user transaction. Independent node writes commonly share a
 	// label, but they must not conflict merely because their derived counters
@@ -1156,6 +1157,9 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	// materializes an image, including zero timestamps, rather than a new create.
 	if !tx.acceptedApplication {
 		initializeCreationTimes(&node.CreatedAt, &node.UpdatedAt)
+	}
+	if !fresh {
+		tx.recordReusedNumericID(bufferedNodeEntity, string(node.ID))
 	}
 	// Serialize node (may store embeddings separately if too large)
 	_, embeddingsSeparate, err := tx.engine.writeCreatedNode(tx.badgerTx, tx.staged(), nodeKey(node.ID), node)
@@ -2016,6 +2020,9 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 		initializeCreationTimes(&edge.CreatedAt, &edge.UpdatedAt)
 	}
 	tx.engine.NotePropertyKeysInNamespace(namespaceForEdgeID(edge.ID), edge.Properties)
+	if !minted && tx.offlineImport == nil {
+		tx.recordReusedNumericID(bufferedEdgeEntity, string(edge.ID))
+	}
 	delete(tx.cancelledEdgeWrites, edge.ID)
 	_, recreated := tx.deletedEdges[edge.ID]
 	if !recreated && len(edge.Properties) == 0 && !tx.engine.GetSchema().HasWriteRules() {

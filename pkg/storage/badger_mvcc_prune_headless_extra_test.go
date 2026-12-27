@@ -29,25 +29,14 @@ func TestBadgerEngine_PruneMVCCKeyspace_HeadlessLogicalKeyFallback(t *testing.T)
 
 	// No head exists, so prune must synthesize one from latest record (v2 tombstone)
 	// and compact away older versions for this logical key.
-	var deleted int64
-	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		var err error
-		deleted, _, err = engine.pruneMVCCKeyspaceInTxn(
-			context.Background(),
-			txn,
-			[]byte{prefixMVCCNode},
-			MVCCPruneOptions{MaxVersionsPerKey: 1},
-			nil,
-			0,
-		)
-		return err
-	}))
-	require.GreaterOrEqual(t, deleted, int64(1))
+	deleted, err := engine.PruneMVCCVersions(t.Context(), MVCCPruneOptions{MaxVersionsPerKey: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, deleted)
 
-	// Latest tombstone marker should remain.
+	// The synthetic tombstone head makes both versions reclaimable.
 	require.NoError(t, engine.withView(func(txn *badger.Txn) error {
 		_, err := txn.Get(mvccNodeVersionKey(numID, v2))
-		require.NoError(t, err)
+		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		_, err = txn.Get(mvccNodeVersionKey(numID, v1))
 		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		return nil

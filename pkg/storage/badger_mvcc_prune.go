@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sort"
@@ -55,6 +56,57 @@ import (
 // mvccPruneBatchKeys bounds the keys one batch decides and commits.
 const mvccPruneBatchKeys = 64
 
+// Relationship endpoints are stored node-first. Remember which numbers remain
+// referenced after the two directional walks, so each entity can be retired
+// without rescanning either direction. Pages allocate one bit per number in
+// populated regions and no space for an empty range of numbers.
+type mvccAdjacencyReferences map[uint64]*[16]uint64
+
+func (refs mvccAdjacencyReferences) add(num uint64) {
+	page := refs[num>>10]
+	if page == nil {
+		page = new([16]uint64)
+		refs[num>>10] = page
+	}
+	page[(num>>6)&15] |= uint64(1) << (num & 63)
+}
+
+func (refs mvccAdjacencyReferences) has(num uint64) bool {
+	page := refs[num>>10]
+	return page != nil && page[(num>>6)&15]&(uint64(1)<<(num&63)) != 0
+}
+
+type mvccPruneRetirement struct {
+	// Only a deletion already published when the sweep started can use its
+	// absence proof. New deletions are considered on the next sweep.
+	cut   uint64
+	nodes mvccAdjacencyReferences
+	edges mvccAdjacencyReferences
+}
+
+func (b *BadgerEngine) beginMVCCPruneRetirement() *mvccPruneRetirement {
+	return &mvccPruneRetirement{
+		cut:   b.db.oracle.published.Load(),
+		nodes: make(mvccAdjacencyReferences),
+		edges: make(mvccAdjacencyReferences),
+	}
+}
+
+func (r *mvccPruneRetirement) retainAdjacency(logical []byte) {
+	r.nodes.add(binary.BigEndian.Uint64(logical[1:9]))
+	r.edges.add(binary.BigEndian.Uint64(logical[9:17]))
+}
+
+func (r *mvccPruneRetirement) references(logical []byte) bool {
+	num := binary.BigEndian.Uint64(logical[1:9])
+	if logical[0] == prefixMVCCNode {
+		return r.nodes.has(num)
+	}
+	return r.edges.has(num)
+}
+
+var mvccPruneKinds = [...]byte{prefixMVCCOutgoingAdj, prefixMVCCIncomingAdj, prefixMVCCNode, prefixMVCCEdge}
+
 // mvccPrunePendingShare bounds how long found work waits: in a budgeted pass,
 // candidates are committed at the first key boundary after
 // MaxRuntime/mvccPrunePendingShare has passed since the first of them was
@@ -87,14 +139,20 @@ type mvccPruneCursor struct {
 	debtKeys      int64
 	namespaceDebt map[string]MVCCPruneNamespaceDebt
 	topDebt       []MVCCLifecycleDebtKey
+	retirement    *mvccPruneRetirement
 	kind          int
 	after         []byte
 }
 
 // mvccPruneReaders is one step's view of the registered snapshot readers.
 type mvccPruneReaders struct {
-	pinned int64 // retained by readers in the current logical-key attempt
-	freed  int64 // version value bytes deleted in the committed key attempt
+	pinned           int64 // retained by readers in the current logical-key attempt
+	freed            int64 // version value bytes deleted in the committed key attempt
+	oldestPhysical   uint64
+	retirement       *mvccPruneRetirement
+	adjacencyRemains bool
+	retired          mvccRetiredID
+	floor            [9]byte
 	// any: at least one reader is registered.
 	any bool
 	// unknown: readers whose namespaces and versions are not known (the
@@ -327,6 +385,9 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 		work, cancel = context.WithTimeout(ctx, opts.MaxRuntime)
 		defer cancel()
 	}
+	if b.writeBehind != nil {
+		defer b.drainCommitNotifications()
+	}
 	if err := b.mvccPruneMu.LockContext(work); err != nil {
 		if mvccPruneBudgetSpent(ctx, err) {
 			if opts.Stats != nil {
@@ -346,16 +407,19 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 	pass.debtKeys = start.debtKeys
 	pass.namespaceDebt = start.namespaceDebt
 	pass.topDebt = start.topDebt
-	// The version keyspaces a pass walks, in cursor order.
-	kinds := []byte{prefixMVCCNode, prefixMVCCEdge, prefixMVCCOutgoingAdj, prefixMVCCIncomingAdj}
-	for kind := start.kind; kind < len(kinds); kind++ {
+	pass.retirement = start.retirement
+	if pass.retirement == nil {
+		pass.retirement = b.beginMVCCPruneRetirement()
+	}
+	// Prove endpoint cleanup before publishing any numeric ID to the freelist.
+	for kind := start.kind; kind < len(mvccPruneKinds); kind++ {
 		after := []byte(nil)
 		if kind == start.kind {
 			after = start.after
 		}
-		if err := pass.walk(kinds[kind], after); err != nil {
+		if err := pass.walkKind(kind, after); err != nil {
 			if opts.MaxRuntime > 0 && mvccPruneBudgetSpent(ctx, err) {
-				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided, pinned: pass.pinned, debtKeys: pass.debtKeys, namespaceDebt: pass.namespaceDebt, topDebt: pass.topDebt}
+				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided, pinned: pass.pinned, debtKeys: pass.debtKeys, namespaceDebt: pass.namespaceDebt, topDebt: pass.topDebt, retirement: pass.retirement}
 				if pass.stats != nil {
 					pass.stats.Partial = true
 				}
@@ -408,6 +472,7 @@ type mvccPrunePass struct {
 	debtKeys      int64
 	namespaceDebt map[string]MVCCPruneNamespaceDebt
 	topDebt       []MVCCLifecycleDebtKey
+	retirement    *mvccPruneRetirement
 	stats         *MVCCPruneStats
 	// started: the pass has decided a key. Until then a candidate is the
 	// front of the pass and is committed at once.
@@ -415,6 +480,21 @@ type mvccPrunePass struct {
 	// decided is the last logical key of the current keyspace whose decision
 	// is committed; every key before it is committed too.
 	decided []byte
+}
+
+func (p *mvccPrunePass) walkKind(kind int, after []byte) error {
+	switch mvccPruneKinds[kind] {
+	case prefixMVCCOutgoingAdj:
+		return p.walk(prefixMVCCOutgoingAdj, after)
+	case prefixMVCCIncomingAdj:
+		return p.walk(prefixMVCCIncomingAdj, after)
+	case prefixMVCCNode:
+		return p.walk(prefixMVCCNode, after)
+	case prefixMVCCEdge:
+		return p.walk(prefixMVCCEdge, after)
+	default:
+		return ErrInvalidData
+	}
 }
 
 // walk decides every logical key of one keyspace after `after`. An error
@@ -448,6 +528,8 @@ func (p *mvccPrunePass) walk(kind byte, after []byte) error {
 					pendingSince = time.Now()
 				}
 				batch = append(batch, append([]byte(nil), logical...))
+			} else if len(logical) == 17 {
+				p.retirement.retainAdjacency(logical)
 			}
 			// Keep finding more only while the batch has room and, in a
 			// budgeted pass, the found work is not the pass's front and has
@@ -510,23 +592,28 @@ func (p *mvccPrunePass) walk(kind byte, after []byte) error {
 // last is the newest one's key.
 func (p *mvccPrunePass) candidate(txn *badger.Txn, logical []byte, size int, last []byte) bool {
 	keep := p.opts.MaxVersionsPerKey
-	if keep <= 0 || size > keep {
+	external := len(logical) == 9
+	if size-1 > keep || (external && size > keep && size > 1) {
 		return true
 	}
-	if p.opts.MinRetentionAge > 0 {
-		// The retention rule keeps every record; only a tombstoned head with
-		// no retention age reclaims more.
-		return false
-	}
 	tombstoned, err := p.b.mvccPruneHeadTombstonedInTxn(txn, logical, last)
-	return err != nil || tombstoned
+	if err != nil {
+		return true
+	}
+	if !tombstoned {
+		return external && size > keep
+	}
+	if p.opts.MinRetentionAge <= 0 {
+		return true
+	}
+	_, version, err := extractMVCCLogicalKeyAndVersion(last)
+	return err != nil || !version.CommitTimestamp.After(time.Now().UTC().Add(-p.opts.MinRetentionAge))
 }
 
-// mvccPruneHeadTombstonedInTxn reports whether logical's head is a tombstone,
-// resolving the head as the kernel does: the external head, or else the
-// newest version record.
+// mvccPruneHeadTombstonedInTxn resolves the head as the kernel does: the
+// external head or else the newest version record.
 func (b *BadgerEngine) mvccPruneHeadTombstonedInTxn(txn *badger.Txn, logical, last []byte) (bool, error) {
-	if len(logical) == 1+8 {
+	if len(logical) == 9 {
 		head, err := b.loadMVCCHeadForLogicalKeyInTxn(txn, logical)
 		if err == nil {
 			return head.Tombstoned, nil
@@ -567,6 +654,8 @@ func (p *mvccPrunePass) step(batch [][]byte) (int, error) {
 	}
 	defer p.b.mvccPruneBatchMu.Unlock()
 	readers := p.b.mvccPruneReaderFloors()
+	readers.retirement = p.retirement
+	readers.oldestPhysical, _ = p.b.db.oracle.oldestReadCut()
 	room := p.b.mvccPruneChunk()
 	for i, logical := range batch {
 		// Resolve the logical owner before a tombstone prune can remove its
@@ -598,6 +687,9 @@ func (p *mvccPrunePass) step(batch [][]byte) (int, error) {
 		}
 		if more {
 			return i, nil
+		}
+		if len(logical) == 17 && readers.adjacencyRemains {
+			p.retirement.retainAdjacency(logical)
 		}
 		p.pinned += readers.pinned
 		if p.stats != nil {
@@ -650,6 +742,32 @@ func (p *mvccPrunePass) addDebtKey(identifier, namespace string, bytes int64) {
 // writer of the same entity. more reports that the key has records left to
 // decide.
 func (b *BadgerEngine) pruneMVCCLogicalKey(ctx context.Context, logical []byte, opts MVCCPruneOptions, readers *mvccPruneReaders, limit int) (int64, bool, error) {
+	entities := b.mvccLogicalEntities(logical)
+	if readers == nil {
+		readers = &mvccPruneReaders{}
+	}
+	request := updateRequest{scope: cacheWriteScope{known: true}, metadata: true, deferNotifications: true}
+	if len(logical) == 9 {
+		// Entity retirement must serialize with a recreation that takes the
+		// existing cached binding. A fresh creation need not read the old head
+		// in its Badger write transaction, so checking it for conflicts alone
+		// cannot protect the dictionary pair.
+		if readers.retirement != nil && !readers.retirement.references(logical) {
+			release, err := b.lockMVCCRetirement(ctx, entities)
+			if err != nil {
+				return 0, false, err
+			}
+			defer release()
+		}
+		request.written = func() {
+			if readers.floor != [9]byte{} {
+				b.markMVCCFloorKey(readers.floor[:])
+			}
+			if readers.retired.kind != 0 {
+				b.publishMVCCRetirement(logical, readers.retired)
+			}
+		}
+	}
 	backoff := 50 * time.Microsecond
 	for {
 		var deleted int64
@@ -658,15 +776,16 @@ func (b *BadgerEngine) pruneMVCCLogicalKey(ctx context.Context, logical []byte, 
 		// not yet applied is drained first, so the prune reads the entity's
 		// latest head (a tombstone it would reclaim may have been written
 		// over), and none lands over it afterwards.
-		err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(update *badger.Txn) error {
-			if readers != nil {
-				readers.pinned = 0
-				readers.freed = 0
-			}
+		err := b.withUpdate(ctx, request, func(update *badger.Txn) error {
+			readers.pinned = 0
+			readers.freed = 0
+			readers.adjacencyRemains = false
+			readers.retired = mvccRetiredID{}
+			readers.floor = [9]byte{}
 			var pruneErr error
 			deleted, more, pruneErr = b.pruneMVCCKeyspaceInTxn(ctx, update, logical, opts, readers, limit)
 			return pruneErr
-		}, b.mvccLogicalEntities(logical))
+		}, entities)
 		if !errors.Is(err, badger.ErrConflict) {
 			if err != nil {
 				return 0, false, err

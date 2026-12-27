@@ -67,9 +67,7 @@ func TestIDDictionary_ShardedConcurrentPairs(t *testing.T) {
 		go func(g int) {
 			defer wg.Done()
 			for i := g; i < len(ids); i += goroutines {
-				err := e.db.Update(func(txn *badger.Txn) error {
-					return deleteIDEntryInTxn(txn, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, ids[i], 0, idPairByString)
-				})
+				err := retireIDForTest(e.BadgerEngine, freelistKindNode, seen[i].Load())
 				require.NoError(t, err)
 			}
 		}(g)
@@ -151,7 +149,7 @@ func TestIDDictionary_FreedStampsMonotonic(t *testing.T) {
 			for i := 0; i < perGoroutine; i++ {
 				num := uint64(g*perGoroutine + i + 1)
 				err := e.db.Update(func(txn *badger.Txn) error {
-					return d.pushFreeNodeInTxn(txn, num)
+					return d.stageFreelistNumber(txn, freelistKindNode, num)
 				})
 				require.NoError(t, err)
 			}

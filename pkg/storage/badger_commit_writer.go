@@ -42,6 +42,7 @@ type commitWriter struct {
 	cacheImages           commitCacheImages
 	rawCache              physicalCacheProjection
 	metadata              bool
+	written               func()
 	declaredCache         *cacheWriteScope
 	publish               func(*commitCacheImages)
 	stored                *storedEntityCommit
@@ -199,7 +200,12 @@ func (cw *commitWriter) commitOutcomeBatch() (uint64, error) {
 	return cw.db.commitShared(cw.ctx, cw.txn, cw.publication(), cw.markPublished)
 }
 
-func (cw *commitWriter) markPublished() { cw.published = true }
+func (cw *commitWriter) markPublished() {
+	cw.published = true
+	if cw.written != nil {
+		cw.written()
+	}
+}
 
 // publication is the memory-only delta associated with this physical commit.
 func (cw *commitWriter) publication() *commitPublication {

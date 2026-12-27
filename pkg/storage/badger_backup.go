@@ -268,6 +268,13 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 		}
 	}()
 
+	// A resumed prune carries adjacency evidence from the current physical
+	// image. No step or evidence from that image may survive its replacement.
+	if err := b.mvccPruneMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer b.mvccPruneMu.Unlock()
+
 	lifecycle, err := b.beginLifecycleWrite(ctx, "")
 	if err != nil {
 		if errors.Is(err, ErrStorageClosed) {
@@ -307,6 +314,7 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	// Once replacement begins, a disconnected caller must not strand a store
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)
+	b.mvccPruneResume = mvccPruneCursor{}
 	b.rememberIndexReadiness(startupLabelIndex, false)
 	// Readers are drained. Retire every proof before replacing the
 	// physical image, even if loading or folding that image fails.

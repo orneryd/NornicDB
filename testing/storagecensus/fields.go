@@ -336,6 +336,7 @@ var fieldClasses = map[string]fieldRow{
 	// quotas or write ordering. Keep each classification field-specific.
 	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
 	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
+	"pkg/storage.mvccPruneReaders.floor":  {class: "staged prune floor cache key published only after its native transaction commits"},
 
 	// A retry resets freed bytes for the current key. The pass carries the
 	// number of retained keys across resumes and reports work to its caller.
