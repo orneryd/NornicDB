@@ -79,10 +79,7 @@ func (idx *CompositeIndex) prepareCanonicalKeys(ctx context.Context, values []in
 	if len(values) == 0 {
 		return ctx.Err()
 	}
-	if len(idx.Properties) == 1 {
-		keys.value, keys.hasValue = values[0], true
-		return ctx.Err()
-	}
+
 	complete := len(values) == len(idx.Properties)
 	if len(values) > len(keys.prefixHashes) {
 		keys.prefixOverflow = make([]string, 0, len(values)-len(keys.prefixHashes))

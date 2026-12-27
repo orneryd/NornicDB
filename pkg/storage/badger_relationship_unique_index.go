@@ -168,14 +168,21 @@ func (idx *relationshipUniqueIndex) prepareEdgeKeys(ctx context.Context, edge *E
 	if edge == nil || edge.Type != idx.key.relType {
 		return ctx.Err()
 	}
-	var local [8]interface{}
-	values := local[:0]
-	for _, property := range idx.properties {
+	if len(idx.properties) == 1 {
+		var err error
+		keys.value, keys.hasValue, err = relationshipConstraintValueKey(ctx, edge.Properties[idx.properties[0]], false)
+		if err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	values := make([]interface{}, len(idx.properties))
+	for i, property := range idx.properties {
 		key, ok, err := relationshipConstraintValueKey(ctx, edge.Properties[property], false)
 		if !ok || err != nil {
 			return err
 		}
-		values = append(values, key)
+		values[i] = key
 	}
 	return idx.index.prepareCanonicalKeys(ctx, values, keys)
 }
