@@ -2,8 +2,6 @@ package cypher
 
 import (
 	"context"
-	"iter"
-	"slices"
 	"strings"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
@@ -128,7 +126,7 @@ func pipelineUnwindUsesRange(ctx context.Context, clause string) bool {
 	return rangeCall
 }
 
-func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (iter.Seq[interface{}], bool) {
+func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (rowListCursor, bool) {
 	if call, offset, ok := rangeOperandCall(expression); ok {
 		if saved, advanced := advanceRowExpressionOrigin(row, offset+call.argumentStart, rowExpressionOrigin(row)); advanced {
 			defer restoreRowExpressionOrigin(row, saved)
@@ -145,22 +143,16 @@ func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression s
 			recordExpressionFailure(ctx, err)
 		}
 		if !resolved {
-			return nil, false
+			return rowListCursor{}, false
 		}
-		return rowRangeItems(sequence), true
+		return rowListCursor{progression: sequence}, true
 	}
 	items, ok := e.evaluateListForPipelineWithContext(ctx, expression, row)
 	if !ok {
 		pipelineItemUnevaluable(ctx, expression)
-		return nil, false
+		return rowListCursor{}, false
 	}
-	return func(yield func(interface{}) bool) {
-		for _, value := range items {
-			if !yield(value) {
-				return
-			}
-		}
-	}, true
+	return rowListCursor{items: items}, true
 }
 
 func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []pipelineRow, clause pipelineClause) error {
@@ -809,9 +801,9 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		for _, input := range rows {
 			// Prepared values are the same expression's evaluation, so they
 			// stream as they came; claiming them releases the reference.
-			var values iter.Seq[interface{}]
+			var values rowListCursor
 			if prepared != nil {
-				values = slices.Values(prepared)
+				values = rowListCursor{items: prepared}
 				prepared = nil
 			} else {
 				var evaluated bool
@@ -831,7 +823,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for name, value := range input {
 				child[name] = value
 			}
-			for value := range values {
+			for value, ok := values.next(); ok; value, ok = values.next() {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
 					return false

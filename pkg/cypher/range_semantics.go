@@ -333,16 +333,6 @@ func (n *rowRangeOperandNode) eval(ctx context.Context, e *StorageExecutor, valu
 	return e.evaluateRowRangeOperand(ctx, n.text, values, e.evaluateRowValue)
 }
 
-func rowRangeItems(sequence cypherRange) iter.Seq[interface{}] {
-	return func(yield func(interface{}) bool) {
-		for value := range sequence.values() {
-			if !yield(value) {
-				return
-			}
-		}
-	}
-}
-
 // rowListCursor keeps list-loop state on the stack. Its range arm walks the
 // same progression as UNWIND and its slice arm borrows the existing items.
 type rowListCursor struct {
