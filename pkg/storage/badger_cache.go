@@ -232,7 +232,7 @@ func (b *BadgerEngine) putNodeLocked(copied *Node, mode nodeReadCacheMode) {
 		return
 	}
 	if b.nodeCache == nil {
-		b.nodeCache = make(map[NodeID]*Node, b.nodeCacheMaxEntries)
+		b.nodeCache = make(map[NodeID]*Node)
 	}
 	b.nodeCache[copied.ID] = copied
 	b.nodeCacheBytes += bytes
@@ -276,7 +276,7 @@ func (b *BadgerEngine) deleteNodeReadCacheLocked(id NodeID, mode nodeReadCacheMo
 }
 
 func (b *BadgerEngine) resetNodeReadCachesLocked() {
-	b.nodeCache = make(map[NodeID]*Node)
+	b.nodeCache = nil
 	b.queryNodeCache = nil
 	b.nodeCacheBytes = 0
 }
@@ -539,6 +539,9 @@ func (b *BadgerEngine) keepNodeBody(id NodeID, itemVersion uint64, node *Node, s
 	}
 	entry.referenced.Store(true)
 	entry.lruElement = b.nodeBodyCacheLRU.PushFront(id)
+	if b.nodeBodyCache == nil {
+		b.nodeBodyCache = make(map[NodeID]*nodeBodyCacheEntry)
+	}
 	b.nodeBodyCache[id] = entry
 	b.nodeBodyCacheBytes += retainedBytes
 	for (b.nodeCacheMaxEntries > 0 && len(b.nodeBodyCache) > b.nodeCacheMaxEntries) ||
@@ -714,6 +717,9 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 		return
 	}
 	makeRelationshipCacheRoom(b.edgeCache, b.edgeCacheMaxItems, &b.edgeCacheBytes, limit-cost, b.deleteEdgeLocked)
+	if b.edgeCache == nil {
+		b.edgeCache = make(map[EdgeID]*Edge)
+	}
 	if b.edgeCacheSources == nil {
 		b.edgeCacheSources = make(map[EdgeID]edgeCacheSource)
 	}
@@ -754,8 +760,8 @@ func (b *BadgerEngine) cacheDeleteEdge(id EdgeID) {
 // delete and other callers that can't enumerate affected IDs cheaply.
 func (b *BadgerEngine) cacheInvalidateEdges() {
 	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
-	clear(b.edgeCache)
-	clear(b.edgeCacheSources)
+	b.edgeCache = nil
+	b.edgeCacheSources = nil
 	b.edgeCacheBytes = 0
 	b.edgeCacheMu.Unlock()
 }
@@ -788,6 +794,9 @@ func (b *BadgerEngine) edgeTypeCacheFill(gen uint64, edgeType string, edges []*E
 	}
 	b.deleteEdgeTypeLocked(edgeType)
 	makeRelationshipCacheRoom(b.edgeTypeCache, b.edgeTypeCacheMaxTypes, &b.edgeTypeCacheBytes, limit-cost, b.deleteEdgeTypeLocked)
+	if b.edgeTypeCache == nil {
+		b.edgeTypeCache = make(map[string][]*Edge)
+	}
 	if b.edgeTypeCacheCosts == nil {
 		b.edgeTypeCacheCosts = make(map[string]int64)
 	}
@@ -820,8 +829,8 @@ func (b *BadgerEngine) InvalidateEdgeTypeCache(edgeTypes ...string) {
 	}
 	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
 	if len(edgeTypes) == 0 {
-		clear(b.edgeTypeCache)
-		clear(b.edgeTypeCacheCosts)
+		b.edgeTypeCache = nil
+		b.edgeTypeCacheCosts = nil
 		b.edgeTypeCacheBytes = 0
 	} else {
 		for _, edgeType := range edgeTypes {
@@ -975,8 +984,13 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	if outgoing {
 		cache = &b.outgoingAdjCache
 	}
-	if b.adjCacheMaxNodes > 0 && len(*cache) > b.adjCacheMaxNodes {
-		*cache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
+	if b.adjCacheMaxNodes > 0 && len(*cache) >= b.adjCacheMaxNodes {
+		if _, exists := (*cache)[nodeID]; !exists {
+			*cache = nil
+		}
+	}
+	if *cache == nil {
+		*cache = make(map[NodeID][]EdgeID)
 	}
 	cached := make([]EdgeID, len(ids))
 	copy(cached, ids)
@@ -1014,10 +1028,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	if len(ids) == 0 {
 		b.typedAdjCache, b.typedAdjBytes = nil, 0
-		if len(b.outgoingAdjCache) != 0 || len(b.incomingAdjCache) != 0 {
-			b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-			b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-		}
+		b.outgoingAdjCache, b.incomingAdjCache = nil, nil
 	} else {
 		for _, id := range ids {
 			if id != "" {
@@ -1057,8 +1068,13 @@ func (b *BadgerEngine) labelCacheSetFirst(gen uint64, label string, id NodeID, s
 	if b.labelFirstCacheGen.current() != gen {
 		return
 	}
-	if b.labelFirstCacheMax > 0 && len(b.labelFirstNodeCache) > b.labelFirstCacheMax {
-		b.labelFirstNodeCache = make(map[string]NodeID, b.labelFirstCacheMax)
+	if b.labelFirstCacheMax > 0 && len(b.labelFirstNodeCache) >= b.labelFirstCacheMax {
+		if _, exists := b.labelFirstNodeCache[label]; !exists {
+			b.labelFirstNodeCache = nil
+		}
+	}
+	if b.labelFirstNodeCache == nil {
+		b.labelFirstNodeCache = make(map[string]NodeID)
 	}
 	b.labelFirstNodeCache[label] = id
 }

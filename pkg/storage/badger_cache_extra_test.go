@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,15 +142,18 @@ func TestBadgerCache_NoopBranches_Extra(t *testing.T) {
 
 func TestBadgerCache_AdjacencyInvalidateAll_Extra(t *testing.T) {
 	b := createTestBadgerEngine(t)
-	b.adjCacheMu.Lock()
-	b.outgoingAdjCache[NodeID(prefixTestID("a"))] = []EdgeID{EdgeID(prefixTestID("e"))}
-	b.adjCacheMu.Unlock()
+	gen := b.adjCacheGen.current()
+	b.adjCacheStore(gen, NodeID(prefixTestID("a")), []EdgeID{EdgeID(prefixTestID("e"))}, b.db.oracle.published.Load(), true)
+	require.Len(t, b.outgoingAdjCache, 1)
 	b.adjCacheInvalidate()
 	assert.Empty(t, b.outgoingAdjCache)
 	assert.Empty(t, b.incomingAdjCache)
 
-	// An empty cache is kept, not re-allocated.
-	before := reflect.ValueOf(b.outgoingAdjCache).Pointer()
+	// A full invalidation releases the backing maps and allocates nothing
+	// when it runs again on an empty cache.
+	assert.Nil(t, b.outgoingAdjCache)
+	assert.Nil(t, b.incomingAdjCache)
 	b.adjCacheInvalidate()
-	assert.Equal(t, before, reflect.ValueOf(b.outgoingAdjCache).Pointer())
+	assert.Nil(t, b.outgoingAdjCache)
+	assert.Nil(t, b.incomingAdjCache)
 }
