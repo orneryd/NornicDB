@@ -1237,16 +1237,10 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		engine.labelFirstCacheMax = defaultBadgerLabelFirstCacheMax
 	}
 
-	engine.nodeCache = make(map[NodeID]*Node, engine.nodeCacheMaxEntries)
-	engine.nodeBodyCache = make(map[NodeID]*nodeBodyCacheEntry, engine.nodeCacheMaxEntries)
-	engine.edgeTypeCache = make(map[string][]*Edge, engine.edgeTypeCacheMaxTypes)
-	engine.labelFirstNodeCache = make(map[string]NodeID, engine.labelFirstCacheMax)
-	// Mirror the node cache sizing knob unless we add a dedicated tunable.
+	// Cache limits govern admission. Each map is allocated when its first
+	// entry is accepted, and grows with the number of entries it retains.
 	engine.edgeCacheMaxItems = engine.nodeCacheMaxEntries
-	engine.edgeCache = make(map[EdgeID]*Edge, engine.edgeCacheMaxItems)
 	engine.adjCacheMaxNodes = engine.nodeCacheMaxEntries
-	engine.outgoingAdjCache = make(map[NodeID][]EdgeID, engine.adjCacheMaxNodes)
-	engine.incomingAdjCache = make(map[NodeID][]EdgeID, engine.adjCacheMaxNodes)
 	engine.namespaceNodeCounts = make(map[string]int64)
 	engine.namespaceEdgeCounts = make(map[string]int64)
 	db.cacheOwner = engine
