@@ -40,7 +40,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	// A counter owns one projected item. Decline other projections before
 	// reading a traversal that this plan cannot consume.
 	items := e.parseReturnItems(ctx, strings.TrimSpace(clauses[1].text[len("RETURN"):]))
-	if len(items) != 1 {
+	if len(items) != 1 || !e.keepsItsOnlyRow(ctx, clauses[1].text) {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	if !patternMapsAreConstant(matchBody) {
@@ -59,6 +59,17 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	}
 	column := items[0].column()
 	return newCountReductionOutcome(count, column, ok)
+}
+
+// keepsItsOnlyRow reports whether the SKIP and LIMIT of clause, a RETURN that gives one
+// row, let that row through. A count that is read from a counter, or made while the nodes
+// are read, asks it first: it has no rows to cut, so any other window is the ordinary way's.
+func (e *StorageExecutor) keepsItsOnlyRow(ctx context.Context, clause string) bool {
+	if !stableWindow(ctx, clause) {
+		return false
+	}
+	window, ok := e.clauseWindow(ctx, clause, nil)
+	return ok && window.skip == 0 && window.limit != 0
 }
 
 // tryExecutePipelineSimpleNodeReadPlan applies cardinality and property-index
@@ -103,7 +114,8 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	}
 	boundedSimpleProjection := whereClause == "" && hint.needed.known && pipelineSimpleNodeProjections(items, nodePattern.variable)
 	countColumn, countProperty, filteredCount := pipelineSingleNodeCountProjection(items, nodePattern.variable)
-	if whereClause == "" && len(items) == 1 {
+	counts := len(items) == 1 && pipelineExpressionContainsAggregate(items[0].expr) && e.keepsItsOnlyRow(ctx, clauses[1].text)
+	if whereClause == "" && counts {
 		if count, ok, err := e.nodeCountFromStore(ctx, nodePattern, items[0]); ok.available() {
 			if err != nil {
 				return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
@@ -150,7 +162,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// reduction also serves a plain labeled count: it counts the label's
 	// stream through the same admission and WHERE test as the rows, and
 	// never materializes them. It seeds from the same access decision.
-	if filteredCount {
+	if filteredCount && counts {
 		if outcome := e.tryStreamPipelineFilteredNodeCount(ctx, nodePattern, whereClause, countColumn, countProperty); outcome.terminal() {
 			return outcome
 		}

@@ -79,6 +79,10 @@ var windowRoutes = []windowRoute{
 	{name: "MATCH, WITH and its window", statement: "MATCH (n:P) WHERE 10 / n.q > 0 WITH n.q AS v @BESIDE @LIMIT RETURN v", read: 1, calls: []string{hintRead, withRow}},
 	{name: "page over lookups", statement: "MATCH (n:V) MATCH (z:Z {v: n.q}) RETURN n.q AS v ORDER BY n.q @LIMIT", read: 4, calls: []string{"pipelineLookupPageFor>clauseWindow"}},
 	{name: "page over lookups, WITH", statement: "MATCH (n:V) MATCH (z:Z {v: n.q}) WITH n ORDER BY n.q @LIMIT RETURN n.q AS v", read: 5, calls: []string{"pipelineLookupPageWithSource>pipelineWithWindowSource"}},
+	{name: "count of relationships", statement: "MATCH ()-[r:S]->() RETURN count(r) AS v @LIMIT", calls: []string{"executePipelineRun>tryExecutePipelineSimpleRelationshipCountPlan", "tryExecutePipelineSimpleRelationshipCountPlan>newCountReductionOutcome"}},
+	{name: "count of nodes", statement: "MATCH (n:P) RETURN count(*) AS v @LIMIT", calls: []string{"executePipelineRun>tryExecutePipelineSimpleNodeReadPlan", "tryExecutePipelineSimpleNodeReadPlan>newCountReductionOutcome"}},
+	{name: "count of nodes with a condition", statement: "MATCH (n:V) WHERE n.h >= 0 RETURN count(n) AS v @LIMIT", read: 400, calls: []string{"tryExecutePipelineSimpleNodeReadPlan>tryStreamPipelineFilteredNodeCount", "tryStreamPipelineFilteredNodeCount>newCountReductionOutcome"}},
+	{name: "count of a property", statement: "MATCH (n:P) RETURN count(n.q) AS v @LIMIT", read: 40, calls: []string{"tryStreamPipelineFilteredNodeCount>newCountReductionOutcome"}},
 	{name: "whole nodes", statement: "MATCH (n:P) RETURN n @LIMIT", read: 1, calls: []string{"tryFastPathSimpleMatchReturnLimit>evaluatePipelinePagination"}},
 	{name: "RETURN * of nodes", statement: "MATCH (n:P) RETURN * @LIMIT", read: 1, calls: []string{hintRead}},
 }
@@ -190,6 +194,8 @@ var windowCallsWithoutRoute = map[string]string{
 	"openWithWindow>clauseWindow":                            "the projector's window",
 	"pipelineApplyOpenedWith>clauseWindow":                   "the window of a WITH that groups, compares or sorts",
 	"pipelineWithWindowSource>clauseWindow":                  "the projector over a source",
+	"keepsItsOnlyRow>clauseWindow":                           "whether the one row of a count is in the window",
+	"executePipelineRun>tryExecutePipelineCreatePlan":        "a leading CREATE, whose RETURN is the projector's",
 	"applyResultModifiers>clauseWindow":                      "the window of a result that is there",
 	"pipelineMatchHint>clauseWindow":                         "the bound of a read",
 	"fulltextProcedureTailLimit>clauseWindow":                "the bound of a search; without one it uses its own",
@@ -202,7 +208,7 @@ var windowCallsWithoutRoute = map[string]string{
 // reason why it needs none.
 func TestEveryWindowCallerHasARoute(t *testing.T) {
 	watched := map[string]bool{"pipelineApplyReturnPlan": true, "pipelineApplyReturnSource": true, "pipelineApplyReturn": true, "projectMergeReturn": true, "projectMergeReturnSource": true, "projectMergeReturnPlan": true,
-		"pipelineApplyWith": true, "pipelineApplyOpenedWith": true, "openWithWindow": true, "openReturnWindow": true, "pipelineWithWindowSource": true, "clauseWindow": true, "pipelineMatchHint": true, "evaluatePipelinePagination": true, "applyResultModifiers": true}
+		"pipelineApplyWith": true, "pipelineApplyOpenedWith": true, "openWithWindow": true, "openReturnWindow": true, "pipelineWithWindowSource": true, "clauseWindow": true, "pipelineMatchHint": true, "evaluatePipelinePagination": true, "applyResultModifiers": true, "newCountReductionOutcome": true}
 	known := map[string]bool{}
 	for call := range windowCallsWithoutRoute {
 		known[call] = true
@@ -223,8 +229,17 @@ func TestEveryWindowCallerHasARoute(t *testing.T) {
 			}
 			ast.Inspect(function.Body, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
-					if selector, ok := call.Fun.(*ast.SelectorExpr); ok && watched[selector.Sel.Name] {
-						found[function.Name.Name+">"+selector.Sel.Name] = true
+					called := ""
+					switch fun := call.Fun.(type) {
+					case *ast.SelectorExpr:
+						called = fun.Sel.Name
+					case *ast.Ident:
+						called = fun.Name
+					}
+					// A short cut answers a statement by itself, so it need not call the
+					// window at all: it is watched by its name and by what it answers with.
+					if watched[called] || strings.HasPrefix(called, "tryExecutePipeline") || strings.HasPrefix(called, "tryStreamPipeline") {
+						found[function.Name.Name+">"+called] = true
 					}
 				}
 				return true
@@ -309,6 +324,45 @@ func TestLimitZeroBehindAnOrderReadsNoMore(t *testing.T) {
 		require.NoError(t, err, statement)
 		require.Empty(t, result.Rows, statement)
 		require.LessOrEqual(t, reads.scanned()+reads.sought(), most, statement)
+	}
+}
+
+// A count that is answered without its rows gives its one row only where the window lets it
+// through, and it is not made to read them by a window that does.
+func TestCountShortCutKeepsTheWindow(t *testing.T) {
+	exec := windowRouteStore(t)
+	parameters := map[string]interface{}{"zero": int64(0), "one": int64(1)}
+	for _, test := range []struct {
+		statement string
+		count     int64
+		counter   bool // answered from the store's counters
+	}{
+		{"MATCH ()-[r:S]->() RETURN count(r) AS c", 440, true}, {"MATCH ()-[r:S]->() RETURN count(*) AS c", 440, true}, {"MATCH (:V)-[r:S]->() RETURN count(*) AS c", 400, false}, {"MATCH (n:V) RETURN count(*) AS c", 400, true}, {"MATCH (n:V) RETURN count(n) AS c", 400, true},
+		{"MATCH (n:V) WHERE n.q > 2 RETURN count(n) AS c", 398, false}, {"MATCH (n:V) WHERE n.h = 1 RETURN count(n.q) AS c", 200, false}, {"MATCH (n:F) RETURN count(n.q) AS c", 8, false},
+	} {
+		for window, kept := range map[string]bool{
+			"": true, "LIMIT 1": true, "LIMIT $one": true, "SKIP 0": true, "SKIP $zero LIMIT 7": true, "ORDER BY c LIMIT 1": true, "LIMIT 1 + toInteger(rand())": true,
+			"LIMIT 0": false, "LIMIT $zero": false, "SKIP 1": false, "SKIP $one": false, "SKIP 1 LIMIT 1": false, "ORDER BY c SKIP 1": false, "LIMIT toInteger(rand())": false,
+		} {
+			statement := test.statement + " " + window
+			rows := [][]interface{}{}
+			if kept {
+				rows = append(rows, []interface{}{test.count})
+			}
+			reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+			result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads), statement, parameters)
+			require.NoError(t, err, statement)
+			require.Equal(t, rows, result.Rows, statement)
+			require.Equal(t, []string{"c"}, result.Columns, statement)
+			if test.counter && kept && !strings.Contains(window, "rand") {
+				require.Zero(t, reads.scanned()+reads.sought(), "%s is answered from a counter", statement)
+			}
+			nested, err := exec.Execute(t.Context(), "RETURN COUNT { "+statement+" } AS n", parameters)
+			require.NoError(t, err, statement)
+			require.Equal(t, [][]interface{}{{int64(len(rows))}}, nested.Rows, "in COUNT: %s", statement)
+		}
+		_, err := exec.Execute(t.Context(), test.statement+" LIMIT -1", nil)
+		require.Error(t, err, test.statement)
 	}
 }
 

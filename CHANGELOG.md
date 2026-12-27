@@ -383,13 +383,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
   until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
   The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
-  still collects its matches first.
+  still collects its matches first, and the scan of a label that at least half of the
+  nodes carry still holds up to 128 MiB of them.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
   A result without rows is an empty list, also that of an aggregate that has no group.
+- **`SKIP` and `LIMIT` hold for a count that is answered without its rows.**
+  `MATCH ()-[r:R]->() RETURN count(r) LIMIT 0` and `MATCH (n:L) RETURN count(*) SKIP 1`
+  returned the count instead of no row, also inside `COUNT { }`.
 - **`LIMIT` no longer costs rows when the condition uses the path or a random number
   (N152-1277).** `MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n LIMIT 5`
   read five nodes and tested them afterwards, so it could return none.
