@@ -1,6 +1,7 @@
 package storage
 
 import (
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"reflect"
 	"sync"
 	"testing"
@@ -18,7 +19,7 @@ func TestNodeUniqueConstraintHasNoDuplicateValueTable(t *testing.T) {
 func TestNodeUniqueBackingIndexDirtyMissFallsBackAndReopensComplete(t *testing.T) {
 	options := BadgerOptions{DataDir: t.TempDir(), LowMemory: true}
 	open := func() *BadgerEngine {
-		engine, err := NewBadgerEngineWithOptions(options)
+		engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(options))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = engine.Close() })
 		return engine

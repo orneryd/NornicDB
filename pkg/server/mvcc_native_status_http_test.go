@@ -59,14 +59,17 @@ func TestNativeMVCCLifecycleStatusMatchesRetainedHistory(t *testing.T) {
 		name        string
 		versions    int
 		ttl         time.Duration
+		enabled     bool
 		wantEnabled bool
 	}{
-		{name: "one historical version", versions: 1, wantEnabled: true},
-		{name: "ttl without historical versions", ttl: time.Hour, wantEnabled: false},
+		{name: "one historical version", versions: 1, enabled: true, wantEnabled: true},
+		{name: "ttl without historical versions", ttl: time.Hour, enabled: true, wantEnabled: true},
+		{name: "head only still reclaims deleted entities", enabled: true, wantEnabled: true},
+		{name: "explicitly disabled", enabled: false, wantEnabled: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, authn := setupTestServerWithDatabaseConfig(t, func(c *nornicdb.Config) {
-				c.Database.MVCCLifecycleEnabled = true
+				c.Database.MVCCLifecycleEnabled = tt.enabled
 				c.Database.MVCCLifecycleCycleInterval = 0
 				c.Database.MVCCRetentionMaxVersions = tt.versions
 				c.Database.MVCCRetentionTTL = tt.ttl

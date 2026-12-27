@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"slices"
 	"sync"
 	"testing"
@@ -25,7 +26,7 @@ func TestDeletedEntityReclamation(t *testing.T) {
 		t.Run(policy.name, func(t *testing.T) {
 			dir := t.TempDir()
 			open := func() *BadgerEngine {
-				b, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EngineOptions: EngineOptions{RetentionPolicy: policy.retention}})
+				b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EngineOptions: EngineOptions{RetentionPolicy: policy.retention}}))
 				require.NoError(t, err)
 				return b
 			}
