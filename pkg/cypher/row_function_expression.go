@@ -102,37 +102,25 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		return nil, true, false, localizedStatusError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType",
 			localization.CypherCoreFunctionArgumentInvalid("length", "a Path", neo4jValueRepr(value)))
 	case "range":
-		argumentOrigin := rowExpressionOrigin(values)
-		var parts rowValuePartList
-		if argumentOrigin.had {
-			var buffer [8]expressionFragment
-			parts.spans = appendExpressionParts(buffer[:0], argument, false)
-		} else {
-			parts.texts = e.splitFunctionArgs(argument)
+		sequence, resolved, err := e.evaluateRowRange(operationCtx, argument, values, e.evaluateRowValue)
+		if err != nil || !resolved {
+			return nil, true, resolved, err
 		}
-		arguments := make([]interface{}, parts.count())
-		for index := range arguments {
-			part, start := parts.at(index)
-			saved, bound := advanceRowExpressionOrigin(values, start, argumentOrigin)
-			value, resolved, err := e.evaluateRowValue(operationCtx, strings.TrimSpace(part), values)
-			if bound {
-				restoreRowExpressionOrigin(values, saved)
-			}
-			if err != nil {
-				return nil, true, false, err
-			}
-			if !resolved {
-				return nil, true, false, nil
-			}
-			arguments[index] = value
-		}
-		result, err := evaluateCypherRange(operationCtx, arguments)
-		if err != nil {
-			return nil, true, false, err
-		}
-		return result, true, true, nil
+		result, err := sequence.materialize(operationCtx)
+		return result, true, err == nil, err
 	case "head", "last", "reverse", "size":
-		value, resolved, err := e.evaluateRowValue(operationCtx, argument, values)
+		var value interface{}
+		var resolved bool
+		var err error
+		if equalFoldASCII(function, "reverse") {
+			value, resolved, err = e.evaluateRowValue(operationCtx, argument, values)
+		} else {
+			value, resolved, err = e.evaluateRowRangeOperand(operationCtx, argument, values, e.evaluateRowValue)
+		}
+		if sequence, ok := value.(cypherRange); ok {
+			result, err := sequence.scalar(lowerASCII(function))
+			return result, true, err == nil, err
+		}
 		if err != nil {
 			return nil, true, false, err
 		}

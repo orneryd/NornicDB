@@ -510,7 +510,7 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 	}{{operator: " NOT IN ", negated: true}, {operator: " IN "}} {
 		if left, right, ok := splitByOperatorOutsideCase(expr, membership.operator, true, true); ok {
 			leftNode, leftInfo := c.compile(ctx, expressionFragment{text: left, start: part.start})
-			rightNode, rightInfo := c.compile(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
+			rightNode, rightInfo := c.compileRangeOperand(ctx, expressionFragment{text: right, start: part.start + len(expr) - len(right)})
 			parts, infos := []rowValueNode{leftNode, rightNode}, []rowValueInfo{leftInfo, rightInfo}
 			info := combineRowValueInfo(infos...)
 			c.compose(info, parts, infos)
@@ -613,7 +613,11 @@ func (c *rowValueCompiler) compileFunction(ctx context.Context, part expressionF
 		}
 		return bound(expr, &rowEndpointNode{text: expr, function: name, variable: variable}, rowValueInfo{pure: true, refs: []string{variable}})
 	case "size", "head", "last", "reverse", "type":
-		operand, operandInfo := c.compile(ctx, argument)
+		compile := c.compile
+		if name != "reverse" && name != "type" {
+			compile = c.compileRangeOperand
+		}
+		operand, operandInfo := compile(ctx, argument)
 		info := combineRowValueInfo(operandInfo)
 		parts, infos := []rowValueNode{operand}, []rowValueInfo{operandInfo}
 		c.compose(info, parts, infos)
@@ -709,7 +713,7 @@ func (c *rowValueCompiler) compileLoopBody(ctx context.Context, loop *rowValueLo
 }
 
 func (c *rowValueCompiler) compileQuantifier(ctx context.Context, expr, function, variable, listExpression, predicate string) (rowValueNode, rowValueInfo) {
-	list, listInfo := c.compile(ctx, expressionPart(listExpression))
+	list, listInfo := c.compileRangeOperand(ctx, expressionPart(listExpression))
 	parts, infos := []rowValueNode{list}, []rowValueInfo{listInfo}
 	c.compose(impureRowValue(), parts, infos)
 	loop := &rowValueLoop{variables: []string{variable}}
@@ -721,7 +725,7 @@ func (c *rowValueCompiler) compileComprehension(ctx context.Context, expr, varia
 	if predicate != "" && containsRelationshipPattern(predicate) {
 		return rowTextValue(expr)
 	}
-	list, listInfo := c.compile(ctx, expressionPart(listExpression))
+	list, listInfo := c.compileRangeOperand(ctx, expressionPart(listExpression))
 	parts, infos := []rowValueNode{list}, []rowValueInfo{listInfo}
 	c.compose(impureRowValue(), parts, infos)
 	loop := &rowValueLoop{variables: []string{variable}}
@@ -736,7 +740,7 @@ func (c *rowValueCompiler) compileComprehension(ctx context.Context, expr, varia
 // the variable.
 func (c *rowValueCompiler) compileReduce(ctx context.Context, expr string, form reduceForm) (rowValueNode, rowValueInfo) {
 	initial, initialInfo := c.compile(ctx, expressionPart(form.initial))
-	list, listInfo := c.compile(ctx, expressionPart(form.list))
+	list, listInfo := c.compileRangeOperand(ctx, expressionPart(form.list))
 	parts, infos := []rowValueNode{initial, list}, []rowValueInfo{initialInfo, listInfo}
 	c.compose(impureRowValue(), parts, infos)
 	loop := &rowValueLoop{variables: []string{form.accumulator, form.variable}}
@@ -1245,6 +1249,10 @@ func (n *rowUnaryFunctionNode) eval(ctx context.Context, e *StorageExecutor, val
 	if !resolved {
 		return nil, false, nil
 	}
+	if sequence, ok := value.(cypherRange); ok {
+		result, err := sequence.scalar(n.function)
+		return result, err == nil, err
+	}
 	switch n.function {
 	case "size":
 		return evaluateCypherSize(value)
@@ -1321,7 +1329,7 @@ func (n *rowQuantifierNode) eval(ctx context.Context, e *StorageExecutor, values
 		return nil, false, runtimeTypeError("Type mismatch: expected List<T> but was Path")
 	}
 	scope, inner := rowLoopScope(values, frames, n.loop)
-	return rowQuantifierLoop(ctx, n.function, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
+	return rowQuantifierLoop(ctx, n.function, listValue, func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
 		return n.predicate.eval(ctx, e, scope, inner)
 	})
 }
@@ -1347,7 +1355,7 @@ func (n *rowComprehensionNode) eval(ctx context.Context, e *StorageExecutor, val
 		return nil, true, nil
 	}
 	if n.predicate == nil && n.projection == nil {
-		return listValue, true, nil
+		return materializeRowList(ctx, listValue)
 	}
 	scope, inner := rowLoopScope(values, frames, n.loop)
 	var holds func() (bool, bool, error)
@@ -1358,5 +1366,5 @@ func (n *rowComprehensionNode) eval(ctx context.Context, e *StorageExecutor, val
 	if n.projection != nil {
 		project = func() (interface{}, bool, error) { return n.projection.eval(ctx, e, scope, inner) }
 	}
-	return rowComprehensionLoop(ctx, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, holds, project)
+	return rowComprehensionLoop(ctx, listValue, func(item interface{}) { scope[n.variable] = item }, holds, project)
 }

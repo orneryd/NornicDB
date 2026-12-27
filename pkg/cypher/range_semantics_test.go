@@ -288,10 +288,9 @@ func TestPipelineUnwindIteratorStopsAndErrors(t *testing.T) {
 	for _, expression := range []string{"range(1, 3)", "[1, 2, 3]"} {
 		values, resolved := executor.pipelineUnwindValues(context.Background(), expression, pipelineRow{})
 		require.True(t, resolved)
-		for value := range values {
-			require.Equal(t, int64(1), value)
-			break
-		}
+		value, next := values.next()
+		require.True(t, next)
+		require.Equal(t, int64(1), value)
 	}
 	for _, expression := range []string{"range(1, 2, 0)", "range(missing_function(), 2)", "missing_function()"} {
 		ctx := withExpressionFailureSlot(context.Background())
