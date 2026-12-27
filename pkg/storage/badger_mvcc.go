@@ -1965,6 +1965,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 
 	type versionKey struct {
 		size       int64
+		physical   uint64
 		logical    []byte
 		full       []byte
 		version    MVCCVersion
@@ -1989,15 +1990,17 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		deletedBefore := deleted
 		hasExternalHead := len(currentGroup[0].logical) == 1+8
 		var head MVCCHead
+		var physical uint64
 		if hasExternalHead {
 			var err error
-			head, err = b.loadMVCCHeadForLogicalKeyInTxn(txn, currentGroup[0].logical)
+			head, physical, err = loadMVCCHeadAndPhysicalVersion(txn, currentGroup[0].logical)
 			if err != nil {
 				if err != ErrNotFound {
 					return err
 				}
 				latest := currentGroup[len(currentGroup)-1]
 				head = MVCCHead{Version: latest.version, Tombstoned: latest.tombstoned, FloorVersion: latest.version}
+				physical = latest.physical
 			}
 		} else {
 			latest := currentGroup[len(currentGroup)-1]
@@ -2013,18 +2016,20 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			readerKeep, hasReader = readers.keepFrom(b, currentGroup[0].logical, records, head.Version)
 		}
 
-		if head.Tombstoned && !hasReader && protectedAfter.IsZero() {
+		logical := currentGroup[0].logical
+		if readers != nil && !hasExternalHead {
+			readers.adjacencyRemains = true
+		}
+		tombstoneExpired := head.Tombstoned && (protectedAfter.IsZero() || !head.Version.CommitTimestamp.After(protectedAfter))
+		if tombstoneExpired && !hasReader {
 			for _, entry := range currentGroup {
 				if entry.version.Compare(head.Version) == 0 {
 					continue
 				}
 				if !room() {
-					// The rest of this key's records go in a later call;
-					// entry is the oldest record left.
 					more = true
 					if hasExternalHead && deleted > deletedBefore {
-						b.markMVCCFloorKey(currentGroup[0].logical)
-						if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(entry.version)); err != nil {
+						if err := b.writePruneFloor(txn, logical, entry.version, readers); err != nil {
 							return err
 						}
 					}
@@ -2039,66 +2044,46 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 					readers.freed += entry.size
 				}
 			}
-			// Also drop the tombstone marker + head + dict entry so the
-			// numID is fully reclaimable. This runs only when retention
-			// is not being requested (opts.MaxVersionsPerKey == 0 or the
-			// group is already at one tombstone marker).
-			if opts.MaxVersionsPerKey <= 0 {
-				// Delete the tombstone marker (head.Version entry).
-				for _, entry := range currentGroup {
-					if entry.version.Compare(head.Version) == 0 {
-						if err := txn.Delete(entry.full); err != nil {
-							return err
-						}
-						deleted++
-						if readers != nil {
-							readers.freed += entry.size
-						}
-						break
+			canRetire := !hasExternalHead
+			if hasExternalHead && readers != nil && readers.retirement != nil {
+				proof := readers.retirement
+				canRetire = physical <= proof.cut && physical <= readers.oldestPhysical && !proof.references(logical)
+				// An unbound transaction can hold a physical cut without a
+				// logical registration. Its cut also keeps the final marker.
+				if physical <= proof.cut && physical > readers.oldestPhysical {
+					marker := currentGroup[len(currentGroup)-1]
+					if marker.version.Compare(head.Version) == 0 {
+						readers.pinned += marker.size
 					}
 				}
-				// Delete the MVCC head itself, drop the dict entry, and
-				// push the numID onto the debounced freelist so future
-				// allocations can recycle it after the TTL window.
-				if hasExternalHead {
-					logical := currentGroup[0].logical
-					switch logical[0] {
-					case prefixMVCCNode:
-						numID := binary.BigEndian.Uint64(logical[1:])
-						if err := txn.Delete(mvccPruneFloorKey(logical)); err != nil {
-							return err
-						}
-						if err := txn.Delete(mvccNodeHeadKey(numID)); err != nil {
-							return err
-						}
-						if err := deleteIDEntryInTxn(txn, &b.idDict.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, NodeID(""), numID, idPairByNumber); err != nil {
-							return err
-						}
-						if err := b.idDict.pushFreeNodeInTxn(txn, numID); err != nil {
-							return err
-						}
-					case prefixMVCCEdge:
-						numID := binary.BigEndian.Uint64(logical[1:])
-						if err := txn.Delete(mvccPruneFloorKey(logical)); err != nil {
-							return err
-						}
-						if err := txn.Delete(mvccEdgeHeadKey(numID)); err != nil {
-							return err
-						}
-						if err := deleteIDEntryInTxn(txn, &b.idDict.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, EdgeID(""), numID, idPairByNumber); err != nil {
-							return err
-						}
-						if err := b.idDict.pushFreeEdgeInTxn(txn, numID); err != nil {
-							return err
-						}
-					}
-				}
-				currentGroup = currentGroup[:0]
-				return nil
 			}
-			if hasExternalHead && deleted > deletedBefore {
-				b.markMVCCFloorKey(currentGroup[0].logical)
-				if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(head.Version)); err != nil {
+			if canRetire {
+				// The final marker is the resumable proof of a deleted entity. Remove
+				// it only with its dictionary and persisted head in the same commit.
+				for _, entry := range currentGroup {
+					if entry.version.Compare(head.Version) != 0 {
+						continue
+					}
+					if err := txn.Delete(entry.full); err != nil {
+						return err
+					}
+					deleted++
+					if readers != nil {
+						readers.freed += entry.size
+					}
+					break
+				}
+				if hasExternalHead {
+					retired, err := b.stageMVCCRetirement(txn, logical)
+					if err != nil {
+						return err
+					}
+					readers.retired = retired
+				} else if readers != nil {
+					readers.adjacencyRemains = false
+				}
+			} else if deleted > deletedBefore {
+				if err := b.writePruneFloor(txn, logical, head.Version, readers); err != nil {
 					return err
 				}
 			}
@@ -2119,11 +2104,6 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 
-		if len(currentGroup) <= 1 && headInGroup {
-			currentGroup = currentGroup[:0]
-			return nil
-		}
-
 		keepHistorical := opts.MaxVersionsPerKey
 		// maxDeleteIndex bounds the range of entries eligible for
 		// deletion. When the head IS in the group, the last entry is
@@ -2139,15 +2119,11 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			retainFrom = 0
 		}
 		if hasReader {
-			// Charge only records that this pass would otherwise remove.
-			// Without a TTL, reclamation drops all predecessors but keeps
-			// the marker when a positive version count is requested.
+			// Charge only records this pass would otherwise remove, including
+			// the final marker once its retention age has elapsed.
 			start, end := readerKeep, retainFrom
-			if head.Tombstoned && protectedAfter.IsZero() {
-				end = maxDeleteIndex
-				if opts.MaxVersionsPerKey <= 0 {
-					end = len(currentGroup)
-				}
+			if tombstoneExpired {
+				end = len(currentGroup)
 				start = min(readerKeep, retainFrom)
 			}
 			for i := start; i < end; i++ {
@@ -2157,6 +2133,13 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 				}
 			}
 		}
+		// A final deletion marker with a registered reader still contributes
+		// retention debt, even when there is no older version to prune.
+		if len(currentGroup) <= 1 && headInGroup {
+			currentGroup = currentGroup[:0]
+			return nil
+		}
+
 		if readerKeep < retainFrom {
 			// Keep every record a registered reader sees, and everything
 			// newer; older records are invisible to every reader
@@ -2206,8 +2189,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			floorVersion = head.Version
 		}
 		if hasExternalHead && groupDeleted {
-			b.markMVCCFloorKey(currentGroup[0].logical)
-			if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(floorVersion)); err != nil {
+			if err := b.writePruneFloor(txn, logical, floorVersion, readers); err != nil {
 				return err
 			}
 		}
@@ -2239,7 +2221,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 		currentLogical = logical
-		entry := versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned}
+		entry := versionKey{physical: it.Item().Version(), logical: logical, full: key, version: version, tombstoned: tombstoned}
 		if readers != nil && (readers.any || opts.Stats != nil) {
 			entry.size = int64(it.Item().ValueSize())
 		}
@@ -2252,46 +2234,31 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 }
 
 func (b *BadgerEngine) loadMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical []byte) (MVCCHead, error) {
-	if len(logical) != 1+8 {
-		return MVCCHead{}, ErrInvalidData
+	head, _, err := loadMVCCHeadAndPhysicalVersion(txn, logical)
+	return head, err
+}
+
+func mvccEntityHeadKey(logical []byte) ([]byte, error) {
+	if len(logical) != 9 {
+		return nil, ErrInvalidData
 	}
 	numID := binary.BigEndian.Uint64(logical[1:])
 	switch logical[0] {
 	case prefixMVCCNode:
-		headKey := mvccNodeHeadKey(numID)
-		item, err := txn.Get(headKey)
-		if err == badger.ErrKeyNotFound {
-			return MVCCHead{}, ErrNotFound
-		}
-		if err != nil {
-			return MVCCHead{}, err
-		}
-		var head MVCCHead
-		err = item.Value(func(val []byte) error {
-			var decodeErr error
-			head, decodeErr = decodeMVCCHead(val)
-			return decodeErr
-		})
-		return head, err
+		return mvccNodeHeadKey(numID), nil
 	case prefixMVCCEdge:
-		headKey := mvccEdgeHeadKey(numID)
-		item, err := txn.Get(headKey)
-		if err == badger.ErrKeyNotFound {
-			return MVCCHead{}, ErrNotFound
-		}
-		if err != nil {
-			return MVCCHead{}, err
-		}
-		var head MVCCHead
-		err = item.Value(func(val []byte) error {
-			var decodeErr error
-			head, decodeErr = decodeMVCCHead(val)
-			return decodeErr
-		})
-		return head, err
+		return mvccEdgeHeadKey(numID), nil
 	default:
-		return MVCCHead{}, fmt.Errorf("unknown mvcc logical key prefix: %x", logical[0])
+		return nil, fmt.Errorf("unknown mvcc logical key prefix: %x", logical[0])
 	}
+}
+
+func loadMVCCHeadAndPhysicalVersion(txn *badger.Txn, logical []byte) (MVCCHead, uint64, error) {
+	key, err := mvccEntityHeadKey(logical)
+	if err != nil {
+		return MVCCHead{}, 0, err
+	}
+	return loadMVCCHeadRecordInTxn(txn, key)
 }
 
 func (b *BadgerEngine) writeMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical []byte, version MVCCVersion, tombstoned bool, floorVersion MVCCVersion) error {

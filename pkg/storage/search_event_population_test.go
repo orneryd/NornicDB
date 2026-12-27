@@ -277,6 +277,7 @@ var storageMutatorClassification = map[string]string{
 	"BadgerEngine.GetTemporalNodeAsOfInNamespace":       "temporal history index; below the current version",
 	"BadgerEngine.IsCurrentTemporalNode":                "temporal history index; below the current version",
 	"BadgerEngine.IsCurrentTemporalNodeInNamespace":     "temporal history index; below the current version",
+	"BadgerEngine.PruneMVCCVersions":                    "retires history and IDs after deletion has published; does not change the visible graph (TestDeletedEntityPruningDoesNotRepublishDeletion)",
 	"BadgerEngine.PruneTemporalHistory":                 "temporal history index; below the current version",
 	"BadgerEngine.RebuildTemporalIndexes":               "temporal history index; below the current version",
 }

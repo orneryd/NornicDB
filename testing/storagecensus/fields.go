@@ -71,6 +71,11 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.onlineNodeIndexBuild.populationCut": {class: "publication-order", owners: []string{
 		"pkg/storage.BadgerTransaction.PrepareOnlineSchemaCommit",
 	}, readers: []string{"pkg/storage.BadgerTransaction.catchUpOnlineNodeIndexLocked"}},
+	// A staged create remembers its numeric binding until the publication
+	// owner validates it under the entity write authority.
+	"pkg/storage.BadgerTransaction.reusedNumericIDs": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerTransaction.recordReusedNumericID", "pkg/storage.BadgerTransaction.releaseStagedImagesLocked",
+	}, readers: []string{"pkg/storage.BadgerTransaction.validateReusedNumericIDs"}},
 	// Windowed ordered reads compare the captured index and pending revisions
 	// before continuing. Membership changes, schema replacement and a copied
 	// pending candidate advance the respective revision under their owner lock.
@@ -336,6 +341,7 @@ var fieldClasses = map[string]fieldRow{
 	// quotas or write ordering. Keep each classification field-specific.
 	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
 	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
+	"pkg/storage.mvccPruneReaders.floor":  {class: "staged prune floor cache key published only after its native transaction commits"},
 
 	// A retry resets freed bytes for the current key. The pass carries the
 	// number of retained keys across resumes and reports work to its caller.

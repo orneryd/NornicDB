@@ -117,6 +117,11 @@ func (b *BadgerEngine) beginHelperTxn() (*managedBadgerDB, error) {
 type updateRequest struct {
 	scope    cacheWriteScope
 	metadata bool
+	// written publishes committed metadata before the write becomes visible.
+	written func()
+	// deferNotifications lets a caller release its outer locks before
+	// delivering commits drained by the write order.
+	deferNotifications bool
 }
 
 // withUpdate runs fn as one atomic engine write, committed through the same
@@ -133,12 +138,14 @@ func (b *BadgerEngine) withUpdate(ctx context.Context, request updateRequest, fn
 		if _, err := b.orderAfterBufferedCommits(ctx, &order, entities[0]); err != nil {
 			return err
 		}
-		defer b.drainCommitNotifications()
+		if !request.deferNotifications {
+			defer b.drainCommitNotifications()
+		}
 		defer order.release()
 	}
 	scope, metadata := request.scope, request.metadata
 	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
-		cw.declaredCache, cw.metadata = &scope, metadata
+		cw.declaredCache, cw.metadata, cw.written = &scope, metadata, request.written
 		return fn(cw.txn)
 	})
 }

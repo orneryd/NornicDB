@@ -312,7 +312,7 @@ func (b *BadgerEngine) recoverNamespaceDrops(ctx context.Context, held *lifecycl
 		return nil
 	}
 	if held == nil {
-		lease, err := b.beginLifecycleWrite(ctx, "")
+		lease, err := b.beginLifecycleWrite(ctx, "", nil)
 		if err != nil {
 			return err
 		}

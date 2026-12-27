@@ -268,7 +268,13 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 		}
 	}()
 
-	lifecycle, err := b.beginLifecycleWrite(ctx, "")
+	// A resumed prune carries adjacency evidence from the current physical
+	// image. No step or evidence from that image may survive its replacement.
+	if err := b.mvccPruneMu.LockContext(ctx); err != nil {
+		return err
+	}
+
+	lifecycle, err := b.beginLifecycleWrite(ctx, "", b.mvccPruneMu.Unlock)
 	if err != nil {
 		if errors.Is(err, ErrStorageClosed) {
 			return localizedError(localization.StorageClientStorageClosed(), ErrStorageClosed)
@@ -307,6 +313,7 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	// Once replacement begins, a disconnected caller must not strand a store
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)
+	b.mvccPruneResume = mvccPruneCursor{}
 	b.rememberIndexReadiness(startupLabelIndex, false)
 	// Readers are drained. Retire every proof before replacing the
 	// physical image, even if loading or folding that image fails.
@@ -451,7 +458,7 @@ func (b *BadgerEngine) deleteByPrefixContext(ctx context.Context, prefix string)
 	// Every write acknowledged before the delete is applied first, no write
 	// runs during it, and a transaction open across it that writes under the
 	// prefix fails its commit (beginLifecycleWrite).
-	lifecycle, err := b.beginLifecycleWrite(ctx, prefix)
+	lifecycle, err := b.beginLifecycleWrite(ctx, prefix, nil)
 	if err != nil {
 		return 0, 0, err
 	}
