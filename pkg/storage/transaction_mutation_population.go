@@ -106,6 +106,21 @@ func (tx *BadgerTransaction) mutationPopulationNodeReader(ctx context.Context, c
 // no check. In addition to relationship writes, endpoint visibility changes
 // can introduce or remove otherwise unchanged relationships from the scope.
 func (tx *BadgerTransaction) ValidateMutationEdgePopulation(ctx context.Context, adjacent *AdjacentEdgeRead, types, endpointProperties []string, endpointVisible func(*Node) bool, matches func(*Edge, func(NodeID) (*Node, error)) (bool, error)) error {
+	return tx.ValidateMutationEdgePopulationAt(ctx, adjacent, types, endpointProperties, endpointVisible, func(edge *Edge, read MutationEndpointReader) (bool, error) {
+		return matches(edge, read.Node)
+	})
+}
+
+// MutationEndpointReader resolves both endpoint kinds on one comparison cut.
+// Its functions and the values they return are valid only inside matches.
+type MutationEndpointReader struct {
+	Node func(NodeID) (*Node, error)
+	Edge func(EdgeID) (*Edge, error)
+}
+
+// ValidateMutationEdgePopulationAt also supports relationships as endpoints.
+// The callback must use read for any endpoint access while tx.mu is held.
+func (tx *BadgerTransaction) ValidateMutationEdgePopulationAt(ctx context.Context, adjacent *AdjacentEdgeRead, types, endpointProperties []string, endpointVisible func(*Node) bool, matches func(*Edge, MutationEndpointReader) (bool, error)) error {
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return err
 	}
@@ -129,18 +144,19 @@ func (tx *BadgerTransaction) ValidateMutationEdgePopulation(ctx context.Context,
 		superseded := func(id EdgeID) bool {
 			return tx.committedEdgeSupersededLocked(id) || tx.readsEdgeLastCommittedLocked(id)
 		}
-		admitted := func(id EdgeID, latest bool) (bool, error) {
-			var edge *Edge
-			var err error
+		readEdge := func(id EdgeID, latest bool) (*Edge, error) {
 			if latest {
-				edge, _, err = tx.engine.readEdgeBodyInTxn(current, id, visibleRead)
-			} else {
-				edge, err = tx.getCommittedEdgeReadLocked(ctx, id, visibleRead)
+				edge, _, err := tx.engine.readEdgeBodyInTxn(current, id, visibleRead)
+				return edge, err
 			}
+			return tx.getCommittedEdgeReadLocked(ctx, id, visibleRead)
+		}
+		admitted := func(id EdgeID, latest bool) (bool, error) {
+			edge, err := readEdge(id, latest)
 			if err != nil || edge == nil || !adjacentTypesAdmit(types, edge.Type) || adjacent != nil && !adjacent.admits(edge) {
 				return false, err
 			}
-			return matches(edge, func(id NodeID) (*Node, error) {
+			return matches(edge, MutationEndpointReader{Node: func(id NodeID) (*Node, error) {
 				// Read-your-writes and write-owned current endpoints overlay
 				// the respective committed image on both comparison cuts.
 				if _, deleted := tx.deletedNodes[id]; deleted {
@@ -153,7 +169,18 @@ func (tx *BadgerTransaction) ValidateMutationEdgePopulation(ctx context.Context,
 					return node, nil
 				}
 				return readNode(id, latest || tx.readsNodeLastCommittedLocked(id))
-			})
+			}, Edge: func(id EdgeID) (*Edge, error) {
+				if _, deleted := tx.deletedEdges[id]; deleted {
+					return nil, ErrNotFound
+				}
+				if edge := tx.pendingEdges[id]; edge != nil {
+					if tx.engine.filterEntityByDecay(visibleRead, edge, DecayScoringTime()) {
+						return nil, ErrNotFound
+					}
+					return edge, nil
+				}
+				return readEdge(id, latest || tx.readsEdgeLastCommittedLocked(id))
+			}})
 		}
 		if err := validatePopulationDelta(ctx, ids, complete, superseded, admitted); err != nil {
 			return err

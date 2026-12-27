@@ -248,8 +248,8 @@ func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) 
 	return g.projectEdgeAt(ctx, edge, nil)
 }
 
-// projectEdgeAt uses readNode when checking a candidate from another read cut.
-func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (*storage.Edge, error) {
+// projectEdgeAt keeps the whole endpoint walk on the supplied comparison cut.
+func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge, read *storage.MutationEndpointReader) (*storage.Edge, error) {
 	// Authorize every referenced relationship and its endpoints in the
 	// caller's graph. A shared ancestor (or a cycle) is visited only once.
 	var seen map[storage.EntityIdentity]bool
@@ -270,7 +270,16 @@ func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge
 				if !local {
 					return nil, nil
 				}
-				other, err := g.engine.GetEdge(g.forRights(ctx), storage.EdgeID(key))
+				var other *storage.Edge
+				var err error
+				if read == nil {
+					other, err = g.engine.GetEdge(g.forRights(ctx), storage.EdgeID(key))
+				} else if read.Edge != nil {
+					other, err = read.Edge(storage.EdgeID(key))
+				} else {
+					// A node-only reader cannot authorize a relationship endpoint.
+					return nil, nil
+				}
 				if errors.Is(err, storage.ErrNotFound) {
 					return nil, nil
 				}
@@ -290,10 +299,10 @@ func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge
 			}
 			var node *storage.Node
 			var err error
-			if readNode == nil {
+			if read == nil {
 				node, err = g.engine.GetNode(g.forRights(ctx), id)
 			} else {
-				node, err = readNode(id)
+				node, err = read.Node(id)
 			}
 			if errors.Is(err, storage.ErrNotFound) {
 				return nil, nil

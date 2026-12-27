@@ -85,6 +85,20 @@ func testMergePopulationWithHolder(t *testing.T, waitsForPeer bool, holderSeed s
 			expected:  1, conflictAllowed: true,
 		},
 		{
+			name:      "relationship-endpoint-insertion",
+			seed:      "CREATE ()-[:FIRST]->(), ()-[:SECOND]->()",
+			peerWrite: "MATCH ()-[a:FIRST]->(), ()-[b:SECOND]->() CREATE [a]-[:COUNTED]->[b]",
+			writer:    "MATCH [a]-[r:COUNTED]->[b] WITH count(r) AS n MATCH (m:Doc {id:'m'}) SET m.copy = n",
+			expected:  1, conflictAllowed: true,
+		},
+		{
+			name:      "hidden-relationship-endpoint-insertion",
+			seed:      "CREATE (:Hidden)-[:FIRST]->(), ()-[:SECOND]->()",
+			peerWrite: "MATCH ()-[a:FIRST]->(), ()-[b:SECOND]->() CREATE [a]-[:COUNTED]->[b]",
+			writer:    "MATCH [a]-[r:COUNTED]->[b] WITH count(r) AS n MATCH (m:Doc {id:'m'}) SET m.copy = n",
+			expected:  0, hidden: true,
+		},
+		{
 			name:      "hidden-node-insertion",
 			seed:      "CREATE (:Counted:Hidden {kind:'other'})",
 			peerWrite: "CREATE (:Counted:Hidden {kind:'match'})",

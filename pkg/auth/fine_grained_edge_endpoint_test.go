@@ -43,6 +43,29 @@ func TestFineGrainedRelationshipEndpoints(t *testing.T) {
 		request := &FineGrainedRequest{Access: policy.ForRoles([]string{role}), DatabaseID: func(db string) string { return db }}
 		view := request.Graph(g, "db")
 		next := &storage.Edge{ID: storage.EdgeID(role), StartNode: storage.EdgeEndpointID("step"), EndNode: "b", Type: "NEXT"}
+		// The comparison cut can differ from the live graph. Deny a
+		// nested link if its underlying relationship is absent at that cut.
+		root, err := g.GetEdge(ctx, "nested")
+		require.NoError(t, err)
+		read := storage.MutationEndpointReader{
+			Node: func(id storage.NodeID) (*storage.Node, error) { return g.GetNode(ctx, id) },
+			Edge: func(id storage.EdgeID) (*storage.Edge, error) {
+				if id == "r" {
+					return nil, storage.ErrNotFound
+				}
+				return g.GetEdge(ctx, id)
+			},
+		}
+		projected, err := ProjectMutationPopulationEdgeAt(ctx, view, root, read)
+		require.NoError(t, err)
+		require.Nil(t, projected)
+		projected, err = ProjectMutationPopulationEdge(ctx, view, root, read.Node)
+		require.NoError(t, err)
+		require.Nil(t, projected)
+		read.Edge = func(id storage.EdgeID) (*storage.Edge, error) { return g.GetEdge(ctx, id) }
+		projected, err = ProjectMutationPopulationEdgeAt(ctx, view, root, read)
+		require.NoError(t, err)
+		require.Equal(t, role == "reader", projected != nil)
 		edge, err := view.GetEdge(ctx, "nested")
 		if role == "reader" {
 			require.NoError(t, err)

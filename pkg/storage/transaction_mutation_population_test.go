@@ -58,3 +58,44 @@ func TestMutationEdgePopulationUsesOneCurrentCut(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, visible(current), "the peer did publish during the check")
 }
+
+func TestMutationRelationshipEndpointUsesCandidateCut(t *testing.T) {
+	ctx := t.Context()
+	engine := newTestEngine(t)
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		_, err := engine.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	base := &Edge{ID: "test:base", Type: "FACT", StartNode: "test:a", EndNode: "test:b", Properties: map[string]any{"visible": true}}
+	require.NoError(t, engine.CreateEdge(ctx, base))
+	waiter, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	require.NoError(t, waiter.SetNamespace("test"))
+	t.Cleanup(func() { _ = waiter.Rollback() })
+	waiter.mixedReadCut.Store(true)
+	finish := waiter.BeginMutationReads(nil)
+	defer func() { require.NoError(t, finish(ctx)) }()
+
+	link := &Edge{ID: "test:link", Type: "NEXT", StartNode: NodeID("test:") + EdgeEndpointID("base"), EndNode: "test:b"}
+	require.NoError(t, engine.CreateEdge(ctx, link))
+	inspected := false
+	err = waiter.ValidateMutationEdgePopulationAt(ctx, nil, []string{"NEXT"}, nil, func(*Node) bool { return true }, func(edge *Edge, read MutationEndpointReader) (bool, error) {
+		id, ok := physicalEndpointEdge(edge.StartNode)
+		require.True(t, ok)
+		require.Equal(t, base.ID, id)
+		// Publish a change after selecting the link but before checking its endpoint.
+		after := *base
+		after.Properties = map[string]any{"visible": false}
+		require.NoError(t, engine.UpdateEdge(ctx, EdgeUpdateRequest{Before: base, After: &after}))
+		target, err := read.Edge(id)
+		require.NoError(t, err)
+		require.Equal(t, true, target.Properties["visible"])
+		inspected = true
+		return true, nil
+	})
+	require.True(t, inspected)
+	require.ErrorIs(t, err, ErrConflict)
+	current, err := engine.GetEdge(ctx, base.ID)
+	require.NoError(t, err)
+	require.Equal(t, false, current.Properties["visible"])
+}

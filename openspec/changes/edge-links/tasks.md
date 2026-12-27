@@ -27,3 +27,9 @@
 
 Record the package and generated grammar results on the draft PR for each tested commit.
 The endpoint syntax does not add an INSERT clause or change native Bolt path encoding.
+
+## Integration with transaction membership validation
+- [x] Retain numeric ID reuse validation and referenced-relationship deletion checks under entity authority.
+- [x] Reproduce the missed peer insertion after an uncontended MERGE and verify both waited and uncontended writes.
+- [x] Resolve node and relationship endpoints on the comparison snapshot, including hidden ancestors.
+- [x] Reconcile the release branch's scanner inventory and inspect graph callbacks flagged by the URL check.
