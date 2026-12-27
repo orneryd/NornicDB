@@ -4,7 +4,6 @@ package cypher
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"testing"
 	"time"
 
@@ -59,9 +58,9 @@ func TestStorageExecutorQueryCacheTTLIsDatabaseScoped(t *testing.T) {
 				query := "MATCH (n) RETURN n"
 				_, err := exec.Execute(context.Background(), query, nil)
 				require.NoError(t, err)
-				version, supported := exec.storage.(storage.GraphMutationVersionProvider).GraphMutationVersion()
-				require.True(t, supported)
-				key := resultCacheEntryKey(t.Context(), query, nil) + ":graph:" + strconv.FormatUint(version, 10)
+				state, known := databaseStateOf(exec.storage, exec.search())
+				require.True(t, known)
+				key := resultCacheEntryKey(t.Context(), query, nil) + state.key()
 				exec.cache.mu.RLock()
 				entry := exec.cache.cache[key]
 				exec.cache.mu.RUnlock()

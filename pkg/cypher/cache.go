@@ -682,20 +682,41 @@ type smartCachedResult struct {
 	// cached results from retaining old providers or their embedding caches.
 	embeddingGeneration uint64
 
+	resultSources
+}
+
+// resultSources is what a cached result depends on besides its key.
+type resultSources struct {
 	// The providers whose vectors the result depends on. A database can change
 	// its model without a new publication.
 	embedders []usedEmbedder
+	rests     resultRests
 }
 
-// admits reports whether the statement of scope would embed the result's texts
-// with the same providers. Without a scope only a result that embedded no text
-// is admitted.
-func (r *smartCachedResult) admits(scope []*statementEmbedders) bool {
+// resultReader is the statement that asks for a cached result.
+type resultReader struct {
+	ctx       context.Context
+	executor  *StorageExecutor
+	statement *statementExecutionContext
+}
+
+// admits reports whether the reader would embed the result's texts with the same
+// providers, and whether what the result rests on holds still. Without a reader
+// only a result that depends on neither is admitted. The statements that run the
+// reader rest on the same.
+func (r *smartCachedResult) admits(reader []resultReader) bool {
+	if len(reader) == 0 {
+		return len(r.embedders)+len(r.rests.databases) == 0
+	}
 	for _, embedder := range r.embedders {
-		if len(scope) == 0 || !scope[0].uses(embedder) {
+		if !reader[0].statement.embedders.uses(embedder) {
 			return false
 		}
 	}
+	if !reader[0].executor.restsHold(reader[0].ctx, r.rests) {
+		return false
+	}
+	keptStatements(reader[0].statement, func(notes *resultNotes) { notes.take(r.rests) })
 	return true
 }
 
@@ -757,17 +778,17 @@ func (sc *SmartQueryCache) Get(cypher string, params map[string]interface{}) (*E
 
 // getWithTraceForEmbedding returns the cached result for delivery, its trace and
 // entity classification only when its embedding generation matches the
-// caller's, and when the statement of scope would still embed the result's texts
-// with the same providers. ownedDelivery detaches the entry for a Go caller
-// (cacheOwnedResult); transportDelivery detaches it for a first-party transport
-// that reads the rows once, as far as the entry was certified inert at
-// publication (transportRowsInert, transportResultShell).
-func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, scope ...*statementEmbedders) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
+// caller's, and when the reader can still rely on it (admits). ownedDelivery
+// detaches the entry for a Go caller (cacheOwnedResult); transportDelivery
+// detaches it for a first-party transport that reads the rows once, as far as
+// the entry was certified inert at publication (transportRowsInert,
+// transportResultShell).
+func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, reader ...resultReader) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
 	sc.mu.RLock()
 	cached, exists := sc.cache[key]
 	sc.mu.RUnlock()
 
-	if !exists || cached.embeddingGeneration != generation || !cached.admits(scope) {
+	if !exists || cached.embeddingGeneration != generation || !cached.admits(reader) {
 		sc.mu.Lock()
 		sc.misses++
 		sc.mu.Unlock()
@@ -818,10 +839,10 @@ func (sc *SmartQueryCache) putWithLabels(key string, result *ExecuteResult, ttl 
 }
 
 func (sc *SmartQueryCache) putWithLabelsAndTrace(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace) {
-	sc.putWithLabelsAndTraceForEmbedding(key, result, ttl, labels, trace, 0)
+	sc.putWithLabelsAndTraceForEmbedding(key, result, ttl, labels, trace, 0, resultSources{})
 }
 
-func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64, embedders ...usedEmbedder) {
+func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64, sources resultSources) {
 	result = cacheOwnedResult(result)
 	entities := resultHasMaterializedEntities(result)
 	// The delivery decision is taken here, once, on the image the cache keeps.
@@ -851,7 +872,7 @@ func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result 
 
 		transportInert:      transportInert,
 		embeddingGeneration: generation,
-		embedders:           embedders,
+		resultSources:       sources,
 	}
 	sc.cache[key] = entry
 	elem := sc.lru.PushFront(entry)

@@ -1644,7 +1644,8 @@ func (s *Service) SetIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool) 
 
 // IndexRevision is a number that advances whenever what a search can return
 // changes: a node or relationship is indexed or removed, an index is cleared
-// or rebuilt, or the embedding space or index flags change. A cache of search
+// or rebuilt, an index or the whole service begins or ends to be populated, or the
+// embedding space or index flags change. A cache of search
 // results reads it before computing a result and keys the result by it, so
 // the result is never served once a later change has completed (#945).
 func (s *Service) IndexRevision() uint64 {
@@ -2317,7 +2318,10 @@ func (s *Service) GetMinEmbeddingsForClustering() int {
 func (s *Service) SetDefaultMinSimilarity(threshold float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.defaultMinSimilarity = threshold
+	if s.defaultMinSimilarity != threshold {
+		s.defaultMinSimilarity = threshold
+		s.indexChanged()
+	}
 }
 
 // GetDefaultMinSimilarity returns the configured minimum similarity threshold.

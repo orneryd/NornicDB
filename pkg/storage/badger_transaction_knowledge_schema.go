@@ -115,6 +115,7 @@ func (tx *BadgerTransaction) publishKnowledgePolicySchemaLocked() func() {
 	committed.promotionProfiles = snapshot.promotionProfiles
 	committed.promotionPolicies = snapshot.promotionPolicies
 	committed.bindingTable = snapshot.bindingTable
+	committed.schemaChangedLocked()
 	onChanged := committed.knowledgePolicyChanged
 	committed.mu.Unlock()
 	return onChanged

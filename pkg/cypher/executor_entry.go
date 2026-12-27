@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/transportread"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -730,9 +728,10 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if allowResultCache && e.canUseResultCache(ctx, info, cypher) {
 			if key, cacheable := e.fabricResultCacheKey(ctx, preparedFabric, cypher, mergedParams); cacheable {
 				fabricResultCacheKey = key
-				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
+				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, resultReader{ctx, e, statement}); found {
 					return cached, nil
 				}
+				statement.notes.wanted = true
 			}
 		}
 
@@ -744,7 +743,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.keepResult(ctx, fabricResultCacheKey, result, cypher, HotPathTrace{}, embeddingGeneration, statement.embedders)
+			e.keepResult(ctx, fabricResultCacheKey, result, cypher, HotPathTrace{}, embeddingGeneration, statement)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -1085,20 +1084,16 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		// A composite reports a participant it cannot open instead of a partial
 		// revision. An unverifiable revision cannot key a cached result, so the
 		// statement executes without reusing or publishing one.
-		if version, supported, revisionErr := storage.ReadGraphMutationVersion(e.storage); revisionErr != nil {
+		if state, known := databaseStateOf(e.storage, e.search()); !known {
 			resultCacheKey = ""
-		} else if supported {
-			resultCacheKey += ":graph:" + strconv.FormatUint(version, 10)
-		}
-		if resultCacheKey != "" {
-			if svc := e.search(); svc != nil {
-				resultCacheKey += searchCacheKey(svc)
-			}
-			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
+		} else {
+			resultCacheKey += state.key()
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, resultReader{ctx, e, statement}); found {
 				e.restoreHotPathTrace(trace)
 				recordAccess = entities
 				return cached, nil
 			}
+			statement.notes.wanted = true
 		}
 	}
 	if running.tx == nil && running.memory == nil {
@@ -1221,7 +1216,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.keepResult(ctx, resultCacheKey, result, cypher, e.LastHotPathTrace(), embeddingGeneration, statement.embedders)
+		e.keepResult(ctx, resultCacheKey, result, cypher, e.LastHotPathTrace(), embeddingGeneration, statement)
 	}
 
 	e.invalidateCachesForQuery(ctx, info)
@@ -1229,14 +1224,16 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	return result, err
 }
 
-// keepResult puts the answer of a statement into the result cache; no route does it by
-// itself. Once ctx is done the statement was stopped: its rows may be a part of the
-// answer, and nobody else gets them (N152-1266).
-func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, embedders *statementEmbedders) {
-	if ctx.Err() != nil {
+// keepResult puts the answer of a statement into the result cache, with what it rests on; no
+// route does it by itself. Once ctx is done the statement was stopped: its rows may be a part
+// of the answer, and nobody else gets them (N152-1266). An answer that has not outlasted its
+// own statement is not kept either.
+func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, statement *statementExecutionContext) {
+	rests, keeps := statement.notes.taken()
+	if ctx.Err() != nil || !keeps || !e.restsHold(ctx, rests) {
 		return
 	}
-	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, embedders.used()...)
+	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, resultSources{embedders: statement.embedders.used(), rests: rests})
 }
 
 // armClientStream lets the client's read, the text Execute routes, hand its rows
@@ -1276,12 +1273,4 @@ func (e *StorageExecutor) maxResults() int64 {
 		return 0
 	}
 	return limits.GetMaxResults()
-}
-
-// searchCacheKey is the part of a result-cache key that depends on the search
-// service: its revision, and its instance, which tells a replacement service
-// (a reset or restore of the database's search) from the one it replaced,
-// whose revisions it would otherwise repeat.
-func searchCacheKey(svc *search.Service) string {
-	return ":search:" + strconv.FormatUint(svc.Instance(), 10) + ":" + strconv.FormatUint(svc.IndexRevision(), 10)
 }

@@ -1,11 +1,14 @@
 package cypher
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -28,7 +31,7 @@ func finalReadStore(t *testing.T) *StorageExecutor {
 // each call or the same all through a statement. A new one has to be put in one of the two.
 func TestVolatileFunctionsAreDrawnOrStatementConstant(t *testing.T) {
 	drawn := map[string]bool{"rand": true, "randomUUID": true, "uuid": true, "apoc.create.uuid": true,
-		"date.realtime": true, "datetime.realtime": true, "localdatetime.realtime": true, "localtime.realtime": true, "time.realtime": true, "gds.graph.exists": true, "gds.util.nodeProperty": true}
+		"date.realtime": true, "datetime.realtime": true, "localdatetime.realtime": true, "localtime.realtime": true, "time.realtime": true, "gds.graph.exists": true, "gds.util.nodeProperty": true, "policy": true}
 	constant := map[string]bool{"timestamp": true, "decay": true, "decayScore": true, "graph.byName": true, "graph.byElementId": true,
 		"date": true, "datetime": true, "localdatetime": true, "localtime": true, "time": true, "local_datetime": true, "local_time": true, "zoned_datetime": true, "zoned_time": true,
 		"date.statement": true, "datetime.statement": true, "localdatetime.statement": true, "localtime.statement": true, "time.statement": true,
@@ -44,7 +47,7 @@ func TestVolatileFunctionsAreDrawnOrStatementConstant(t *testing.T) {
 			require.True(t, drawn[function.name] || constant[function.name], "%s is volatile: does its value change within a statement?", function.name)
 		}
 	}
-	for expression, want := range map[string]bool{"rand()": true, "toInteger(RAND ( ) * 2)": true, "randomUUID()": true, "uuid()": true, "uuid('0-0')": false, "datetime.realtime()": true, "apoc.create.uuid()": true, "gds.graph.exists(n.s)": true,
+	for expression, want := range map[string]bool{"rand()": true, "toInteger(RAND ( ) * 2)": true, "randomUUID()": true, "uuid()": true, "uuid('0-0')": false, "datetime.realtime()": true, "apoc.create.uuid()": true, "gds.graph.exists(n.s)": true, "policy(n).accessCount > 1": true,
 		"timestamp()": false, "datetime()": false, "$rand": false, "'rand()'": false, "`rand` + 1": false, "[1, rand()]": true} {
 		got, unknown := callsInStatement(t.Context(), expression)
 		require.Equal(t, want, got, expression)
@@ -52,6 +55,58 @@ func TestVolatileFunctionsAreDrawnOrStatementConstant(t *testing.T) {
 	}
 	_, unknown := callsInStatement(t.Context(), "my.own.function(1)")
 	require.True(t, unknown)
+}
+
+// policyReadObserver writes another access record of the entity right before each read of it,
+// as the access of another client would: the first read finds the count 1, the next one 2.
+type policyReadObserver struct {
+	fixtureowner.QueryReadObserver
+	write func(count int64)
+	reads int64
+}
+
+func (o *policyReadObserver) Access(ctx context.Context, kind, detail string) *queryprofile.ReadCounter {
+	if kind == profileKindKnowledgePolicyAccessMetaPoint {
+		o.reads++
+		o.write(o.reads)
+	}
+	return o.QueryReadObserver.Access(ctx, kind, detail)
+}
+
+func (o *policyReadObserver) WithLifetime(lifetime, _ context.Context) context.Context {
+	return queryprofile.WithObserver(lifetime, o)
+}
+
+// policy() reads the access record of its entity, which others write while the statement runs:
+// a condition with it is asked for every row, not once for the node.
+func TestConditionWithPolicyIsAskedForEachRow(t *testing.T) {
+	exec := finalReadStore(t)
+	_, err := exec.storage.CreateNode(t.Context(), &storage.Node{ID: "read", Labels: []string{"P"}, Properties: map[string]any{"q": int64(1)}})
+	require.NoError(t, err)
+	_, err = exec.Execute(t.Context(), "CREATE INDEX FOR (n:P) ON (n.q)", nil)
+	require.NoError(t, err)
+	target, engine := storage.QualifiedEntityID(exec.storage, "read"), unwrapBadgerEngine(exec.storage)
+	for _, statement := range []string{
+		// the scan of the label tests the whole WHERE, so its nodes are the answer for a row
+		"UNWIND range(1, 400) AS i MATCH (n:P) WHERE policy(n).accessCount % 2 = 0 RETURN i LIMIT 400",
+		"UNWIND range(1, 400) AS i MATCH (n:P) WHERE policy(n).accessCount % 2 = 0 WITH i LIMIT 400 RETURN i",
+		// the index finds the node, and the WHERE is tested on the row
+		"UNWIND range(1, 400) AS i MATCH (n:P {q: 1}) WHERE policy(n).accessCount % 2 = 0 RETURN i LIMIT 400",
+		"UNWIND range(1, 400) AS i MATCH (n:P {q: 1}) WHERE policy(n).accessCount % 2 = 0 WITH i LIMIT 400 RETURN i",
+		"UNWIND range(1, 400) AS i MATCH (n:P) WHERE n.q = 1 AND policy(n).accessCount % 2 = 0 RETURN i LIMIT 400",
+	} {
+		t.Run(statement, func(t *testing.T) {
+			observer := &policyReadObserver{write: func(count int64) {
+				_, err := engine.WriteAccessMeta(context.Background(), knowledgepolicy.AccessMetaWriteRequest{Mode: knowledgepolicy.RecordState, EntityID: target,
+					Entry: &knowledgepolicy.AccessMetaEntry{TargetID: target, TargetScope: knowledgepolicy.ScopeNode, Fixed: knowledgepolicy.AccessMetaFixedFields{AccessCount: count}}})
+				require.NoError(t, err)
+			}}
+			result, err := exec.Execute(queryprofile.WithObserver(t.Context(), observer), statement, nil)
+			require.NoError(t, err, statement)
+			require.Equal(t, int64(400), observer.reads, "reads of %s", statement)
+			require.Len(t, result.Rows, 200, statement)
+		})
+	}
 }
 
 // A condition that chance decides is asked once for every row and node: the candidates of an

@@ -43,5 +43,9 @@ func TestSearchCacheKeyTellsReplacedServicesApart(t *testing.T) {
 	replaced := search.NewService(storage.NewNamespacedEngine(inner, "nornic"), search.DefaultVectorDimensions, nil)
 	current := search.NewService(storage.NewNamespacedEngine(inner, "nornic"), search.DefaultVectorDimensions, nil)
 	require.Equal(t, replaced.IndexRevision(), current.IndexRevision())
-	require.NotEqual(t, searchCacheKey(replaced), searchCacheKey(current))
+	before, known := databaseStateOf(inner, replaced)
+	require.True(t, known)
+	after, known := databaseStateOf(inner, current)
+	require.True(t, known)
+	require.NotEqual(t, before.key(), after.key())
 }

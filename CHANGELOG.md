@@ -128,7 +128,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Staged cascade deletes retain relationship facts instead of full payloads;
   commit publication projects the current index owners' required predecessor
   values while preserving full history and recovery images.
-
+- A kept result ends with every change of what it was made from (N152-1296). Until now the
+  same statement could return the old rows for up to five minutes, also to the client that
+  had made the change:
+  - A statement that reads another database through `apoc.cypher.run` or
+    `apoc.cypher.doitall` ends with a write there, and with a change of the search index or
+    the search service there. One that reads a database on another server is not kept.
+  - `db.indexes()`, `db.constraints()` and the other lists of the schema end with a schema
+    command of any client, and `db.indexes()` with the end of the population of a vector index.
+  - A search of relationships ends when their vectors have been made.
 - The graph functions answer as GDS does in more cases (N152-431).
   `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not
   have the label in the graph; until now it returned the value. FastRP rounds a list
