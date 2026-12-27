@@ -412,6 +412,12 @@ var fieldClasses = map[string]fieldRow{
 
 	// Not entity state.
 	"pkg/storage.BadgerEngine.activeMVCCSnapshotReaders": {class: "snapshot readers"},
+	"pkg/storage.BadgerEngine.edgeCachePeak":             {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeTypeCachePeak":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.labelFirstCachePeak":       {class: "read cache"},
+	"pkg/storage.BadgerEngine.nodeBodyCachePeak":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.nodeCachePeak":             {class: "read cache"},
+	"pkg/storage.BadgerEngine.queryNodeCachePeak":        {class: "read cache"},
 	"pkg/storage.BadgerEngine.adjCacheMaxNodes":          {class: "configuration"},
 	"pkg/storage.BadgerEngine.edgeCacheMaxItems":         {class: "configuration"},
 	"pkg/storage.BadgerEngine.edgeTypeCacheMaxTypes":     {class: "configuration"},

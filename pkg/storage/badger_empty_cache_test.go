@@ -61,40 +61,44 @@ func TestBadgerEmptyGraphCacheFootprintAfterRestore(t *testing.T) {
 	require.Equal(t, EdgeID("cache:new-edge"), edges[0].ID)
 }
 
-// Test the retained footprint of the five cache tables separately from the
-// Badger memtable, SST cache and other allocations made by an engine open.
+// Measure cache backing tables independently of the Badger memtables, SST
+// cache and other allocations made by opening the engine.
 func assertSmallEmptyGraphCaches(t *testing.T, engines []*BadgerEngine) {
 	t.Helper()
-	retained := func() int64 {
-		runtime.GC()
-		runtime.GC()
-		var stats runtime.MemStats
-		runtime.ReadMemStats(&stats)
-		return int64(stats.HeapAlloc)
-	}
-	before := retained()
+	before := retainedHeapBytes()
 	for _, engine := range engines {
 		engine.nodeCacheMu.Lock()
 		require.Empty(t, engine.nodeCache)
-		engine.nodeCache = make(map[NodeID]*Node)
+		require.Empty(t, engine.queryNodeCache)
+		engine.nodeCache, engine.queryNodeCache = nil, nil
 		engine.nodeCacheMu.Unlock()
 		engine.nodeBodyCacheMu.Lock()
 		require.Empty(t, engine.nodeBodyCache)
-		engine.nodeBodyCache = make(map[NodeID]*nodeBodyCacheEntry)
+		engine.nodeBodyCache = nil
 		engine.nodeBodyCacheMu.Unlock()
 		engine.edgeCacheMu.Lock()
 		require.Empty(t, engine.edgeCache)
-		engine.edgeCache = make(map[EdgeID]*Edge)
+		require.Empty(t, engine.edgeCacheSources)
+		engine.edgeCache, engine.edgeCacheSources = nil, nil
 		engine.edgeCacheMu.Unlock()
 		engine.adjCacheMu.Lock()
 		require.Empty(t, engine.outgoingAdjCache)
 		require.Empty(t, engine.incomingAdjCache)
-		engine.outgoingAdjCache = make(map[NodeID][]EdgeID)
-		engine.incomingAdjCache = make(map[NodeID][]EdgeID)
+		require.Empty(t, engine.typedAdjCache)
+		engine.outgoingAdjCache, engine.incomingAdjCache, engine.typedAdjCache = nil, nil, nil
 		engine.adjCacheMu.Unlock()
+		engine.edgeTypeCacheMu.Lock()
+		require.Empty(t, engine.edgeTypeCache)
+		require.Empty(t, engine.edgeTypeCacheCosts)
+		engine.edgeTypeCache, engine.edgeTypeCacheCosts = nil, nil
+		engine.edgeTypeCacheMu.Unlock()
+		engine.labelFirstNodeCacheMu.Lock()
+		require.Empty(t, engine.labelFirstNodeCache)
+		engine.labelFirstNodeCache = nil
+		engine.labelFirstNodeCacheMu.Unlock()
 	}
-	freed := before - retained()
+	freed := before - retainedHeapBytes()
 	runtime.KeepAlive(engines)
-	t.Logf("five empty maps retained %.3f MiB per store", float64(freed)/float64(len(engines))/(1<<20))
+	t.Logf("empty graph cache tables retained %.3f MiB per store", float64(freed)/float64(len(engines))/(1<<20))
 	require.Less(t, freed, int64(len(engines))<<20)
 }
