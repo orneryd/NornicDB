@@ -771,6 +771,7 @@ type RangeIndex struct {
 // Stores in both uniqueConstraints (for value tracking) and constraints (for lookup by label).
 // Pass ifNotExists=true for IF NOT EXISTS semantics (duplicate is no-op).
 func (sm *SchemaManager) AddUniqueConstraint(name, label, property string, ifNotExists ...bool) error {
+	sm.preparePendingConstraints([]Constraint{{Type: ConstraintUnique, Label: label, Properties: []string{property}}})
 	defer sm.trackPendingPairs()
 	ctx := context.Background() // this context-free mutation owns accepted completion
 	lease, admitErr := sm.beginSchemaMutation(ctx)
@@ -1775,6 +1776,7 @@ func (sm *SchemaManager) ConstraintCreationRequired(ctx context.Context, c Const
 //
 // Pass ifNotExists=true when the DDL includes IF NOT EXISTS; duplicate-schema is then a no-op.
 func (sm *SchemaManager) AddConstraint(c Constraint, ifNotExists ...bool) error {
+	sm.preparePendingConstraints([]Constraint{c})
 	defer sm.trackPendingPairs()
 	ctx := context.Background() // this context-free mutation owns accepted completion
 	lease, admitErr := sm.beginSchemaMutation(ctx)
