@@ -8,6 +8,7 @@ import (
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -1400,7 +1401,18 @@ func staticParameterOperand(value interface{}) staticOperand {
 		return knownOperand("String")
 	case bool:
 		return knownOperand("Boolean")
+	case []byte:
+		// Byte arrays have no static Cypher type; the consumer reports its
+		// runtime type error without interpreting bytes as a numeric list.
+		return staticOperand{}
+	case time.Time:
+		return knownOperand("DateTime")
 	}
+	switch kind := cypherValueKindOf(value); kind {
+	case valueKindDate, valueKindTime, valueKindLocalTime, valueKindDateTime, valueKindLocalDateTime, valueKindDuration:
+		return knownOperand(valueTypeNames[kind].cypher)
+	}
+
 	if isAllStringList(value) {
 		return knownOperand("List<String>")
 	}

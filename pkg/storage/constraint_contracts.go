@@ -269,6 +269,7 @@ func (sm *SchemaManager) GetConstraintContractsForTarget(ctx context.Context, en
 // can still reject. An IF NOT EXISTS match costs the name check alone: it
 // exports, clones, persists and replaces nothing.
 func (sm *SchemaManager) AddConstraintContractBundle(contract ConstraintContract, compiledConstraints []Constraint, compiledTypes []PropertyTypeConstraint, ifNotExists bool) error {
+	sm.preparePendingConstraints(compiledConstraints)
 	ctx := context.Background() // this context-free mutation owns accepted completion
 	lease, admitErr := sm.beginSchemaMutation(ctx)
 	if admitErr != nil {

@@ -94,6 +94,11 @@ func (e *StorageExecutor) evaluateContextExpressionResult(ctx context.Context, e
 }
 
 func (e *StorageExecutor) evaluateExpressionWithContextFull(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, paths map[string]*PathResult, allPathEdges []*storage.Edge, allPathNodes []*storage.Node, pathLength int) (result interface{}) {
+	var release func()
+	ctx, release = beginListExpression(ctx)
+	if release != nil {
+		defer release()
+	}
 	defer func() { result = cypherfn.RuntimeValue(result) }()
 	expr = strings.TrimSpace(expr)
 	if expr == "" {

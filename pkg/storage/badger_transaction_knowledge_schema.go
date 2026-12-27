@@ -100,6 +100,12 @@ func (tx *BadgerTransaction) publishKnowledgePolicySchemaLocked() func() {
 		return nil
 	}
 	committed := tx.engine.GetSchemaForNamespace(tx.namespace)
+	// Prepare the pending population before publishing the new constraints.
+	// The source lock must not be taken while holding committed.mu.
+	if tx.schemaRuntime != nil {
+		snapshot.pendingWrites.Store(committed.pendingWrites.Load())
+		snapshot.trackPendingPairs()
+	}
 	committed.mu.Lock()
 	if tx.schemaRuntime != nil {
 		committed.installSchemaLocked(tx.schemaRuntime, transactionSchemaInstallation)
@@ -111,13 +117,5 @@ func (tx *BadgerTransaction) publishKnowledgePolicySchemaLocked() func() {
 	committed.bindingTable = snapshot.bindingTable
 	onChanged := committed.knowledgePolicyChanged
 	committed.mu.Unlock()
-	if tx.schemaRuntime != nil {
-		return func() {
-			committed.trackPendingPairs()
-			if onChanged != nil {
-				onChanged()
-			}
-		}
-	}
 	return onChanged
 }

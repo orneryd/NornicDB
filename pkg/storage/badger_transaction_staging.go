@@ -18,6 +18,7 @@ type kvWriter interface {
 	Set(key, value []byte) error
 	Delete(key []byte) error
 	NewIterator(opt badger.IteratorOptions) *badger.Iterator
+	ReadTs() uint64
 }
 
 // stagedKV is a BadgerTransaction seen as a kvWriter. Its writes join the
@@ -168,12 +169,13 @@ func (s *stagedKV) Delete(key []byte) error {
 }
 
 // NewIterator iterates the transaction's Badger transaction. Staged writes
-// are not visible to it; the only staged-write-aware iteration is the
-// numeric-ID freelist pop, which skips entries this transaction already
-// popped (kvStagedDeleted).
+// are not visible to it.
 func (s *stagedKV) NewIterator(opt badger.IteratorOptions) *badger.Iterator {
 	return (*BadgerTransaction)(s).badgerTx.NewIterator(opt)
 }
+
+// ReadTs is the read timestamp of the transaction's Badger transaction.
+func (s *stagedKV) ReadTs() uint64 { return (*BadgerTransaction)(s).badgerTx.ReadTs() }
 
 // kvWriterTxn returns the Badger transaction w belongs to: the key under
 // which the ID and property-key dictionaries stage counters for it.

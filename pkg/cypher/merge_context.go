@@ -361,7 +361,13 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 					}
 				}
 			} else {
-				ids, err = schema.PropertyIndexLookupAnyLabel(ctx, read.property, read.value)
+				var answered bool
+				ids, answered, err = schema.PropertyIndexLookupAnyLabelAvailable(ctx, read.property, read.value)
+				if err == nil && !answered {
+					// A dropped member makes the union incomplete; let the
+					// remaining probes or the caller's graph scan decide.
+					continue
+				}
 			}
 			// The current-view any-label read is one lookup. A pinned view
 			// instead counts each repaired label lookup in propertyIndexLookup,

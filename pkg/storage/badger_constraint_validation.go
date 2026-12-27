@@ -22,6 +22,18 @@ func compareValues(a, b interface{}) bool {
 		return equal
 	}
 
+	// Temporal indexes canonicalize locations after property decoding. Every
+	// constraint path must use that same identity, including pending writes.
+	if left, temporal := temporalIndexKeyOf(a); temporal {
+		right, ok := temporalIndexKeyOf(b)
+		return ok && left == right
+	}
+
+	if left, duration := durationIndexKeyOf(a); duration {
+		right, ok := durationIndexKeyOf(b)
+		return ok && left == right
+	}
+
 	switch v1 := a.(type) {
 	case string:
 		if v2, ok := b.(string); ok {

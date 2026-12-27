@@ -1237,7 +1237,7 @@ func (e *StorageExecutor) evaluateListComprehension(ctx context.Context, varName
 	}
 	result, _, err := rowComprehensionLoop(ctx, list, func(item interface{}) {
 		bindEvaluationValue(varName, item, boundNodes, boundRels, values)
-	}, holds, project)
+	}, holds, project, valueBindingsFromContext(ctx))
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 	}
@@ -1289,10 +1289,10 @@ func (e *StorageExecutor) evaluateReduceForm(ctx context.Context, function, inne
 		}}
 	}
 	items := rowListItems(list)
-	var budget *rangeResultBudget
-	if items.progression.step != 0 {
-		budget = newRangeResultBudget(ctx)
-	}
+	budget := newRangeResultBudget(ctx, items.progression.step != 0)
+	budget.borrowBindings(valueBindingsFromContext(ctx))
+	budget.borrowTracked(list)
+	budget.borrowTracked(acc)
 	result, err := runReduceItems(form, acc, items, evaluate(form.step), evaluate(form.predicate), appender, budget)
 	if err != nil {
 		recordExpressionFailure(ctx, err)

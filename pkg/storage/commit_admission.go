@@ -109,6 +109,8 @@ func (m *storeValueMeasure) NewIterator(opt badger.IteratorOptions) *badger.Iter
 	return m.txn.NewIterator(opt)
 }
 
+func (m *storeValueMeasure) ReadTs() uint64 { return m.txn.ReadTs() }
+
 // stagedKeyName names a staged key in a refusal: the node or relationship
 // whose body it holds, or the key's leading bytes.
 func stagedKeyName(key string) string {

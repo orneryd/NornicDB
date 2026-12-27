@@ -405,6 +405,13 @@
         "directCalls": []
       },
       "reason": "The named helper no longer exists. Removing the stale source declaration does not approve fresh contexts in its old root."
+    },
+    "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).publishUniqueValues": {
+      "proof": {
+        "present": false,
+        "freshContextCalls": []
+      },
+      "reason": "The duplicate node-unique value table and this source were removed by the merged v1.5.7 node index ownership change. Node claims now use the canonical property index through publishNodeIndexMembership; the old function no longer exists. Retiring its stale occurrence grants no exception to a replacement source."
     }
   },
   "currentFormerSourceRoots": {

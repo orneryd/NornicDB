@@ -338,6 +338,8 @@ type commitEntityState[T any] struct {
 type commitStates struct {
 	nodes map[NodeID]commitEntityState[*Node]
 	edges map[EdgeID]commitEntityState[*Edge]
+	// cascadeIndexBefore is a commit-local equality projection, never a history body.
+	cascadeIndexBefore map[EdgeID]*Edge
 	// version is the physical version the frame was committed at, set when
 	// the frame is published.
 	version uint64

@@ -30,7 +30,7 @@ func (e *StorageExecutor) evaluateRowReduce(ctx context.Context, function, argum
 	return rowReduceLoop(ctx, form, accumulator, listValue, scope,
 		func() (interface{}, bool, error) { return evaluate(ctx, form.step, scope) },
 		func() (interface{}, bool, error) { return evaluate(ctx, form.predicate, scope) },
-		func(index int) (interface{}, bool, error) { return evaluate(ctx, plan.terms[index], scope) })
+		func(index int) (interface{}, bool, error) { return evaluate(ctx, plan.terms[index], scope) }, values)
 }
 
 func rowTopLevelPipeIndex(expression string) int {

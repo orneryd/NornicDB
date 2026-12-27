@@ -115,6 +115,11 @@ func rowValueProgramFor(ctx context.Context, expr string, values map[string]inte
 // resolved (an expression this evaluator can't evaluate is not), and the
 // statement error.
 func (e *StorageExecutor) evaluateRowValue(ctx context.Context, expr string, values map[string]interface{}) (interface{}, bool, error) {
+	var release func()
+	ctx, release = beginListExpression(ctx)
+	if release != nil {
+		defer release()
+	}
 	program := rowValueProgramFor(ctx, expr, values)
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -789,7 +794,7 @@ func (n *rowReduceNode) eval(ctx context.Context, e *StorageExecutor, values map
 	}
 	return rowReduceLoop(ctx, n.form, accumulator, listValue, scope,
 		func() (interface{}, bool, error) { return n.step.eval(ctx, e, scope, inner) },
-		func() (interface{}, bool, error) { return n.predicate.eval(ctx, e, scope, inner) }, term)
+		func() (interface{}, bool, error) { return n.predicate.eval(ctx, e, scope, inner) }, term, values)
 }
 
 // compileCase compiles a CASE expression as evaluateRowCaseExpression
@@ -1366,5 +1371,5 @@ func (n *rowComprehensionNode) eval(ctx context.Context, e *StorageExecutor, val
 	if n.projection != nil {
 		project = func() (interface{}, bool, error) { return n.projection.eval(ctx, e, scope, inner) }
 	}
-	return rowComprehensionLoop(ctx, listValue, func(item interface{}) { scope[n.variable] = item }, holds, project)
+	return rowComprehensionLoop(ctx, listValue, func(item interface{}) { scope[n.variable] = item }, holds, project, values)
 }

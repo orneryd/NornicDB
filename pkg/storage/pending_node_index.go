@@ -590,6 +590,28 @@ func (sm *SchemaManager) trackPendingPairs() {
 	}
 }
 
+// preparePendingConstraints indexes prospective constraint pairs before they
+// become visible. Extra tracked pairs after rejected DDL are harmless; taking
+// the pending-source lock under sm.mu would invert the write validation order.
+func (sm *SchemaManager) preparePendingConstraints(constraints []Constraint) {
+	attachment := sm.pendingWrites.Load()
+	if attachment == nil {
+		return
+	}
+	var pairs []nodePropertyKey
+	for _, constraint := range constraints {
+		if constraint.EffectiveEntityType() != ConstraintEntityNode || (constraint.Type != ConstraintUnique && constraint.Type != ConstraintNodeKey) {
+			continue
+		}
+		for _, property := range constraint.Properties {
+			pairs = append(pairs, nodePropertyKey{label: constraint.Label, property: property})
+		}
+	}
+	if err := attachment.source.trackPendingValues(context.Background(), pairs); err != nil {
+		panic(err)
+	}
+}
+
 // beginPendingRead locks the attached source's pending writes and returns
 // their view for sm's namespace; endPendingRead unlocks them. Without an
 // attached source the view is zero and nothing is locked.
