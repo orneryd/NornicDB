@@ -71,6 +71,38 @@ router. Without database consultation configured, the model does not
 issue loop lookups. For consultation, the same request authorization
 applies to the action-classification, tool-result and generative paths.
 
+### Isolating retrieval experiments
+
+For an isolated experiment, use a fresh host and data directory. Set both
+`NORNICDB_PLUGINS_DIR` and `NORNICDB_HEIMDALL_PLUGINS_DIR` to separate empty
+directories before starting the server. Set `NORNICDB_HEIMDALL_SAGA_PLUGIN`
+to the absolute path of `saga.so` outside those directories. This prevents
+discovery of the coding agent, whose `PrePrompt` hook invokes graph search.
+The Python helper `experiment_isolation.isolate(env, run)` creates these
+directories under a fresh `pathlib.Path` and sets the two environment keys.
+
+For a model-only control omit `ReadingDatabase`, `LoopQuery`, `GlossaryDatabase`
+and `ArithmeticLibrary`. Enable only the operation being measured for each
+other arm. Keep the host's standard system prompt constant. For stateless
+`/api/bifrost/chat/completions` tool rounds, include any experiment-supplied
+evidence in the same user message as the question. Earlier assistant messages
+are not forwarded by this route. Keep expected answers outside the request.
+
+Audit the captured host log before accepting results. For example, for ten
+authenticated non-tool chat requests:
+
+```sh
+python3 plugins/heimdall/saga/experiment_isolation.py server.log --requests 10
+```
+
+The check requires one SAGA host startup, one loaded plugin, and a distinct
+zero-hook record for each request. It rejects logged tool calls and Watcher
+activity. It does not count database reads inside SAGA (such as the glossary)
+or queries executed by an external evaluation harness. Record those controls
+separately. Do not use this check for experiments intentionally executing tools.
+
+### Loop weights
+
 * `ELRWeights` applies the adaptive-delta update starting from `s₀ = h_in`,
   with `2 h_in` entering the first recurrent pass. A sinusoidal MLP over
   progress and budget produces FiLM input scale/shift, gated low-rank
