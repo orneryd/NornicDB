@@ -31,6 +31,26 @@ A bracket endpoint occurs only in a connected pattern. In expressions,
 endpoint from the bracket variable. The node functions `startNode()` and
 `endNode()` only return nodes.
 
+## Choose a direction
+
+[Cypher's existing arrow shorthand](https://neo4j.com/docs/cypher-manual/current/clauses/match/)
+applies to each endpoint combination. In a match, `(a)-->(b)` and
+`(a)-[]->(b)` both select one outgoing relationship of any type
+between nodes. Only the endpoint positions change in the NornicDB extension.
+
+| Match pattern | What it finds |
+| --- | --- |
+| `[a]-->[b]` or `[a]-[]->[b]` | Any single connector from relationship a to relationship b |
+| `[a]<--[b]` | Any single connector from b to a |
+| `[a]--[b]` or `[a]<-->[b]` | A single connector in either direction |
+| `[a]-[r:CAUSES]-[b]` or `[a]<-[r:CAUSES]->[b]` | A connector of type CAUSES in either direction, bound to r |
+| `[a]-[:CAUSES]->[b]-[:CAUSES]->[a]` | Two distinct connectors, one in each direction |
+
+For two distinct relationships and one stored link between them,
+an undirected match with both variables free returns both orderings
+of the pair. To require reciprocal links, match both directed steps as
+in the last row. Each stored link still has a single direction.
+
 ## Build an ordered history
 
 Run each block as one statement in the same empty database. The same

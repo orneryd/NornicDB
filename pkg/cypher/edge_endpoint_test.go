@@ -177,3 +177,48 @@ func TestBoundRelationshipTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestEdgeEndpointConnectorDirections(t *testing.T) {
+	forEachCypherParserSetting(t, func(t *testing.T) {
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "directions"))
+		run := func(q string) [][]any {
+			t.Helper()
+			result, err := exec.Execute(t.Context(), q, nil)
+			require.NoError(t, err, q)
+			return result.Rows
+		}
+		run("CREATE ()-[s:A {v:3}]->(), ()-[t:B {v:4}]->() " +
+			"CREATE (x:D {v:1})-[:C]->(y:D {v:2}), (x)-[:C]->[s], [t]-[:C]->(y), [s]-[:C]->[t]")
+
+		// The D label excludes the four nodes used to create A and B.
+		for _, tc := range []struct {
+			left, right string
+			out, in     []any
+		}{
+			{"(a:D)", "(b:D)", []any{int64(1), int64(2)}, []any{int64(2), int64(1)}},
+			{"(a:D)", "[b]", []any{int64(1), int64(3)}, []any{int64(2), int64(4)}},
+			{"[a]", "(b:D)", []any{int64(4), int64(2)}, []any{int64(3), int64(1)}},
+			{"[a]", "[b]", []any{int64(3), int64(4)}, []any{int64(4), int64(3)}},
+		} {
+			check := func(connector string, want ...[]any) {
+				t.Helper()
+				q := "MATCH " + tc.left + connector + tc.right + " RETURN a.v,b.v"
+				require.ElementsMatch(t, want, run(q), q)
+			}
+			for _, arrow := range []string{"-->", "-[]->", "-[r:C]->"} {
+				check(arrow, tc.out)
+			}
+			for _, arrow := range []string{"<--", "<-[]-", "<-[r:C]-"} {
+				check(arrow, tc.in)
+			}
+			for _, arrow := range []string{"--", "<-->", "-[r:C]-", "<-[r:C]->"} {
+				check(arrow, tc.out, tc.in)
+			}
+		}
+		const reciprocal = "MATCH [a]-[:C]->[b]-[:C]->[a] RETURN a.v,b.v"
+		require.Empty(t, run(reciprocal))
+		run("MATCH [s]-[:C]->[t] CREATE [t]-[:C]->[s]")
+		require.ElementsMatch(t, [][]any{{int64(3), int64(4)}, {int64(4), int64(3)}}, run(reciprocal))
+		require.Equal(t, [][]any{{int64(4)}}, run("MATCH [a]<-[:C]->[b] RETURN count(*)"))
+	})
+}
