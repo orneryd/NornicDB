@@ -314,6 +314,13 @@ The 256-step trace matched bit for bit, and all four ambiguous spans left
 their original residuals and recurrent state untouched before fallback.
 Decode excludes model loading and prefill.
 
+A second Radeon pass stages both the activation and the FiLM weights in
+two half-row tiles of workgroup memory. A single lane still accumulates
+each dot in reference order. Five interleaved 32-step runs against
+`3b5cf091e` raised median decode from **34.84 to 39.29 tokens/s**. The
+trained 256-step trace remained bit-identical, including 128 separate
+span comparisons and four unchanged states on fallback.
+
 A four-row Metal projection tile also matched the trained trace on Louise.
 The timing ran alongside other builds, tests, and high swap use. It
 does not establish a speedup, so the published Metal tile remains unchanged.

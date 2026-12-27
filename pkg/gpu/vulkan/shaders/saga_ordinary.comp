@@ -26,7 +26,8 @@ const uint FilmDown=0x80000000u, FilmUp=0x40000000u;
 shared double sums[128];
 shared float rms;
 shared float projectedScale;
-shared float rowWeights[D];
+// Two half-row tiles fit within Vulkan's minimum shared-memory limit.
+shared vec2 rowPairs[D/2];
 shared uint ambiguous;
 
 float finiteActivation(float value) {
@@ -39,16 +40,24 @@ float finiteActivation(float value) {
 
 void filmDown(uint t,uint film,uint affine) {
     uint row=gl_WorkGroupID.x;
-    for(uint j=t;j<D;j+=128) rowWeights[j]=weights[film+row*D+j];
-    barrier();
-    if(t==0) {
-        // Stage a row cooperatively, then accumulate it in reference order.
-        precise float value=0.0;
-        for(uint j=0;j<D;j+=8) {
-            [[unroll]] for(uint k=0;k<8;k++) value+=rowWeights[j+k]*s[Raw+j+k];
+    precise float value=0.0;
+    for(uint start=0;start<D;start+=D/2) {
+        for(uint j=t;j<D/2;j+=128) {
+            rowPairs[j]=vec2(weights[film+row*D+start+j],s[Raw+start+j]);
         }
-        s[Low+row]=value*weights[affine+3*D+row];
+        barrier();
+        if(t==0) {
+            // Stage both operands cooperatively; only lane zero adds, in reference order.
+            for(uint j=0;j<D/2;j+=8) {
+                [[unroll]] for(uint k=0;k<8;k++) {
+                    vec2 pair=rowPairs[j+k];
+                    value+=pair.x*pair.y;
+                }
+            }
+        }
+        barrier();
     }
+    if(t==0) s[Low+row]=value*weights[affine+3*D+row];
 }
 
 void filmUp(uint t,uint film) {
