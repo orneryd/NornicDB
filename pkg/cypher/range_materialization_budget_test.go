@@ -76,11 +76,11 @@ func TestRangeMaterializationRefundsCanceledCharge(t *testing.T) {
 	t.Cleanup(tracker.end)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	poll := &cancelRangeOnPoll{
+	poll := &pollCancellation{
 		Context: context.WithValue(ctx, memoryScopeKey{}, &tracker.root),
 		cancel:  cancel,
 		// The initial context check and the first chunk are admitted.
-		remaining: 3,
+		cancelAt: 3,
 	}
 	sequence := cypherRange{start: 1, end: 2 * readProjectionCancellationInterval, step: 1}
 
@@ -88,20 +88,6 @@ func TestRangeMaterializationRefundsCanceledCharge(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, values)
 	require.Zero(t, tracker.used.Load(), "cancellation refunds the list's transaction charge")
-}
-
-type cancelRangeOnPoll struct {
-	context.Context
-	cancel    context.CancelFunc
-	remaining int
-}
-
-func (c *cancelRangeOnPoll) Err() error {
-	c.remaining--
-	if c.remaining == 0 {
-		c.cancel()
-	}
-	return c.Context.Err()
 }
 
 func TestRangeContextMembershipUsesSequence(t *testing.T) {
