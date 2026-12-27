@@ -1264,16 +1264,18 @@ func (e *StorageExecutor) backfillCompositeIndex(ctx context.Context, name, labe
 	if schema == nil {
 		return nil
 	}
-	nodes, err := storage.GetStoredNodesByLabel(ctx, e.storage, label)
+	entries := make(map[storage.NodeID]map[string]interface{})
+	// Collect only index keys before BackfillCompositeIndex takes its pending
+	// read lease. The stored label reader can take that lease itself to merge
+	// acknowledged writes, so it must finish before index preparation starts.
+	err := storage.StreamStoredNodesByLabelProjected(ctx, e.storage, label, properties, func(node *storage.Node) error {
+		if node != nil && node.Properties != nil {
+			entries[storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, node.ID)] = node.Properties
+		}
+		return nil
+	})
 	if err != nil {
 		return localizedError(localization.CypherSchemaBackfillIndexFailed(label, err), err)
-	}
-	entries := make(map[storage.NodeID]map[string]interface{}, len(nodes))
-	for _, node := range nodes {
-		if node == nil || node.Properties == nil {
-			continue
-		}
-		entries[storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, node.ID)] = node.Properties
 	}
 	if err := schema.BackfillCompositeIndex(ctx, name, entries); err != nil {
 		property := ""

@@ -29,6 +29,7 @@ func TestCreateUniqueConstraintRefreshesOnlyItsLabel(t *testing.T) {
 	seedDDLPopulation(t, exec, oldLabel, property, "old-a", "old-b")
 	_, err := exec.Execute(ctx, "CREATE CONSTRAINT keep_unique FOR (n:ExistingUnique) REQUIRE n.key IS UNIQUE", nil)
 	require.NoError(t, err)
+	seedDDLPopulation(t, exec, newLabel, property, "new-a")
 
 	store := fixture.store.(*storage.NamespacedEngine)
 	reader := &schemaUniqueRefreshReader{Engine: store, StoredEntityReader: store}
@@ -37,14 +38,12 @@ func TestCreateUniqueConstraintRefreshesOnlyItsLabel(t *testing.T) {
 	// and value-cache preparation against the observed native reader.
 	_, err = scoped.executeCreateConstraint(ctx, "CREATE CONSTRAINT make_unique FOR (n:NewUnique) REQUIRE n.key IS UNIQUE")
 	require.NoError(t, err)
-	require.NotEmpty(t, reader.labels, "new constraint must be prepared")
-	require.NotContains(t, reader.labels, oldLabel, "an unrelated UNIQUE cache must not be rebuilt")
-	require.Contains(t, reader.labels, newLabel)
+	require.Equal(t, []string{newLabel}, reader.labels, "only the new canonical UNIQUE index needs one projected backfill")
 
 	for _, check := range []struct {
 		label, value string
 		present      bool
-	}{{oldLabel, "old-b", true}, {newLabel, "new-a", false}} {
+	}{{oldLabel, "old-b", true}, {newLabel, "new-a", true}, {newLabel, "missing", false}} {
 		_, found, exists, complete, err := store.GetSchema().LookupUniqueConstraintValue(ctx, check.label, property, check.value)
 		require.NoError(t, err)
 		require.True(t, exists)
