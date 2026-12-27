@@ -423,7 +423,7 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.nodeBodyCacheMu.Lock()
 	b.nodeBodyCache = nil
 	b.nodeBodyCacheLRU.Init()
-	b.nodeBodyCacheBytes = 0
+	b.nodeBodyCachePeak, b.nodeBodyCacheBytes = 0, 0
 	b.nodeBodyCacheMu.Unlock()
 
 	b.cacheInvalidateEdges()
@@ -433,6 +433,7 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.labelFirstNodeCacheMu.Lock()
 	b.labelFirstCacheGen.advance()
 	b.labelFirstNodeCache = nil
+	b.labelFirstCachePeak = 0
 	b.labelFirstNodeCacheMu.Unlock()
 }
 
@@ -785,14 +786,16 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 		b.nodeCacheGen.lockInvalidation(&b.nodeCacheMu)
 		for id := range b.nodeCache {
 			if strings.HasPrefix(string(id), prefix) {
-				b.deleteNodeReadCacheLocked(id, nodeReadCacheFull)
+				b.removeNodeReadCacheImageLocked(id, nodeReadCacheFull)
 			}
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheFull)
 		for id := range b.queryNodeCache {
 			if strings.HasPrefix(string(id), prefix) {
-				b.deleteNodeReadCacheLocked(id, nodeReadCacheQuery)
+				b.removeNodeReadCacheImageLocked(id, nodeReadCacheQuery)
 			}
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheQuery)
 		b.nodeCacheMu.Unlock()
 	}
 

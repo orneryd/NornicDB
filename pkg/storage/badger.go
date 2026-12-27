@@ -299,7 +299,8 @@ type BadgerEngine struct {
 	// queryNodeCache holds nodes as GetQueryNode reads them (no separately
 	// stored chunks), including when a full image is also cached. It is
 	// guarded by nodeCacheMu and invalidated on the same writes.
-	queryNodeCache map[NodeID]*Node
+	queryNodeCache                    map[NodeID]*Node
+	nodeCachePeak, queryNodeCachePeak int
 	// Both current-value node caches share a byte budget, under nodeCacheMu.
 	nodeCacheBytes    int64
 	nodeCacheMaxBytes int64
@@ -325,6 +326,7 @@ type BadgerEngine struct {
 	nodeBodyCacheLRU      list.List
 	nodeBodyCacheBytes    int64
 	nodeBodyCacheMaxBytes int64
+	nodeBodyCachePeak     int
 
 	// Edge type cache for mutual relationship queries
 	// Caches edges by type for O(1) lookup
@@ -333,6 +335,7 @@ type BadgerEngine struct {
 	edgeTypeCacheCosts        map[string]int64
 	edgeTypeCacheBytes        int64
 	edgeTypeCacheMu           sync.RWMutex
+	edgeTypeCachePeak         int
 
 	// Hot edge-body cache. BFS-style traversals (shortestPath, variable-
 	// length MATCH) re-read the same edges repeatedly across requests; the
@@ -344,6 +347,7 @@ type BadgerEngine struct {
 	edgeCacheBytes    int64
 	edgeCacheMu       sync.RWMutex
 	edgeCacheMaxItems int
+	edgeCachePeak     int
 
 	// Per-node adjacency-ID caches. Stores the result of an
 	// outgoing/incoming index iteration so subsequent BFS frontier
@@ -357,11 +361,13 @@ type BadgerEngine struct {
 	adjCacheMaxNodes int
 	typedAdjCache    map[typedAdjacencyDirection][]typedAdjacencyIDs
 	typedAdjBytes    int64
+	adjCachePeaks    struct{ outgoing, incoming, typed int } // guarded by adjCacheMu
 
 	// Fast label lookup cache: label -> first node ID
 	// Used by ID-only label scans to avoid repeated index iteration.
 	labelFirstNodeCache   map[string]NodeID
 	labelFirstNodeCacheMu sync.RWMutex
+	labelFirstCachePeak   int
 
 	// Cache sizing (tunable via config/options).
 	// Used by the cache invalidation helpers to preserve invariants.
