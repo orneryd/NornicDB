@@ -70,7 +70,7 @@ func TestPrepareEntityCommitStopsCanceledUniqueClassifierAdmission(t *testing.T)
 			}
 			blocked := make(chan wait, 1)
 			t.Cleanup(setAdmissionWaitObserver(func(owner any, seen context.Context) {
-				if owner != &constraint.mu {
+				if owner != &constraint.index.mu {
 					return
 				}
 				pcs := make([]uintptr, 32)
@@ -91,9 +91,9 @@ func TestPrepareEntityCommitStopsCanceledUniqueClassifierAdmission(t *testing.T)
 				default:
 				}
 			}))
-			constraint.mu.Lock()
+			constraint.index.mu.Lock()
 			var once sync.Once
-			unlock := func() { once.Do(constraint.mu.Unlock) }
+			unlock := func() { once.Do(constraint.index.mu.Unlock) }
 			done := make(chan error, 1)
 			joined := make(chan struct{})
 			t.Cleanup(func() {

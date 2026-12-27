@@ -134,26 +134,26 @@ func TestApplyUniqueValueCancellationKeepsCurrentClaim(t *testing.T) {
 	require.NoError(t, schema.AddUniqueConstraint("unique_code", "Item", "code"))
 	require.NoError(t, schema.ApplyUniqueValue(context.Background(), "Item", "code", "value", "old", ValidatedUniqueClaim))
 	constraint := schema.uniqueConstraints[nodePropertyKey{label: "Item", property: "code"}]
-	constraint.mu.Lock()
+	constraint.index.mu.Lock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waits := 0
 	restore := setAdmissionWaitObserver(func(owner any, supplied context.Context) {
-		if owner == &constraint.mu && supplied == ctx {
+		if owner == &constraint.index.mu && supplied == ctx {
 			waits++
 			cancel()
 		}
 	})
 	defer restore()
 	err := schema.ApplyUniqueValue(ctx, "Item", "code", "value", "new", ValidatedUniqueClaim)
-	constraint.mu.Unlock()
+	constraint.index.mu.Unlock()
 	require.Equal(t, 1, waits, "canceled at the actual held claim admission boundary")
 	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, NodeID("old"), constraint.values["value"])
+	require.Equal(t, []NodeID{"old"}, constraint.index.values["value"])
 	require.ErrorIs(t, schema.ApplyUniqueValue(ctx, "Item", "code", "value", "old", RetiredUniqueClaim), context.Canceled)
-	require.Equal(t, NodeID("old"), constraint.values["value"])
+	require.Equal(t, []NodeID{"old"}, constraint.index.values["value"])
 	require.NoError(t, schema.ApplyUniqueValue(context.Background(), "Item", "code", "value", "new", ValidatedUniqueClaim))
-	require.Equal(t, NodeID("new"), constraint.values["value"])
+	require.Equal(t, []NodeID{"new"}, constraint.index.values["value"])
 }
 
 func TestRefreshSelectedUniqueConstraintsDeduplicatesAdmission(t *testing.T) {

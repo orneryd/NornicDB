@@ -37,9 +37,9 @@ func TestPR1655StorageUniqueClaimConflict(t *testing.T) {
 			// The engine is empty: this mirrors the complete cache published
 			// by CREATE CONSTRAINT, which the Execute/Bolt tests use.
 			constraint := schema.uniqueConstraints[nodePropertyKey{label: "Doc", property: "id"}]
-			constraint.mu.Lock()
-			constraint.valuesCacheComplete = true
-			constraint.mu.Unlock()
+			constraint.index.mu.Lock()
+			constraint.index.uniqueValuesComplete.Store(true)
+			constraint.index.mu.Unlock()
 			nodeID, err := engine.CreateNode(t.Context(), &Node{
 				ID: "test:doc", Labels: []string{"Doc"},
 				Properties: map[string]interface{}{"id": tc.before, "summary_input": "before"},

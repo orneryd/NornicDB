@@ -60,9 +60,9 @@ func TestPrepareMergeNodeForWriteLocksUntrustedHolder(t *testing.T) {
 	ctx := context.Background()
 	nodeID := createKeyNode(t, engine, "w2", 2)
 	constraint := schema.uniqueConstraints[nodePropertyKey{label: "U", property: "k"}]
-	constraint.mu.Lock()
-	constraint.valuesCacheComplete = false
-	constraint.mu.Unlock()
+	constraint.index.mu.Lock()
+	constraint.index.uniqueValuesComplete.Store(false)
+	constraint.index.mu.Unlock()
 
 	writer := beginMergeKeyTx(t, engine)
 	require.NoError(t, writer.PrepareMergeNodeForWrite(ctx, []string{"U"}, map[string]interface{}{"k": int64(2)}))

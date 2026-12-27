@@ -49,7 +49,7 @@ func TestSchemaTransactionLifecycleAndRuntimeSnapshot(t *testing.T) {
 	require.NoError(t, view.BackfillPropertyIndex("Account", "id", map[NodeID]interface{}{"schema_lifetime:created": int64(1)}))
 	require.NoError(t, view.AddUniqueConstraint("created_unique", "Account", "uid"))
 	view.ApplyUniqueValue(context.Background(), "Account", "uid", "created", "schema_lifetime:created", ValidatedUniqueClaim)
-	view.uniqueConstraints[nodePropertyKey{label: "Account", property: "uid"}].valuesCacheComplete = true
+	view.uniqueConstraints[nodePropertyKey{label: "Account", property: "uid"}].index.uniqueValuesComplete.Store(true)
 	require.NoError(t, view.AddCompositeIndex("created_composite", "Account", []string{"id", "uid"}))
 	view.compositeIndexes["created_composite"].fullIndex["created"] = []NodeID{"schema_lifetime:created"}
 	view.compositeIndexes["created_composite"].prefixIndex["created"] = []NodeID{"schema_lifetime:created"}

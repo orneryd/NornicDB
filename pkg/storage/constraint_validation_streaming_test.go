@@ -525,15 +525,23 @@ func uniqueCacheSnapshot(schema *SchemaManager) map[nodePropertyKey]map[interfac
 	defer schema.mu.RUnlock()
 	out := map[nodePropertyKey]map[interface{}]NodeID{}
 	for key, uc := range schema.uniqueConstraints {
-		uc.mu.RLock()
-		values := make(map[interface{}]NodeID, len(uc.values))
-		for k, v := range uc.values {
-			values[k] = v
+		uc.index.mu.RLock()
+		values := make(map[interface{}]NodeID, len(uc.index.values))
+		for key, owners := range uc.index.values {
+			switch key.(type) {
+			case nanIndexKey, nonNilUnorderedIndexKey:
+				// These entries exist for presence scans, not equality.
+				continue
+			}
+			if len(owners) != 1 {
+				panic(fmt.Sprintf("unique posting %v has %d owners", key, len(owners)))
+			}
+			values[key] = owners[0]
 		}
-		if !uc.valuesCacheComplete {
+		if !uc.index.uniqueValuesComplete.Load() {
 			panic(fmt.Sprintf("unique cache %v not marked complete", key))
 		}
-		uc.mu.RUnlock()
+		uc.index.mu.RUnlock()
 		out[key] = values
 	}
 	return out

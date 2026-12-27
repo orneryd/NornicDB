@@ -58,9 +58,9 @@ func TestBadgerUniqueConstraintCommit_DisjointFunctionBatchesAreParallel(t *test
 	if constraint == nil {
 		t.Fatal("Function.uid UNIQUE constraint missing")
 	}
-	constraint.mu.Lock()
-	constraint.valuesCacheComplete = false
-	constraint.mu.Unlock()
+	constraint.index.mu.Lock()
+	constraint.index.uniqueValuesComplete.Store(false)
+	constraint.index.mu.Unlock()
 
 	enteredValidation := make(chan struct{}, len(transactions))
 	releaseValidation := make(chan struct{})

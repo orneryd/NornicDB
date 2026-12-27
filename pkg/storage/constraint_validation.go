@@ -128,7 +128,10 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		staged[nodePropertyKey{label: uc.Label, property: uc.Property}] = &UniqueConstraint{Name: uc.Name, Label: uc.Label, Property: uc.Property, values: make(map[interface{}]NodeID)}
+		staged[nodePropertyKey{label: uc.Label, property: uc.Property}] = &UniqueConstraint{
+			Name: uc.Name, Label: uc.Label, Property: uc.Property,
+			index: &CompositeIndex{Label: uc.Label, Properties: []string{uc.Property}},
+		}
 	}
 
 	// Only the labels that carry a UNIQUE constraint are read, each through
@@ -171,11 +174,11 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 					continue
 				}
 				constraint := staged[nodePropertyKey{label: label, property: propName}]
-				if err := constraint.checkValue(ctx, propValue, storageNodeID); err != nil {
+				if _, err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil {
 					violation = localizedError(localization.StorageValidationRefreshUniqueFailed(err), err)
 					return violation
 				}
-				if err := constraint.applyValue(ctx, propValue, storageNodeID, ValidatedUniqueClaim); err != nil {
+				if err := constraint.index.IndexNode(ctx, storageNodeID, node.Properties); err != nil {
 					return err
 				}
 			}
@@ -208,11 +211,11 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 	locked := 0
 	defer func() {
 		for _, uc := range uniqueConstraints[:locked] {
-			uc.mu.Unlock()
+			uc.index.mu.Unlock()
 		}
 	}()
 	for _, uc := range uniqueConstraints {
-		if err := uc.mu.LockContext(ctx); err != nil {
+		if err := uc.index.mu.LockContext(ctx); err != nil {
 			return err
 		}
 		locked++
@@ -221,8 +224,15 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 		return err
 	}
 	for _, uc := range uniqueConstraints {
-		uc.values = staged[nodePropertyKey{label: uc.Label, property: uc.Property}].values
-		uc.valuesCacheComplete = true
+		idx := uc.index
+		stagedIndex := staged[nodePropertyKey{label: uc.Label, property: uc.Property}].index
+		idx.values, idx.sharedValues = stagedIndex.values, stagedIndex.sharedValues
+		idx.incompleteValues = nil
+		idx.sortedNonNilKeys = nil
+		idx.keysDirty = true
+		idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil
+		idx.orderedRevision++
+		idx.markFilled()
 	}
 	return nil
 }
