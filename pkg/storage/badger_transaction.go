@@ -1712,6 +1712,9 @@ func (tx *BadgerTransaction) recordNodeDeletionLocked(nodeID NodeID, result node
 	tx.pendingNodeChangedLocked(tx.pendingNodes[nodeID], nil)
 	delete(tx.pendingNodes, nodeID)
 	tx.deletedNodes[nodeID] = struct{}{}
+	// History reads cascaded bodies at materialization. Index publication projects
+	// its own predecessor values at commit, so an open delete keeps no bodies.
+	result.edges = nil
 	operation := result.operation(nodeID)
 	operation.Timestamp = time.Now()
 	tx.operations = append(tx.operations, operation)

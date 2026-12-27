@@ -295,6 +295,11 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			return tx.abortCommitLocked(err)
 		}
 	}
+	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(completionContext, c.ops)
+	if err != nil {
+		return tx.abortCommitLocked(err)
+	}
+	defer releaseIndexProjection()
 	// Durability boundary: write the commit's full payload to the WAL and
 	// push it to the kernel page cache BEFORE acknowledging. If the process
 	// is killed before the background flusher lands the generation, the WAL
@@ -328,6 +333,7 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 
 		tx.releaseSnapshotReaderLocked()
 		states := tx.engine.writeBehind.AppendCommit(*c)
+		states.cascadeIndexBefore = indexBefore
 		tx.handover, tx.buffered = nil, true
 		// Acknowledged: the commit's version is published to every later cut.
 		tx.retireCommitVersionLocked()
