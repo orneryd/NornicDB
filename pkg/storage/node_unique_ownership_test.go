@@ -2,7 +2,9 @@ package storage
 
 import (
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -78,7 +80,41 @@ func TestNodeUniqueHavingLegacyStandaloneIndexSurvivesStandaloneDrop(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, view.DropIndex("legacy_standalone"))
 	require.NoError(t, tx.StageSchemaChanges())
-	require.NoError(t, tx.Commit())
+
+	// Hold the retiring index while one check selects it and the schema
+	// commit waits to transfer its map. Writer priority transfers the map
+	// before the check can read, so the check must select the new owner.
+	legacy.mu.Lock()
+	var release sync.Once
+	defer release.Do(legacy.mu.Unlock)
+	checkCtx := &indexWaitContext{Context: ctx, entered: make(chan struct{})}
+	checked := make(chan error, 1)
+	go func() { checked <- schema.CheckUniqueConstraint(checkCtx, "Doc", "id", "stable", "replacement") }()
+	select {
+	case <-checkCtx.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("UNIQUE check never reached the retiring index")
+	}
+	committed := make(chan error, 1)
+	go func() { committed <- tx.Commit() }()
+	require.Eventually(t, func() bool {
+		legacy.mu.mu.Lock()
+		defer legacy.mu.mu.Unlock()
+		return legacy.mu.waitingWriters != 0
+	}, 5*time.Second, time.Millisecond, "the schema commit never reached the posting transfer")
+	release.Do(legacy.mu.Unlock)
+	select {
+	case err := <-committed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the schema commit did not publish the replacement index")
+	}
+	select {
+	case err := <-checked:
+		require.Error(t, err, "a retired UNIQUE index cannot clear the known owner's claim")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the UNIQUE check failed to reselect the replacement index")
+	}
 
 	index, owns := schema.ConstraintPropertyIndex("unique_id")
 	require.True(t, owns)

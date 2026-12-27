@@ -18,52 +18,64 @@ import (
 // ctx owns key preparation and admission; cancellation leaves claims unchanged.
 // Returns error if constraint is violated.
 func (sm *SchemaManager) CheckUniqueConstraint(ctx context.Context, label, property string, value interface{}, excludeNode NodeID) error {
-	if err := sm.mu.RLockContext(ctx); err != nil {
-		return err
-	}
 	key := nodePropertyKey{label: label, property: property}
-	constraint, exists := sm.uniqueConstraints[key]
-	sm.mu.RUnlock()
+	var retired *UniqueConstraint
+	for {
+		if err := sm.mu.RLockContext(ctx); err != nil {
+			return err
+		}
+		constraint := sm.uniqueConstraints[key]
+		sm.mu.RUnlock()
+		if constraint == nil || constraint == retired {
+			return nil // No active constraint remains in this schema.
+		}
 
-	if !exists {
-		return nil // No constraint
+		view, source, err := sm.beginPendingRead(ctx)
+		if err != nil {
+			return err
+		}
+		checked, err := constraint.checkValue(ctx, value, excludeNode, view)
+		endPendingRead(source)
+		if checked || err != nil {
+			return err
+		}
+		// The selected index retired before the read. Resolve the live
+		// constraint after releasing the old write-behind read lease.
+		retired = constraint
 	}
-
-	view, source, err := sm.beginPendingRead(ctx)
-	if err != nil {
-		return err
-	}
-	defer endPendingRead(source)
-	return constraint.checkValue(ctx, value, excludeNode, view)
 }
 
-// checkValue owns canonical claim validation after the caller selected a constraint.
-func (constraint *UniqueConstraint) checkValue(ctx context.Context, value interface{}, excludeNode NodeID, view pendingWriteView) error {
+// checkValue reports whether the selected index could validate the claim.
+func (constraint *UniqueConstraint) checkValue(ctx context.Context, value interface{}, excludeNode NodeID, view pendingWriteView) (bool, error) {
 	valueKey, ok, err := indexValueKey(ctx, value)
 	if err != nil || !ok {
-		return err
+		return true, err
 	}
 	idx := constraint.index
 	if err := idx.mu.RLockContext(ctx); err != nil {
-		return err
+		return false, err
+	}
+	if idx.dropped.Load() {
+		idx.mu.RUnlock()
+		return false, nil
 	}
 	for _, existingNode := range idx.values[valueKey] {
 		if existingNode != excludeNode && view.keep(existingNode) {
 			idx.mu.RUnlock()
-			return localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
+			return true, localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
 		}
 	}
 	idx.mu.RUnlock()
 	pending, err := view.valueMatches(ctx, nil, constraint.Label, constraint.Property, valueKey)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, existingNode := range pending {
 		if existingNode != excludeNode {
-			return localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
+			return true, localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // LookupUniqueConstraintValue returns the node currently registered

@@ -174,7 +174,7 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 					continue
 				}
 				constraint := staged[nodePropertyKey{label: label, property: propName}]
-				if err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil {
+				if _, err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil {
 					violation = localizedError(localization.StorageValidationRefreshUniqueFailed(err), err)
 					return violation
 				}
