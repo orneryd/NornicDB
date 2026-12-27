@@ -18,7 +18,7 @@ type nodeDeletionResult struct {
 }
 
 func (r nodeDeletionResult) operation(id NodeID) Operation {
-	return Operation{Type: OpDeleteNode, NodeID: id, OldNode: r.node, DeletedEdgeIDs: r.ids, DeletedEdgeFacts: r.facts, EdgesDeleted: int64(len(r.ids))}
+	return Operation{Type: OpDeleteNode, NodeID: id, OldNode: r.node, DeletedEdgeIDs: r.ids, DeletedEdgeFacts: r.facts, cascadeEdges: r.edges, EdgesDeleted: int64(len(r.ids))}
 }
 
 // executeNodeDeletion owns record cleanup and cascade traversal for both native

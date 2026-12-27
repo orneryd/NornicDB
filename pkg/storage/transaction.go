@@ -87,6 +87,9 @@ type Operation struct {
 	EdgesDeleted     int64          `json:"edges_deleted,omitempty"`
 	DeletedEdgeIDs   []EdgeID       `json:"deleted_edge_ids,omitempty"`
 	DeletedEdgeFacts []AffectedFact `json:"deleted_edge_facts,omitempty"`
+	// cascadeEdges borrows the delete kernel's old images in DeletedEdgeIDs
+	// order. Buffered WAL recovery reconstructs them from the physical cut.
+	cascadeEdges []*Edge
 
 	// For edge operations
 	EdgeID  EdgeID `json:"edge_id,omitempty"`

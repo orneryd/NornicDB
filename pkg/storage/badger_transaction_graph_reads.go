@@ -1199,6 +1199,13 @@ func (tx *BadgerTransaction) StagedMemoryBytes() int64 {
 				edges[edge] = struct{}{}
 			}
 		}
+		for _, edge := range op.cascadeEdges {
+			if _, counted := edges[edge]; !counted && edge != nil {
+				bytes += estimateRetainedEdgeBytes(edge)
+				edges[edge] = struct{}{}
+			}
+		}
+		bytes += 8 * int64(cap(op.cascadeEdges))
 		bytes += int64(cap(op.DeletedEdgeIDs)) * int64(unsafe.Sizeof(EdgeID("")))
 		bytes += estimateAffectedFactsBytes(op.DeletedEdgeFacts)
 		for _, id := range op.DeletedEdgeIDs {

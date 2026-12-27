@@ -71,9 +71,15 @@ func (idx *CompositeIndex) prepareNodeKeys(ctx context.Context, properties map[s
 	if err != nil {
 		return err
 	}
+	return idx.prepareCanonicalKeys(ctx, values, keys)
+}
+
+// prepareCanonicalKeys files equality keys already projected by a caller.
+func (idx *CompositeIndex) prepareCanonicalKeys(ctx context.Context, values []interface{}, keys *preparedCompositeNodeKeys) error {
 	if len(values) == 0 {
 		return ctx.Err()
 	}
+
 	complete := len(values) == len(idx.Properties)
 	if len(values) > len(keys.prefixHashes) {
 		keys.prefixOverflow = make([]string, 0, len(values)-len(keys.prefixHashes))
