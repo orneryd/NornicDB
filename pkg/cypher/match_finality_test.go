@@ -39,6 +39,12 @@ func TestOrderedReadNamesTheMatchedNode(t *testing.T) {
 		statement string
 		rows      [][]interface{}
 	}{
+		// RETURN and WITH give the name n to a map
+		{"MATCH (n:F) WHERE n.q IS NOT NULL RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2", one(map[string]interface{}{"q": int64(-8)}, map[string]interface{}{"q": int64(-7)})},
+		{"MATCH (n:F) WHERE n.q IS NOT NULL RETURN {q: 0 - n.q} AS n ORDER BY n.q SKIP 1 LIMIT 2", one(map[string]interface{}{"q": int64(-7)}, map[string]interface{}{"q": int64(-6)})},
+		{"MATCH (n:F) WHERE n.q > 0 WITH {q: 0 - n.q} AS n ORDER BY n.q SKIP 1 LIMIT 2 RETURN n.q", one(-7, -6)},
+		{"MATCH (n:F)-[:R]->(m:E) WHERE n.q > 0 WITH m AS n ORDER BY n.q LIMIT 2 RETURN n.q", one(-8, -7)},
+		{"MATCH (n:F)-[:R]->(m:E) WHERE n.q > 0 RETURN m AS n, m.q AS q ORDER BY n.q LIMIT 1", nil},
 		// q and Q are two properties
 		{"MATCH (n:F) WHERE n.Q IS NOT NULL RETURN n.q ORDER BY n.q SKIP 7 LIMIT 3", one(8, nil, nil)},
 		{"MATCH (n:F) WHERE n.Q IS NOT NULL RETURN n.q ORDER BY n.q LIMIT 10", one(1, 2, 3, 4, 5, 6, 7, 8, nil, nil)},
@@ -50,6 +56,10 @@ func TestOrderedReadNamesTheMatchedNode(t *testing.T) {
 	} {
 		result, err := exec.Execute(t.Context(), test.statement, nil)
 		require.NoError(t, err, test.statement)
+		if test.rows == nil {
+			require.Equal(t, int64(-8), result.Rows[0][1], test.statement)
+			continue
+		}
 		require.Equal(t, test.rows, result.Rows, test.statement)
 	}
 }

@@ -139,6 +139,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (N152-1300).** `WITH {q: 3} AS N MATCH (n:F) WHERE N.q = 3 RETURN count(n)` read
   only the `n` whose own `q` is 3, and `WHERE n.Q IS NOT NULL … ORDER BY n.q` left out
   the nodes without `q`.
+- **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
+  (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
+  nodes by their own `q` and then sorted those by the new value.
 - A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
   Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
   and ended the server, for a user with read access too; from 2^62 on they broke

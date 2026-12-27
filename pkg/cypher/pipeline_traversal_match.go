@@ -524,37 +524,3 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 	plan.orderExpr = orderExpr
 	return plan
 }
-
-// directNodeOrderForReturnAlias lets a plain property projection use the same
-// ordered storage read as ORDER BY n.property. Computed aliases stay on the
-// general projection sorter because their values are not stored in the index.
-func directNodeOrderForReturnAlias(ctx context.Context, orderExpr string, items []returnItem) string {
-	terms := parseOrderByClause(ctx, orderExpr)
-	if len(terms) != 1 {
-		return orderExpr
-	}
-	term := terms[0]
-	if _, _, direct := splitPostfixPropertyAccess(term.column); direct {
-		return orderExpr
-	}
-	var matched string
-	for _, item := range items {
-		if item.alias != term.column {
-			continue
-		}
-		if matched != "" {
-			return orderExpr // an ambiguous projection alias has no safe storage order
-		}
-		if _, _, direct := splitPostfixPropertyAccess(item.expr); !direct {
-			return orderExpr
-		}
-		matched = item.expr
-	}
-	if matched == "" {
-		return orderExpr
-	}
-	if term.descending {
-		return matched + " DESC"
-	}
-	return matched
-}
