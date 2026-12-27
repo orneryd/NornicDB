@@ -205,6 +205,66 @@ under the same pinned Lean and Radeon setup. These are small synthetic
 splits: zero observed wrong reads is not a safety guarantee, and the
 calibrated selector does not have sufficient coverage for live use.
 
+## Sixth experiment: paired operation labels and explicit operand resolution
+
+`TestSAGAPlanContrast` compares the original centered head with the same
+fitter given nine supported/unsupported pairs. The added pairs vary one
+important constraint (such as crate counts versus price, two versus three
+hops, and affirmative versus negated sums). Train, calibration, and test
+prompts are checked for overlap. Both heads use the same six calibration
+pairs plus one missing-operand request and each selects its own cutoff.
+The sealed test has six supported/unsupported pairs plus three additional
+unsupported requests, with new entities and phrasings.
+
+Both arms receive an explicit list of intended operand names from the
+fixture. They must resolve the whole list to distinct known keys before
+classification. A missing or duplicate key cannot be dropped to make a
+different operation fit. This tests rejecting unresolved, supplied
+references; it does not test extracting a complete list from prose.
+
+On Radeon VII, both arms selected the reject-all cutoff on calibration.
+Neither answered any of the six supported test requests or made a wrong
+read. The checked executor answered all six using reference plans. The
+augmented head still ranked the wrong operation first on some
+unsupported requests, so this does not demonstrate that pair training
+improved the coverage/error tradeoff. Run with `-test.run
+'^(TestSAGAPlanContrast|TestPilotOperandResolution)$'` and the same
+Lean and native GPU setup.
+
+## Rank-weighted consultation probe
+
+`TestRRFConsultationPilot` tests request-local weights calculated directly
+from ranked tokens. Supply six held-out claims and ten unique evidence
+sentences per claim. The fixture used here takes the first ten
+`sentence_seeds` from the sealed SciFact `rrf_hybrid` HTTP run, before
+guided packet ranking. None of the labels is used to construct a delta
+or a prompt. No retrieval mechanism runs in the native probe itself.
+All six original top-ten packets contain a complete annotated rationale.
+Five retain a full rationale after the per-passage token cap. The
+`complete` field in the harness log refers to the original packet.
+
+Average at most the first 64 token embeddings per passage. At the last
+prompt token, inject one bounded `LoopDecision.Delta` before the second
+recurrent pass. Compare no injection, equal weighting, a reciprocal rank
+discount `1/(60+rank)`, and the same discount with ranks reversed. Normalize
+all injected deltas to L2 norm 1. The saved ranks do not contain the fused
+score, so this discount is not the original multi-list RRF calculation.
+Compare the two first-token logits for `Yes` and `No`, and independently
+check whether the correct token was the unrestricted greedy choice. This
+is a balanced six-claim diagnostic, not end-to-end SciFact scoring.
+
+On Radeon VII/Vulkan and Louise/Metal all four arms scored 3/6 in both
+the forced-choice and greedy first-token readouts: every prediction was
+`No`. The mean correct-minus-other logit margin changed slightly but the
+rank-discount arm did not beat both the no-injection and reversed-rank
+controls on either backend. This rules out a gain in this small probe
+from this particular rank-weighted mean, not from all token-level
+consultation mechanisms.
+
+Run with `-test.run '^TestRRFConsultationPilot$'`, `SAGA_RRF_PILOT` set to the
+sealed fixture JSON, and the same checkpoint and backend settings. The
+fixture schema is in `rrf_consult_test.go`; no Lean library is used.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the

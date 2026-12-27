@@ -269,15 +269,23 @@ func planFeature(t *testing.T, m *model, question string) []float32 {
 
 func fitFixtureHeads(t *testing.T, m *model) (fixtureHead, fixtureHead, []float32) {
 	t.Helper()
-	var p, centered fixtureHead
-	mean := make([]float32, width)
-	trainCount := 0
-	seeds := [4][]string{
+	return fitPlanSeeds(t, m, fixtureTrainingSeeds())
+}
+
+func fixtureTrainingSeeds() [4][]string {
+	return [4][]string{
 		{"Describe ash and birch.", "Write a story about elm.", "What color is ivy?"},
 		{"Which opens earlier, ash or birch?", "Compare opening dates for elm and ivy.", "Which opens first: ash or elm?"},
 		{"Add the units at ash and birch.", "How many crates in total at elm and ivy?", "Sum stock across ash and elm."},
 		{"Follow two graph links from ash.", "What is the destination two hops from elm?", "Find the end of a two hop route starting at ivy."},
 	}
+}
+
+func fitPlanSeeds(t *testing.T, m *model, seeds [4][]string) (fixtureHead, fixtureHead, []float32) {
+	t.Helper()
+	var p, centered fixtureHead
+	mean := make([]float32, width)
+	trainCount := 0
 	for op, examples := range seeds {
 		p[op] = make([]float32, width)
 		centered[op] = make([]float32, width)
