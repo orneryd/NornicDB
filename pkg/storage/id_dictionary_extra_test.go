@@ -37,18 +37,23 @@ func TestIDDictionary_CurrentFreelistTTL(t *testing.T) {
 	require.Equal(t, 2*time.Hour, d.currentFreelistTTL())
 }
 
-func TestIDDictionary_PushFreeEdge_BumpsPendingAndPersists(t *testing.T) {
+func TestIDDictionary_PublishRetiredEdgeCountsCommittedFreelistEntry(t *testing.T) {
 	e := idDictTestEngine(t)
 	d := e.BadgerEngine.idDict
 
 	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return d.pushFreeEdgeInTxn(txn, 42)
+		if err := d.stageFreelistNumber(txn, freelistKindEdge, 42); err != nil {
+			return err
+		}
+		_, pending := d.FreelistPending()
+		require.Zero(t, pending, "staging must leave the published count unchanged")
+		return nil
 	}))
+	d.publishRetiredNumber(freelistKindEdge, 42)
 
 	_, edges := d.FreelistPending()
-	require.Equal(t, int64(1), edges, "pushFreeEdge must increment pending counter")
+	require.Equal(t, int64(1), edges, "publication must count the committed entry")
 
-	// Same call counts staged in the on-disk freelist.
 	count, err := d.freelistStagedCount(e.db, freelistKindEdge)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
@@ -59,13 +64,13 @@ func TestIDDictionary_FreelistStagedCount_Both(t *testing.T) {
 	d := e.BadgerEngine.idDict
 
 	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		if err := d.pushFreeNodeInTxn(txn, 1); err != nil {
+		if err := d.stageFreelistNumber(txn, freelistKindNode, 1); err != nil {
 			return err
 		}
-		if err := d.pushFreeNodeInTxn(txn, 2); err != nil {
+		if err := d.stageFreelistNumber(txn, freelistKindNode, 2); err != nil {
 			return err
 		}
-		return d.pushFreeEdgeInTxn(txn, 100)
+		return d.stageFreelistNumber(txn, freelistKindEdge, 100)
 	}))
 
 	nodes, err := d.freelistStagedCount(e.db, freelistKindNode)
@@ -101,18 +106,14 @@ func TestIDDictionary_DeleteNodeEntryInTxn_RemovesForwardAndReverse(t *testing.T
 	require.Equal(t, id, gotID)
 
 	// Delete drops both.
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, id, 0, idPairByString)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindNode, numAllocated))
 	_, ok = d.lookupNodeNumID(id)
 	require.False(t, ok)
 	_, ok = d.lookupNodeIDByNum(numAllocated)
 	require.False(t, ok)
 
 	// Deleting an unknown ID is a no-op.
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, "test:nonexistent", 0, idPairByString)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindNode, 0))
 }
 
 func TestIDDictionary_DeleteEdgeEntryInTxn_RemovesForwardAndReverse(t *testing.T) {
@@ -132,9 +133,7 @@ func TestIDDictionary_DeleteEdgeEntryInTxn_RemovesForwardAndReverse(t *testing.T
 	require.True(t, ok)
 	require.Equal(t, id, gotID)
 
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, id, 0, idPairByString)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindEdge, numAllocated))
 	_, ok = d.lookupEdgeIDByNum(numAllocated)
 	require.False(t, ok)
 }
@@ -208,17 +207,12 @@ func TestIDDictionary_DeleteEdgeEntryByNumInTxn(t *testing.T) {
 		return err
 	}))
 
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, EdgeID(""), num, idPairByNumber)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindEdge, num))
 	_, ok := d.lookupEdgeIDByNum(num)
 	require.False(t, ok)
 
-	// Deleting a numID with no string entry is still safe (deletes the
-	// reverse key only).
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, EdgeID(""), 999_999, idPairByNumber)
-	}))
+	// A number with no binding has no owner to release.
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindEdge, 999_999))
 }
 
 func TestIDDictionary_DeleteNodeEntryByNumInTxn(t *testing.T) {
@@ -233,9 +227,7 @@ func TestIDDictionary_DeleteNodeEntryByNumInTxn(t *testing.T) {
 		return err
 	}))
 
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return deleteIDEntryInTxn(txn, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, NodeID(""), num, idPairByNumber)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindNode, num))
 	_, ok := d.lookupNodeIDByNum(num)
 	require.False(t, ok)
 }
@@ -262,21 +254,17 @@ func TestIDDictionary_DeleteByNumberAfterCacheEviction(t *testing.T) {
 		binary.BigEndian.PutUint64(suffix[:], num)
 		return append([]byte{prefix}, suffix[:]...)
 	}
-	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		if err := deleteIDEntryInTxn(txn, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, NodeID(""), nodeNum, idPairByNumber); err != nil {
-			return err
-		}
-		return deleteIDEntryInTxn(txn, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, EdgeID(""), edgeNum, idPairByNumber)
-	}))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindNode, nodeNum))
+	require.NoError(t, retireIDForTest(e.BadgerEngine, freelistKindEdge, edgeNum))
 	require.NoError(t, e.db.View(func(txn *badger.Txn) error {
 		_, err := txn.Get(key(prefixIDDictNodeReverse, nodeNum))
 		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		_, err = txn.Get(key(prefixIDDictEdgeReverse, edgeNum))
 		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		_, err = txn.Get(nodeIDForwardKey(nodeID))
-		require.NoError(t, err)
+		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		_, err = txn.Get(edgeIDForwardKey(edgeID))
-		require.NoError(t, err)
+		require.ErrorIs(t, err, badger.ErrKeyNotFound)
 		return nil
 	}))
 }
@@ -286,8 +274,9 @@ func TestIDDictionary_PopAgedFreelistEntry_RespectsTTL(t *testing.T) {
 	d := e.BadgerEngine.idDict
 
 	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return d.pushFreeNodeInTxn(txn, 42)
+		return d.stageFreelistNumber(txn, freelistKindNode, 42)
 	}))
+	d.publishRetiredNumber(freelistKindNode, 42)
 
 	// Just-pushed entry is still within TTL → no rewrite.
 	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
@@ -346,4 +335,18 @@ func TestBadgerEngine_IDDictCountersAndFreelistPending(t *testing.T) {
 	nodes, edges = e.IDDictCounters()
 	require.GreaterOrEqual(t, nodes, uint64(2))
 	require.GreaterOrEqual(t, edges, uint64(1))
+}
+
+// retireIDForTest runs the production stages on dictionary-only fixtures.
+func retireIDForTest(e *BadgerEngine, kind byte, number uint64) error {
+	var retired bool
+	err := e.db.Update(func(txn *badger.Txn) error {
+		var err error
+		retired, err = e.idDict.stageRetiredNumber(txn, kind, number)
+		return err
+	})
+	if err == nil && retired {
+		e.idDict.publishRetiredNumber(kind, number)
+	}
+	return err
 }

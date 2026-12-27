@@ -597,13 +597,12 @@ func TestBadgerEngine_PruneMVCCVersions_TombstoneCompactionHonorsActiveReaders(t
 
 	deleted, err := engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 100})
 	require.NoError(t, err)
-	require.Equal(t, int64(2), deleted)
-	require.Equal(t, 1, countNodeMVCCVersions(t, engine, nodeID))
+	require.Equal(t, int64(3), deleted)
+	require.Zero(t, countNodeMVCCVersions(t, engine, nodeID))
 	_, err = engine.GetNodeLatestVisible(t.Context(), nodeID)
 	require.ErrorIs(t, err, ErrNotFound)
-	remainingHead, err := engine.GetNodeCurrentHead(context.Background(), nodeID)
-	require.NoError(t, err)
-	require.True(t, remainingHead.Tombstoned)
+	_, err = engine.GetNodeCurrentHead(context.Background(), nodeID)
+	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestBadgerEngine_PruneMVCCVersions_NoDeletionPreservesFloor(t *testing.T) {
@@ -1061,8 +1060,8 @@ func TestBadgerEngine_PruneMVCCVersions_PrunesDirectionalAdjacencyHistory(t *tes
 	deleted, err := engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 1})
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, deleted, int64(2))
-	require.Equal(t, 1, countAdjacencyMVCCVersions(t, engine, outPrefix))
-	require.Equal(t, 1, countAdjacencyMVCCVersions(t, engine, inPrefix))
+	require.Zero(t, countAdjacencyMVCCVersions(t, engine, outPrefix))
+	require.Zero(t, countAdjacencyMVCCVersions(t, engine, inPrefix))
 
 	outNow, err := engine.ReadAdjacentEdgesVisibleAt(context.Background(), AdjacentEdgeRead{Direction: AdjacentOutgoing, Node: start}, maxMVCCVersion())
 	require.NoError(t, err)

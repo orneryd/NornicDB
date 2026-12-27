@@ -153,10 +153,8 @@ type idDictionary struct {
 	// allocation can skip the Badger Seek entirely. This matters
 	// because bulk seed workloads allocate hundreds of thousands of
 	// numIDs and an empty-freelist check per alloc would be dominant.
-	// Conservatively incremented by pushes from any txn that may not
-	// have committed yet; rolling back a txn leaves the counter
-	// slightly inflated but never low (safe direction — we'd Seek once,
-	// find nothing, and decrement back to accuracy on next reload).
+	// Retirement increments the count only after Badger accepts the new
+	// freelist entry. Aborted claims return their existing pending count.
 	nodeFreelistPending atomic.Int64
 	edgeFreelistPending atomic.Int64
 	// A popped key remains visible to other transactions until the claiming
@@ -675,27 +673,10 @@ func freelistKey(kind byte, freedStamp uint64, numID uint64) []byte {
 	return out
 }
 
-// pushFreeNodeInTxn records a freed node numID with a monotonic stamp so
-// it can be re-issued after the TTL window elapses. Called by the prune
-// pipeline when the last archived version for a tombstoned entity is
-// deleted.
-func (d *idDictionary) pushFreeNodeInTxn(txn *badger.Txn, numID uint64) error {
-	now := d.nextFreedStamp()
-	if err := txn.Set(freelistKey(freelistKindNode, now, numID), nil); err != nil {
-		return err
-	}
-	d.nodeFreelistPending.Add(1)
-	return nil
-}
-
-// pushFreeEdgeInTxn is the edge analogue of pushFreeNodeInTxn.
-func (d *idDictionary) pushFreeEdgeInTxn(txn *badger.Txn, numID uint64) error {
-	now := d.nextFreedStamp()
-	if err := txn.Set(freelistKey(freelistKindEdge, now, numID), nil); err != nil {
-		return err
-	}
-	d.edgeFreelistPending.Add(1)
-	return nil
+// stageFreelistNumber records a freed number with a monotonic stamp. The
+// caller publishes the pending count only after the storage write commits.
+func (d *idDictionary) stageFreelistNumber(txn *badger.Txn, kind byte, num uint64) error {
+	return txn.Set(freelistKey(kind, d.nextFreedStamp(), num), nil)
 }
 
 // popAgedFreelistEntryInTxn claims the oldest-freed numID for the given
@@ -1308,29 +1289,65 @@ func (d *idDictionary) lookupEdgeIDByNum(num uint64) (EdgeID, bool) {
 	return d.edgeReverseLookup(num)
 }
 
-// deleteIDEntryInTxn removes a cached pair and its persistent dictionary keys.
-// Callers must retain entries needed by archived MVCC versions or snapshots.
-// A numeric deletion must remove the reverse key even after cache eviction.
-func deleteIDEntryInTxn[ID ~string](txn *badger.Txn, shards *[nodeDictShards]idDictShard[ID], forwardShard func(ID) int, reverseShard func(uint64) int, forwardKey func(ID) []byte, reversePrefix byte, id ID, num uint64, mode idPairRemoval) error {
-	removedID, removedNum, ok := removeIDPair(shards, forwardShard, reverseShard, id, num, mode)
-	if mode == idPairByString {
-		if !ok {
-			return nil
+// stageRetiredNumber removes a persistent dictionary pair and parks its
+// number. The in-memory eviction and freelist count belong to the successful
+// commit, so failure leaves the dictionary in agreement with Badger.
+func (d *idDictionary) stageRetiredNumber(txn *badger.Txn, kind byte, num uint64) (bool, error) {
+	reversePrefix := prefixIDDictNodeReverse
+	if kind == freelistKindEdge {
+		reversePrefix = prefixIDDictEdgeReverse
+	}
+	reverse := append([]byte{reversePrefix}, encodeNumID(num)...)
+	item, err := txn.Get(reverse)
+	if err == badger.ErrKeyNotFound {
+		// A head or history from an older store may already lack a dictionary
+		// entry. There is no evidence it still owns this numeric ID.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var forward []byte
+	err = item.Value(func(id []byte) error {
+		if kind == freelistKindEdge {
+			forward = edgeIDForwardKey(EdgeID(id))
+		} else {
+			forward = nodeIDForwardKey(NodeID(id))
 		}
-		if err := txn.Delete(forwardKey(removedID)); err != nil {
-			return err
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	item, err = txn.Get(forward)
+	if err != nil {
+		return false, err
+	}
+	if err := item.Value(func(value []byte) error {
+		if len(value) != 8 || binary.BigEndian.Uint64(value) != num {
+			return ErrInvalidData
 		}
-		num = removedNum
+		return nil
+	}); err != nil {
+		return false, err
 	}
-	var numBytes [8]byte
-	binary.BigEndian.PutUint64(numBytes[:], num)
-	if err := txn.Delete(append([]byte{reversePrefix}, numBytes[:]...)); err != nil {
-		return err
+	if err := txn.Delete(forward); err != nil {
+		return false, err
 	}
-	if mode == idPairByNumber && ok {
-		return txn.Delete(forwardKey(removedID))
+	if err := txn.Delete(reverse); err != nil {
+		return false, err
 	}
-	return nil
+	return true, d.stageFreelistNumber(txn, kind, num)
+}
+
+func (d *idDictionary) publishRetiredNumber(kind byte, num uint64) {
+	if kind == freelistKindNode {
+		removeIDPair(&d.nodes, nodeForwardShard, nodeReverseShard, NodeID(""), num, idPairByNumber)
+		d.nodeFreelistPending.Add(1)
+	} else {
+		removeIDPair(&d.edges, edgeForwardShard, edgeReverseShard, EdgeID(""), num, idPairByNumber)
+		d.edgeFreelistPending.Add(1)
+	}
 }
 
 // forgetNodeCache drops the in-memory cache entry for a node without

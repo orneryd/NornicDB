@@ -218,6 +218,19 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 				if sc.spacing > time.Second {
 					base = time.Now().UTC().Add(-time.Duration(records) * sc.spacing)
 				}
+				prepareRetirement := func(c prunedChain, readers *mvccPruneReaders) {
+					if !sc.tombstone || c.head == nil {
+						return
+					}
+					pass := &mvccPrunePass{
+						b: c.engine, ctx: t.Context(), opts: sc.opts,
+						retirement: c.engine.beginMVCCPruneRetirement(),
+					}
+					require.NoError(t, pass.walk(prefixMVCCOutgoingAdj, nil))
+					require.NoError(t, pass.walk(prefixMVCCIncomingAdj, nil))
+					readers.retirement = pass.retirement
+					readers.oldestPhysical, _ = c.engine.db.oracle.oldestReadCut()
+				}
 				prune := func(c prunedChain, limit int) ([]int64, int64) {
 					var readers mvccPruneReaders
 					if sc.reader >= 0 {
@@ -228,6 +241,7 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 						readers = c.engine.mvccPruneReaderFloors()
 						require.True(t, readers.any)
 					}
+					prepareRetirement(c, &readers)
 					var calls []int64
 					for len(calls) < 100 {
 						deleted, more, err := c.engine.pruneMVCCLogicalKey(t.Context(), c.logical, sc.opts, &readers, limit)
@@ -275,7 +289,10 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 						return size
 					}
 					before := stored()
-					_, more, err := whole.engine.pruneMVCCLogicalKey(t.Context(), whole.logical, sc.opts, &mvccPruneReaders{}, 0)
+					whole.engine.SetLifecycleController(nil)
+					unpinned := mvccPruneReaders{}
+					prepareRetirement(whole, &unpinned)
+					_, more, err := whole.engine.pruneMVCCLogicalKey(t.Context(), whole.logical, sc.opts, &unpinned, 0)
 					require.NoError(t, err)
 					require.False(t, more)
 					require.Equal(t, before-stored(), wholePinned)

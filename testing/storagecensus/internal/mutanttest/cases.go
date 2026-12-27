@@ -227,7 +227,7 @@ func (b *BadgerEngine) CensusMutantHiddenReplace(n *Node) error {
 	{
 		name: "acquisition whose error is ignored", file: "pkg/storage/zz_census_mutant.go",
 		src: storageHeader + `func (b *BadgerEngine) CensusMutantIgnoredOwner() error {
-	l, _ := b.beginLifecycleWrite(context.Background(), "")
+	l, _ := b.beginLifecycleWrite(context.Background(), "", nil)
 	defer l.finish()
 	return b.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error { return txn.Set(nodeKey("census-mutant"), nil) })
 }

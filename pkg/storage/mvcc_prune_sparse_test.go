@@ -207,7 +207,7 @@ func TestMVCCPruneCostlySparseCandidateCommitsInItsCycle(t *testing.T) {
 			// the candidate walk or scheduler delay. A full cycle can expire
 			// before this otherwise affordable candidate reaches its commit gate.
 			require.GreaterOrEqual(t, elapsed, opts.MaxRuntime, "an unspent cycle must not abandon found work")
-			require.Zero(t, b.mvccPruneResume.kind, "an expired cycle cannot skip this candidate's keyspace")
+			require.Equal(t, prefixMVCCNode, mvccPruneKinds[b.mvccPruneResume.kind], "an expired cycle cannot skip this candidate's keyspace")
 			require.Less(t, bytes.Compare(b.mvccPruneResume.after, logical), 0, "an expired cycle must leave this candidate ahead of its cursor")
 			require.Len(t, mustVersionsUnder(t, b, logical), records, "refused work must remain available to the next cycle")
 		}

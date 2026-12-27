@@ -147,6 +147,7 @@ func (tx *BadgerTransaction) releaseStagedImagesLocked() {
 	tx.deletedNodes, tx.deletedEdges, tx.connectedDeletes = nil, nil, nil
 	tx.droppedEmbeddings, tx.nodeHeadCache = nil, nil
 	tx.pendingWrites, tx.pendingDeletes = nil, nil
+	tx.reusedNumericIDs = nil
 	tx.commitReleaseAcceptedAuthority = nil
 }
 

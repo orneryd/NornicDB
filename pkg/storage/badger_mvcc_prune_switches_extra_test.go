@@ -81,18 +81,11 @@ func TestBadgerMVCC_PruneMVCCKeyspaceInTxn_TombstoneReclaim_NodeAndEdge(t *testi
 		return nil
 	}))
 
-	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		nDeleted, _, err := engine.pruneMVCCKeyspaceInTxn(context.Background(), txn, []byte{prefixMVCCNode}, MVCCPruneOptions{MaxVersionsPerKey: 0}, nil, 0)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, nDeleted, int64(2))
+	deleted, err := engine.PruneMVCCVersions(t.Context(), MVCCPruneOptions{})
+	require.NoError(t, err)
+	require.EqualValues(t, 4, deleted)
 
-		eDeleted, _, err := engine.pruneMVCCKeyspaceInTxn(context.Background(), txn, []byte{prefixMVCCEdge}, MVCCPruneOptions{MaxVersionsPerKey: 0}, nil, 0)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, eDeleted, int64(2))
-		return nil
-	}))
-
-	_, err := engine.GetNodeCurrentHead(context.Background(), "test:n-reclaim")
+	_, err = engine.GetNodeCurrentHead(context.Background(), "test:n-reclaim")
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = engine.GetEdgeCurrentHead(context.Background(), "test:e-reclaim")
 	require.ErrorIs(t, err, ErrNotFound)
