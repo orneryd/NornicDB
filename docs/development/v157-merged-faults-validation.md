@@ -31,6 +31,20 @@ The failing logs are preserved in the task evidence directory. Each committed
 regression can be run independently; no timing-only sleeps establish its data
 integrity result. Invalid/superseded probes are excluded from passing evidence.
 
+The unresolved count fault has a [standalone 22-case reproduction](reproductions/v157-mutation-population_test.go.txt).
+In a disposable checkout of the baseline or this draft, copy it to
+`pkg/cypher/v157_mutation_population_reproduction_test.go`, then run:
+
+```sh
+GOMAXPROCS=3 go test -p 1 -tags noui,nolocalllm ./pkg/cypher -run '^TestPopulationWhere$' -count=1 -v
+```
+
+This command is expected to fail: nine cases store stale counts and five refuse
+harmless changes on the release baseline. The file is deliberately supplied as
+text while the complete correction remains outside this draft. An experimental
+correction passes these 22 cases but still fails four `WITH` predicate cases and
+three harmless cross-effect changes. It has not been integrated.
+
 ## Measured workloads
 
 Machine: Apple M2 Max, 32 GiB RAM, Go 1.27.4 darwin/arm64, `GOMAXPROCS=3`.

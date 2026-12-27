@@ -12,16 +12,23 @@ Baseline `50d0e0cecf5f762bb29454ae9f73f1eaabe2808c`, release/v1.5.7.
 - [x] Reproduce and correct ID restart maxima and free-list scan progress (1215).
 - [x] Reproduce and correct cache fill after store close (1299).
 - [ ] Resolve applicable source inventories, fixture ownership and suite-leak regressions.
-- [ ] Resolve operator decisions for 6c, embedded-only 7c/10 and cache sizing.
+- [x] Resolve operator decisions for 6c, embedded-only 7c/10 and cache sizing.
 - [ ] Integrate, run affected public paths and races, compare scoped performance with CPU profiles.
 - [ ] Run verification preview and verifier against the actual release base, report all limits.
-- [ ] Open one release PR with reproduction and validation matrix.
+- [x] Open one release PR with reproduction and validation matrix (draft PR #2549).
 
-Current integration: temporal/duration, async schema, index retirement, ID reuse,
-quoted-range/parameter types, cache teardown and fixture/status corrections.
-Cascade projection is a draft checkpoint pending current-predecessor review and
-commit-inclusive performance measurements. Logical population and list lifetime
-experiments remain unaccepted until their controls and integrated checks pass.
+Current integration includes temporal/duration, async schema, index retirement,
+ID reuse, list ownership and runtime-aware limits, cascade projection, cache
+teardown and fixture/status corrections. Focused list and cascade normal/race
+checks pass. Indexed cascade commit latency remains 3.9–9.8% slower, so its
+performance gate is unresolved. Combined verification and the official allocation
+ratchet are in progress. The regenerated stored-entity census and lexical/URL
+inventory guards pass; the full context-capture check remains pending.
+
+Logical population implementation is excluded: its experimental original 22
+cases pass, but four WITH-filter cases and three harmless cross-effect changes
+still fail. Tests/design are checkpointed separately at `7e2f55dcf`; this is
+unaccepted work, not part of PR #2549's product changes.
 The user selected the memory-aware list ceiling (6c) and retained the report
 exclusions for embedded-only 7c/10. The shared read-cache size stays configurable;
 its existing operator setting will be named in the release notes.
