@@ -70,6 +70,8 @@ router for `LoopQuery` and `LoopDatabaseName`; the JSON cannot supply a
 router. Without database consultation configured, the model does not
 issue loop lookups. For consultation, the same request authorization
 applies to the action-classification, tool-result and generative paths.
+See [recurrent evidence conditioning](EVIDENCE.md) for the first field-binding
+experiment and its controls.
 
 ### Isolating retrieval experiments
 
