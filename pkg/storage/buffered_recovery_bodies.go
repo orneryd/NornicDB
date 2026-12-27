@@ -45,9 +45,16 @@ func (b *BadgerEngine) restoreBufferedOperationBodies(txn *badger.Txn, commit *b
 		pair.before = node
 		states.nodes[id] = pair
 	}
+	// A cascaded ID recreated in this frame still has a committed predecessor.
+	cascaded := make(map[EdgeID]struct{})
+	for _, op := range commit.ops {
+		for _, id := range op.DeletedEdgeIDs {
+			cascaded[id] = struct{}{}
+		}
+	}
 	for id, pair := range states.edges {
 		old := pair.before
-		if old == nil && pair.after != nil {
+		if _, deleted := cascaded[id]; old == nil && pair.after != nil && !deleted {
 			continue
 		}
 		data, err := read(edgeKey(id))

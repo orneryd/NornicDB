@@ -498,6 +498,12 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err != nil {
 		return tx.abortCommitLocked(fmt.Errorf("preparing commit publication frame: %w", err))
 	}
+	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(ctx, operations)
+	if err != nil {
+		return tx.abortCommitLocked(err)
+	}
+	defer releaseIndexProjection()
+	logicalFrame.states.cascadeIndexBefore = indexBefore
 	if len(operations) > 0 || tx.knowledgeSchemaDirty {
 		schema := engine.GetSchemaForNamespace(namespace)
 		// The constraint metadata is captured before the physical commit

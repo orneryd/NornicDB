@@ -954,7 +954,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 			return e.evaluateRowValue(operationCtx, projection, scope)
 		}
 	}
-	value, resolved, err := rowComprehensionLoop(operationCtx, listValue, func(item interface{}) { scope[variable] = item }, holds, project)
+	value, resolved, err := rowComprehensionLoop(operationCtx, listValue, func(item interface{}) { scope[variable] = item }, holds, project, values)
 	return value, true, resolved, err
 }
 

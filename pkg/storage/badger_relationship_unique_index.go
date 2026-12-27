@@ -107,6 +107,7 @@ type relationshipUniqueIndex struct {
 	index      *CompositeIndex
 }
 type relationshipUniqueIndexBuild struct {
+	properties []string
 	done       chan struct{}
 	generation uint64
 	// A scan can land on any of the accepted images while the build is in
@@ -121,8 +122,11 @@ type relationshipIndexBuildChange struct {
 	after       *Edge
 }
 type relationshipUniqueIndexSet struct {
-	active atomic.Bool
-	mu     contextRWMutex
+	// registration orders new build admission against cascade index projection.
+	// Lock order: registration then mu; no schema or storage read holds both.
+	registration contextRWMutex
+	active       atomic.Bool
+	mu           contextRWMutex
 	// entries are completely built retained indexes. builds are per-key
 	// in-flight cold builds, counted against the same bound so concurrent
 	// builds cannot publish past it.
@@ -237,17 +241,34 @@ func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key rela
 			}
 			continue
 		}
+		// Only new registration waits for cascade publication; retained lookups,
+		// existing builds and their completion keep their ordinary set lock.
+		set.mu.Unlock()
+		if err := set.registration.LockContext(ctx); err != nil {
+			return false, err
+		}
+		if err := set.mu.LockContext(ctx); err != nil {
+			set.registration.Unlock()
+			return false, err
+		}
+		if set.entries[key] != nil || set.builds[key] != nil {
+			set.mu.Unlock()
+			set.registration.Unlock()
+			continue
+		}
 		if len(set.entries)+len(set.builds) >= relationshipUniqueIndexLimit {
 			set.mu.Unlock()
+			set.registration.Unlock()
 			return false, nil
 		}
 		if set.builds == nil {
 			set.builds = make(map[relationshipUniqueIndexKey]*relationshipUniqueIndexBuild)
 		}
-		build := &relationshipUniqueIndexBuild{done: make(chan struct{}), generation: set.generation}
+		build := &relationshipUniqueIndexBuild{done: make(chan struct{}), generation: set.generation, properties: append([]string(nil), properties...)}
 		set.builds[key] = build
 		set.active.Store(true) // Mutations must join publication before the build reads storage.
 		set.mu.Unlock()
+		set.registration.Unlock()
 		if err := b.buildAndPublishRelationshipUniqueIndex(ctx, set, key, properties, held, build); err != nil {
 			return false, err
 		}
@@ -415,6 +436,9 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	defer set.mu.Unlock()
 	for key, build := range set.builds {
 		for id, pair := range states.edges {
+			if pair.before == nil {
+				pair.before = states.cascadeIndexBefore[id]
+			}
 			if !relationshipIndexStateTouched(key, id, pair) {
 				continue
 			}
@@ -433,6 +457,9 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	}
 	for _, idx := range set.entries {
 		for id, pair := range states.edges {
+			if pair.before == nil {
+				pair.before = states.cascadeIndexBefore[id]
+			}
 			if !relationshipIndexStateTouched(idx.key, id, pair) {
 				continue
 			}

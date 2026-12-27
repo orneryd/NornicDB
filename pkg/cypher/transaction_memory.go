@@ -3,10 +3,12 @@ package cypher
 import (
 	"context"
 	"math"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -257,10 +259,11 @@ type transactionMemoryTracker struct {
 }
 
 // knownList is a list collect() counted: its backing array, length and
-// size. Only lists of knownListMin values or more are recorded; shorter
+// size. The weak identity preserves live handoffs without retaining discarded
+// arrays merely for sizing. Only lists of knownListMin values or more are recorded; shorter
 // ones are cheap to walk.
 type knownList struct {
-	data   unsafe.Pointer
+	data   weak.Pointer[interface{}]
 	length int
 	bytes  int64
 }
@@ -273,7 +276,7 @@ const (
 // noteList records a list collect() built, of bytes estimated bytes.
 func (t *transactionMemoryTracker) noteList(values []interface{}, bytes int64) {
 	t.knownMu.Lock()
-	t.known[t.knownNext] = knownList{data: unsafe.Pointer(unsafe.SliceData(values)), length: len(values), bytes: bytes}
+	t.known[t.knownNext] = knownList{data: weak.Make(unsafe.SliceData(values)), length: len(values), bytes: bytes}
 	t.knownNext = (t.knownNext + 1) % knownLists
 	t.knownMu.Unlock()
 }
@@ -283,15 +286,19 @@ func (t *transactionMemoryTracker) knownListBytes(values []interface{}) (int64, 
 	if t == nil || len(values) < knownListMin {
 		return 0, false
 	}
-	data := unsafe.Pointer(unsafe.SliceData(values))
+	data := unsafe.SliceData(values)
 	t.knownMu.Lock()
 	defer t.knownMu.Unlock()
+	var size int64
+	found := false
 	for _, known := range t.known {
-		if known.data == data && known.length == len(values) {
-			return known.bytes, true
+		if known.data.Value() == data && known.length == len(values) {
+			size, found = known.bytes, true
+			break
 		}
 	}
-	return 0, false
+	runtime.KeepAlive(values)
+	return size, found
 }
 
 // retireStatementLists drops identities of arrays owned only by a completed

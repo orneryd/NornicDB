@@ -116,6 +116,22 @@ type CypherDuration struct {
 // PropertyValueKind identifies durations as durable typed properties.
 func (*CypherDuration) PropertyValueKind() string { return "duration" }
 
+// DurationIdentity returns the four normalized components used by Cypher
+// equality and storage indexes: months, days, seconds and nanoseconds. Calendar
+// days remain independent of clock seconds; a nil duration has no identity.
+func (d *CypherDuration) DurationIdentity() ([4]int64, bool) {
+	if d == nil {
+		return [4]int64{}, false
+	}
+	seconds := d.Hours*3_600 + d.Minutes*60 + d.Seconds + d.Nanos/1_000_000_000
+	nanos := d.Nanos % 1_000_000_000
+	if nanos < 0 {
+		seconds--
+		nanos += 1_000_000_000
+	}
+	return [4]int64{d.Years*12 + d.Months, d.Days, seconds, nanos}, true
+}
+
 // MarshalMsgpack encodes all duration components for msgpack extension storage.
 func (d *CypherDuration) MarshalMsgpack() ([]byte, error) {
 	data := make([]byte, 56)

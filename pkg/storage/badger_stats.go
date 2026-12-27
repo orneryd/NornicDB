@@ -375,27 +375,17 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.acceptedApplications = nil
 	b.transitionPending(namespaceDropRelease, "", nil)
 	b.db = nil
-	b.nodeCache = nil
-	b.queryNodeCache = nil
-	b.nodeCacheBytes = 0
-	b.nodeBodyCache = nil
-	b.nodeBodyCacheLRU.Init()
-	b.nodeBodyCacheBytes = 0
-	b.edgeTypeCache = nil
-	b.edgeCache = nil
-	b.edgeCacheBytes = 0
-	b.edgeTypeCacheCosts = nil
-	b.edgeTypeCacheBytes = 0
-	b.edgeCacheSources = nil
+	// A completed read can still be publishing a cache fill after returning
+	// its read lease. Retire every cache under the same generation and lock
+	// owners used by restore, so those fills cannot resurrect closed state.
+	// Publication takes the durable lock before a typed cache lock as well.
 	b.durableCaches.mu.Lock()
+	b.invalidateEntityCaches()
+	b.InvalidateEdgeTypeCache()
 	b.durableCaches.advanceFloorLocked()
 	b.durableCaches.clearIndexScopeLocked()
 	b.durableCaches.mu.Unlock()
 	b.nodeIndexHistory.clear()
-	b.typedAdjCache, b.typedAdjBytes = nil, 0
-	b.outgoingAdjCache = nil
-	b.incomingAdjCache = nil
-	b.labelFirstNodeCache = nil
 	b.namespaceNodeCounts = nil
 	b.namespaceEdgeCounts = nil
 	b.mvccByNamespaceMu.Lock()

@@ -127,10 +127,11 @@ func compositeKeyPartOf(key interface{}) compositeKeyPart {
 
 // compositeEntryKey is what a value not filed in a composite index yet is compared
 // by with the entries of that index. key is an indexValueKey, and nearly every key
-// follows its value: equal values have equal keys, and it stands for itself. Two
-// kinds do not. The key of a duration is its address, and the key of a clock time
-// holds the day a sum has moved it to. The digest of the index prints both as
-// their text, which does follow the value, so for them it is the printed part.
+// follows its value: equal values have equal keys, and it stands for itself. Clock-time
+// keys can hold the day a sum has moved them to, and other typed pointer keys
+// can carry allocation identity. The digest prints these as their value text,
+// so comparison uses that same printed part. Durations have canonical component
+// keys and require no pointer special case.
 func compositeEntryKey(key interface{}) interface{} {
 	temporal, isTemporal := key.(temporalIndexKey)
 	if isTemporal && (temporal.rank == indexRankZonedTime || temporal.rank == indexRankLocalTime) || reflect.TypeOf(key).Kind() == reflect.Pointer {
