@@ -41,7 +41,10 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 			names[property] = struct{}{}
 		}
 	}
-	set.mu.RLock()
+	if err := set.mu.RLockContext(ctx); err != nil {
+		release()
+		return nil, func() {}, err
+	}
 	for key, index := range set.entries {
 		add(key, index.properties)
 	}
