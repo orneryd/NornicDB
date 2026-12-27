@@ -45,6 +45,9 @@ func indexValueKey(ctx context.Context, value interface{}) (interface{}, bool, e
 	if key, ok := temporalIndexKeyOf(value); ok {
 		return key, true, nil
 	}
+	if key, ok := durationIndexKeyOf(value); ok {
+		return key, true, nil
+	}
 	if reflect.TypeOf(value).Comparable() {
 		return value, true, nil
 	}
@@ -105,7 +108,7 @@ func unorderedIndexMembership(key interface{}) bool {
 	switch key.(type) {
 	case string, float64, bool, temporalIndexKey:
 		return false
-	case compositeIndexKey, nonNilUnorderedIndexKey:
+	case compositeIndexKey, nonNilUnorderedIndexKey, durationIndexKey:
 		return true
 	}
 	kind := propertyValueKind(key)
@@ -320,6 +323,20 @@ func writeCompositeIndexKey(ctx context.Context, cancellation *bulkReadCancellat
 	}
 	b.WriteByte(']')
 	return true, nil
+}
+
+// durationIndexKey keeps the query type's established value identity rather
+// than its allocation address. The duration owns component normalization, so
+// indexes, uniqueness validation and Cypher equality cannot drift apart.
+type durationIndexKey [4]int64
+
+func durationIndexKeyOf(value interface{}) (durationIndexKey, bool) {
+	typed, ok := value.(interface{ DurationIdentity() ([4]int64, bool) })
+	if !ok {
+		return durationIndexKey{}, false
+	}
+	parts, valid := typed.DurationIdentity()
+	return durationIndexKey(parts), valid
 }
 
 // temporalIndexKey is the index key of a temporal value: its kind, instant,
