@@ -71,6 +71,11 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.onlineNodeIndexBuild.populationCut": {class: "publication-order", owners: []string{
 		"pkg/storage.BadgerTransaction.PrepareOnlineSchemaCommit",
 	}, readers: []string{"pkg/storage.BadgerTransaction.catchUpOnlineNodeIndexLocked"}},
+	// A staged create remembers its numeric binding until the publication
+	// owner validates it under the entity write authority.
+	"pkg/storage.BadgerTransaction.reusedNumericIDs": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerTransaction.recordReusedNumericID", "pkg/storage.BadgerTransaction.releaseStagedImagesLocked",
+	}, readers: []string{"pkg/storage.BadgerTransaction.validateReusedNumericIDs"}},
 	// Windowed ordered reads compare the captured index and pending revisions
 	// before continuing. Membership changes, schema replacement and a copied
 	// pending candidate advance the respective revision under their owner lock.
