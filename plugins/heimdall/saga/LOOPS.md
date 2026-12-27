@@ -321,9 +321,33 @@ each dot in reference order. Five interleaved 32-step runs against
 trained 256-step trace remained bit-identical, including 128 separate
 span comparisons and four unchanged states on fallback.
 
+Grouping the three recurrent input projections into one Vulkan dispatch
+also preserved the trained trace, but measured 40.41 versus 40.42 tokens/s
+in a separate interleaved trial. That prototype is not enabled.
+
 A four-row Metal projection tile also matched the trained trace on Louise.
 The timing ran alongside other builds, tests, and high swap use. It
 does not establish a speedup, so the published Metal tile remains unchanged.
+
+### Routed expert projections on Apple Silicon
+
+Metal runs the small routed expert matrices on CPUs that support signed
+byte dot products, while the shared backbone projections remain on the GPU.
+Only the routed expert matrices get a resident signed-byte copy (about
+11.8 MB for the trained pilot). Their ternary values, integer sums, and
+single final scale are unchanged. The signed-dot path is comparable to
+[llama.cpp's ARM quantized dot products](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/arch/arm/quants.c).
+
+With the trained sidecars selected, set `SAGA_METAL_EXPERT_PROFILE=1` and
+run `TestMetalHybridAttentionParity` to alternate CPU and GPU expert
+projections over the same resident model and prefix. The test also checks
+that the two paths agree on logits and recurrent state.
+
+In seven paired 96-token trials on Louise, median single-stream decode
+rose from **47.62 to 49.56 tokens/s**, and median GPU submit-and-wait time
+fell from 17.48 to 16.52 ms/token. The trained 256-step trace still matched
+the previous Metal build bit for bit. These timings exclude model load and
+prefill; the host was shared with other work during the trials.
 
 ### Earlier decode and memory-bandwidth measurements
 

@@ -5,6 +5,9 @@
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 #include <stdint.h>
+#if defined(__ARM_FEATURE_DOTPROD)
+#include <arm_neon.h>
+#endif
 // Scratch offsets and FiLM strides match t64.metal.
 enum {
     ScratchStride=36120, MaxPrompt=32, MaxHeadBatch=4, Width=2560,
@@ -20,6 +23,38 @@ typedef struct {
 // operation on the host while the Metal graph is between loop passes.
 void saga_beta(float *out,const float *weights,const float *x) {
     cblas_sgemv(CblasRowMajor,CblasNoTrans,Width,Width,1,weights,Width,x,1,0,out,1);
+}
+
+int saga_cpu_experts_available(void) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+// Small routed projections use exact signed-byte dot products on Apple Silicon.
+// The ternary value and the GPU's one final float32 scale are unchanged.
+void saga_cpu_expert(const void *matrix, const void *input, void *output,
+                     unsigned cols, unsigned rows, float scale) {
+#if defined(__ARM_FEATURE_DOTPROD)
+    const float *x=input;
+    float *out=output;
+    int8_t packed[Width];
+    for (unsigned i=0; i<cols; ++i) packed[i]=(int8_t)x[i];
+    for (unsigned row=0; row<rows; ++row) {
+        const int8_t *weights=(const int8_t *)matrix+row*cols;
+        int32x4_t a=vdupq_n_s32(0), b=a, c=a, d=a;
+        for (unsigned i=0; i<cols; i+=64) {
+            a=vdotq_s32(a,vld1q_s8(weights+i),vld1q_s8(packed+i));
+            b=vdotq_s32(b,vld1q_s8(weights+i+16),vld1q_s8(packed+i+16));
+            c=vdotq_s32(c,vld1q_s8(weights+i+32),vld1q_s8(packed+i+32));
+            d=vdotq_s32(d,vld1q_s8(weights+i+48),vld1q_s8(packed+i+48));
+        }
+        int32_t sum=vaddvq_s32(vaddq_s32(vaddq_s32(a,b),vaddq_s32(c,d)));
+        out[row]=(float)sum*scale;
+    }
+#endif
 }
 
 @interface SagaT64 : NSObject

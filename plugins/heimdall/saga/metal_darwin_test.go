@@ -27,6 +27,8 @@ func TestMetalHybridAttentionParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.Close()
+	metal := g.model.backend.(*metalProjector)
+	cpuExperts := metal.cpuExperts
 	reference := *g.model
 	reference.hybridAttentionStep = nil
 	same := func(a, b []float32) bool {
@@ -35,6 +37,7 @@ func TestMetalHybridAttentionParity(t *testing.T) {
 	var streams [2]sequence
 	var hidden [2][]float32
 	for i, m := range [2]*model{&reference, g.model} {
+		metal.cpuExperts = i == 1 && cpuExperts
 		streams[i].m = m
 		hidden[i], err = streams[i].prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 32)
 		if err != nil {
@@ -73,10 +76,46 @@ func TestMetalHybridAttentionParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range streams {
+			metal.cpuExperts = i == 1 && cpuExperts
 			hidden[i], err = streams[i].step(t.Context(), token)
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	if cpuExperts && os.Getenv("SAGA_METAL_EXPERT_PROFILE") == "1" {
+		profileMetalExperts(t, metal, streams[1], hidden[1])
+	}
+}
+
+// Alternate both projection paths with the same loaded model and prefix.
+func profileMetalExperts(t *testing.T, metal *metalProjector, prefix sequence, initial []float32) {
+	t.Helper()
+	const tokens = 96
+	for run := range 7 {
+		for variant := range 2 {
+			metal.cpuExperts = (run+variant)%2 == 1
+			stream, x := prefix.clone(), initial
+			metal.profile(true)
+			start := time.Now()
+			for range tokens {
+				logits, err := stream.m.decodeLogits(x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, _, err := bestScore(logits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				x, err = stream.advance(t.Context(), token, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			elapsed := time.Since(start)
+			gpu, wait := metal.profile(false)
+			t.Logf("run=%d CPU experts=%t %.2f tokens/s, GPU %.3f ms/token, submit/wait %.3f ms/token",
+				run+1, metal.cpuExperts, tokens/elapsed.Seconds(), 1000*gpu/tokens, 1000*wait/tokens)
 		}
 	}
 }

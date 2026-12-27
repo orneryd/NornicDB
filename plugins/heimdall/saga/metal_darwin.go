@@ -21,6 +21,8 @@ int saga_block(void *,void *,void *,unsigned,unsigned,unsigned,void *,void *);
 int saga_sublayer(void *,void *,const void *,void *,unsigned);
 int saga_hybrid_attention(void *,void *,const void *,void *,unsigned,void *,void *,unsigned,unsigned,const float *,float *);
 void saga_beta(float *,const float *,const float *);
+int saga_cpu_experts_available(void);
+void saga_cpu_expert(const void *,const void *,void *,unsigned,unsigned,float);
 int saga_head(void *,void *,void *,unsigned);
 void *saga_logits(void *,void *,const void *,unsigned);
 */
@@ -30,21 +32,27 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unsafe"
+
+	"github.com/x448/float16"
 )
 
 //go:embed t64.metal
 var metalSource string
 
 type metalWeight struct {
-	ptr  unsafe.Pointer
-	size int
+	ptr    unsafe.Pointer
+	size   int
+	expert []byte
+	scale  float32
 }
 type metalProjector struct {
 	device     unsafe.Pointer
 	weights    map[string]metalWeight
 	film       unsafe.Pointer
 	conditions map[*elrPass]unsafe.Pointer
+	cpuExperts bool
 }
 
 // Freeze buffer bindings once. Each layer has six packed matrices and
@@ -251,7 +259,7 @@ func openMetal() (projector, error) {
 	if d == nil {
 		return nil, errors.New("SAGA Metal initialization failed")
 	}
-	return &metalProjector{device: d, weights: make(map[string]metalWeight)}, nil
+	return &metalProjector{device: d, weights: make(map[string]metalWeight), cpuExperts: C.saga_cpu_experts_available() != 0}, nil
 }
 func (m *metalProjector) Upload(key string, data []byte) error {
 	if m.device == nil || len(data) == 0 || len(data)%18 != 0 || m.weights[key].ptr != nil {
@@ -261,7 +269,21 @@ func (m *metalProjector) Upload(key string, data []byte) error {
 	if b == nil {
 		return errors.New("Metal T64 allocation failed")
 	}
-	m.weights[key] = metalWeight{b, len(data)}
+	weight := metalWeight{ptr: b, size: len(data)}
+	if m.cpuExperts && strings.HasPrefix(key, "hybrid.") && strings.Contains(key, ".expert.") {
+		weight.scale = float16.Frombits(le.Uint16(data)).Float32()
+		weight.expert = make([]byte, len(data)/18*64)
+		for i, j := 0, 0; i < len(data); i, j = i+18, j+64 {
+			for k, packed := range data[i+2 : i+18] {
+				for digit := range 4 {
+					// Codes 0 and 1 represent -1 and 0; either larger code is +1.
+					code := min((packed>>(2*digit))&3, 2)
+					weight.expert[j+16*digit+k] = code - 1
+				}
+			}
+		}
+	}
+	m.weights[key] = weight
 	return nil
 }
 func (m *metalProjector) Multiply(key string, x []float32, rows int) ([]float32, error) {
@@ -281,16 +303,25 @@ func (m *metalProjector) MultiplyPair(names [2]string, x []float32, rows [2]int,
 	if cols < 64 || cols > 6912 || cols%64 != 0 {
 		return nil, errors.New("invalid Metal paired projection input")
 	}
-	var weights [2]unsafe.Pointer
+	var weights [2]metalWeight
 	for i, name := range names {
 		b := m.weights[name]
 		if rows[i] < 1 || rows[i] > vocabSize || b.ptr == nil || b.size != rows[i]*cols/64*18 {
 			return nil, errors.New("invalid Metal paired projection weights")
 		}
-		weights[i] = b.ptr
+		weights[i] = b
 	}
 	y := make([]float32, rows[0]+rows[1])
-	if C.saga_mul_pair(m.device, weights[0], weights[1], unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]),
+	if m.cpuExperts && cols <= width && len(weights[0].expert) != 0 && len(weights[1].expert) != 0 {
+		second := x
+		if !shared {
+			second = x[cols:]
+		}
+		weights[0].projectExpert(x[:cols], y[:rows[0]])
+		weights[1].projectExpert(second[:cols], y[rows[0]:])
+		return y, nil
+	}
+	if C.saga_mul_pair(m.device, weights[0].ptr, weights[1].ptr, unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]),
 		C.uint(cols), C.uint(rows[0]), C.uint(rows[1]), share) == 0 {
 		return nil, errors.New("Metal paired projection failed")
 	}
@@ -324,10 +355,19 @@ func (m *metalProjector) MultiplyFixedBatch(key string, x []float32, cols, rows 
 	}
 	count := len(x) / cols
 	y := make([]float32, rows*count)
+	if m.cpuExperts && cols <= width && count == 1 && len(b.expert) != 0 {
+		b.projectExpert(x, y)
+		return y, nil
+	}
 	if C.saga_mul(m.device, b.ptr, unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]), C.uint(cols), C.uint(rows), C.uint(count)) == 0 {
 		return nil, errors.New("Metal projection failed")
 	}
 	return y, nil
+}
+
+func (w metalWeight) projectExpert(x, y []float32) {
+	C.saga_cpu_expert(unsafe.Pointer(&w.expert[0]), unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]),
+		C.uint(len(x)), C.uint(len(y)), C.float(w.scale))
 }
 func (m *metalProjector) Release() {
 	for _, condition := range m.conditions {
