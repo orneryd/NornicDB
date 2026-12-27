@@ -55,3 +55,44 @@ reflected on the next request each time. During 48 requests overlapping
 publication of complete pairs, the host returned 24 totals of `30` and
 24 of `300` and no mixed totals. This check describes the observed
 snapshot behavior, not a guarantee that requests see future commits.
+
+## Optional operation proposal
+
+With the quantity route configured, set `"QuantityPlanning": true` to
+also enable commands of the form:
+
+```text
+For "Alder Yard" and "Birch Yard", what is the difference in crate counts?
+```
+
+SAGA fits a two-class cosine head at startup from six synthetic
+operation-only phrases. The checkpoint stays frozen. At request time the
+head sees only the operation clause. The host independently checks the
+clause against the permitted commands and requires SAGA's proposal to
+agree before reading the graph. Neither the head nor the clause can
+provide operand values or an arithmetic expression.
+
+Supported clauses are:
+
+| Operation | Clauses |
+| --- | --- |
+| Sum | `what is the total crate count`; `how many crates are there altogether`; `what is the combined number of crates` |
+| Absolute difference | `what is the difference in crate counts`; `how far apart are the crate counts`; `what is the absolute gap in crate counts` |
+
+The difference is always nonnegative. The audit exercises both site
+orders, and the provider sends the larger count minus the smaller to
+Lean. An unsupported clause or a disagreeing or uncertain proposal
+returns `No verified crate operation selected.` without a database read.
+The original `How many crates ... have in total?` remains a direct
+command; it does not invoke the optional planner.
+
+On the Radeon live fixture, all six supported clauses produced the
+verified result. Average, negated addition, ambiguous sum-or-difference,
+and value in euros were rejected. The guard test independently forces a
+wrong SAGA proposal and checks that it produces no database read or Lean
+call. The difference streamed correctly, followed an operand revision,
+and was denied after the reader's permissions were revoked. During 48
+requests overlapping coordinated publication, planned differences returned
+24 values of `10` and 24 of `100`, with no mixed-revision result observed.
+These results cover the bounded language above; they do not measure
+free-form operation selection.

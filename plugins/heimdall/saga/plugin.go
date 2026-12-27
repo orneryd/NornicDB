@@ -83,6 +83,9 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	if o.QuantityDatabase != "" && (o.quantityRouter == nil || o.ArithmeticLibrary == "") {
 		return nil, errors.New("SAGA quantity lookup requires the host database router and ArithmeticLibrary")
 	}
+	if o.QuantityPlanning && o.QuantityDatabase == "" {
+		return nil, errors.New("SAGA quantity planning requires QuantityDatabase")
+	}
 	var mathEngine *arithmetic.Engine
 	if o.ArithmeticLibrary != "" {
 		var err error
@@ -95,11 +98,19 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
+	quantity := quantityLookup{router: o.quantityRouter, database: o.QuantityDatabase, add: mathEngine.Answer}
+	if o.QuantityPlanning {
+		quantity.plan, err = g.fitQuantityPlanner(ctx)
+		if err != nil {
+			_ = g.Close()
+			return nil, err
+		}
+	}
 	return &Plugin{
 		Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase,
 		loopQuery: o.LoopQuery, glossary: glossaryIndex{router: o.glossaryRouter, database: o.GlossaryDatabase},
 		approval:   approvalLookup{router: o.approvalRouter, database: o.ApprovalDatabase},
-		quantity:   quantityLookup{router: o.quantityRouter, database: o.QuantityDatabase, add: mathEngine.Answer},
+		quantity:   quantity,
 		arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized,
 	}, nil
 }

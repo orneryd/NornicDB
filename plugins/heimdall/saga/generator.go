@@ -35,6 +35,8 @@ type Options struct {
 	approvalRouter   h.DatabaseRouter
 	// QuantityDatabase enables verified two-site sums through the Lean library.
 	QuantityDatabase string
+	// QuantityPlanning opts into SAGA's gated sum/difference operation head.
+	QuantityPlanning bool
 	quantityRouter   h.DatabaseRouter
 	// ConsultHead enables the experimental read-only directory policy.
 	ConsultHead string

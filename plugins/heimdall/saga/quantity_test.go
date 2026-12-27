@@ -1,11 +1,61 @@
 package saga
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	h "github.com/orneryd/nornicdb/pkg/heimdall"
 )
+
+func TestQuantityPlanRequiresAgreementBeforeReads(t *testing.T) {
+	const difference = `For "Alder Yard" and "Birch Yard", what is the difference in crate counts?`
+	const unsupported = `For "Alder Yard" and "Birch Yard", what is the average number of crates?`
+	const multiple = `For "Alder Yard" and "Birch Yard", what is the total crate count or the difference?`
+	router := &loopRouter{rows: []map[string]any{{
+		"first_status": "published", "first_unit": "crates", "first_count": int64(17),
+		"second_status": "published", "second_unit": "crates", "second_count": int64(26),
+	}}}
+	allow := true
+	ctx := loopAuthCtx(&allow)
+	prediction := quantitySum
+	var plans int
+	var expressions []string
+	p := &Plugin{quantity: quantityLookup{
+		router: router, database: "alias",
+		plan: func(_ context.Context, clause string) (quantityOp, error) {
+			plans++
+			if clause != "what is the difference in crate counts" {
+				t.Fatal("planner received unrecognized clause or the operands", clause)
+			}
+			return prediction, nil
+		},
+		add: func(expression string) (string, bool, error) {
+			expressions = append(expressions, expression)
+			return "9", true, nil
+		},
+	}}
+	params := h.GenerateParams{}
+	for _, q := range []string{unsupported, multiple, difference} {
+		got, err := p.Generate(ctx, q, params)
+		if err != nil || got != quantityPlanUnavailable || router.reads != 0 || len(expressions) != 0 {
+			t.Fatalf("unsupported or disagreed plan reached read: %q, %v, %d", got, err, router.reads)
+		}
+	}
+	if plans != 1 {
+		t.Fatalf("planner called for unsupported operation: %d", plans)
+	}
+	prediction = quantityDifference
+	if got, err := p.Generate(ctx, difference, params); err != nil || got != "9" || router.reads != 1 ||
+		len(expressions) != 1 || expressions[0] != "26 - 17" {
+		t.Fatalf("valid difference: %q, %v, %v", got, err, expressions)
+	}
+	allow = false
+	if got, err := p.Generate(ctx, difference, params); got != "" || !errors.Is(err, errRead) ||
+		plans != 2 || router.reads != 1 {
+		t.Fatal("denied request reached planner or read", got, err)
+	}
+}
 
 func TestQuantityUsesTwoAuthorizedTypedOperands(t *testing.T) {
 	const question = `How many crates do "Alder Yard" and "Birch Yard" have in total?`

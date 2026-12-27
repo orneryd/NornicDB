@@ -13,6 +13,7 @@ type quantityLookup struct {
 	router   h.DatabaseRouter
 	database string
 	add      func(string) (string, bool, error)
+	plan     func(context.Context, string) (quantityOp, error)
 }
 
 var quantityQuestion = regexp.MustCompile(`(?i)^how many crates do "([a-z][a-z0-9 -]{0,95})" and "([a-z][a-z0-9 -]{0,95})" have in total\?$`)
@@ -32,6 +33,18 @@ func (q quantityLookup) answer(ctx context.Context, question string) (string, bo
 		return "", false, nil
 	}
 	match := quantityQuestion.FindStringSubmatch(strings.TrimSpace(question))
+	op := quantitySum
+	clause := ""
+	if match == nil && q.plan != nil {
+		match = quantityPlanQuestion.FindStringSubmatch(strings.TrimSpace(question))
+		if match != nil {
+			clause = glossaryKey(match[3])
+			op = requestedQuantityOp(clause)
+			if op == quantityUnknown {
+				return quantityPlanUnavailable, true, nil
+			}
+		}
+	}
 	if match == nil {
 		return "", false, nil
 	}
@@ -42,6 +55,15 @@ func (q quantityLookup) answer(ctx context.Context, question string) (string, bo
 	db, allowed, err := authorizedReading(ctx, q.router, q.database)
 	if err != nil {
 		return "", true, err
+	}
+	if clause != "" {
+		predicted, err := q.plan(ctx, clause)
+		if err != nil || !allowed() {
+			return "", true, errRead
+		}
+		if predicted != op {
+			return quantityPlanUnavailable, true, nil
+		}
 	}
 	rows, err := q.router.Query(ctx, db, quantityCurrent, map[string]any{"first": first, "second": second})
 	if err != nil || !allowed() {
@@ -61,7 +83,11 @@ func (q quantityLookup) answer(ctx context.Context, question string) (string, bo
 	if !aOK || !bOK || a < 0 || b < 0 || a > maxCount || b > maxCount {
 		return quantityUnavailable, true, nil
 	}
-	total, handled, err := q.add(fmt.Sprintf("%d + %d", a, b))
+	expression := fmt.Sprintf("%d + %d", a, b)
+	if op == quantityDifference {
+		expression = fmt.Sprintf("%d - %d", max(a, b), min(a, b))
+	}
+	total, handled, err := q.add(expression)
 	if err != nil || !handled || total == "" || !allowed() {
 		return "", true, errRead
 	}
