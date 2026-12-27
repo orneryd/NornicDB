@@ -178,7 +178,7 @@ Defaults:
 Semantics:
 
 - `MaxVersionsPerKey` applies to closed historical versions
-- the current head is preserved separately and is never deleted by pruning
+- the current head of a live entity is preserved separately and is never deleted by pruning
 - `TTL` protects versions newer than `now - TTL` from pruning
 - pruning is head-safe and tombstone-aware
 
@@ -194,6 +194,8 @@ Guaranteed behavior:
 - snapshot reads at or above the retained floor continue to resolve correctly
 - after a deletion's age protection expires and applicable readers finish, pruning removes its history, adjacency records, and stored numeric ID binding
 - the numeric ID becomes reusable after the freelist grace period
+
+After an existing store reopens, scheduled cleanup can retire its prior tombstones. No migration is needed. Set `NORNICDB_MVCC_LIFECYCLE_ENABLED=false` to disable scheduled cleanup.
 
 Important non-guarantees:
 

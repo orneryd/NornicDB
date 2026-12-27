@@ -308,3 +308,68 @@ func TestDeletedEntityReclamationResumesAfterNewDeletion(t *testing.T) {
 	_, ok = b.idDict.lookupEdgeNumID(edge)
 	require.False(t, ok)
 }
+
+func TestDeletedEntityRetirementAllowsUnrelatedWriter(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	ctx := t.Context()
+	const retired, live = NodeID("test:retired"), NodeID("test:live")
+	require.NoError(t, b.BulkCreateNodes(ctx, []*Node{{ID: retired}, {ID: live}}))
+	require.NoError(t, b.DeleteNode(ctx, retired))
+
+	// An existing holder delays retirement of this one entity without
+	// occupying the store's commit gate.
+	release, err := b.lockMVCCRetirement(ctx, writtenEntities{nodes: []NodeID{retired}})
+	require.NoError(t, err)
+	unlock := sync.OnceFunc(release)
+	defer unlock()
+	waiting := make(chan struct{}, 1)
+	restore := SetUniqueKeyLockWaitHookForTesting(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	})
+	defer restore()
+	var first MVCCPruneStats
+	done := make(chan error, 1)
+	defer func() {
+		unlock()
+		<-done
+	}()
+	go func() {
+		defer close(done)
+		_, err := b.PruneMVCCVersions(ctx, MVCCPruneOptions{MaxVersionsPerKey: 100, MaxRuntime: 5 * time.Second, Stats: &first})
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bounded prune did not reach its entity wait")
+	}
+
+	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	edit := &Node{ID: live, Properties: map[string]any{"updated": true}}
+	require.NoError(t, b.UpdateNode(writeCtx, NodeUpdateRequest{After: edit, Policy: ClientNodeEdits}))
+	updated, err := b.GetNode(writeCtx, live)
+	require.NoError(t, err)
+	require.Equal(t, true, updated.Properties["updated"])
+	select {
+	case pruneErr := <-done:
+		t.Fatalf("prune exited before the unrelated write finished: %v", pruneErr)
+	default:
+	}
+
+	unlock()
+	require.NoError(t, <-done)
+	require.False(t, first.Partial)
+	require.Positive(t, first.KeysProcessed)
+	_, present := b.idDict.lookupNodeNumID(retired)
+	require.False(t, present)
+	var repeat MVCCPruneStats
+	removed, err := b.PruneMVCCVersions(ctx, MVCCPruneOptions{MaxVersionsPerKey: 100, MaxRuntime: 5 * time.Second, Stats: &repeat})
+	require.NoError(t, err)
+	require.False(t, repeat.Partial)
+	require.Zero(t, removed)
+	require.Zero(t, repeat.KeysProcessed)
+}
