@@ -9,14 +9,25 @@ import (
 // A bracket in endpoint position refers to an edge. It does not declare
 // the intervening relationship, whose type, direction and variable are independent.
 func edgeEndpointName(text string) (string, bool) {
-	if len(text) < 3 || text[0] != '[' || text[len(text)-1] != ']' {
-		return "", false
+	name, end := edgeEndpointAt(text, 0)
+	return name, end >= 0 && end == len(text)-1
+}
+
+// edgeEndpointAt accepts one bracketed variable and returns its closing
+// offset. Lists, subscripts and connector details are separate productions.
+func edgeEndpointAt(text string, open int) (string, int) {
+	if open < 0 || open >= len(text) || text[open] != '[' {
+		return "", -1
 	}
-	name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, 1))
-	if !ok || queryGapEnd(text, name.End) != len(text)-1 {
-		return "", false
+	name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, open+1))
+	if !ok {
+		return "", -1
 	}
-	return name.Value, true
+	end := queryGapEnd(text, name.End)
+	if end >= len(text) || text[end] != ']' {
+		return "", -1
+	}
+	return name.Value, end
 }
 
 func patternEndpointEnd(text string, at int) int {
@@ -52,19 +63,15 @@ func edgeEndpointVariables(text string) []string {
 			}
 			continue
 		}
-		name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, i+1))
-		if !ok {
-			continue
-		}
-		end := queryGapEnd(text, name.End)
-		if end >= len(text) || text[end] != ']' {
+		name, end := edgeEndpointAt(text, i)
+		if end < 0 {
 			continue
 		}
 		left := trimRightIndex(text, 0, i)
 		right := queryGapEnd(text, end+1)
 		if left > 0 && (text[left-1] == '-' || strings.HasSuffix(text[:left], "->")) ||
 			strings.HasPrefix(text[right:], "<-") || strings.HasPrefix(text[right:], "--") || strings.HasPrefix(text[right:], "-[") {
-			vars = append(vars, name.Value)
+			vars = append(vars, name)
 		}
 		i = end
 	}

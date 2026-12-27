@@ -75,6 +75,7 @@ func TestExplicitEdgeEndpoints(t *testing.T) {
 			invalid("MATCH (s:Item) CREATE [s]-[:NOPE]->(a)")
 			invalid("MATCH ()-[s:START]->() CREATE (s)-[:NOPE]->(a)")
 			invalid("CREATE [missing]-[:NEXT]->(n)")
+			invalid("MATCH ()-[s:START]->() CREATE [s]")
 			invalid("MATCH [s:Bad]-[:NEXT]->[f] RETURN s")
 			invalid("MATCH [s]-[:NEXT]->[] RETURN s")
 			invalid("MATCH EDGE(s)-[:NEXT]->EDGE(f) RETURN s")

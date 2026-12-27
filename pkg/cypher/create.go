@@ -128,7 +128,14 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 	}
 	for _, fragment := range splitTopLevelComma(pattern) {
 		_, body := parseCreatePathAssignment(strings.TrimSpace(fragment))
-		if len(body) < 2 || body[0] != '(' && body[0] != '[' || body[len(body)-1] != ')' && body[len(body)-1] != ']' {
+		// A bracketed source must be a relationship variable followed by
+		// a connector. A standalone [r] cannot create a relationship.
+		validSource := len(body) > 0 && body[0] == '('
+		if !validSource {
+			_, end := edgeEndpointAt(body, 0)
+			validSource = end >= 0 && queryGapEnd(body, end+1) < len(body)
+		}
+		if !validSource || body[len(body)-1] != ')' && body[len(body)-1] != ']' {
 			return nil, newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "Invalid CREATE pattern")
 		}
 	}
