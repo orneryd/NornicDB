@@ -1976,7 +1976,7 @@ func containsRelationshipPattern(expression string) bool {
 			continue
 		}
 		switch c := expression[i]; c {
-		case '(':
+		case '(', '[':
 			if _, chain := relationshipChainEnd(expression, i, len(expression)); chain {
 				return true
 			}

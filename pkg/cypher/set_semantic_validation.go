@@ -263,7 +263,7 @@ func expressionFreeVariables(ctx context.Context, expression string) []string {
 			index = end
 			continue
 		}
-		if character == '(' {
+		if character == '(' || character == '[' {
 			// A pattern predicate ((n)-[:R]->(m:L)) reads the variables its
 			// nodes and relationships name, never its labels, types or
 			// property keys; it can't introduce one (Neo4j: "PatternExpressions

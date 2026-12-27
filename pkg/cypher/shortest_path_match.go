@@ -164,7 +164,14 @@ func (e *StorageExecutor) parseShortestPathMatch(ctx context.Context, body strin
 func shortestPathPlanContext(ctx context.Context, pattern, startPattern, endPattern, startVariable, endVariable, pathVariable, predicate string) (*selectedPathPlan, bool) {
 	pattern = strings.TrimSpace(pattern)
 	relationship := pattern[len(startPattern) : len(pattern)-len(endPattern)]
-	plan, _, ok := compileSelectedPathPlanContext(ctx, "("+startVariable+")"+relationship+"("+endVariable+")", pathVariable, predicate, nil)
+	// Keep endpoint kinds when stripping constraints from preselected ends.
+	endpoint := func(text, variable string) string {
+		if strings.HasPrefix(text, "[") {
+			return text
+		}
+		return "(" + variable + ")"
+	}
+	plan, _, ok := compileSelectedPathPlanContext(ctx, endpoint(startPattern, startVariable)+relationship+endpoint(endPattern, endVariable), pathVariable, predicate, nil)
 	return plan, ok
 }
 

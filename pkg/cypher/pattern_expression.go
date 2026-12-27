@@ -134,7 +134,7 @@ func (e *StorageExecutor) evaluateBoundPatternRows(ctx context.Context, pattern 
 // matched the pattern: ok is false for a pattern it doesn't take or an error,
 // which isn't "no rows" (#1055).
 func (e *StorageExecutor) boundPatternRows(ctx context.Context, pattern string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, values map[string]interface{}) ([]traversalOptRow, bool) {
-	pattern = strings.TrimSpace(pattern)
+	pattern, _ = canonicalizeStatementText(ctx, strings.TrimSpace(pattern))
 	if end := keywordEndAt(pattern, 0, "MATCH"); end > 0 &&
 		keywordBoundaryOK(pattern, end, keywordBoundaryWord, keywordAfter) && !clauseKeywordUsedAsName(ctx, pattern, 0, end, "MATCH") {
 		pattern = strings.TrimSpace(pattern[queryGapEnd(pattern, end):])

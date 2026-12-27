@@ -16,3 +16,14 @@
 - [x] Check reads, writes, paths, scope, and ordinary node behavior.
 - [x] Verify all four endpoint combinations with one shared connector type.
 - [x] Update the guide and verify the draft examples through focused tests.
+
+## Endpoint parity across queries
+- [x] Compare both parsers on connected filters, correlated subqueries, selectors and writes.
+- [x] Share pattern recognition across expression, query and update scopes.
+- [x] Verify row identity, optional bindings, guarded mutations and selector results on both parsers.
+- [x] Compare both parsers on writes and reverse matches across all four endpoint combinations.
+- [x] Check focused race tests, direct ANTLR productions and query classification.
+- [x] Check for duplicate code locally. Graphify ingestion failed, so review the CI results separately.
+
+Record the package and generated grammar results on the draft PR for each tested commit.
+The endpoint syntax does not add an INSERT clause or change native Bolt path encoding.

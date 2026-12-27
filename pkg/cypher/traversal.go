@@ -2003,12 +2003,8 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 		if id, ok := storage.ParseEdgeEndpointID(nextNodeID); ok {
 			edge := ctx.edgeEndpoints[nextNodeID]
 			if edge == nil {
-				var err error
-				edge, err = e.getStorage(ctx.cancelCtx).GetEdge(ctx.cancelCtx, id)
-				if err != nil {
-					if !errors.Is(err, storage.ErrNotFound) {
-						recordExpressionFailure(ctx.cancelCtx, err)
-					}
+				edge = e.readEndpointRelationship(ctx.cancelCtx, id)
+				if edge == nil {
 					return nil, false
 				}
 				ctx.edgeEndpoints[nextNodeID] = edge

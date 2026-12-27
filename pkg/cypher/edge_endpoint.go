@@ -30,16 +30,70 @@ func edgeEndpointAt(text string, open int) (string, int) {
 	return name.Value, end
 }
 
+// startsPattern distinguishes an implicit MATCH from an expression list.
+// The caller supplies the first non-gap byte of the candidate.
+func startsPattern(text string) bool {
+	if strings.HasPrefix(text, "(") {
+		return true
+	}
+	_, end := edgeEndpointAt(text, 0)
+	if end < 0 {
+		return false
+	}
+	at := queryGapEnd(text, end+1)
+	return at < len(text) && (text[at] == '-' || text[at] == '<' || startsQuantifiedPath(text, at))
+}
+
+func startsQuantifiedPath(text string, at int) bool {
+	if at >= len(text) || text[at] != '(' {
+		return false
+	}
+	open, _, _, found := nextQuantifiedGroup(text, at)
+	return found && open == at
+}
+
 func patternEndpointEnd(text string, at int) int {
 	if at >= 0 && at < len(text) {
 		switch text[at] {
 		case '(':
 			return findMatchingParen(text, at)
 		case '[':
-			return findMatchingBracket(text, at)
+			_, end := edgeEndpointAt(text, at)
+			return end
 		}
 	}
 	return -1
+}
+
+// connectorTarget reads a complete arrow after a closing endpoint. The
+// canonicalizer calls this on raw predicates before their gaps are removed.
+func connectorTarget(text string, after int) int {
+	i := queryGapEnd(text, after)
+	if i < len(text) && text[i] == '<' {
+		i = queryGapEnd(text, i+1)
+	}
+	if i >= len(text) || text[i] != '-' {
+		return -1
+	}
+	i = queryGapEnd(text, i+1)
+	if i < len(text) && text[i] == '[' {
+		close := findMatchingBracket(text, i)
+		if close < 0 {
+			return -1
+		}
+		i = queryGapEnd(text, close+1)
+	}
+	if i >= len(text) || text[i] != '-' {
+		return -1
+	}
+	i = queryGapEnd(text, i+1)
+	if i < len(text) && text[i] == '>' {
+		i = queryGapEnd(text, i+1)
+	}
+	if i >= len(text) || text[i] != '(' && text[i] != '[' {
+		return -1
+	}
+	return i
 }
 
 // A bare [r] is also a list expression. Only collect references in a
@@ -70,7 +124,8 @@ func edgeEndpointVariables(text string) []string {
 		left := trimRightIndex(text, 0, i)
 		right := queryGapEnd(text, end+1)
 		if left > 0 && (text[left-1] == '-' || strings.HasSuffix(text[:left], "->")) ||
-			strings.HasPrefix(text[right:], "<-") || strings.HasPrefix(text[right:], "--") || strings.HasPrefix(text[right:], "-[") {
+			connectorTarget(text, end+1) >= 0 ||
+			startsQuantifiedPath(text, right) || followsQuantifiedPath(text, left) {
 			vars = append(vars, name)
 		}
 		i = end

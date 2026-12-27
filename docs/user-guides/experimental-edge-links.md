@@ -95,6 +95,43 @@ relationship position contains its relationship value. For portability across
 drivers, project named fields and scalar lengths. Native Bolt paths expect
 a node at every endpoint.
 
+## Filter and update the same endpoints
+
+Both the Nornic and ANTLR parsers use the same endpoint rules. With the
+history above, this query finds the start and finish two steps apart.
+The variables inside the repeated group hold lists, one entry per step.
+
+```cypher
+MATCH p = [s] ([a]-[:PRECEDES]->[b]){2} [f]
+RETURN s.at, f.at, length(p)
+```
+
+The result is `1, 3, 2`. To select a shortest path for each pair,
+use `MATCH p = SHORTEST 1 [s]-[:PRECEDES*1..4]->[f]`.
+
+A predicate can test the connection between two bound relationships.
+Use a subquery or comprehension to introduce a local variable. In the
+following query the outer brackets build a list and the inner `[s]`
+identifies the start relationship.
+
+```cypher
+MATCH ()-[s:START]->(), ()-[m:PAUSE]->()
+WHERE [s]-[:PRECEDES]->[m]
+RETURN EXISTS { [s]-->[m] } AS linked,
+       COUNT { [s]-[:PRECEDES]->[event] } AS nextCount,
+       [[s]-[:PRECEDES]->[event] | event.at] AS ticks
+```
+
+This returns `true, 1, [2]`. Use the same predicate to guard a write.
+This updates the start relationship and leaves the connector unchanged.
+
+```cypher
+MATCH ()-[s:START]->(), ()-[m:PAUSE]->()
+WHERE [s]-[:PRECEDES]->[m]
+SET s.distance = length(shortestPath([s]-[:PRECEDES*1..4]->[m]))
+RETURN s.distance
+```
+
 ## Attach evidence and revise links
 
 ```cypher

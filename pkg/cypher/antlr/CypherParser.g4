@@ -596,13 +596,13 @@ patternElem
 // around it may be left out (((a)-->(b))+, (a)((x)-->(y)){1,3}(b)).
 patternElemStart
     : nodePattern
-    | relationshipEndpoint patternElemChain
-    | quantifiedPath nodePattern?
+    | relationshipEndpoint patternElemPart
+    | quantifiedPath (nodePattern | relationshipEndpoint)?
     ;
 
 patternElemPart
     : patternElemChain
-    | quantifiedPath nodePattern?
+    | quantifiedPath (nodePattern | relationshipEndpoint)?
     ;
 
 quantifiedPath

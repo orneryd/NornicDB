@@ -71,20 +71,33 @@ func extractShortestPathCall(cypher string) (string, string, int, bool) {
 // (shortestPathsBetween, #863). The value evaluator and the row evaluator
 // (WHERE) both call it. handled=false lets the ordinary evaluator report its
 // own error when the argument is not a traversal pattern.
-func (e *StorageExecutor) evaluateShortestPathValue(ctx context.Context, funcName, pattern string, nodes map[string]*storage.Node) (interface{}, bool, error) {
-	match := e.parseTraversalPatternStructure(ctx, pattern)
+func (e *StorageExecutor) evaluateShortestPathValue(ctx context.Context, funcName, pattern string, values pipelineRow) (interface{}, bool, error) {
+	pattern, _ = canonicalizeStatementText(ctx, strings.TrimSpace(pattern))
+	// The traversal reader consumes parenthesised slots. Keep the original
+	// brackets for planning and type checks, including after binding maps.
+	traversalText := func(text string) string {
+		if strings.HasPrefix(text, "(") && strings.HasSuffix(text, ")") {
+			return text
+		}
+		start, end, ok := shortestPathEndpointPatterns(text)
+		if !ok {
+			return text
+		}
+		return "(" + start[1:len(start)-1] + ")" + text[len(start):len(text)-len(end)] + "(" + end[1:len(end)-1] + ")"
+	}
+	match := e.parseTraversalPatternStructure(ctx, traversalText(pattern))
 	if match == nil {
 		return nil, false, nil
 	}
 	if err := shortestPathPatternError(funcName, pattern, match); err != nil {
 		return nil, true, err
 	}
-	rowCtx, prepared, err := e.bindPatternProperties(ctx, pattern, entityRow(ctx, nodes, nil))
+	rowCtx, prepared, err := e.bindPatternProperties(ctx, pattern, values)
 	if err != nil {
 		return nil, true, err
 	}
 	ctx, pattern = rowCtx, prepared
-	match = e.parseTraversalPattern(ctx, pattern)
+	match = e.parseTraversalPattern(ctx, traversalText(pattern))
 	if failure := getExpressionFailure(ctx); failure != nil {
 		return nil, true, failure
 	}
@@ -105,11 +118,18 @@ func (e *StorageExecutor) evaluateShortestPathValue(ctx context.Context, funcNam
 		return nil, true, errSelectedPathPattern(pattern)
 	}
 	findAll := strings.EqualFold(funcName, "allShortestPaths")
-	start, end := nodes[startVariable], nodes[endVariable]
+	start, _, err := plan.start.endpoint().bound(values)
+	if err != nil {
+		return nil, true, err
+	}
+	end, _, err := plan.end.endpoint().bound(values)
+	if err != nil {
+		return nil, true, err
+	}
 	if start == nil || end == nil || !e.matchesEndPattern(start, &match.StartNode) || !e.matchesEndPattern(end, &match.EndNode) {
 		return nil, true, nil
 	}
-	row := pipelineRow{startVariable: start, endVariable: end}
+	row := pipelineRow{startVariable: values[startVariable], endVariable: values[endVariable]}
 	rows, err := e.shortestPathsBetween(ctx, &shortestPathMatch{findAll: findAll, traversal: match, plan: plan}, start, end, row)
 	if err != nil {
 		return nil, true, err

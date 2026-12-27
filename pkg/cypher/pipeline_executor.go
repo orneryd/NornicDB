@@ -426,7 +426,7 @@ func canExecuteAsPipeline(ctx context.Context, cypher string) ([]pipelineClause,
 	}
 	if len(clauses) > 0 && clauses[0].kind == pipelineClauseCreate {
 		body := pipelineClauseBody(clauses[0].text, "CREATE")
-		if !strings.HasPrefix(body, "(") && !namedPathAssignmentPrefix(body) {
+		if !startsPattern(body) && !namedPathAssignmentPrefix(body) {
 			return nil, false
 		}
 	}

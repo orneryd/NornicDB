@@ -224,6 +224,7 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 }
 
 func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow, body string, optional bool) ([]pipelineRow, error) {
+	body, _ = canonicalizeStatementText(ctx, body)
 	where := ""
 	if at := topLevelKeywordIndex(ctx, body, "WHERE"); at >= 0 {
 		where, body = strings.TrimSpace(body[at+5:]), strings.TrimSpace(body[:at])
@@ -237,6 +238,16 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 	for _, row := range rows {
 		current := []pipelineRow{row}
 		for partIndex, part := range parts {
+			if quantified, ok, err := parseQuantifiedPathMatch(ctx, strings.TrimSpace(part)); ok || err != nil {
+				if err != nil {
+					return nil, err
+				}
+				current, err = e.pipelineApplyQuantifiedPathMatch(ctx, current, quantified)
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if len(edgeEndpointVariables(part)) == 0 {
 				expanded, ok, err := e.pipelineApplyMatch(ctx, current, "MATCH "+part)
 				if err != nil {
@@ -302,6 +313,27 @@ func pathEndpointDescriptor(value any) *storage.Node {
 	}
 	node, _ := value.(*storage.Node)
 	return node
+}
+
+func (e *StorageExecutor) selectedRelationship(ctx context.Context, node *storage.Node) *storage.Edge {
+	id, ok := storage.ParseEdgeEndpointID(node.ID)
+	if !ok {
+		return nil
+	}
+	return e.readEndpointRelationship(ctx, id)
+}
+
+// Traversal and path binding both skip invisible or missing endpoints.
+// A storage failure must still fail the statement.
+func (e *StorageExecutor) readEndpointRelationship(ctx context.Context, id storage.EdgeID) *storage.Edge {
+	rel, err := e.getStorage(ctx).GetEdge(ctx, id)
+	if err != nil {
+		if !errors.Is(err, storage.ErrNotFound) {
+			recordExpressionFailure(ctx, err)
+		}
+		return nil
+	}
+	return rel
 }
 
 func isRelationshipDescriptor(node *storage.Node) bool {

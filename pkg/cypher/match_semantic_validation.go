@@ -1224,7 +1224,7 @@ func (e *StorageExecutor) validateSubqueryPatternBindings(ctx context.Context, s
 			}
 		}
 		body := strings.TrimSpace(subquery.body)
-		if strings.HasPrefix(body, "(") {
+		if startsPattern(body) {
 			body = "MATCH " + body
 		}
 		// Each UNION branch is a query of its own.
@@ -1283,7 +1283,7 @@ func validateExpressionPatternBindings(ctx context.Context, scope staticTypeScop
 				}
 			}
 		}
-		if structure[index] != '(' {
+		if structure[index] != '(' && structure[index] != '[' {
 			continue
 		}
 		end, chain := relationshipChainEnd(structure, index, len(structure))

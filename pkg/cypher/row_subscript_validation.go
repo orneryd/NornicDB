@@ -30,6 +30,9 @@ func validateStaticPropertySubscripts(ctx context.Context, text string, scope st
 		if end < 0 {
 			return nil
 		}
+		if _, endpoint := edgeEndpointName(text[index : end+1]); endpoint && followsQuantifiedPath(text, trimRightIndex(text, 0, index)) {
+			continue
+		}
 		start := rowSubscriptReceiverStart(text, index)
 		if start < 0 {
 			continue

@@ -328,7 +328,7 @@ func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body strin
 		body = grouped
 	}
 	query := strings.TrimSpace(body)
-	patternOnly := strings.HasPrefix(query, "(")
+	patternOnly := startsPattern(query)
 	if patternOnly {
 		query = "MATCH " + query
 	}
@@ -642,7 +642,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			where = strings.TrimSpace(pattern[index+len("WHERE"):])
 			pattern = strings.TrimSpace(pattern[:index])
 		}
-		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) ||
+		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) || len(edgeEndpointVariables(pattern)) > 0 ||
 			extractPathAssignmentVariable(pattern) != "" ||
 			indexASCIIFold(text, "shortestpath") >= 0 || indexASCIIFold(text, repeatableElementsFunction) >= 0 {
 			return boundChainReadPlan{}
