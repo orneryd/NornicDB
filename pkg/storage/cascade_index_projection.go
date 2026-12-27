@@ -52,6 +52,10 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 	if len(indexed) == 0 {
 		return nil, release, nil
 	}
+	// checkNodeAdjacencyConflict has checked every physical neighbor head
+	// against the pinned cut before projection. A post-snapshot neighbor
+	// refuses the cascade even when it was subsequently locked as current.
+	// Acknowledged buffered predecessors keep their existing overlay authority.
 	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx}, acknowledged: tx.engine.writeBehind}
 	images := make(map[EdgeID]*Edge)
 	seen := make(map[EdgeID]struct{})
