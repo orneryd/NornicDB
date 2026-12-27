@@ -135,6 +135,18 @@ func (e *blockedSpanExporter) ExportSpans(ctx context.Context, spans []sdktrace.
 }
 func (e *blockedSpanExporter) Shutdown(context.Context) error { return nil }
 
+// gatedForwardingSpanProcessor keeps the real SDK/exporter path while allowing
+// this fixture to stop the outer admission worker at a known handoff.
+type gatedForwardingSpanProcessor struct {
+	sdktrace.SpanProcessor
+	gate *blockedSpanProcessor
+}
+
+func (p *gatedForwardingSpanProcessor) OnEnd(span sdktrace.ReadOnlySpan) {
+	p.SpanProcessor.OnEnd(span)
+	p.gate.OnEnd(span)
+}
+
 func TestBSPQueueDropCountMatchesUnexportedSpans(t *testing.T) {
 	queueDepth := prometheus.NewGauge(prometheus.GaugeOpts{Name: "bsp_queue_depth_pipeline"})
 	dropped := prometheus.NewCounter(prometheus.CounterOpts{Name: "bsp_dropped_pipeline"})
@@ -146,13 +158,19 @@ func TestBSPQueueDropCountMatchesUnexportedSpans(t *testing.T) {
 	bsp := sdktrace.NewBatchSpanProcessor(exporter,
 		sdktrace.WithMaxQueueSize(1), sdktrace.WithMaxExportBatchSize(1),
 		sdktrace.WithBatchTimeout(time.Millisecond), sdktrace.WithBlocking())
-	processor := newBSPSelfMetrics(bsp, 2)
+	gate := &blockedSpanProcessor{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	var releaseWorker sync.Once
+	openWorker := func() { releaseWorker.Do(func() { close(gate.release) }) }
+	processor := newBSPSelfMetrics(&gatedForwardingSpanProcessor{SpanProcessor: bsp, gate: gate}, 2)
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(processor))
 	t.Cleanup(func() {
+		openWorker()
 		openExporter()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = provider.Shutdown(ctx)
+		if err := provider.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
 	})
 	tracer := provider.Tracer("bsp-metrics-regression")
 	_, first := tracer.Start(context.Background(), "first")
@@ -162,17 +180,26 @@ func TestBSPQueueDropCountMatchesUnexportedSpans(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("batch export did not start")
 	}
+	select {
+	case <-gate.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("outer admission worker did not reach the SDK handoff gate")
+	}
+	// The exporter barrier alone leaves the outer worker free to dequeue into
+	// the SDK queue. Hold that worker too, so capacity and loss are exact.
 	const total = 32
 	for i := 1; i < total; i++ {
 		_, span := tracer.Start(context.Background(), "queued")
 		span.End()
 	}
 	require.Equal(t, float64(2), testutil.ToFloat64(queueDepth))
-	require.Positive(t, testutil.ToFloat64(dropped))
+	require.Equal(t, float64(total-3), testutil.ToFloat64(dropped))
+	openWorker()
 	openExporter()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, provider.ForceFlush(ctx))
 	require.Zero(t, testutil.ToFloat64(queueDepth))
+	require.Equal(t, int64(3), exporter.exported.Load())
 	require.Equal(t, float64(total)-float64(exporter.exported.Load()), testutil.ToFloat64(dropped))
 }

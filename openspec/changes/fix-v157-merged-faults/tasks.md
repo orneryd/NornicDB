@@ -32,3 +32,22 @@ unaccepted work, not part of PR #2549's product changes.
 The user selected the memory-aware list ceiling (6c) and retained the report
 exclusions for embedded-only 7c/10. The shared read-cache size stays configurable;
 its existing operator setting will be named in the release notes.
+
+## Release verification follow-ups (#2550 / #2551)
+
+- [x] Separate admissible index-retirement and mixed-label fallback fixtures.
+- [x] Replace probabilistic memory-pool overlap with the existing statement gate.
+- [x] Require all five exact retired census identities without changing SSA policy.
+- [x] Reproduce partial startup clustering at185 followed by failed final200.
+- [x] Establish startup10 then complete growth200 under the existing sampling mutex; focused normal and race pass.
+- [x] Qualify deterministic BSP worker/exporter barriers and exact drop/export accounting:18 normal and18 race cases pass.
+- [ ] Verify the integrated current heads after propagating timing-fixture repairs.
+- [ ] Rerun storage-census mutant part4 after its ENOSPC build failure.
+
+The preceding bf169831f full verifier passed; this does not qualify later heads.
+Fresh full capture-census passed at47aacc6cd and6405c038e. Current47aacc6cd
+verification exposed BSP queue-depth and clustering timing failures; automatic
+retry successes do not erase first-attempt failures. Corrections preserve the
+production queue and20% growth policies. No F4 experimental implementation is
+part of either follow-up PR. The original indexed1000-edge cascade latency
+regression remains unresolved. Qualifying CI awaits administrator approval.
