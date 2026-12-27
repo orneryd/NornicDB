@@ -101,7 +101,7 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 		}
 		return nil
 	case traversalLabelScan:
-		return e.visitPipelineInitialNodeCandidates(ctx, match.StartNode, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1}, func(node *storage.Node) error {
+		return e.visitPipelineInitialNodeCandidates(ctx, match.StartNode, pipelineMatchPhysicalHint{}, func(node *storage.Node) error {
 			if node == nil || !e.pipelineNodeMatchesPattern(ctx, node, match.StartNode) {
 				return nil
 			}
@@ -264,7 +264,7 @@ func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Conte
 	}
 	// Stream the label so rejected nodes are never retained as traversal
 	// seeds. Preserve prefetched batches and unlabelled equality hints.
-	hint := pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1}
+	hint := pipelineMatchPhysicalHint{}
 	if len(nodePattern.labels) > 0 && len(nodePattern.properties) == 0 {
 		err := e.visitPipelineInitialNodeCandidates(ctx, nodePattern, hint, visit)
 		return filtered, true, err

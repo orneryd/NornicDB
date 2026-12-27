@@ -103,10 +103,10 @@ type nodeIndexCandidatePlan struct {
 	where   string
 	params  map[string]interface{}
 
-	// limit, when positive, is how many nodes are enough. Only a node that admits
+	// limit is how many nodes are enough. Under a known one only a node that admits
 	// lets through counts: it tests the whole pattern and WHERE, and nothing tests
 	// them again.
-	limit  int
+	limit  rowBound
 	admits func(*storage.Node) bool
 }
 
@@ -168,10 +168,10 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if e.fineGrainedGraph == nil && hint.servesOrder(ctx, whereClause) {
 		orderedPlans := []func(context.Context) ([]*storage.Node, bool, error){
 			func(ctx context.Context) ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull, hint.distinctPrimary, hint.skips)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderExplicitNotNull, hint.distinctPrimary, hint.skip > 0)
 			},
 			func(ctx context.Context) ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral, hint.distinctPrimary, hint.skips)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderGeneral, hint.distinctPrimary, hint.skip > 0)
 			},
 		}
 		for _, ordered := range orderedPlans {
@@ -274,7 +274,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		if err != nil {
 			return nil, false, false, err
 		}
-		return nodes, plan.whereApplied || plan.limit > 0, true, nil
+		return nodes, plan.whereApplied || plan.limit.known, true, nil
 	case nodeCandidateIndexedProperty:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIndexedProperty,
@@ -316,7 +316,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	// WHERE, so the pattern's own inline properties are the residual filter
 	// they were after the index read. A point seek (and the inline seek) builds
 	// its own slice; a range or IS NOT NULL read fills its candidate slice.
-	if len(plan.pattern.properties) > 0 && plan.limit <= 0 {
+	if len(plan.pattern.properties) > 0 && !plan.limit.known {
 		if plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
 			nodes = e.filterOwnedNodesByProperties(nodes, plan.pattern.properties)
 		} else {
@@ -329,7 +329,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	// against the whole list again (quadratic in the list for a list that
 	// names every node). Checked only once the index answered, so a read that
 	// takes another route doesn't parse its WHERE for it.
-	exact := plan.limit > 0 || plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
+	exact := plan.limit.known || plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
 	return nodes, exact, true, nil
 }
 
@@ -374,7 +374,7 @@ type nodeCandidateRead struct {
 
 	// limit and admits are the plan's: the read ends when limit nodes have passed
 	// both the policy and admits.
-	limit  int
+	limit  rowBound
 	admits func(*storage.Node) bool
 }
 
@@ -399,10 +399,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		// without a read.
 		return []*storage.Node{}, nil
 	}
-	enough := len(ids)
-	if req.limit > 0 {
-		enough = min(enough, req.limit)
-	}
+	enough := req.limit.of(len(ids))
 	nodes := make([]*storage.Node, 0, enough)
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
@@ -439,7 +436,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		}
-		if req.limit > 0 && !req.admits(node) {
+		if req.limit.known && !req.admits(node) {
 			continue
 		}
 		if nodes = append(nodes, node); len(nodes) == enough {

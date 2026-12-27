@@ -178,6 +178,13 @@ func (plan *returnProjectionPlan) windowFollowsProjection(ctx context.Context) b
 	return plan.hasAggregate || plan.distinct || topLevelKeywordIndex(ctx, plan.modifiers, "ORDER BY") >= 0
 }
 
+// asksForNothing reports whether window lets no row through a clause that groups its rows
+// or drops equal ones, so that it needs none of them: LIMIT 0. A clause that sorts them is
+// worked out all the same, as in Neo4j, and fails if one of its items does.
+func (plan *returnProjectionPlan) asksForNothing(ctx context.Context, window rowWindow) bool {
+	return window.limit == 0 && topLevelKeywordIndex(ctx, plan.modifiers, "ORDER BY") < 0
+}
+
 // withStarExpanded is the plan of RETURN *, items with the * written out
 // (starProjectionItems, #883).
 func (plan *returnProjectionPlan) withStarExpanded(columns []string) *returnProjectionPlan {

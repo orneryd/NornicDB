@@ -307,7 +307,7 @@ func TestLimitDoesNotCountANodeThatIsGone(t *testing.T) {
 		ids = append(ids, storage.NodeID(id[strings.LastIndex(id, ":")+1:]), "gone")
 	}
 	nodes, err := exec.readNodeCandidates(t.Context(), exec.storage, ids, nodeCandidateRead{
-		policy: nodeCandidateReadIndexedProperty, labels: []string{"L"}, limit: 2, admits: func(*storage.Node) bool { return true },
+		policy: nodeCandidateReadIndexedProperty, labels: []string{"L"}, limit: atMost(2), admits: func(*storage.Node) bool { return true },
 	}, nil)
 	require.NoError(t, err)
 	require.Len(t, nodes, 2)
@@ -444,4 +444,58 @@ func TestLimitedRelationshipPatternInATransaction(t *testing.T) {
 	_, err := NewStorageExecutor(reader).Execute(ctx, "MATCH (n:L)-[:R]->(m:T) WHERE m.q < 0 RETURN m.q LIMIT 5", nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Less(t, reader.startNodeVisits, 60)
+}
+
+// A pattern with a relationship as an endpoint makes no more matches than are asked for,
+// also behind OPTIONAL MATCH, and gives the rows of the window.
+func TestLimitEndsAnEndpointPattern(t *testing.T) {
+	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
+	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "x", Labels: []string{"X"}})
+	require.NoError(t, err)
+	for i := int64(1); i <= 20; i++ {
+		node, target := storage.NodeID(fmt.Sprintf("m%d", i)), storage.EdgeID(fmt.Sprintf("a%d", i))
+		_, err := store.CreateNode(t.Context(), &storage.Node{ID: node, Labels: []string{"M"}, Properties: map[string]interface{}{"k": i}})
+		require.NoError(t, err)
+		require.NoError(t, store.CreateEdge(t.Context(), &storage.Edge{ID: target, StartNode: "x", EndNode: "x", Type: "A"}))
+		require.NoError(t, store.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("f%d", i)), StartNode: node, EndNode: storage.EdgeEndpointID(target), Type: "FLAGS"}))
+	}
+	exec := NewStorageExecutor(store)
+	// The rows alone do not show it: RETURN would cut twenty matches to the same three.
+	for _, tc := range []struct {
+		query string
+		rows  int
+		hits  int64
+	}{
+		{"OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k LIMIT 3", 3, 3},
+		{"OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k SKIP $skip LIMIT $limit", 3, 5},
+	} {
+		reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+		result, err := exec.Execute(queryprofile.WithObserver(t.Context(), reads),
+			tc.query, map[string]interface{}{"skip": int64(2), "limit": int64(3)})
+		require.NoError(t, err)
+		require.Len(t, result.Rows, tc.rows)
+		expansion := reads.counters[profileKindExpand]
+		require.NotNil(t, expansion)
+		_, hits := expansion.Values()
+		require.Equal(t, tc.hits, hits, tc.query)
+	}
+	for _, optional := range []bool{false, true} {
+		for _, test := range []struct {
+			needed rowBound
+			rows   int
+		}{{rowBound{}, 20}, {atMost(3), 3}, {atMost(50), 20}} {
+			rows, err := exec.endpointMatch(withExpressionFailureSlot(t.Context()), []pipelineRow{{}}, "(m:M)-[f:FLAGS]->[r]", optional, test.needed)
+			require.NoError(t, err)
+			require.Len(t, rows, test.rows, "optional %v, asked for %+v", optional, test.needed)
+		}
+	}
+	for statement, rows := range map[string]int{
+		"MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k LIMIT 0": 0, "MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k LIMIT 3": 3, "MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k SKIP 18 LIMIT 5": 2, "MATCH (m:M)-[f:FLAGS]->[r] WHERE m.k > 16 RETURN m.k LIMIT 3": 3, "MATCH (m:M)-[f:FLAGS]->[r] WHERE m.k > 18 RETURN m.k LIMIT 3": 2,
+		"OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k LIMIT 0": 0, "OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k LIMIT 3": 3, "OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] RETURN m.k SKIP 18 LIMIT 5": 2, "OPTIONAL MATCH (m:M)-[f:FLAGS]->[r] WHERE m.k > 18 RETURN m.k LIMIT 3": 2,
+		"OPTIONAL MATCH (m:M)-[f:MISSING]->[r] RETURN m.k LIMIT 3": 1, "MATCH (m:M) OPTIONAL MATCH (m)-[f:MISSING]->[r] RETURN m.k LIMIT 4": 4, "MATCH (m:M) OPTIONAL MATCH (m)-[f:FLAGS]->[r] RETURN m.k SKIP 1 LIMIT 4": 4,
+	} {
+		result, err := exec.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+		require.Len(t, result.Rows, rows, statement)
+	}
 }

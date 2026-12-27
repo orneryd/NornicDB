@@ -394,11 +394,11 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	} else {
 		matches.UnusedPropertyVariables = e.unusedPropertyVariablesFor(ctx, pattern, matches, returnItems, whereClause)
 	}
-	if hint.earlyLimit == 0 {
+	if hint.needed.none() {
 		return result, nil
 	}
-	if hint.earlyLimit > 0 && whereClause == "" {
-		matches.TraversalLimit = hint.earlyLimit
+	if hint.needed.known && whereClause == "" {
+		matches.TraversalLimit = hint.needed.rows
 	}
 
 	// A plain relationship count is answered from the counters when they can
@@ -465,7 +465,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// Under a LIMIT the start nodes are read as they are needed. Without a WHERE
 	// and properties any start is; otherwise one with a label or properties, which
 	// no relationship type can seed.
-	streamStart := hint.earlyLimit > 0 && !matches.IsChained && len(seedNodes) == 0 && len(endSeedNodes) == 0 && relationship == nil &&
+	streamStart := hint.needed.known && !matches.IsChained && len(seedNodes) == 0 && len(endSeedNodes) == 0 && relationship == nil &&
 		matches.pinnedRelationship == nil && matches.pinnedByStart == nil &&
 		(whereClause == "" && len(matches.StartNode.properties) == 0 || planTraversalScan(matches).access == traversalLabelScan)
 	// A bound end with an unbound start is the traversal seed when the
@@ -580,7 +580,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 		checker, _ := e.getStorage(ctx).(temporalCurrentNodeChecker)
 		var streamed bool
 		var streamErr error
-		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, whereClause, hint.earlyLimit, viewport, checker)
+		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, whereClause, hint.needed.rows, viewport, checker)
 		if streamErr != nil {
 			return nil, streamErr
 		}
@@ -617,7 +617,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	}
 
 	// Build result rows (non-aggregation)
-	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.earlyLimit); err != nil {
+	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.needed.of(len(paths))); err != nil {
 		return nil, err
 	}
 
@@ -754,7 +754,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 					return nil, err != nil, err
 				}
 			}
-			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
 			}
@@ -772,7 +772,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		}
 		if result == nil {
 			// Preserve the existing empty-index behavior and result columns.
-			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
 			}
@@ -1440,7 +1440,7 @@ func (e *StorageExecutor) traverseGraph(ctx context.Context, match *TraversalMat
 
 	startNodes, seeded, err := e.relationshipTypeSeedNodes(ctx, match)
 	if !seeded && err == nil {
-		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{})
 	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)

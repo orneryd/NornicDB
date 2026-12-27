@@ -113,11 +113,14 @@ type pipelineMatchPhysicalHint struct {
 	// An outer-row equality can narrow relationship candidates while the
 	// original residual predicate remains with the joined row.
 	relationshipSeedWhere string
-	orderExpr             string
-	limit                 int
-	earlyLimit            int
-	// skips means that the ordered window of limit rows begins with skipped ones.
-	skips bool
+	// needed is how many rows of the MATCH are asked for, in whatever order.
+	needed rowBound
+	// orderExpr is an order that a read may serve, and orderRows how many of its first
+	// rows are asked for.
+	orderExpr string
+	orderRows rowBound
+	// skip is how many of the rows asked for are only skipped.
+	skip int
 	// distinctPrimary means the terminal RETURN projects only the first
 	// indexed order property. One accepted node per value group is sufficient.
 	distinctPrimary bool
@@ -585,8 +588,9 @@ func (e *StorageExecutor) executePipelineRun(ctx context.Context, cypher string,
 	clauses, originalClauses, hasCallSubquery, readsInput := entry.clauses, entry.originalClauses, entry.callSubquery, entry.readsInput
 	// The statement's leading UNWIND is evaluated once: an optimized operator
 	// that runs its rows takes the prepared items itself, and the general row
-	// operators are handed the same items below when it declines. nil means
-	// nothing was prepared, and prepareTopLevelUnwind normalizes null and an
+	// operators are handed the same items below when it declines. Where no such
+	// operator can run, the row operators make the values as they are asked for. nil
+	// means nothing was prepared, and evaluateTopLevelUnwind normalizes null and an
 	// empty list to a non-nil empty slice, so a prepared empty list keeps its
 	// meaning as a preparation.
 	var preparedUnwind []interface{}
@@ -601,7 +605,7 @@ func (e *StorageExecutor) executePipelineRun(ctx context.Context, cypher string,
 				return newPipelineDispatchOutcome(result, handled, err)
 			}
 			// No optimized operator ran the rows, so the general pipeline runs
-			// them from the items this statement already evaluated.
+			// them, from the items this statement has evaluated if it has.
 			preparedUnwind = plan.items
 		}
 	}
@@ -1021,8 +1025,8 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
 				matchCtx = mutationRelationshipDecisionContext(ctx)
 			}
-			limit := e.pipelineMatchHint(ctx, clauses[idx+1:]).earlyLimit
-			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"), limit)
+			needed := e.pipelineMatchHint(ctx, clauses[idx+1:]).needed
+			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"), needed)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1265,6 +1269,8 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 				scope = next
 			}
 			idx += consumed
+			// The WITHs that ran in the source have refused what they refuse.
+			unwound = e.pipelineMatchHint(ctx, clauses[idx+1:]).needed.window().source(unwound)
 			if idx+1 < len(clauses) && (clauses[idx+1].kind == pipelineClauseUnwind || pipelineClauseGroupsSource(ctx, clauses[idx+1]) || stream.forClause(&clauses[idx+1]) != nil) {
 				source = profileRuntimeClauseOutputSource(ctx, collector, unwound)
 				rows = nil
@@ -1555,7 +1561,10 @@ func normalizePipelineWhitespace(query string) string {
 
 // ---- clause appliers ----
 
-func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string, limit int) ([]pipelineRow, error) {
+func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string, needed rowBound) ([]pipelineRow, error) {
+	if needed.none() {
+		return []pipelineRow{}, nil
+	}
 	shape := optionalMatchShapeFor(ctx, clause)
 	if shape.repeatable {
 		ctx = withRepeatableElements(ctx)
@@ -1569,7 +1578,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 		}
 	}
 	if shape.edgeEndpoints {
-		return e.endpointMatch(ctx, rows, shape.body, true, -1)
+		return e.endpointMatch(ctx, rows, shape.body, true, needed)
 	}
 	if err := validateBoundNodeVariables(rows, shape.variables); err != nil {
 		return nil, err
@@ -1612,7 +1621,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 		traversalRows = append(traversalRows, traversalRow)
 	}
 
-	expanded, err := e.applyGeneralOptionalClause(ctx, traversalRows, optionalClause[0], limit)
+	expanded, err := e.applyGeneralOptionalClause(ctx, traversalRows, optionalClause[0], needed)
 	if err != nil {
 		return nil, err
 	}
@@ -1646,7 +1655,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 // MATCH in the middle of a pipeline binds zero rows, it does NOT fail — it
 // just zeros out the pipeline (matches Neo4j semantics for chained MATCH).
 func (e *StorageExecutor) pipelineApplyMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool, error) {
-	return e.pipelineApplyMatchWithHint(ctx, rows, clause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	return e.pipelineApplyMatchWithHint(ctx, rows, clause, pipelineMatchPhysicalHint{})
 }
 
 func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
@@ -1654,6 +1663,9 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 }
 
 func (e *StorageExecutor) pipelineApplyMatchShape(ctx context.Context, rows []pipelineRow, shape *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+	if hint.needed.none() {
+		return []pipelineRow{}, true, nil
+	}
 	if shape.repeatable {
 		ctx = withRepeatableElements(ctx)
 	}
@@ -1670,7 +1682,7 @@ func (e *StorageExecutor) pipelineApplyMatchShape(ctx context.Context, rows []pi
 		}
 	}
 	if shape.edgeEndpoints {
-		matched, err := e.endpointMatch(ctx, rows, shape.body, false, hint.earlyLimit)
+		matched, err := e.endpointMatch(ctx, rows, shape.body, false, hint.needed)
 		return matched, true, err
 	}
 	if shape.quantified {
@@ -1762,7 +1774,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		_, pathDemandComplete := pipelineTailDemand(ctx, pathVariable, hint.readTail, nil)
 		if verdict.path {
 			candidateWhere = ""
-			rowHint.limit, rowHint.earlyLimit = -1, -1
+			rowHint.needed, rowHint.orderRows = rowBound{}, rowBound{}
 		}
 		if !pathDemandComplete || verdict.path {
 			rowHint.readTail = nil
@@ -1812,7 +1824,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		candidateHint, reusable := rowHint, templated && len(rows) > 1 && !verdict.path
 		if verdict.ofRow(row, nodePattern.variable) {
 			reusable = false
-			candidateHint.earlyLimit = -1
+			candidateHint.needed = rowBound{}
 		}
 		cacheKey := ""
 		if reusable {
@@ -1987,13 +1999,13 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 		return nodes, whereApplied, err
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectWindowNodes(ctx, hint.window, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
+	nodes, err = e.collectWindowNodes(ctx, hint.window, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
 	// Under a limit the scan has tested the whole WHERE. Its verdict is final: a
 	// second test could refuse a node that was counted (rand(), timestamp()).
-	return nodes, hint.earlyLimit > 0, err
+	return nodes, hint.needed.known, err
 }
 
 // visitPipelineInitialNodeCandidates is collectPipelineInitialNodeCandidates
@@ -2012,7 +2024,7 @@ func (e *StorageExecutor) visitPipelineInitialNodeCandidates(ctx context.Context
 		return visitNodeList(nodes, visit)
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, "", hint)
-	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, visit, keysOnly)
+	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, visit, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
@@ -2043,7 +2055,7 @@ func (e *StorageExecutor) prefetchedPipelineCandidates(ctx context.Context, node
 // pipelineLabelScanArguments are the filters and projection of the label
 // (or label-less) scan that seeds a MATCH no index narrows.
 func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string, keysOnly bool) {
-	if hint.earlyLimit > 0 {
+	if hint.needed.known {
 		streamingWhere = whereClause
 	}
 	properties = nodePattern.properties
@@ -2056,7 +2068,7 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 	projection, projected, keysOnly := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
-	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && hint.limit <= 0 {
+	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && !hint.orderRows.known {
 		properties = e.requiredLabelEquality(ctx, nodePattern.variable, whereClause)
 	}
 	return properties, streamingWhere, projection, keysOnly

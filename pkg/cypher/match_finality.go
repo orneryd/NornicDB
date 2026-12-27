@@ -58,7 +58,7 @@ func (v matchVerdict) ofRow(row pipelineRow, variable string) bool {
 // have no key, and when the index has changed under it. A condition that may change takes
 // the ordinary way.
 func (h pipelineMatchPhysicalHint) servesOrder(ctx context.Context, where string) bool {
-	return h.limit > 0 && h.orderExpr != "" && !conditionMayChange(ctx, where)
+	return h.orderRows.known && h.orderExpr != "" && !conditionMayChange(ctx, where)
 }
 
 // attemptedRead runs read, which may end early or give way to another one. A condition that

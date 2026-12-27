@@ -48,10 +48,10 @@ func (e *StorageExecutor) orderedTraversalPays(ctx context.Context, pattern, whe
 	if variable != ordered.variable {
 		return true, nil
 	}
-	if hint.skips {
+	if hint.skip > 0 {
 		// The skipped rows lengthen the walk. Where a range on another property is there
 		// to start from, or a seek of the ordered end reads less, it is not taken.
-		if pays, err := e.orderedReadPays(ctx, ordered, whereClause, topKSeedLimit(hint.limit)); err != nil || !pays {
+		if pays, err := e.orderedReadPays(ctx, ordered, whereClause, topKSeedLimit(hint.orderRows.rows)); err != nil || !pays {
 			return false, err
 		}
 		if seek, err := e.rangeSeekProperty(ctx, ordered, whereClause); err != nil || seek != "" && seek != property {
@@ -88,8 +88,8 @@ func (e *StorageExecutor) orderedTraversalPays(ctx context.Context, pattern, whe
 	if narrowest == 0 {
 		return false, nil
 	}
-	starts := float64(hint.limit) * population.work / float64(narrowest)
-	if starts > float64(topKSeedLimit(hint.limit)) {
+	starts := float64(hint.orderRows.rows) * population.work / float64(narrowest)
+	if starts > float64(topKSeedLimit(hint.orderRows.rows)) {
 		return false, nil // the walk in order would give up and leave all of it to the other way
 	}
 	if variable == match.StartNode.variable {

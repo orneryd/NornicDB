@@ -74,7 +74,7 @@ func (e *StorageExecutor) visitEndpointSeeds(ctx context.Context, start patternE
 		return visit(bound, nil)
 	}
 	if !start.relationship {
-		nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, start.nodePatternInfo, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+		nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, start.nodePatternInfo, "", pipelineMatchPhysicalHint{})
 		if err != nil {
 			return err
 		}
@@ -278,12 +278,12 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 	return out, nil
 }
 
-func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow, body string, optional bool, earlyLimit int) ([]pipelineRow, error) {
+func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow, body string, optional bool, needed rowBound) ([]pipelineRow, error) {
 	body, _ = canonicalizeStatementText(ctx, body)
 	where := ""
 	if at := topLevelKeywordIndex(ctx, body, "WHERE"); at >= 0 {
 		where, body = strings.TrimSpace(body[at+5:]), strings.TrimSpace(body[:at])
-		earlyLimit = -1 // A WHERE can reject a complete path.
+		needed = rowBound{} // A WHERE can reject a complete path.
 	}
 	parts := splitTopLevelComma(body)
 	if len(parts) == 0 {
@@ -327,8 +327,8 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 				for _, input := range walks {
 					// Only the final hop can satisfy the projected row budget.
 					limit := -1
-					if index == len(segments)-1 && earlyLimit > 0 {
-						limit = earlyLimit - len(out) - len(expanded)
+					if index == len(segments)-1 && needed.known {
+						limit = needed.rows - len(out) - len(expanded)
 						if limit <= 0 {
 							break
 						}
@@ -366,7 +366,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 			current = []pipelineRow{empty}
 		}
 		out = append(out, current...)
-		if earlyLimit > 0 && len(out) >= earlyLimit {
+		if needed.metBy(len(out)) {
 			break
 		}
 	}

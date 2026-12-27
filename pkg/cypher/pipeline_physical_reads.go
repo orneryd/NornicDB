@@ -98,7 +98,10 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	hint := e.pipelineMatchHint(ctx, clauses[1:])
-	boundedSimpleProjection := whereClause == "" && hint.earlyLimit > 0 && pipelineSimpleNodeProjections(items, nodePattern.variable)
+	if hint.needed.none() {
+		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
+	}
+	boundedSimpleProjection := whereClause == "" && hint.needed.known && pipelineSimpleNodeProjections(items, nodePattern.variable)
 	countColumn, countProperty, filteredCount := pipelineSingleNodeCountProjection(items, nodePattern.variable)
 	if whereClause == "" && len(items) == 1 {
 		if count, ok, err := e.nodeCountFromStore(ctx, nodePattern, items[0]); ok.available() {
@@ -159,7 +162,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// have applied one here.
 	var projection *profileRuntimeRecord
 	ctx, projection = profileRuntimeInvocation(ctx, "NodeProjection", clauses[1].text, 0)
-	window := rowWindow{skip: hint.earlyLimit - hint.limit, limit: hint.limit}
+	window := rowWindow{skip: hint.skip, limit: hint.needed.rows - hint.skip}
 	hint.window = &window
 	candidates, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil {

@@ -150,7 +150,7 @@ func TestCollectNodesWithStreaming_LabelLimitPrefersLabelLookup(t *testing.T) {
 	exec := NewStorageExecutor(probe)
 
 	nodes, err := exec.collectNodesWithStreamingProjection(
-		context.Background(), []string{"SystemPrompt"}, nil, "n", "", 3, nil,
+		context.Background(), []string{"SystemPrompt"}, nil, "n", "", atMost(3), nil,
 	)
 	require.NoError(t, err)
 	require.Len(t, nodes, 3)
@@ -171,7 +171,7 @@ func TestCollectNodesWithStreaming_UsesLabelIndexedStreamForResidualFilters(t *t
 	probe.labelCalls = 0
 
 	nodes, err := exec.collectNodesWithStreamingProjection(
-		context.Background(), []string{"Person"}, nil, "n", "n.age > 30", -1, nil,
+		context.Background(), []string{"Person"}, nil, "n", "n.age > 30", rowBound{}, nil,
 	)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
@@ -208,7 +208,7 @@ func TestMatchLimitStopsProjectedLabelStreamAfterRequestedRows(t *testing.T) {
 func assertCollectNodesProjectionError(t *testing.T, engine storage.Engine, wantErr error) {
 	t.Helper()
 	nodes, err := NewStorageExecutor(engine).collectNodesWithStreamingProjection(
-		context.Background(), []string{"Person"}, nil, "n", "", 1, nil,
+		context.Background(), []string{"Person"}, nil, "n", "", atMost(1), nil,
 	)
 	require.ErrorIs(t, err, wantErr)
 	require.Nil(t, nodes)
@@ -277,7 +277,7 @@ func TestCollectNodesWithStreamingProjectionOwnerContract(t *testing.T) {
 
 	bounded := &collectNodesLabelProbeEngine{labelIDProbe: labelIDProbe{Engine: base}, projectedNodes: projectedNodes}
 	nodes, err := NewStorageExecutor(bounded).collectNodesWithStreamingProjection(
-		context.Background(), []string{"Item"}, nil, "n", "", 5, nil,
+		context.Background(), []string{"Item"}, nil, "n", "", atMost(5), nil,
 	)
 	require.NoError(t, err)
 	require.Len(t, nodes, 5)
@@ -288,7 +288,7 @@ func TestCollectNodesWithStreamingProjectionOwnerContract(t *testing.T) {
 	defer cancel()
 	cancelled := &cancelDuringProjectedScanEngine{Engine: base, nodes: projectedNodes, cancel: cancel, at: 3}
 	nodes, err = NewStorageExecutor(cancelled).collectNodesWithStreamingProjection(
-		ctx, []string{"Item"}, nil, "n", "", -1, nil,
+		ctx, []string{"Item"}, nil, "n", "", rowBound{}, nil,
 	)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes, "a canceled scan returns no partial population")

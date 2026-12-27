@@ -67,7 +67,7 @@ func TestFilterProjectionHintIsSentOnlyForWholeNodeScans(t *testing.T) {
 
 	// A label-less MATCH row is the whole node, so the scan is told which
 	// properties its equality filter reads.
-	nodes, err := exec.collectNodesWithStreamingProjection(ctx, nil, nil, "a", "a.id = 'c1'", -1, nil)
+	nodes, err := exec.collectNodesWithStreamingProjection(ctx, nil, nil, "a", "a.id = 'c1'", rowBound{}, nil)
 	require.NoError(t, err)
 	require.Len(t, nodes, 2)
 	scans := probe.take()
@@ -81,7 +81,7 @@ func TestFilterProjectionHintIsSentOnlyForWholeNodeScans(t *testing.T) {
 
 	// The projection already names the filter's property: no hint, and the row
 	// is still the projection.
-	nodes, err = exec.collectNodesWithStreamingProjection(ctx, nil, nil, "a", "a.id = 'c1'", -1, []string{"name"})
+	nodes, err = exec.collectNodesWithStreamingProjection(ctx, nil, nil, "a", "a.id = 'c1'", rowBound{}, []string{"name"})
 	require.NoError(t, err)
 	require.Len(t, nodes, 2)
 	scans = probe.take()

@@ -179,3 +179,76 @@ func TestLimitReachesEveryIndexRead(t *testing.T) {
 		require.LessOrEqual(t, reads.sought(), read, statement)
 	}
 }
+
+// Behind an UNWIND a LIMIT ends the making of the rows: no value is worked out for a row
+// that nobody asks for. A write in between is done for every row all the same.
+func TestLimitEndsAnUnwind(t *testing.T) {
+	exec := finalReadStore(t)
+	for _, test := range []struct {
+		statement string
+		rows      [][]interface{}
+		written   int64
+	}{
+		{"UNWIND [1, 0] AS s UNWIND range(1, 2, s) AS x RETURN x LIMIT 1", [][]interface{}{{int64(1)}}, 0},
+		// Neo4j ends the next two with a division by zero: it works out the list of the next
+		// row before the LIMIT ends the statement. Here that row is not made.
+		{"UNWIND [1, 0] AS s UNWIND [10 / s] AS x RETURN x LIMIT 1", [][]interface{}{{int64(10)}}, 0},
+		{"UNWIND [1, 0] AS s UNWIND [10 / s] AS x WITH x LIMIT 1 RETURN x", [][]interface{}{{int64(10)}}, 0},
+		{"UNWIND [1, 0] AS s UNWIND [10 / s] AS x WITH x WHERE x > 0 RETURN x LIMIT 1", [][]interface{}{{int64(10)}}, 0},
+		{"UNWIND range(1, 9) AS x WITH x WHERE x > 5 RETURN x SKIP 1 LIMIT 2", [][]interface{}{{int64(7)}, {int64(8)}}, 0},
+		{"UNWIND [3, 1, 2] AS x RETURN x ORDER BY x LIMIT 1", [][]interface{}{{int64(1)}}, 0},
+		{"UNWIND [1, 1, 2] AS x RETURN DISTINCT x LIMIT 2", [][]interface{}{{int64(1)}, {int64(2)}}, 0},
+		{"UNWIND [1, 1, 2] AS x WITH DISTINCT x LIMIT 2 RETURN x", [][]interface{}{{int64(1)}, {int64(2)}}, 0},
+		{"UNWIND [1, 1, 2] AS x RETURN count(x) AS n LIMIT 1", [][]interface{}{{int64(3)}}, 0},
+		{"UNWIND [1, 1, 2] AS x WITH count(x) AS n LIMIT 1 RETURN n", [][]interface{}{{int64(3)}}, 0},
+		{"UNWIND range(1, 9) AS x WITH x LIMIT 3 WHERE x > 2 RETURN x", [][]interface{}{{int64(3)}}, 0},
+		{"UNWIND range(1, 9) AS x RETURN x LIMIT 0", [][]interface{}{}, 0},
+		{"UNWIND [1, 2, 3] AS s CREATE (:Y {s: s}) RETURN s LIMIT 1", [][]interface{}{{int64(1)}}, 3},
+		{"UNWIND [1, 2, 3] AS s CREATE (y:Y {s: s}) WITH y UNWIND [1, 2] AS k RETURN k LIMIT 1", [][]interface{}{{int64(1)}}, 3},
+		{"UNWIND [1, 2, 3] AS s CREATE (y:Y {s: s}) WITH y UNWIND [1, 2] AS k CREATE (:Y) RETURN k LIMIT 1", [][]interface{}{{int64(1)}}, 9},
+		{"UNWIND [1, 2, 3] AS s CALL (s) { CREATE (:Y {s: s}) } RETURN s LIMIT 1", [][]interface{}{{int64(1)}}, 3},
+		{"UNWIND [1, 2, 3] AS s UNWIND [1, 2] AS k WITH s, k LIMIT 2 CREATE (:Y {s: s}) RETURN s", [][]interface{}{{int64(1)}, {int64(1)}}, 2},
+	} {
+		result, err := exec.Execute(t.Context(), test.statement, nil)
+		require.NoError(t, err, test.statement)
+		require.Equal(t, test.rows, result.Rows, test.statement)
+		written, err := exec.Execute(t.Context(), "MATCH (y:Y) DETACH DELETE y RETURN count(y) AS n", nil)
+		require.NoError(t, err)
+		require.Equal(t, test.written, written.Rows[0][0], test.statement)
+	}
+}
+
+// RETURN and WITH work out their items only for the rows that their LIMIT lets through.
+func TestLimitEndsTheProjection(t *testing.T) {
+	exec := finalReadStore(t)
+	one := [][]interface{}{{int64(10)}}
+	for _, test := range []struct {
+		statement string
+		rows      [][]interface{}
+		written   int64
+	}{
+		{"UNWIND [1, 0] AS s RETURN size(range(1, 3, s)) AS v LIMIT 1", [][]interface{}{{int64(3)}}, 0},
+		{"UNWIND [1, 0] AS s RETURN range(1, 3, s)[0] AS v LIMIT 1", [][]interface{}{{int64(1)}}, 0},
+		{"RETURN size(range(1, 3, 0)) LIMIT 0", [][]interface{}{}, 0}, {"RETURN 10 / 0 LIMIT 0", [][]interface{}{}, 0}, {"RETURN count(*) AS n LIMIT 1", [][]interface{}{{int64(1)}}, 0}, {"RETURN 7 AS n ORDER BY n LIMIT 1", [][]interface{}{{int64(7)}}, 0}, {"WITH 0 AS s RETURN 10 / s LIMIT 0", [][]interface{}{}, 0}, {"WITH 0 AS s WITH 10 / s AS v LIMIT 0 RETURN v", [][]interface{}{}, 0},
+		{"UNWIND [1, 0] AS s RETURN 10 / s AS v LIMIT 1", one, 0}, {"UNWIND [1, 0] AS s RETURN 10 / s AS v LIMIT 0", [][]interface{}{}, 0},
+		{"UNWIND [1, 0] AS s WITH 10 / s AS v LIMIT 1 RETURN v", one, 0}, {"UNWIND [1, 0] AS s WITH 10 / s AS v LIMIT 0 RETURN v", [][]interface{}{}, 0},
+		{"UNWIND [1, 0] AS s WITH 10 / s AS v LIMIT 1 WHERE v > 0 RETURN v", one, 0}, {"CALL { UNWIND [1, 0] AS s RETURN 10 / s AS v LIMIT 1 } RETURN v", one, 0},
+		{"UNWIND [1, 0] AS s RETURN 10 / s AS v LIMIT 1 UNION ALL RETURN 7 AS v", [][]interface{}{{int64(10)}, {int64(7)}}, 0}, {"UNWIND [1, 0] AS s RETURN *, 10 / s AS v LIMIT 1", [][]interface{}{{int64(1), int64(10)}}, 0},
+		{"UNWIND [1, 2, 3] AS s WITH collect(s) AS l UNWIND l AS s RETURN s SKIP 1 LIMIT 1", [][]interface{}{{int64(2)}}, 0},
+		{"UNWIND [1, 0] AS s CREATE (:Y {s: s}) RETURN 10 / s AS v LIMIT 1", one, 2}, {"UNWIND [1, 0] AS s CREATE (:Y {s: s}) WITH 10 / s AS v LIMIT 1 RETURN v", one, 2},
+		{"UNWIND [1, 2, 3] AS s CREATE (:Y {s: s}) RETURN s LIMIT 0", [][]interface{}{}, 3}, {"UNWIND [1, 2, 3] AS s MERGE (y:Y {s: s}) RETURN y.s LIMIT 1", [][]interface{}{{int64(1)}}, 3},
+		{"UNWIND [1, 2, 3] AS s CREATE (y:Y {s: s}) SET y.t = 1 RETURN y.t LIMIT 1", [][]interface{}{{int64(1)}}, 3}, {"UNWIND [1, 2, 3] AS s FOREACH (i IN [1, 2] | CREATE (:Y {s: i})) RETURN s LIMIT 1", [][]interface{}{{int64(1)}}, 6},
+	} {
+		result, err := exec.Execute(t.Context(), test.statement, nil)
+		require.NoError(t, err, test.statement)
+		require.Equal(t, test.rows, result.Rows, test.statement)
+		written, err := exec.Execute(t.Context(), "MATCH (y:Y) DETACH DELETE y RETURN count(y) AS n", nil)
+		require.NoError(t, err)
+		require.Equal(t, test.written, written.Rows[0][0], test.statement)
+	}
+	// An order, DISTINCT and an aggregate need every row.
+	for _, statement := range []string{"UNWIND [1, 0] AS s RETURN DISTINCT 10 / s AS v LIMIT 1", "UNWIND [1, 0] AS s RETURN count(10 / s) AS v LIMIT 1", "UNWIND [1, 0] AS s RETURN 10 / s AS v"} {
+		_, err := exec.Execute(t.Context(), statement, nil)
+		require.Error(t, err, statement)
+	}
+}

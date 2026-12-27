@@ -885,12 +885,12 @@ func TestApplySingleNodeOptionalClause_NoParenGroup(t *testing.T) {
 func TestApplyGeneralOptionalClause_EdgeInputs(t *testing.T) {
 	exec, ctx := newUnitExecutor(t)
 
-	out, err := exec.applyGeneralOptionalClause(ctx, nil, optionalMatchClause{pattern: "(x:L)-[:T]->(y:M)"}, -1)
+	out, err := exec.applyGeneralOptionalClause(ctx, nil, optionalMatchClause{pattern: "(x:L)-[:T]->(y:M)"}, rowBound{})
 	require.NoError(t, err)
 	require.Empty(t, out, "no left rows: nothing to join")
 
 	rows := []traversalOptRow{{nodes: map[string]*storage.Node{"a": {ID: "n1"}}, rels: map[string]*storage.Edge{}}}
-	out, err = exec.applyGeneralOptionalClause(ctx, rows, optionalMatchClause{pattern: "novars"}, -1)
+	out, err = exec.applyGeneralOptionalClause(ctx, rows, optionalMatchClause{pattern: "novars"}, rowBound{})
 	require.NoError(t, err)
 	require.Equal(t, rows, out, "a pattern with no variables and no node group passes rows through")
 }

@@ -425,6 +425,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MATCH (n:L)-[:R]->(m) WHERE n.q > 0 RETURN m LIMIT 5` followed every relationship
   of the label. It reads the start nodes as it needs them and counts only paths that
   have passed the whole `WHERE`.
+- A clause with `LIMIT 0` works nothing out, also with `DISTINCT` and `count()`, and the
+  read directly before it is not begun, unless the clause sorts.
+  `RETURN count(10 / 0) LIMIT 0` and `UNWIND [10 / 0] AS x RETURN x LIMIT 0` failed with
+  a division by zero.
 
 ## [1.5.6]
 
