@@ -62,6 +62,9 @@ func (sm *SchemaManager) replaceDroppedSharedUniqueIndexLocked(index *PropertyIn
 // schema write admission. Old snapshots won't use its replacement: a fresh
 // fill number makes them retain their established storage-read fallback.
 func moveUniqueIndexPopulation(source, target *PropertyIndex) {
+	// Readers may already have selected the standalone index. Retire it
+	// before any read can mistake the transferred posting map for a miss.
+	source.leaveSchema()
 	source.mu.Lock()
 	defer source.mu.Unlock()
 	target.values, source.values = source.values, nil

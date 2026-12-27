@@ -301,10 +301,9 @@ func shrunk[K comparable, V any](m map[K]V, had int) map[K]V {
 // leaveSchema gives back the past of an index that was dropped. No lookup uses
 // the index any more, and a commit that still changes it keeps nothing.
 func (idx *CompositeIndex) leaveSchema() {
-	if idx == nil {
+	if idx == nil || idx.dropped.Swap(true) {
 		return
 	}
-	idx.dropped.Store(true)
 	h := idx.history.Load()
 	if h == nil {
 		return
