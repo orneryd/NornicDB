@@ -362,5 +362,9 @@
   "pkg/cypher/value_equivalence.go:cypherValueKey": {
     "reason": "Existing storage/identity/comparison-key contract, distinct from generic coordinate reading; do not change adjudicated equivalence or physical write detection.",
     "sha256": "b55b25dbdda67c326f5784855c1da83f21da56e60902576522e071ecaf99c911"
+  },
+  "pkg/cypher/static_operator_types.go:staticParameterOperand": {
+    "reason": "Classifies parameter types without converting byte arrays to numeric input; runtime consumers retain byte-array type errors.",
+    "sha256": "3b76631a1008c7fb64fc0aa8eaa3578a0ad602d02c82e5c2f361fea1116a954a"
   }
 }

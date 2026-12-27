@@ -200,7 +200,7 @@ func cypherIntegerValue(value interface{}) (int64, bool) {
 // -1), as Neo4j reads a float from a property; a float literal is the
 // static check's SyntaxError first. Anything else isn't a bound.
 func rangeBound(value interface{}) (int64, bool) {
-	return valueconvert.Int64(value, valueconvert.IntegerFloat)
+	return valueconvert.Int64(value, valueconvert.IntegerFloat|valueconvert.IntegerSaturate)
 }
 
 func invalidRangeArgumentType(message string, value interface{}) error {
