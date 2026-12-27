@@ -113,15 +113,11 @@ func (sm *SchemaManager) ReplaceDefinitionDurable(ctx context.Context, engine En
 	return nil
 }
 
-// rebuildSchemaDerivedStateForEngine fills schema's derived runtime state
-// (single-property UNIQUE values and equality index contents) from engine's
-// stored entities, then marks the equality indexes filled.
-//
-// Every stored node is read, the ones the visibility layer hides included: the
-// indexes are trusted to hold every matching node. The node stream honors ctx;
-// the UNIQUE refresh and subsequent validation share that lifetime. The
-// schema must be a manager this caller owns, such as an unaccepted
-// replacement's detached manager.
+// rebuildSchemaDerivedStateForEngine populates a detached schema using stored
+// entities, including nodes the visibility layer hides. Single-property
+// UNIQUE indexes are validated and filled through the projected label reader.
+// A stored-node pass files any remaining equality indexes using the same
+// preparation context.
 func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, schema *SchemaManager) error {
 	if engine == nil || schema == nil {
 		return nil
@@ -129,17 +125,24 @@ func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, sche
 	if err := RefreshUniqueConstraintValuesForEngine(ctx, engine, schema); err != nil {
 		return err
 	}
+
+	indexesByLabel := make(map[string][]*CompositeIndex)
+	for _, index := range schema.compositeIndexes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if index != nil && index.filledAt.Load() == 0 {
+			indexesByLabel[index.Label] = append(indexesByLabel[index.Label], index)
+		}
+	}
+	if len(indexesByLabel) == 0 {
+		return ctx.Err()
+	}
 	if err := StreamStoredNodes(ctx, engine, StreamNodesOptions{}, func(node *Node) error {
-		// The stream yields a namespace view's user-visible ID, while index
-		// postings name stored entities the way later writes and validation
-		// look them up. File the same storage ID the UNIQUE refresh uses.
 		storageNodeID := EnsureNodeIDDatabasePrefixForEngine(engine, node.ID)
 		for _, label := range node.Labels {
-			for _, idx := range schema.GetCompositeIndexesForLabel(label) {
-				if idx == nil {
-					continue
-				}
-				if err := idx.IndexNode(ctx, storageNodeID, node.Properties); err != nil {
+			for _, index := range indexesByLabel[label] {
+				if err := index.IndexNode(ctx, storageNodeID, node.Properties); err != nil {
 					return err
 				}
 			}
@@ -148,7 +151,11 @@ func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, sche
 	}); err != nil {
 		return err
 	}
-	schema.MarkPropertyIndexesFilled()
+	for _, indexes := range indexesByLabel {
+		for _, index := range indexes {
+			index.markFilled()
+		}
+	}
 	return nil
 }
 

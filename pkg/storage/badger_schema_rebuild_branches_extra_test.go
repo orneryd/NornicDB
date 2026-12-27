@@ -45,10 +45,10 @@ func TestBadgerEngine_RebuildUniqueConstraintValues_PropertyCompositeAndErrors(t
 
 		uc, ok := sm.uniqueConstraints[nodePropertyKey{label: "User", property: "email"}]
 		require.True(t, ok)
-		uc.mu.RLock()
-		require.True(t, uc.valuesCacheComplete)
-		require.Len(t, uc.values, 2)
-		uc.mu.RUnlock()
+		uc.index.mu.RLock()
+		require.True(t, uc.index.uniqueValuesComplete.Load())
+		require.Len(t, uc.index.values, 2)
+		uc.index.mu.RUnlock()
 
 		pidx, ok := checkedIndexRange[*PropertyIndex](t)(sm.GetPropertyIndex(t.Context(), "User", "name"))
 		require.True(t, ok)

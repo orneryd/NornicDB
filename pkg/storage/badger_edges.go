@@ -147,7 +147,7 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 		return preparationErr
 	}
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(namespaceForEdgeID(edge.ID), schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpCreateEdge, Edge: image}}
@@ -417,7 +417,7 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 		return preparationErr
 	}
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(namespaceForEdgeID(edge.ID), schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpUpdateEdge, Edge: image, OldEdge: oldEdge}}
@@ -667,7 +667,7 @@ func (b *BadgerEngine) DeleteEdge(ctx context.Context, id EdgeID) error {
 		return preparationErr
 	}
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(namespaceForEdgeID(id), schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpDeleteEdge, EdgeID: id, OldEdge: edge}}

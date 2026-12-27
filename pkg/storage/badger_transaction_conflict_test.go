@@ -163,9 +163,9 @@ func TestClassifyUpdateConflictAsUniqueViolation(t *testing.T) {
 	require.NoError(t, err)
 	constraint := schema.uniqueConstraints[nodePropertyKey{label: "Person", property: "name"}]
 	require.NotNil(t, constraint)
-	constraint.mu.Lock()
-	constraint.valuesCacheComplete = true
-	constraint.mu.Unlock()
+	constraint.index.mu.Lock()
+	constraint.index.uniqueValuesComplete.Store(true)
+	constraint.index.mu.Unlock()
 
 	tx.namespace = "test"
 	tx.pendingNodes[nodeID] = &Node{

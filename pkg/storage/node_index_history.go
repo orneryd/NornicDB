@@ -301,10 +301,9 @@ func shrunk[K comparable, V any](m map[K]V, had int) map[K]V {
 // leaveSchema gives back the past of an index that was dropped. No lookup uses
 // the index any more, and a commit that still changes it keeps nothing.
 func (idx *CompositeIndex) leaveSchema() {
-	if idx == nil {
+	if idx == nil || idx.dropped.Swap(true) {
 		return
 	}
-	idx.dropped.Store(true)
 	h := idx.history.Load()
 	if h == nil {
 		return
@@ -537,6 +536,7 @@ var nodeIndexFills atomic.Uint64
 // markFilled lets seeks use the index, now that it lists every stored node.
 func (idx *CompositeIndex) markFilled() {
 	idx.filledAt.Store(nodeIndexFills.Add(1))
+	idx.uniqueValuesComplete.Store(true)
 	idx.unfilled.Store(false)
 }
 

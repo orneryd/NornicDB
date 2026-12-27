@@ -526,7 +526,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		cw.publish = func(images *commitCacheImages) {
 			knowledgePolicyChanged = tx.publishKnowledgePolicySchemaLocked()
-			engine.publishCommitOperations(namespace, schema, logicalFrame, true, true, images)
+			engine.publishCommitOperations(logicalFrame, true, true, images)
 			releaseEntityAuthority()
 			for _, release := range mergeReleases {
 				release()
