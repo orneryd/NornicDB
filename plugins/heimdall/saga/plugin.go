@@ -27,6 +27,7 @@ type Plugin struct {
 	loopQuery       string
 	glossary        glossaryIndex
 	approval        approvalLookup
+	quantity        quantityLookup
 	arithmetic      *arithmetic.Engine
 	// Accessed only under Generator.gate. Never cache subjects or results.
 	lastPlan     string
@@ -79,6 +80,9 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	if o.ApprovalDatabase != "" && o.approvalRouter == nil {
 		return nil, errors.New("SAGA approval lookup requires the host database router")
 	}
+	if o.QuantityDatabase != "" && (o.quantityRouter == nil || o.ArithmeticLibrary == "") {
+		return nil, errors.New("SAGA quantity lookup requires the host database router and ArithmeticLibrary")
+	}
 	var mathEngine *arithmetic.Engine
 	if o.ArithmeticLibrary != "" {
 		var err error
@@ -95,6 +99,7 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 		Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase,
 		loopQuery: o.LoopQuery, glossary: glossaryIndex{router: o.glossaryRouter, database: o.GlossaryDatabase},
 		approval:   approvalLookup{router: o.approvalRouter, database: o.ApprovalDatabase},
+		quantity:   quantityLookup{router: o.quantityRouter, database: o.QuantityDatabase, add: mathEngine.Answer},
 		arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized,
 	}, nil
 }
@@ -105,7 +110,7 @@ const stateTool = "heimdall_saga_state"
 // from the immediately preceding user request, never from assistant prose.
 func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, params h.GenerateParams) (string, []h.ParsedToolCall, error) {
 	if len(msg) > 0 && msg[len(msg)-1].Role == "user" {
-		if text, handled, err := p.approval.answer(ctx, msg[len(msg)-1].Content); handled {
+		if text, handled, err := p.answerDatabaseCommand(ctx, msg[len(msg)-1].Content); handled {
 			return text, nil, err
 		}
 		if text, handled, err := p.answerArithmetic(ctx, msg[len(msg)-1].Content); handled {
@@ -244,7 +249,7 @@ func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams
 	if userMessage, ok := h.RequestUserMessage(ctx); ok {
 		command = userMessage
 	}
-	if answer, handled, err := p.approval.answer(ctx, command); handled {
+	if answer, handled, err := p.answerDatabaseCommand(ctx, command); handled {
 		return answer, err
 	}
 	if answer, handled, err := p.answerArithmetic(ctx, q); handled {
@@ -262,6 +267,13 @@ func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams
 		return match.definition, nil
 	}
 	return p.Generator.generateWithReference(ctx, q, params, nil, hook, match.reference)
+}
+
+func (p *Plugin) answerDatabaseCommand(ctx context.Context, question string) (string, bool, error) {
+	if text, handled, err := p.approval.answer(ctx, question); handled {
+		return text, handled, err
+	}
+	return p.quantity.answer(ctx, question)
 }
 
 func (p *Plugin) answerArithmetic(ctx context.Context, q string) (string, bool, error) {

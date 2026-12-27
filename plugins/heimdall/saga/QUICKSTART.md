@@ -66,6 +66,8 @@ To supply definitions for unfamiliar terms, see the optional
 [glossary ingest and lookup contract](GLOSSARY.md).
 See [verified destination lookup](APPROVAL.md) for the optional inline
 approval route.
+See [verified crate totals](QUANTITY.md) for the optional inline
+two-record calculation through Lean.
 
 ```bash
 # Keep these keys with this local database so you can restart it.

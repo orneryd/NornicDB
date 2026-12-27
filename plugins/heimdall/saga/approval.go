@@ -39,21 +39,9 @@ func (a approvalLookup) answer(ctx context.Context, question string) (string, bo
 		return "", false, nil
 	}
 	subject := glossaryKey(match[1])
-	mode := h.DatabaseAccessModeFromContext(ctx)
-	resolve := h.ResolvedAccessResolverFromContext(ctx)
-	if mode == nil || resolve == nil {
-		return "", true, errRead
-	}
-	db, err := a.router.ResolveDatabase(a.database)
-	if err != nil || db == "" {
-		return "", true, errRead
-	}
-	allowed := func() bool {
-		see, read := auth.ResolveDatabaseReadAccess(mode, resolve, db)
-		return ctx.Err() == nil && see && read
-	}
-	if !allowed() {
-		return "", true, errRead
+	db, allowed, err := authorizedReading(ctx, a.router, a.database)
+	if err != nil {
+		return "", true, err
 	}
 	hits, err := a.router.Query(ctx, db, approvalDiscovery, map[string]any{"request": map[string]any{
 		"query": subject + " approved destination", "types": []string{"SagaApprovalNote"},
@@ -84,4 +72,25 @@ func (a approvalLookup) answer(ctx context.Context, question string) (string, bo
 		return approvalUnavailable, true, nil
 	}
 	return value, true, nil
+}
+
+// Check the same named database again after each authorized read.
+func authorizedReading(ctx context.Context, router h.DatabaseRouter, database string) (string, func() bool, error) {
+	mode := h.DatabaseAccessModeFromContext(ctx)
+	resolve := h.ResolvedAccessResolverFromContext(ctx)
+	if mode == nil || resolve == nil {
+		return "", nil, errRead
+	}
+	db, err := router.ResolveDatabase(database)
+	if err != nil || db == "" {
+		return "", nil, errRead
+	}
+	allowed := func() bool {
+		see, read := auth.ResolveDatabaseReadAccess(mode, resolve, db)
+		return ctx.Err() == nil && see && read
+	}
+	if !allowed() {
+		return "", nil, errRead
+	}
+	return db, allowed, nil
 }

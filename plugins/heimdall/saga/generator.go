@@ -33,6 +33,9 @@ type Options struct {
 	// ApprovalDatabase enables verified destination lookups in one database.
 	ApprovalDatabase string
 	approvalRouter   h.DatabaseRouter
+	// QuantityDatabase enables verified two-site sums through the Lean library.
+	QuantityDatabase string
+	quantityRouter   h.DatabaseRouter
 	// ConsultHead enables the experimental read-only directory policy.
 	ConsultHead string
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
