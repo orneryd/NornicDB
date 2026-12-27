@@ -26,3 +26,11 @@ func ParseEdgeEndpointID(id NodeID) (EdgeID, bool) {
 	}
 	return EdgeID(s), true
 }
+
+// IsReservedNodeID reports whether id occupies the relationship endpoint
+// space, including after database qualification. For example, a CSV importer
+// must reject a reserved START_ID even when missing nodes may be skipped.
+func IsReservedNodeID(id NodeID) bool {
+	s := string(id)
+	return strings.IndexByte(s, 0) >= 0 && (strings.HasPrefix(s, edgeEndpointTag) || strings.Contains(s, ":"+edgeEndpointTag))
+}

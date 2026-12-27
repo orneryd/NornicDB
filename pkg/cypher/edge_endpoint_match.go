@@ -55,21 +55,34 @@ func (p patternEndpoint) bound(row pipelineRow) (*storage.Node, bool, error) {
 }
 
 func (e *StorageExecutor) endpointSeeds(ctx context.Context, start patternEndpoint, rel *RelationshipPattern, row pipelineRow) ([]*storage.Node, error) {
+	var seeds []*storage.Node
+	err := e.visitEndpointSeeds(ctx, start, rel, row, func(node *storage.Node, _ *storage.Edge) error {
+		seeds = append(seeds, node)
+		return nil
+	})
+	return seeds, err
+}
+
+// visitEndpointSeeds lets the traversal stop a population scan when the
+// downstream window is full. Pass the already loaded source relationship
+// alongside its descriptor so the walk need not read it again.
+func (e *StorageExecutor) visitEndpointSeeds(ctx context.Context, start patternEndpoint, rel *RelationshipPattern, row pipelineRow, visit func(*storage.Node, *storage.Edge) error) error {
 	if bound, ok, err := start.bound(row); ok {
 		if bound == nil || err != nil {
-			return nil, err
+			return err
 		}
-		return []*storage.Node{bound}, nil
+		return visit(bound, nil)
 	}
 	if !start.relationship {
 		nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, start.nodePatternInfo, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
-		return nodes, err
+		if err != nil {
+			return err
+		}
+		return visitNodeList(nodes, func(n *storage.Node) error { return visit(n, nil) })
 	}
-	var seeds []*storage.Node
 	store := e.getStorage(ctx)
 	if rel.MinHops == 0 {
-		err := storage.StreamEdgesByType(ctx, store, "", func(r *storage.Edge) error { seeds = append(seeds, relationshipDescriptor(r)); return nil })
-		return seeds, err
+		return storage.StreamEdgesByType(ctx, store, "", func(r *storage.Edge) error { return visit(relationshipDescriptor(r), nil) })
 	}
 	// Seed from link adjacency, once per distinct source. A bound source
 	// above uses the ordinary adjacency index without a population scan.
@@ -77,7 +90,7 @@ func (e *StorageExecutor) endpointSeeds(ctx context.Context, start patternEndpoi
 	// Select the first eligible hop, even for a variable-length pattern.
 	// Later hops are searched by the traversal, never by this seed scan.
 	m := &TraversalMatch{Relationship: RelationshipPattern{Direction: rel.Direction, Types: rel.Types, MinHops: 1, MaxHops: 1}}
-	err := planTraversalScan(m).visitEdges(ctx, e, m, func(_ *storage.Edge, source, _ storage.NodeID) error {
+	return planTraversalScan(m).visitEdges(ctx, e, m, func(_ *storage.Edge, source, _ storage.NodeID) error {
 		id, ok := storage.ParseEdgeEndpointID(source)
 		if !ok || seen[id] {
 			return nil
@@ -90,10 +103,8 @@ func (e *StorageExecutor) endpointSeeds(ctx context.Context, start patternEndpoi
 		if err != nil {
 			return err
 		}
-		seeds = append(seeds, relationshipDescriptor(r))
-		return nil
+		return visit(relationshipDescriptor(r), r)
 	})
-	return seeds, err
 }
 
 func bindEndpointValue(row pipelineRow, variable string, value any) bool {
@@ -125,7 +136,7 @@ func (walk endpointWalk) extend(next pipelineRow, path PathResult) endpointWalk 
 
 // endpointSegment uses the same DFS as node traversal. The only additional
 // work is loading a typed endpoint as a relationship and binding its value.
-func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk, segment string) ([]endpointWalk, error) {
+func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk, segment string, limit int) ([]endpointWalk, error) {
 	row := walk.row
 	ctx, segment, err := e.bindPatternProperties(ctx, segment, row)
 	if err != nil {
@@ -152,22 +163,13 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 	if err != nil || bound && target == nil {
 		return nil, err
 	}
-	var starts []*storage.Node
-	if n := len(walk.path.Nodes); n > 0 {
-		starts = walk.path.Nodes[n-1:]
-	} else {
-		starts, err = e.endpointSeeds(ctx, from, rel, row)
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []endpointWalk
-	for _, start := range starts {
+	expand := func(start *storage.Node, edge *storage.Edge) error {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		if !from.relationship && !e.pipelineNodeMatchesPattern(ctx, start, from.nodePatternInfo) {
-			continue
+			return nil
 		}
 		state := e.newTraversalContext(ctx, start, rel)
 		for _, used := range walk.path.Relationships {
@@ -179,13 +181,16 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 		}
 		var source any = start
 		if from.relationship {
-			id, _ := storage.ParseEdgeEndpointID(start.ID)
-			edge, err := e.getStorage(ctx).GetEdge(ctx, id)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
+			if edge == nil {
+				id, _ := storage.ParseEdgeEndpointID(start.ID)
+				var err error
+				edge, err = e.getStorage(ctx).GetEdge(ctx, id)
+				if errors.Is(err, storage.ErrNotFound) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
 			}
 			state.edgeEndpoints[start.ID] = edge
 			source = edge
@@ -212,24 +217,41 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 			}
 			if bindEndpointValue(next, rel.Variable, link) {
 				out = append(out, walk.extend(next, path))
+				return limit <= 0 || len(out) < limit
 			}
 			return true
 		}
 		e.findPaths(state, start, []*storage.Node{start}, nil, 0, nil, nil)
 		if err := getExpressionFailure(ctx); err != nil {
-			return nil, err
+			return err
 		}
+		if limit > 0 && len(out) >= limit {
+			return storage.ErrIterationStopped
+		}
+		return nil
+	}
+	if n := len(walk.path.Nodes); n > 0 {
+		err = expand(walk.path.Nodes[n-1], nil)
+	} else {
+		err = e.visitEndpointSeeds(ctx, from, rel, row, expand)
+	}
+	if err != nil && !errors.Is(err, storage.ErrIterationStopped) {
+		return nil, err
 	}
 	return out, nil
 }
 
-func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow, body string, optional bool) ([]pipelineRow, error) {
+func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow, body string, optional bool, earlyLimit int) ([]pipelineRow, error) {
 	body, _ = canonicalizeStatementText(ctx, body)
 	where := ""
 	if at := topLevelKeywordIndex(ctx, body, "WHERE"); at >= 0 {
 		where, body = strings.TrimSpace(body[at+5:]), strings.TrimSpace(body[:at])
+		earlyLimit = -1 // A WHERE can reject a complete path.
 	}
 	parts := splitTopLevelComma(body)
+	if len(parts) == 0 {
+		return nil, sharedClauseSyntaxError("Expected a MATCH pattern")
+	}
 	pathNames := make([]string, len(parts))
 	for i, part := range parts {
 		pathNames[i] = extractPathAssignmentVariable(part)
@@ -237,40 +259,44 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 	var out []pipelineRow
 	for _, row := range rows {
 		current := []pipelineRow{row}
-		for partIndex, part := range parts {
-			if quantified, ok, err := parseQuantifiedPathMatch(ctx, strings.TrimSpace(part)); ok || err != nil {
-				if err != nil {
-					return nil, err
-				}
-				current, err = e.pipelineApplyQuantifiedPathMatch(ctx, current, quantified)
-				if err != nil {
-					return nil, err
-				}
-				continue
+		// A comma product owns relationship uniqueness across all of its
+		// paths, including unnamed connectors and mixed endpoint kinds.
+		// Endpoints themselves are bindings, not traversed relationships.
+		if len(parts) > 1 || where != "" && len(edgeEndpointVariables(body)) == 0 {
+			expanded, handled, err := e.pipelineApplyMatchProduct(ctx, current, parts, "")
+			if err != nil {
+				return nil, err
 			}
-			if len(edgeEndpointVariables(part)) == 0 {
-				expanded, ok, err := e.pipelineApplyMatch(ctx, current, "MATCH "+part)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, sharedClauseSyntaxError("Invalid MATCH pattern")
-				}
-				current = expanded
-				continue
+			if !handled {
+				return nil, sharedClauseSyntaxError("Invalid MATCH pattern")
 			}
-			segments := mergePathSegments(normalizeAnonymousTraversalRelationships(strings.TrimSpace(part)))
+			current = expanded
+		} else if quantified, ok, err := parseQuantifiedPathMatch(ctx, body); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			current, err = e.pipelineApplyQuantifiedPathMatch(ctx, current, quantified)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			segments := mergePathSegments(normalizeAnonymousTraversalRelationships(body))
 			if len(segments) == 0 {
 				return nil, sharedClauseSyntaxError("Expected a connected relationship pattern")
 			}
-			walks := make([]endpointWalk, len(current))
-			for index, input := range current {
-				walks[index].row = input
-			}
-			for _, segment := range segments {
+			walks := []endpointWalk{{row: row}}
+			for index, segment := range segments {
 				var expanded []endpointWalk
 				for _, input := range walks {
-					matches, err := e.endpointSegment(ctx, input, segment)
+					// Only the final hop can satisfy the projected row budget.
+					limit := -1
+					if index == len(segments)-1 && earlyLimit > 0 {
+						limit = earlyLimit - len(out) - len(expanded)
+						if limit <= 0 {
+							break
+						}
+					}
+					matches, err := e.endpointSegment(ctx, input, segment, limit)
 					if err != nil {
 						return nil, err
 					}
@@ -278,7 +304,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 				}
 				walks = expanded
 			}
-			name := pathNames[partIndex]
+			name := pathNames[0]
 			current = make([]pipelineRow, len(walks))
 			for i, walk := range walks {
 				if name != "" {
@@ -303,6 +329,9 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 			current = []pipelineRow{empty}
 		}
 		out = append(out, current...)
+		if earlyLimit > 0 && len(out) >= earlyLimit {
+			break
+		}
 	}
 	return out, nil
 }

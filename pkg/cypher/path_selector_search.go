@@ -1000,9 +1000,15 @@ func (e *StorageExecutor) selectPaths(ctx context.Context, m *shortestPathMatch,
 	if startBound && start == nil || endBound && end == nil {
 		return nil, nil
 	}
+	groups := m.findAll
+	if m.selector != nil {
+		groups = m.selector.groups
+	} else if startBound && endBound && start.ID == end.ID && m.traversal.Relationship.MinHops > 0 {
+		return nil, errShortestCommonEndpoints()
+	}
 	var rows []pipelineRow
 	search := func(a *pathSearchAutomaton, reversed bool, source, target *storage.Node, ends []*storage.Node) {
-		rows = append(rows, e.searchSelectedPaths(ctx, plan, a, reversed, row, maxLength, source, target, ends, count, m.selector.groups)...)
+		rows = append(rows, e.searchSelectedPaths(ctx, plan, a, reversed, row, maxLength, source, target, ends, count, groups)...)
 	}
 	switch {
 	case startBound && endBound:
@@ -1017,7 +1023,12 @@ func (e *StorageExecutor) selectPaths(ctx context.Context, m *shortestPathMatch,
 		var starts, ends []*storage.Node
 		var err error
 		if selectedEndpointConstrained(plan.start) || !selectedEndpointConstrained(plan.end) {
-			if starts, err = e.selectedPathEndpoints(ctx, row, plan.start); err != nil {
+			if m.selector == nil && plan.start.endpoint().relationship {
+				starts, err = e.endpointSeeds(ctx, plan.start.endpoint(), &m.traversal.Relationship, row)
+			} else {
+				starts, err = e.selectedPathEndpoints(ctx, row, plan.start)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}

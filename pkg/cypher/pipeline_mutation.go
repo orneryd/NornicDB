@@ -828,7 +828,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				out = append(out, produced...)
 				return nil
 			}
-			if multiRelationship || len(edgeEndpointVariables(mergePattern)) > 0 {
+			if multiRelationship {
 				if err := mergeWholePath(); err != nil {
 					return nil, nil, err
 				}
@@ -839,14 +839,15 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				if shapeErr != nil {
 					return nil, nil, shapeErr
 				}
-				start := nodePatternStructure(shape.startContent).variable
-				end := nodePatternStructure(shape.endContent).variable
-				for _, variable := range [...]string{start, end} {
-					if missingRelationshipEndpoint(row, variable) {
-						return nil, nil, relationshipEndpointMissingError(variable)
-					}
+				startBound, err := mergeEndpointBinding(shape.startContent, row)
+				if err != nil {
+					return nil, nil, err
 				}
-				if nodeContext[start] == nil || nodeContext[end] == nil {
+				endBound, err := mergeEndpointBinding(shape.endContent, row)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !startBound || !endBound {
 					if err := mergeWholePath(); err != nil {
 						return nil, nil, err
 					}
@@ -933,8 +934,8 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			// pattern is a row, and ON MATCH SET applies to each, as in
 			// Neo4j. One lookup decides; only a pattern with no match reaches
 			// the create path below.
-			startNode := nodeContext[relationshipPattern.startVariable]
-			endNode := nodeContext[relationshipPattern.endVariable]
+			startNode := relationshipPattern.startNode
+			endNode := relationshipPattern.endNode
 			if startNode != nil && endNode != nil {
 				matches, findErr := findParsedMergeRelationships(ctx, e.getStorage(ctx), identities, relationshipPattern, startNode, endNode)
 				if findErr != nil {
@@ -958,7 +959,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			}
 		}
 		boundEndpoints := relationshipPattern != nil &&
-			nodeContext[relationshipPattern.startVariable] != nil && nodeContext[relationshipPattern.endVariable] != nil
+			relationshipPattern.startNode != nil && relationshipPattern.endNode != nil
 		merged, err := e.executeMergeWithContext(ctx, "MERGE "+mergePattern, nodeContext, relContext)
 		if err != nil {
 			return nil, nil, err
@@ -1009,8 +1010,8 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		if relationshipPattern != nil {
 			// The create path made the relationship (and any endpoint the
 			// pattern didn't bind): its row carries it.
-			startNode := nodeContext[relationshipPattern.startVariable]
-			endNode := nodeContext[relationshipPattern.endVariable]
+			startNode := relationshipPattern.startNode
+			endNode := relationshipPattern.endNode
 			if startNode != nil && endNode != nil {
 				created := relContext[relationshipPattern.relVariable]
 				var matches []*storage.Edge

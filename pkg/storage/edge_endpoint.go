@@ -78,6 +78,13 @@ func (d *idDictionary) hasRelationshipEndpoints(namespace string) bool {
 	return ok
 }
 
+// MayHaveRelationshipEndpoints reports whether namespace has ever admitted
+// a relationship endpoint, including staged writes. A false result permits
+// skipping link discovery, never commit validation.
+func (tx *BadgerTransaction) MayHaveRelationshipEndpoints(namespace string) bool {
+	return tx.engine.idDict.hasRelationshipEndpoints(namespace)
+}
+
 func physicalEndpointSlot(id EdgeID) NodeID {
 	db, local, _ := ParseDatabasePrefix(string(id))
 	return NodeID(db + ":" + edgeEndpointTag + local)
@@ -86,7 +93,7 @@ func physicalEndpointSlot(id EdgeID) NodeID {
 // checkRelationshipDeletion runs under the same identity lock used by a
 // competing write to either endpoint. Stored adjacency includes suppressed
 // relationships and acknowledged write-behind overlays.
-func (b *BadgerEngine) checkRelationshipDeletion(ctx context.Context, id EdgeID, removed func(EdgeID) bool) error {
+func (b *BadgerEngine) checkRelationshipDeletion(ctx context.Context, id EdgeID, validate func(NodeID, EdgeID) error) error {
 	slot := physicalEndpointSlot(id)
 	if b.writeBehind == nil {
 		if _, ok := b.idDict.lookupNodeNumID(slot); !ok {
@@ -98,11 +105,32 @@ func (b *BadgerEngine) checkRelationshipDeletion(ctx context.Context, id EdgeID,
 		return err
 	}
 	for _, link := range links {
-		if !removed(link.ID) {
-			return ErrRelationshipReferenced
+		if err := validate(slot, link.ID); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// A reference already present at BEGIN is a constraint, whereas a new or
+// redirected reference invalidates the delete snapshot, just like a new
+// connection to a node. Read the BEGIN image only on the rejection path.
+// It includes acknowledged writes that had not reached disk at BEGIN.
+func (tx *BadgerTransaction) validateSurvivingReferenceLocked(ctx context.Context, slot NodeID, id EdgeID) error {
+	if _, deleted := tx.deletedEdges[id]; deleted || tx.pendingEdges[id] != nil {
+		return nil
+	}
+	_, before, err := tx.mutationSourceEntityAtBeginLocked(ctx, mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)})
+	if errors.Is(err, ErrNotFound) {
+		return errEndpointChanged
+	}
+	if err != nil {
+		return err
+	}
+	if before == nil || before.StartNode != slot && before.EndNode != slot {
+		return errEndpointChanged
+	}
+	return ErrRelationshipReferenced
 }
 
 // Check under entity authority for every commit route, including a direct
@@ -110,19 +138,19 @@ func (b *BadgerEngine) checkRelationshipDeletion(ctx context.Context, id EdgeID,
 // edge without an explicit DeleteEdge operation.
 func (tx *BadgerTransaction) checkRelationshipDeletionsLocked(ctx context.Context) error {
 	if tx.revalidatesEndpoints() && tx.engine.idDict.hasRelationshipEndpoints(tx.namespace) {
-		removed := func(id EdgeID) bool { _, deleted := tx.deletedEdges[id]; return deleted || tx.pendingEdges[id] != nil }
+		validate := func(slot NodeID, id EdgeID) error { return tx.validateSurvivingReferenceLocked(ctx, slot, id) }
 		for i := range tx.operations {
 			op := &tx.operations[i]
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if op.Type == OpDeleteEdge {
-				if err := tx.engine.checkRelationshipDeletion(ctx, op.EdgeID, removed); err != nil {
+				if err := tx.engine.checkRelationshipDeletion(ctx, op.EdgeID, validate); err != nil {
 					return err
 				}
 			}
 			for _, id := range op.DeletedEdgeIDs {
-				if err := tx.engine.checkRelationshipDeletion(ctx, id, removed); err != nil {
+				if err := tx.engine.checkRelationshipDeletion(ctx, id, validate); err != nil {
 					return err
 				}
 			}

@@ -84,3 +84,77 @@ func TestFineGrainedRelationshipEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestFineGrainedLinkAdmission(t *testing.T) {
+	ctx := t.Context()
+	db := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	g := storage.NewNamespacedEngine(db, "db")
+	for _, id := range []storage.NodeID{"a", "b"} {
+		_, err := g.CreateNode(ctx, &storage.Node{ID: id, Labels: []string{"N"}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, g.GetSchema().AddConstraint(storage.Constraint{Name: "unique", Type: storage.ConstraintUnique, EntityType: storage.ConstraintEntityRelationship, Label: "NEXT", Properties: []string{"k"}}))
+	for _, e := range []*storage.Edge{
+		{ID: "hidden", Type: "REPORT", StartNode: "a", EndNode: "b"},
+		{ID: "parent", Type: "NEXT", StartNode: "a", EndNode: "b"},
+		{ID: "child", Type: "NEXT", StartNode: storage.EdgeEndpointID("hidden"), EndNode: storage.EdgeEndpointID("parent"), Properties: map[string]any{"k": int64(7)}},
+	} {
+		require.NoError(t, g.CreateEdge(ctx, e))
+	}
+	var actions []FineGrainedAction
+	catalog := FineGrainedCatalog{Assignments: map[string][]string{}}
+	for _, id := range []string{"graph.node.traverse", "graph.relationship.traverse", "graph.relationship.create", "graph.relationship.delete", "graph.relationship.property.set", "graph.relationship.property.read", "database.token.property.create"} {
+		kind := FineGrainedRelationship
+		if id == "graph.node.traverse" {
+			kind = FineGrainedNode
+		}
+		if id == "database.token.property.create" {
+			kind = FineGrainedDatabase
+		}
+		actions = append(actions, FineGrainedAction{ID: id, ResourceKind: kind, Creates: id == "graph.relationship.create", Property: id == "graph.relationship.property.set" || id == "graph.relationship.property.read"})
+		for _, role := range []string{"limited", "full"} {
+			scope := FineGrainedScope{Kind: kind, DatabaseID: "db"}
+			if id == "graph.relationship.traverse" && role == "limited" {
+				scope.Types = []string{"NEXT"}
+			}
+			catalog.Definitions = append(catalog.Definitions, FineGrainedEntitlement{ID: role + id, Action: id, Scope: scope})
+			catalog.Assignments[role] = append(catalog.Assignments[role], role+id)
+		}
+	}
+	policy, err := CompileFineGrainedPolicy(actions, catalog)
+	require.NoError(t, err)
+	for _, role := range []string{"limited", "full"} {
+		req := &FineGrainedRequest{Access: policy.ForRoles([]string{role}), DatabaseID: func(db string) string { return db }}
+		view := req.Graph(g, "db")
+		t.Run(role+" counts", func(t *testing.T) {
+			n, err := view.EdgeCountByStartLabel(ctx, "N", "NEXT")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), n)
+			n, err = view.EdgeCountByEndLabel(ctx, "N", "NEXT")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), n)
+		})
+		t.Run(role+" deletion", func(t *testing.T) {
+			err := view.DeleteEdge(ctx, "parent")
+			if role == "limited" {
+				require.ErrorIs(t, err, ErrFineGrainedForbidden)
+			} else {
+				require.ErrorIs(t, err, storage.ErrRelationshipReferenced)
+			}
+		})
+		for _, k := range []int64{7, 8} {
+			t.Run(role+" constrained", func(t *testing.T) {
+				err := view.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(role), Type: "NEXT", StartNode: "a", EndNode: "b", Properties: map[string]any{"k": k}})
+				if role == "limited" {
+					require.ErrorIs(t, err, ErrFineGrainedForbidden)
+				} else if k == 7 {
+					require.Error(t, err)
+					require.NotErrorIs(t, err, ErrFineGrainedForbidden)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}

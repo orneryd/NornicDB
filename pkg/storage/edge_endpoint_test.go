@@ -204,8 +204,14 @@ func TestRelationshipEndpointTransactionMutations(t *testing.T) {
 	require.NoError(t, g.UpdateEdge(ctx, EdgeUpdateRequest{After: edge}))
 	typed, err := g.ReadCountStore(ctx, count)
 	require.NoError(t, err)
-	require.False(t, typed.DescribesRows)
-	require.Equal(t, plain.Count, typed.Count)
+	// Retargeting preserves the raw edge count, but only the original
+	// CLAIM still connects two nodes. The sparse correction certifies it.
+	raw, err := g.EdgeCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), plain.Count)
+	require.Equal(t, plain.Count, raw)
+	require.True(t, typed.DescribesRows)
+	require.Equal(t, int64(1), typed.Count)
 	tx, err := db.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
 	require.NoError(t, tx.DeleteEdge(ctx, "db:link"))

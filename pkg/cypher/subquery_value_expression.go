@@ -1097,7 +1097,19 @@ func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Nod
 		recordExpressionFailure(ctx, err)
 		return 0
 	}
-	return int64(len(edges))
+	// This fast path stands in for (node)-->() or (node)<--(). An
+	// adjacency terminating at a relationship cannot bind the empty ().
+	var count int64
+	for _, edge := range edges {
+		other := edge.EndNode
+		if !shape.outgoing {
+			other = edge.StartNode
+		}
+		if _, relationship := storage.ParseEdgeEndpointID(other); !relationship {
+			count++
+		}
+	}
+	return count
 }
 
 // collectProjectionOrigin preserves the established diagnostics of a declared

@@ -259,3 +259,18 @@ func pathValueParts(path map[string]interface{}) (nodes, relationships []interfa
 	}
 	return nodes, relationships, hasNodes, hasRelationships
 }
+
+// LinkPathFields returns the portable fields for a path such as
+// p=[a]-[:C]->[b]. Bolt and HTTP native paths require nodes in every
+// endpoint slot. Use the caller-visible values already resolved by
+// pathToMapWithViews, never the storage descriptors in p.Nodes.
+func (p *PathResult) LinkPathFields(row map[string]any) (map[string]any, bool) {
+	if p != nil {
+		for _, n := range p.Nodes {
+			if isRelationshipDescriptor(n) {
+				return map[string]any{"endpoints": row["nodes"], "relationships": row["relationships"], "length": row["length"]}, true
+			}
+		}
+	}
+	return nil, false
+}

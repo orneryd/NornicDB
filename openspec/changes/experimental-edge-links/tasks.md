@@ -6,3 +6,13 @@
 - [ ] Verify policy behavior across public Cypher, storage, persistence and restricted views.
 - [ ] Run focused, race and affected package checks on the corrected head.
 - [ ] Review exact-head duplicate-check findings and update the existing PR before readiness.
+
+## Follow-up to review 8132360127
+
+- [x] Rebase onto release/v1.5.7 and adapt the incident header read.
+- [x] Reproduce concurrent MERGE, MATCH uniqueness, count, permission, CSV and expression failures.
+- [x] Check nested detach, self-reference and concurrent deletion.
+- [x] Verify typed path rendering, downgrade and reserved identities.
+- [x] Measure open and bound shortest paths, bounded reads, counts and ordinary deletion.
+- [x] Verify the combined changes with focused race tests and review the four candidates on b00756fe5.
+- [ ] Confirm the release package checks after the shared index-retirement fixture fix in #2551. Local duplicate ingestion failed, so current-head CI duplicate analysis remains separate.

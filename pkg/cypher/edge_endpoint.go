@@ -69,13 +69,24 @@ func patternEndpointEnd(text string, at int) int {
 // canonicalizer calls this on raw predicates before their gaps are removed.
 func connectorTarget(text string, after int) int {
 	i := queryGapEnd(text, after)
-	if i < len(text) && text[i] == '<' {
+	incoming := i < len(text) && text[i] == '<'
+	if incoming {
 		i = queryGapEnd(text, i+1)
 	}
 	if i >= len(text) || text[i] != '-' {
 		return -1
 	}
+	firstDash := i
 	i = queryGapEnd(text, i+1)
+	// In expressions two separate minus tokens denote subtraction and
+	// unary negation unless an arrowhead disambiguates the connector.
+	// Pattern clauses compact their own gaps before expression analysis.
+	if !incoming && i > firstDash+1 && i < len(text) && text[i] == '-' {
+		head := queryGapEnd(text, i+1)
+		if head >= len(text) || text[head] != '>' {
+			return -1
+		}
+	}
 	if i < len(text) && text[i] == '[' {
 		close := findMatchingBracket(text, i)
 		if close < 0 {
@@ -103,6 +114,9 @@ func edgeEndpointVariables(text string) []string {
 		return nil
 	}
 	var vars []string
+	// An endpoint immediately after a connector is not itself a connector.
+	// Carry that role forward instead of rediscovering the entire prefix.
+	lastConnectorEnd := -1
 	for i := 0; i < len(text); i++ {
 		if end, opaque := skipCypherLexicalToken(text, i); opaque {
 			i = end - 1
@@ -111,17 +125,21 @@ func edgeEndpointVariables(text string) []string {
 		if text[i] != '[' {
 			continue
 		}
-		if relationshipBracketAt(text, 0, i) {
-			if end := findMatchingBracket(text, i); end > i {
-				i = end
+		left := trimRightIndex(text, 0, i)
+		if left > 0 && text[left-1] == '-' {
+			prev := trimRightIndex(text, 0, left-1)
+			if prev != lastConnectorEnd && (prev == 0 || text[prev-1] != '-') {
+				if end := findMatchingBracket(text, i); end > i {
+					lastConnectorEnd = end + 1
+					i = end
+				}
+				continue
 			}
-			continue
 		}
 		name, end := edgeEndpointAt(text, i)
 		if end < 0 {
 			continue
 		}
-		left := trimRightIndex(text, 0, i)
 		right := queryGapEnd(text, end+1)
 		if left > 0 && (text[left-1] == '-' || strings.HasSuffix(text[:left], "->")) ||
 			connectorTarget(text, end+1) >= 0 ||

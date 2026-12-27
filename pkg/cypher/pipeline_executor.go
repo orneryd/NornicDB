@@ -1703,7 +1703,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 		return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
 	}
 	if len(edgeEndpointVariables(body)) > 0 {
-		return e.endpointMatch(ctx, rows, body, true)
+		return e.endpointMatch(ctx, rows, body, true, -1)
 	}
 	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
 		return nil, err
@@ -1809,7 +1809,7 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 		return expanded, true, err
 	}
 	if len(edgeEndpointVariables(body)) > 0 {
-		matched, err := e.endpointMatch(ctx, rows, body, false)
+		matched, err := e.endpointMatch(ctx, rows, body, false, hint.earlyLimit)
 		return matched, true, err
 	}
 	if quantified, ok, err := parseQuantifiedPathMatch(ctx, body); ok || err != nil {

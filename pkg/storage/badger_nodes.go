@@ -166,7 +166,7 @@ func (b *BadgerEngine) admitCreatedNode(node *Node, tx *BadgerTransaction) (stri
 		}
 		return "", ErrInvalidData
 	}
-	if _, reserved := physicalEndpointEdge(node.ID); reserved || node.ID == "" {
+	if node.ID == "" || IsReservedNodeID(node.ID) {
 		return "", ErrInvalidID
 	}
 	if tx == nil {

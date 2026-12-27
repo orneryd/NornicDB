@@ -146,7 +146,15 @@ func (e *StorageExecutor) parseShortestPathMatch(ctx context.Context, body strin
 	}
 	m.endpointWhere = strings.Join(endpointTerms, " AND ")
 	m.pathWhere = strings.Join(pathTerms, " AND ")
-	if m.plan, ok = shortestPathPlanContext(ctx, inner, startPattern, endPattern, m.startVariable, m.endVariable, m.pathVariable, m.pathWhere); !ok {
+	if strings.HasPrefix(startPattern, "[") || strings.HasPrefix(endPattern, "[") {
+		// Bind relationship endpoints as the search reaches them. Keep
+		// endpoint restrictions in the plan, including a mixed node's
+		// labels and properties, instead of enumerating endpoint pairs.
+		m.plan, _, ok = compileSelectedPathPlanContext(ctx, m.startPattern+relationship+m.endPattern, m.pathVariable, where, nil)
+	} else {
+		m.plan, ok = shortestPathPlanContext(ctx, inner, startPattern, endPattern, m.startVariable, m.endVariable, m.pathVariable, m.pathWhere)
+	}
+	if !ok {
 		if ctx.Err() != nil {
 			return nil, true, ctx.Err()
 		}
@@ -286,15 +294,29 @@ func (e *StorageExecutor) pipelineApplyShortestPathMatch(ctx context.Context, ro
 		if err != nil {
 			return nil, err
 		}
+		found := 0
 		var pairs []pipelineRow
 		for _, base := range bases {
+			if m.plan.forward.edgeEndpoints {
+				if variable := m.traversal.Relationship.Variable; variable != "" {
+					if _, bound := base[variable]; bound {
+						return nil, errBoundShortestRelationships(shortestPathFunctionName(m.findAll))
+					}
+				}
+				paths, err := e.selectPaths(ctx, m, base, 1)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, paths...)
+				found += len(paths)
+				continue
+			}
 			found, err := e.shortestPathEndpointPairs(ctx, m, base)
 			if err != nil {
 				return nil, err
 			}
 			pairs = append(pairs, found...)
 		}
-		found := 0
 		for _, pair := range pairs {
 			start := pathEndpointDescriptor(pair[m.startVariable])
 			end := pathEndpointDescriptor(pair[m.endVariable])
@@ -362,43 +384,7 @@ func (m *shortestPathMatch) unmatchedRow(ctx context.Context, row pipelineRow) p
 // WHERE conjuncts that don't mention the path.
 func (e *StorageExecutor) shortestPathEndpointPairs(ctx context.Context, m *shortestPathMatch, row pipelineRow) ([]pipelineRow, error) {
 	var patterns []string
-	for side, endpoint := range [][2]string{{m.startPattern, m.startVariable}, {m.endPattern, m.endVariable}} {
-		if name, typed := edgeEndpointName(endpoint[0]); typed {
-			if value, bound := row[name]; bound {
-				if value == nil {
-					return nil, nil
-				}
-				if _, edge := value.(*storage.Edge); !edge {
-					return nil, edgeEndpointTypeError(name)
-				}
-				continue
-			}
-			relationship := m.traversal.Relationship
-			if side == 1 {
-				relationship.Direction = reverseDirection(relationship.Direction)
-			}
-			seeds, err := e.endpointSeeds(ctx, patternEndpoint{nodePatternInfo: nodePatternInfo{variable: name}, relationship: true}, &relationship, row)
-			if err != nil {
-				return nil, err
-			}
-			var pairs []pipelineRow
-			for _, seed := range seeds {
-				id, _ := storage.ParseEdgeEndpointID(seed.ID)
-				edge, err := e.getStorage(ctx).GetEdge(ctx, id)
-				if err != nil {
-					return nil, err
-				}
-				next := copyPipelineRow(row)
-				next[name] = edge
-				found, err := e.shortestPathEndpointPairs(ctx, m, next)
-				if err != nil {
-					return nil, err
-				}
-				pairs = append(pairs, found...)
-			}
-			return pairs, nil
-
-		}
+	for _, endpoint := range [][2]string{{m.startPattern, m.startVariable}, {m.endPattern, m.endVariable}} {
 		node, bound := row[endpoint[1]].(*storage.Node)
 		if bound && node != nil && strings.TrimSpace(endpoint[0][1:len(endpoint[0])-1]) == endpoint[1] {
 			continue

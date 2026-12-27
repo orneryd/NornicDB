@@ -2269,12 +2269,16 @@ func (tx *BadgerTransaction) DeleteEdge(ctx context.Context, edgeID EdgeID) erro
 	}
 
 	if tx.engine.idDict.hasRelationshipEndpoints(tx.namespace) {
-		links, err := tx.incidentEdgesLocked(ctx, physicalEndpointSlot(edgeID))
+		links, err := tx.incidentEdgesLocked(ctx, physicalEndpointSlot(edgeID), true)
 		if err != nil {
 			return err
 		}
-		if len(links) > 0 {
-			return ErrRelationshipReferenced
+		// A self-reference disappears with this edge. Only other links
+		// would survive and become dangling references.
+		for _, link := range links {
+			if link.ID != edgeID {
+				return ErrRelationshipReferenced
+			}
 		}
 	}
 	// Get edge to delete its indexes

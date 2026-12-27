@@ -182,6 +182,9 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		return encodeRemoteEntityInto(dst, val, useUTCDateTimeStructs, false)
 	case map[string]any:
 		if path, ok := extractPathFromMap(val); ok {
+			if fields, linked := path.LinkPathFields(val); linked {
+				return encodePackStreamMapIntoWithUTC(dst, fields, useUTCDateTimeStructs)
+			}
 			return encodePathIntoWithUTC(dst, path.Nodes, path.Relationships, useUTCDateTimeStructs)
 		}
 
@@ -903,6 +906,9 @@ func encodeRecordValueInto(ctx context.Context, dst []byte, v any, useUTCDateTim
 	case map[string]any:
 
 		if path, ok := extractPathFromMap(val); ok {
+			if fields, linked := path.LinkPathFields(val); linked {
+				return encodeRecordMapInto(ctx, dst, fields, useUTCDateTimeStructs, true, dbName, resolvers...)
+			}
 			return encodePathV5Into(ctx, dst, path.Nodes, path.Relationships, dbName, resolvers...)
 		}
 		// Ordinary maps recurse through the version-aware encoder so nested

@@ -49,7 +49,11 @@ func (g *fineGrainedGraph) countEdgesByEndpointLabel(ctx context.Context, label,
 	}
 	var count int64
 	for _, edge := range edges {
-		id, local := endpoint(edge).NodeLookupID(g.engine)
+		identity := endpoint(edge)
+		if _, link := storage.ParseEdgeEndpointID(storage.NodeID(identity.LocalID)); link {
+			continue
+		}
+		id, local := identity.NodeLookupID(g.engine)
 		if !local {
 			continue
 		}

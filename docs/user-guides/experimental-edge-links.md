@@ -238,3 +238,51 @@ used typed endpoints may count ordinary relationship patterns by
 binding endpoints instead of using the aggregate count shortcut.
 Remote storage, composites and native driver path encodings require
 separate qualification.
+
+### Client results and access rules
+
+`RETURN a,r,b` gives clients three separate values. A native Bolt path
+requires a node in every endpoint position. For a path such as
+`MATCH p=[a]-[:PRECEDES]->[b] RETURN p`, Bolt and transactional HTTP
+return a map with ordered `endpoints`, `relationships` and `length`.
+Each endpoint comes from the caller's visible graph. A connector uses
+`startRelationship` or `endRelationship` for a relationship end.
+Ordinary node paths retain their native representation.
+
+A caller must be able to traverse a link and all its endpoints, including
+nested relationships. Writing a relationship property subject to a unique
+or key constraint requires traversal across both nodes and relationships
+in that database and read access to the constrained properties. This
+prevents a uniqueness check from exposing values on a hidden link.
+
+### Export and downgrade
+
+Back up linked databases in native format. Neo4j CSV can describe only
+node endpoints. Export rejects linked graphs before writing files.
+Import rejects reserved endpoint IDs from earlier exports even with
+`--skip-bad-relationships`. Re-export from the original database using
+native backup.
+
+Older binaries can open a store without understanding its links. Their
+counts, matching and deletion can disagree. Before downgrading, stop other
+writers and preserve a verified native backup for the current version.
+If you need to keep the links, stay on a version that supports them.
+To discard them, run the following statements in each database using the
+current version and an account with complete graph access. This removes
+links and any links that depend on them. It preserves ordinary relationships.
+
+```cypher
+MATCH [a]-[r]->[b] DETACH DELETE r;
+MATCH (a)-[r]->[b] DETACH DELETE r;
+MATCH [a]-[r]->(b) DETACH DELETE r;
+```
+
+Verify all three counts are zero, then shut down cleanly. This procedure
+addresses endpoint compatibility only. Check other version-specific
+storage and journal requirements before switching binaries.
+
+```cypher
+MATCH [a]-->[b] RETURN count(*);
+MATCH (a)-->[b] RETURN count(*);
+MATCH [a]-->(b) RETURN count(*);
+```

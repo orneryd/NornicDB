@@ -91,7 +91,12 @@ func (b *BadgerEngine) validateNativeDeletionFootprint(write *entityWriteContext
 	}
 	if b.idDict.hasRelationshipEndpoints(ns) {
 		for _, edge := range footprint.edges {
-			if err := b.checkRelationshipDeletion(write.ctx, edge, func(id EdgeID) bool { return slices.Contains(footprint.edges, id) }); err != nil {
+			if err := b.checkRelationshipDeletion(write.ctx, edge, func(_ NodeID, id EdgeID) error {
+				if !slices.Contains(footprint.edges, id) {
+					return ErrRelationshipReferenced
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
 		}

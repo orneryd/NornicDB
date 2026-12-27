@@ -375,39 +375,46 @@ func staticDeleteTargetTypeError(ctx context.Context, clause string, scope stati
 // reference. DETACH also follows links on incident relationships of a node.
 // A plain DELETE may only visit another explicitly requested target.
 func orderedRelationshipDeletes(ctx context.Context, store storage.Engine, nodes []storage.NodeID, roots []storage.EdgeID, detach bool) ([]storage.EdgeID, error) {
-	requested := make(map[storage.EdgeID]bool, len(roots))
-	for _, id := range roots {
-		requested[id] = true
+	// In a node-only database, the native cascade already covers every
+	// incident edge. Publication still checks for links added by a peer.
+	if w, ok := nativeTransactionView(store); ok && w.tx != nil && !w.tx.MayHaveRelationshipEndpoints(w.namespace) {
+		return roots, nil
 	}
-	seen := make(map[storage.EdgeID]bool, len(roots))
+	var requested map[storage.EdgeID]struct{}
+	if !detach {
+		requested = deletingEdgeSet(roots)
+	}
+	// Map membership records traversal. Its value records scheduling. An
+	// edge encountered first on a node needs no explicit delete until a
+	// second route finds it as a dependency of another relationship.
+	visited := make(map[storage.EdgeID]bool, len(roots))
 	ordered := make([]storage.EdgeID, 0, len(roots))
 	var visit func(storage.EdgeID, bool) error
-	visit = func(id storage.EdgeID, inherited bool) error {
-		if seen[id] {
-			return nil
-		}
-		seen[id] = true
-		links, err := connectingRelationships(ctx, store, storage.EdgeEndpointID(id))
-		if err != nil {
-			return err
-		}
-		for _, link := range links {
-			ref := deleteEdgeLookupID(store, link)
-			if !detach && !requested[ref] {
-				continue
-			}
-			if err := visit(ref, false); err != nil {
+	visit = func(id storage.EdgeID, explicit bool) error {
+		if _, seen := visited[id]; !seen {
+			visited[id] = false
+			links, err := connectingRelationships(ctx, store, storage.EdgeEndpointID(id))
+			if err != nil {
 				return err
 			}
+			for _, link := range links {
+				ref := deleteEdgeLookupID(store, link)
+				if _, selected := requested[ref]; ref == id || !detach && !selected {
+					continue
+				}
+				if err := visit(ref, true); err != nil {
+					return err
+				}
+			}
 		}
-		// A node's own incident edges are deleted atomically by DeleteNode.
-		if !inherited || requested[id] {
+		if explicit && !visited[id] {
 			ordered = append(ordered, id)
+			visited[id] = true
 		}
 		return nil
 	}
 	for _, id := range roots {
-		if err := visit(id, false); err != nil {
+		if err := visit(id, true); err != nil {
 			return nil, err
 		}
 	}
@@ -418,7 +425,7 @@ func orderedRelationshipDeletes(ctx context.Context, store storage.Engine, nodes
 				return nil, err
 			}
 			for _, edge := range incident {
-				if err := visit(deleteEdgeLookupID(store, edge), true); err != nil {
+				if err := visit(deleteEdgeLookupID(store, edge), false); err != nil {
 					return nil, err
 				}
 			}
