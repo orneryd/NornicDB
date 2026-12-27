@@ -81,8 +81,8 @@ func TestIDDictionaryPendingEntries(t *testing.T) {
 	require.Empty(t, d.txnCounters[third])
 	third.Discard()
 
-	// Retirement staging must leave the pending owner in place until the
-	// transaction has an outcome. An abandoned writer removes its own marks.
+	// Retirement staging leaves the pending owner in place until the
+	// transaction commits and publishes retirement.
 	fourth := newTxn()
 	goneNodeNum, err := resolveOrAllocateNumericIDInTxn(d, fourth, NodeID("p:gone"))
 	require.NoError(t, err)
@@ -97,12 +97,20 @@ func TestIDDictionaryPendingEntries(t *testing.T) {
 	n, e = pending("p:gone", "p:gone-e")
 	require.True(t, n)
 	require.True(t, e)
+	d.flushTxnCounters(fourth)
+	require.NoError(t, engine.db.commit(context.Background(), fourth, nil))
+	d.publishRetiredNumber(freelistKindNode, goneNodeNum)
+	d.publishRetiredNumber(freelistKindEdge, goneEdgeNum)
 	d.markTxnCommitted(fourth)
 	d.discardTxnCounters(fourth)
 	fourth.Discard()
 	n, e = pending("p:gone", "p:gone-e")
 	require.False(t, n)
 	require.False(t, e)
+	_, found := d.lookupNodeNumID("p:gone")
+	require.False(t, found)
+	_, found = d.lookupEdgeNumID("p:gone-e")
+	require.False(t, found)
 }
 
 // Two writers allocating the same ID: the one that loses the race adopts

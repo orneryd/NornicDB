@@ -37,18 +37,23 @@ func TestIDDictionary_CurrentFreelistTTL(t *testing.T) {
 	require.Equal(t, 2*time.Hour, d.currentFreelistTTL())
 }
 
-func TestIDDictionary_PushFreeEdge_BumpsPendingAndPersists(t *testing.T) {
+func TestIDDictionary_PublishRetiredEdgeCountsCommittedFreelistEntry(t *testing.T) {
 	e := idDictTestEngine(t)
 	d := e.BadgerEngine.idDict
 
 	require.NoError(t, e.db.Update(func(txn *badger.Txn) error {
-		return d.stageFreelistNumber(txn, freelistKindEdge, 42)
+		if err := d.stageFreelistNumber(txn, freelistKindEdge, 42); err != nil {
+			return err
+		}
+		_, pending := d.FreelistPending()
+		require.Zero(t, pending, "staging must leave the published count unchanged")
+		return nil
 	}))
+	d.publishRetiredNumber(freelistKindEdge, 42)
 
 	_, edges := d.FreelistPending()
-	require.Equal(t, int64(1), edges, "pushFreeEdge must increment pending counter")
+	require.Equal(t, int64(1), edges, "publication must count the committed entry")
 
-	// Same call counts staged in the on-disk freelist.
 	count, err := d.freelistStagedCount(e.db, freelistKindEdge)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
