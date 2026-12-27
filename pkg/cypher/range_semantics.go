@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"iter"
 	"math"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -166,17 +165,28 @@ func newCypherRange(arguments []interface{}) (cypherRange, error) {
 	return cypherRange{start: start, end: end, step: step}, nil
 }
 
+// next only mutates a local iterator copy. A zero step marks exhaustion.
+func (sequence *cypherRange) next() (int64, bool) {
+	value := sequence.start
+	if !((sequence.step > 0 && value <= sequence.end) || (sequence.step < 0 && value >= sequence.end)) {
+		return 0, false
+	}
+	next := value + sequence.step
+	if (sequence.step > 0 && next < value) || (sequence.step < 0 && next > value) {
+		sequence.step = 0
+	} else {
+		sequence.start = next
+	}
+	return value, true
+}
+
 func (sequence cypherRange) values() iter.Seq[int64] {
 	return func(yield func(int64) bool) {
-		for value := sequence.start; (sequence.step > 0 && value <= sequence.end) || (sequence.step < 0 && value >= sequence.end); {
+		cursor := sequence
+		for value, ok := cursor.next(); ok; value, ok = cursor.next() {
 			if !yield(value) {
 				return
 			}
-			next := value + sequence.step
-			if (sequence.step > 0 && next < value) || (sequence.step < 0 && next > value) {
-				return
-			}
-			value = next
 		}
 	}
 }
@@ -333,11 +343,34 @@ func rowRangeItems(sequence cypherRange) iter.Seq[interface{}] {
 	}
 }
 
-func rowListItems(list interface{}) iter.Seq[interface{}] {
+// rowListCursor keeps list-loop state on the stack. Its range arm walks the
+// same progression as UNWIND and its slice arm borrows the existing items.
+type rowListCursor struct {
+	items       []interface{}
+	progression cypherRange
+}
+
+func rowListItems(list interface{}) rowListCursor {
 	if sequence, lazy := list.(cypherRange); lazy {
-		return rowRangeItems(sequence)
+		return rowListCursor{progression: sequence}
 	}
-	return slices.Values(coerceToUnwindItems(list))
+	return rowListCursor{items: coerceToUnwindItems(list)}
+}
+
+func (cursor *rowListCursor) next() (interface{}, bool) {
+	if len(cursor.items) > 0 {
+		item := cursor.items[0]
+		cursor.items = cursor.items[1:]
+		return item, true
+	}
+	if cursor.progression.step == 0 {
+		return nil, false
+	}
+	value, ok := cursor.progression.next()
+	if !ok {
+		return nil, false
+	}
+	return value, true
 }
 
 func materializeRowList(ctx context.Context, list interface{}) (interface{}, bool, error) {

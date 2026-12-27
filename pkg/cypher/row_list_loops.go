@@ -1,10 +1,6 @@
 package cypher
 
-import (
-	"context"
-	"iter"
-	"slices"
-)
+import "context"
 
 // The element loops of the row evaluator's list forms, one implementation
 // each for the text path (evaluateRowValueText) and the compiled programs
@@ -17,7 +13,8 @@ import (
 // quantifier unresolved; an evaluated value uses the shared predicate contract.
 func rowQuantifierLoop(ctx context.Context, function string, list interface{}, bind func(interface{}), predicate func() (interface{}, bool, error)) (interface{}, bool, error) {
 	fold := quantifierFold{function: function}
-	for item := range rowListItems(list) {
+	items := rowListItems(list)
+	for item, ok := items.next(); ok; item, ok = items.next() {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
@@ -49,18 +46,12 @@ func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(inter
 		return nil, false, err
 	}
 	var budget *rangeResultBudget
-	var items iter.Seq[interface{}]
-	var result []interface{}
-	if sequence, lazy := list.(cypherRange); lazy {
-		items = rowRangeItems(sequence)
+	items := rowListItems(list)
+	if items.progression.step != 0 {
 		budget = newRangeResultBudget(ctx)
-		result = []interface{}{}
-	} else {
-		ordinary := coerceToUnwindItems(list)
-		items = slices.Values(ordinary)
-		result = make([]interface{}, 0, len(ordinary))
 	}
-	for item := range items {
+	result := make([]interface{}, 0, len(items.items))
+	for item, ok := items.next(); ok; item, ok = items.next() {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
@@ -146,11 +137,12 @@ func rowReduceLoop(ctx context.Context, form reduceForm, accumulator, listValue 
 			return bind(func() (interface{}, bool, error) { return term(index) })(accumulator, item)
 		}}
 	}
+	items := rowListItems(listValue)
 	var budget *rangeResultBudget
-	if _, lazy := listValue.(cypherRange); lazy {
+	if items.progression.step != 0 {
 		budget = newRangeResultBudget(ctx)
 	}
-	result, err := runReduceItems(form, accumulator, rowListItems(listValue), bind(step), bind(predicate), appender, budget)
+	result, err := runReduceItems(form, accumulator, items, bind(step), bind(predicate), appender, budget)
 	if err == errRowArgumentUnresolved {
 		return nil, false, nil
 	}

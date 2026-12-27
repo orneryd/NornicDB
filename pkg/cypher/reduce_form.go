@@ -3,8 +3,6 @@ package cypher
 import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
-	"iter"
-	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -193,10 +191,10 @@ func runReduceForm(form reduceForm, accumulator interface{}, items []interface{}
 	step func(accumulator, item interface{}) (interface{}, error),
 	predicate func(accumulator, item interface{}) (interface{}, error),
 	appender *reduceAppender) (interface{}, error) {
-	return runReduceItems(form, accumulator, slices.Values(items), step, predicate, appender, nil)
+	return runReduceItems(form, accumulator, rowListCursor{items: items}, step, predicate, appender, nil)
 }
 
-func runReduceItems(form reduceForm, accumulator interface{}, items iter.Seq[interface{}],
+func runReduceItems(form reduceForm, accumulator interface{}, items rowListCursor,
 	step func(accumulator, item interface{}) (interface{}, error),
 	predicate func(accumulator, item interface{}) (interface{}, error),
 	appender *reduceAppender, budget *rangeResultBudget) (interface{}, error) {
@@ -205,7 +203,7 @@ func runReduceItems(form reduceForm, accumulator interface{}, items iter.Seq[int
 	if appender != nil {
 		operands = make([]interface{}, len(appender.plan.terms))
 	}
-	for item := range items {
+	for item, ok := items.next(); ok; item, ok = items.next() {
 		var err error
 		if list, isList := accumulator.([]interface{}); isList && appender != nil {
 			// Every operand is evaluated, as the sum evaluates them, before

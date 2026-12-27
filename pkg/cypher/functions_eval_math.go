@@ -1288,11 +1288,12 @@ func (e *StorageExecutor) evaluateReduceForm(ctx context.Context, function, inne
 			return evaluate(plan.terms[index])(accumulator, item)
 		}}
 	}
+	items := rowListItems(list)
 	var budget *rangeResultBudget
-	if _, lazy := list.(cypherRange); lazy {
+	if items.progression.step != 0 {
 		budget = newRangeResultBudget(ctx)
 	}
-	result, err := runReduceItems(form, acc, rowListItems(list), evaluate(form.step), evaluate(form.predicate), appender, budget)
+	result, err := runReduceItems(form, acc, items, evaluate(form.step), evaluate(form.predicate), appender, budget)
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return nil
