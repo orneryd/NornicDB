@@ -68,6 +68,25 @@ func TestDeletedEntityReclamation(t *testing.T) {
 	}
 }
 
+func TestDeletedEntityPruningDoesNotRepublishDeletion(t *testing.T) {
+	engine := newTestMemoryEngine(t)
+	events := recordEvents(engine)
+	ctx := t.Context()
+	const id = NodeID("test:retired")
+	_, err := engine.CreateNode(ctx, &Node{ID: id})
+	require.NoError(t, err)
+	requirePublished(t, events, "node created test:retired", "CreateNode")
+	require.NoError(t, engine.DeleteNode(ctx, id))
+	requirePublished(t, events, "node deleted test:retired", "DeleteNode")
+
+	removed, err := engine.PruneMVCCVersions(ctx, MVCCPruneOptions{})
+	require.NoError(t, err)
+	require.Positive(t, removed)
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	require.Empty(t, events.events)
+}
+
 func TestDeletedEntityReclamationWaitsForAnOlderPhysicalView(t *testing.T) {
 	b := newTestMemoryEngine(t).BadgerEngine
 	ctx := t.Context()
@@ -162,9 +181,37 @@ func TestDeletedEntityPhysicalReaderReportsMarkerDebt(t *testing.T) {
 	head, err := b.GetNodeCurrentHead(ctx, id)
 	require.NoError(t, err)
 	require.True(t, head.Tombstoned)
+	assertDeletedEntityMarkerDebt(t, b, id, head.Version)
+	require.NoError(t, tx.Rollback())
+	_, err = b.PruneMVCCVersions(ctx, MVCCPruneOptions{})
+	require.NoError(t, err)
+	_, ok := b.idDict.lookupNodeNumID(id)
+	require.False(t, ok)
+}
+
+func TestDeletedEntityHistoricalReaderReportsMarkerDebt(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	ctx := t.Context()
+	const id = NodeID("test:marker")
+	_, err := b.CreateNode(ctx, &Node{ID: id})
+	require.NoError(t, err)
+	require.NoError(t, b.DeleteNode(ctx, id))
+	head, err := b.GetNodeCurrentHead(ctx, id)
+	require.NoError(t, err)
+	require.True(t, head.Tombstoned)
+	historical, err := OpenHistoricalReadAtVersion(ctx, b, head.Version)
+	require.NoError(t, err)
+	defer historical.Close()
+
+	assertDeletedEntityMarkerDebt(t, b, id, head.Version)
+}
+
+func assertDeletedEntityMarkerDebt(t *testing.T, b *BadgerEngine, id NodeID, version MVCCVersion) {
+	t.Helper()
+	ctx := t.Context()
 	var markerBytes int64
 	require.NoError(t, b.db.View(func(txn *badger.Txn) error {
-		item, err := txn.Get(b.mvccNodeVersionKeyStringLookup(id, head.Version))
+		item, err := txn.Get(b.mvccNodeVersionKeyStringLookup(id, version))
 		if err != nil {
 			return err
 		}
@@ -173,17 +220,12 @@ func TestDeletedEntityPhysicalReaderReportsMarkerDebt(t *testing.T) {
 	}))
 	require.Positive(t, markerBytes)
 	var stats MVCCPruneStats
-	_, err = b.PruneMVCCVersions(ctx, MVCCPruneOptions{Stats: &stats})
+	_, err := b.PruneMVCCVersions(ctx, MVCCPruneOptions{Stats: &stats})
 	require.NoError(t, err)
 	require.Equal(t, markerBytes, stats.DebtBytes)
 	require.Equal(t, int64(1), stats.DebtKeys)
 	_, ok := b.idDict.lookupNodeNumID(id)
 	require.True(t, ok)
-	require.NoError(t, tx.Rollback())
-	_, err = b.PruneMVCCVersions(ctx, MVCCPruneOptions{})
-	require.NoError(t, err)
-	_, ok = b.idDict.lookupNodeNumID(id)
-	require.False(t, ok)
 }
 
 func TestDeletedEntityReclamationRespectsAgeAndHistoricalReader(t *testing.T) {

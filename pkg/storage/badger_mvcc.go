@@ -2104,11 +2104,6 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 
-		if len(currentGroup) <= 1 && headInGroup {
-			currentGroup = currentGroup[:0]
-			return nil
-		}
-
 		keepHistorical := opts.MaxVersionsPerKey
 		// maxDeleteIndex bounds the range of entries eligible for
 		// deletion. When the head IS in the group, the last entry is
@@ -2138,6 +2133,13 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 				}
 			}
 		}
+		// A final deletion marker with a registered reader still contributes
+		// retention debt, even when there is no older version to prune.
+		if len(currentGroup) <= 1 && headInGroup {
+			currentGroup = currentGroup[:0]
+			return nil
+		}
+
 		if readerKeep < retainFrom {
 			// Keep every record a registered reader sees, and everything
 			// newer; older records are invisible to every reader
