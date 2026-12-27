@@ -105,15 +105,20 @@ type relationshipUniqueIndex struct {
 	key        relationshipUniqueIndexKey
 	properties []string
 	index      *CompositeIndex
-	keys       map[EdgeID][]interface{}
 }
 type relationshipUniqueIndexBuild struct {
 	done       chan struct{}
 	generation uint64
-	// pending folds committed edge images published while the cold scan is
-	// in flight. The builder applies them to its private index under set.mu
-	// before publishing, so no committed image is missing from the entry.
-	pending map[EdgeID]*Edge
+	// A scan can land on any of the accepted images while the build is in
+	// flight. Keep their predecessor keys until the builder replaces the
+	// scan's image with the final image. No reverse table survives the build.
+	pending map[EdgeID]relationshipIndexBuildChange
+}
+
+type relationshipIndexBuildChange struct {
+	firstBefore *Edge
+	moreBefore  []*Edge
+	after       *Edge
 }
 type relationshipUniqueIndexSet struct {
 	active atomic.Bool
@@ -133,92 +138,70 @@ type relationshipUniqueIndexSet struct {
 func relationshipConstraintValueKeys(ctx context.Context, properties []string, values map[string]interface{}, includeComposite bool) ([]interface{}, bool, error) {
 	out := make([]interface{}, len(properties))
 	for i, p := range properties {
-		key, ok, err := indexValueKey(ctx, values[p])
-		if err != nil {
+		key, ok, err := relationshipConstraintValueKey(ctx, values[p], includeComposite)
+		if !ok || err != nil {
 			return nil, false, err
-		}
-		switch v := key.(type) {
-		case float64:
-			if v != v {
-				ok = false
-			} // NaN is not an equality/map key.
-		case int64, uint64: // an exact integer beyond float64 precision (numericIndexKey)
-		case string, bool:
-		case compositeIndexKey:
-			ok = includeComposite
-		default:
-			ok = false
-		}
-		if !ok {
-			return nil, false, nil
 		}
 		out[i] = key
 	}
 	return out, true, nil
 }
-func (idx *relationshipUniqueIndex) keyProperties(values []interface{}) map[string]interface{} {
-	props := make(map[string]interface{}, len(values))
-	for i, p := range idx.properties {
-		props[p] = values[i]
+
+func relationshipConstraintValueKey(ctx context.Context, value interface{}, includeComposite bool) (interface{}, bool, error) {
+	key, ok, err := indexValueKey(ctx, value)
+	if !ok || err != nil {
+		return nil, false, err
 	}
-	return props
+	switch v := key.(type) {
+	case float64:
+		return key, v == v, nil // NaN is not an equality/map key.
+	case int64, uint64, string, bool:
+		return key, true, nil
+	case compositeIndexKey:
+		return key, includeComposite, nil
+	default:
+		return nil, false, nil
+	}
 }
 
-func (idx *relationshipUniqueIndex) remove(id EdgeID) {
-	idx.index.mu.Lock()
-	defer idx.index.mu.Unlock()
-	previous, ok := idx.keys[id]
-	if !ok {
-		return
+func (idx *relationshipUniqueIndex) prepareEdgeKeys(ctx context.Context, edge *Edge, keys *preparedCompositeNodeKeys) error {
+	if edge == nil || edge.Type != idx.key.relType {
+		return ctx.Err()
 	}
-	idx.index.removeNodeLocked(NodeID(id), idx.keyProperties(previous))
-	delete(idx.keys, id)
-}
-
-// put replaces one cache entry only after every new posting key is prepared.
-// Request-built caches retain the request lifetime; accepted write maintenance
-// supplies its own non-cancelable lifetime. No rejected attempt removes an old
-// posting or changes the retained key map.
-func (idx *relationshipUniqueIndex) put(ctx context.Context, edge *Edge) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	var values []interface{}
-	var props map[string]interface{}
-	if edge.Type == idx.key.relType && strings.HasPrefix(string(edge.ID), idx.key.namespace+":") {
-		var ok bool
+	if len(idx.properties) == 1 {
 		var err error
-		values, ok, err = relationshipConstraintValueKeys(ctx, idx.properties, edge.Properties, false)
+		keys.value, keys.hasValue, err = relationshipConstraintValueKey(ctx, edge.Properties[idx.properties[0]], false)
 		if err != nil {
 			return err
 		}
-		if ok {
-			props = idx.keyProperties(values)
-		}
+		return ctx.Err()
 	}
+	values := make([]interface{}, len(idx.properties))
+	for i, property := range idx.properties {
+		key, ok, err := relationshipConstraintValueKey(ctx, edge.Properties[property], false)
+		if !ok || err != nil {
+			return err
+		}
+		values[i] = key
+	}
+	return idx.index.prepareCanonicalKeys(ctx, values, keys)
+}
+
+// replace uses the same prepared posting mutation as node equality indexes.
+// Cancellation during either projection leaves the original posting intact.
+func (idx *relationshipUniqueIndex) replace(ctx context.Context, id EdgeID, before, after *Edge) error {
 	if err := idx.index.mu.LockContext(ctx); err != nil {
 		return err
 	}
 	defer idx.index.mu.Unlock()
-	var keys preparedCompositeNodeKeys
-	if props != nil {
-		var err error
-		err = idx.index.prepareNodeKeys(ctx, props, &keys)
-		if err != nil {
-			return err
-		}
-	} else if err := ctx.Err(); err != nil {
+	var oldKeys, newKeys preparedCompositeNodeKeys
+	if err := idx.prepareEdgeKeys(ctx, before, &oldKeys); err != nil {
 		return err
 	}
-	// Both removal and insertion now form one accepted, locked mutation.
-	if previous, exists := idx.keys[edge.ID]; exists {
-		idx.index.removeNodeLocked(NodeID(edge.ID), idx.keyProperties(previous))
-		delete(idx.keys, edge.ID)
+	if err := idx.prepareEdgeKeys(ctx, after, &newKeys); err != nil {
+		return err
 	}
-	if props != nil {
-		idx.index.applyNodeKeysLocked(NodeID(edge.ID), &keys)
-		idx.keys[edge.ID] = values
-	}
+	idx.index.moveNodeKeysLocked(NodeID(id), &oldKeys, &newKeys)
 	return nil
 }
 
@@ -283,14 +266,10 @@ func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Contex
 			delete(set.builds, key)
 		}
 		if retErr == nil && build.generation == set.generation && idx != nil && ctx.Err() == nil {
-			for id, edge := range build.pending {
-				if edge == nil {
-					idx.remove(id)
-				} else {
-					if err := idx.put(ctx, edge); err != nil {
-						retErr = err
-						break
-					}
+			for id, change := range build.pending {
+				if err := idx.applyBuildChange(ctx, id, change); err != nil {
+					retErr = err
+					break
 				}
 			}
 			build.pending = nil
@@ -313,6 +292,17 @@ func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Contex
 	return err
 }
 
+// applyBuildChange removes the posting for whichever predecessor the cold
+// scan saw, before inserting the final image. The index is still private.
+func (idx *relationshipUniqueIndex) applyBuildChange(ctx context.Context, id EdgeID, change relationshipIndexBuildChange) error {
+	for _, before := range change.moreBefore {
+		if err := idx.replace(ctx, id, before, nil); err != nil {
+			return err
+		}
+	}
+	return idx.replace(ctx, id, change.firstBefore, change.after)
+}
+
 // buildRelationshipUniqueIndex reads every stored relationship of the type
 // (including relationships hidden from reads: one hidden from reads still
 // holds its value) and files the key's namespace population into a private
@@ -328,7 +318,7 @@ func (b *BadgerEngine) buildRelationshipUniqueIndex(ctx context.Context, key rel
 		return nil, err
 	}
 	owned := append([]string(nil), properties...)
-	idx := &relationshipUniqueIndex{key: key, properties: owned, keys: make(map[EdgeID][]interface{}), index: &CompositeIndex{Properties: append([]string(nil), owned...), values: make(map[interface{}][]NodeID), fullIndex: make(map[string][]NodeID), prefixIndex: make(map[string][]NodeID)}}
+	idx := &relationshipUniqueIndex{key: key, properties: owned, index: &CompositeIndex{Properties: append([]string(nil), owned...), values: make(map[interface{}][]NodeID), fullIndex: make(map[string][]NodeID), prefixIndex: make(map[string][]NodeID)}}
 	prefix := key.namespace + ":"
 	for _, existing := range edges {
 		if err := ctx.Err(); err != nil {
@@ -340,7 +330,7 @@ func (b *BadgerEngine) buildRelationshipUniqueIndex(ctx context.Context, key rel
 		if !strings.HasPrefix(string(existing.ID), prefix) {
 			continue
 		}
-		if err := idx.put(ctx, existing); err != nil {
+		if err := idx.replace(ctx, existing.ID, nil, existing); err != nil {
 			return nil, err
 		}
 	}
@@ -395,8 +385,8 @@ func (b *BadgerEngine) relationshipUniqueCandidates(ctx context.Context, edge *E
 }
 
 // relationshipIndexStateTouched reports whether one committed relationship
-// image belongs to key's namespace and relationship type. A cascade deletion
-// carries only the relationship ID, so any index holding it must touch it.
+// image belongs to key's namespace and relationship type, including the
+// before-image supplied by cascade deletion.
 func relationshipIndexStateTouched(key relationshipUniqueIndexKey, id EdgeID, pair commitEntityState[*Edge]) bool {
 	if !strings.HasPrefix(string(id), key.namespace+":") {
 		return false
@@ -407,7 +397,7 @@ func relationshipIndexStateTouched(key relationshipUniqueIndexKey, id EdgeID, pa
 	if pair.before != nil && pair.before.Type == key.relType {
 		return true
 	}
-	return pair.before == nil && pair.after == nil
+	return false
 }
 
 // publishRelationshipIndexMembership shares one committed frame with the
@@ -429,9 +419,16 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 				continue
 			}
 			if build.pending == nil {
-				build.pending = make(map[EdgeID]*Edge)
+				build.pending = make(map[EdgeID]relationshipIndexBuildChange)
 			}
-			build.pending[id] = pair.after
+			change, exists := build.pending[id]
+			if !exists {
+				change.firstBefore = pair.before
+			} else if pair.before != nil {
+				change.moreBefore = append(change.moreBefore, pair.before)
+			}
+			change.after = pair.after
+			build.pending[id] = change
 		}
 	}
 	for _, idx := range set.entries {
@@ -439,13 +436,8 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 			if !relationshipIndexStateTouched(idx.key, id, pair) {
 				continue
 			}
-			edge := pair.after
-			if edge == nil {
-				idx.remove(id)
-			} else {
-				// An accepted write carries that write's lifetime, not a request's.
-				_ = idx.put(context.Background(), edge)
-			}
+			// An accepted write carries that write's lifetime, not a request's.
+			_ = idx.replace(context.Background(), id, pair.before, pair.after)
 		}
 	}
 }

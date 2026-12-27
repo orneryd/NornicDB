@@ -3585,7 +3585,7 @@
       "field": "pkg/storage.CommitBuffer.deletes",
       "class": "write-behind generation contents",
       "func": "pkg/storage.CommitBuffer.addDelete",
-      "pos": "pkg/storage/commit_buffer.go:432"
+      "pos": "pkg/storage/commit_buffer.go:438"
     },
     {
       "field": "pkg/storage.CommitBuffer.deletes",
@@ -3603,31 +3603,31 @@
       "field": "pkg/storage.CommitBuffer.edgeCreateCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:324"
+      "pos": "pkg/storage/commit_buffer.go:330"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeCreateCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.addEdge",
-      "pos": "pkg/storage/commit_buffer.go:415"
+      "pos": "pkg/storage/commit_buffer.go:421"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeDeleteCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:299"
+      "pos": "pkg/storage/commit_buffer.go:305"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeDeleteCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:329"
+      "pos": "pkg/storage/commit_buffer.go:335"
     },
     {
       "field": "pkg/storage.CommitBuffer.ops",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.rotate",
-      "pos": "pkg/storage/commit_buffer.go:804"
+      "pos": "pkg/storage/commit_buffer.go:810"
     },
     {
       "field": "pkg/storage.CompositeEngine.transactionTimeout",
@@ -3753,61 +3753,55 @@
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:606"
+      "pos": "pkg/storage/commit_buffer.go:612"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:609"
+      "pos": "pkg/storage/commit_buffer.go:615"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.drainOne",
+      "pos": "pkg/storage/commit_buffer.go:947"
+    },
+    {
+      "field": "pkg/storage.WriteBehindBuffer.curInterval",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.drainOne",
+      "pos": "pkg/storage/commit_buffer.go:949"
+    },
+    {
+      "field": "pkg/storage.WriteBehindBuffer.curInterval",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.drainOne",
+      "pos": "pkg/storage/commit_buffer.go:952"
+    },
+    {
+      "field": "pkg/storage.WriteBehindBuffer.drainDur",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.drainOne",
+      "pos": "pkg/storage/commit_buffer.go:942"
+    },
+    {
+      "field": "pkg/storage.WriteBehindBuffer.drainDur",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.drainOne",
+      "pos": "pkg/storage/commit_buffer.go:945"
+    },
+    {
+      "field": "pkg/storage.WriteBehindBuffer.drainRate",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
       "pos": "pkg/storage/commit_buffer.go:941"
     },
     {
-      "field": "pkg/storage.WriteBehindBuffer.curInterval",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:943"
-    },
-    {
-      "field": "pkg/storage.WriteBehindBuffer.curInterval",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:946"
-    },
-    {
-      "field": "pkg/storage.WriteBehindBuffer.drainDur",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:936"
-    },
-    {
-      "field": "pkg/storage.WriteBehindBuffer.drainDur",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:939"
-    },
-    {
       "field": "pkg/storage.WriteBehindBuffer.drainRate",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:935"
-    },
-    {
-      "field": "pkg/storage.WriteBehindBuffer.drainRate",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:938"
-    },
-    {
-      "field": "pkg/storage.WriteBehindBuffer.maxDelay",
-      "class": "write-behind scheduling",
-      "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:597"
+      "pos": "pkg/storage/commit_buffer.go:944"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.maxDelay",
@@ -3816,10 +3810,10 @@
       "pos": "pkg/storage/commit_buffer.go:603"
     },
     {
-      "field": "pkg/storage.WriteBehindBuffer.minDelay",
+      "field": "pkg/storage.WriteBehindBuffer.maxDelay",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:594"
+      "pos": "pkg/storage/commit_buffer.go:609"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.minDelay",
@@ -3828,40 +3822,46 @@
       "pos": "pkg/storage/commit_buffer.go:600"
     },
     {
+      "field": "pkg/storage.WriteBehindBuffer.minDelay",
+      "class": "write-behind scheduling",
+      "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
+      "pos": "pkg/storage/commit_buffer.go:606"
+    },
+    {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.Append",
-      "pos": "pkg/storage/commit_buffer.go:711"
+      "pos": "pkg/storage/commit_buffer.go:717"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.AppendCommit",
-      "pos": "pkg/storage/commit_buffer.go:733"
+      "pos": "pkg/storage/commit_buffer.go:739"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.AppendCommit",
-      "pos": "pkg/storage/commit_buffer.go:735"
+      "pos": "pkg/storage/commit_buffer.go:741"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.rotate",
-      "pos": "pkg/storage/commit_buffer.go:807"
+      "pos": "pkg/storage/commit_buffer.go:813"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.targetOps",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:948"
+      "pos": "pkg/storage/commit_buffer.go:954"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.warnState",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.sizingWarningLocked",
-      "pos": "pkg/storage/commit_buffer.go:1790"
+      "pos": "pkg/storage/commit_buffer.go:1796"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.frame",
@@ -4899,7 +4899,7 @@
       "field": "pkg/storage.pendingNodeIndex.pairRevision",
       "class": "publication-order",
       "func": "pkg/storage.WriteBehindBuffer.trackPendingValues",
-      "pos": "pkg/storage/commit_buffer.go:1113"
+      "pos": "pkg/storage/commit_buffer.go:1119"
     },
     {
       "field": "pkg/storage.pendingNodeIndex.pairRevision",
@@ -5109,7 +5109,7 @@
       "field": "pkg/storage.relationshipUniqueIndexSet.generation",
       "class": "publication-order",
       "func": "pkg/storage.BadgerEngine.resetRelationshipUniqueIndexes",
-      "pos": "pkg/storage/badger_relationship_unique_index.go:456"
+      "pos": "pkg/storage/badger_relationship_unique_index.go:448"
     },
     {
       "field": "pkg/storage.relationshipUniqueIndexSet.generation",
