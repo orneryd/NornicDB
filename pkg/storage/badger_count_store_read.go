@@ -107,8 +107,12 @@ func (b *BadgerEngine) readCountStoreAt(ctx context.Context, request CountStoreR
 		// The raw count includes links. Only correct a namespace-local type
 		// count when the same snapshot describes the entire population.
 		// Positional, staged and buffered rows still require normal binding.
-		if request.Kind != CountStoreRelationshipsByType || request.Namespace == "" || request.Scope != nil ||
-			b.writeBehind != nil && (b.writeBehind.opCount != 0 || len(b.writeBehind.draining) != 0) {
+		if request.Kind != CountStoreRelationshipsByType || request.Namespace == "" || request.Scope != nil {
+			return nil
+		}
+		// The buffer read lock pins this decision through the delta read.
+		// Unflushed writes in other namespaces cannot change these links.
+		if _, idle := b.writeBehind.idleReadEpoch(request.Namespace); !idle {
 			return nil
 		}
 		links, complete, err := sparseLinkCount(ctx, txn, request)

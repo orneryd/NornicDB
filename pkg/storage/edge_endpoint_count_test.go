@@ -77,3 +77,42 @@ func TestSparseEndpointCountStaged(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ans.DescribesRows)
 }
+
+func TestSparseEndpointCountBufferedScope(t *testing.T) {
+	ctx := t.Context()
+	db := newReadSnapshotTestEngine(t, true)
+	createEdgeEndpoints(t, db)
+	require.NoError(t, db.CreateEdge(ctx, &Edge{ID: "test:a1", StartNode: "test:a", EndNode: "test:b", Type: "T"}))
+	bufferedWrite(t, db, func(tx *BadgerTransaction) error {
+		return tx.CreateEdge(ctx, &Edge{ID: "test:link", StartNode: "test:b", EndNode: physicalEndpointSlot("test:a1"), Type: "T"})
+	})
+	check := func(certified bool) {
+		t.Helper()
+		ans, err := db.ReadCountStore(ctx, CountStoreReadRequest{Kind: CountStoreRelationshipsByType, Namespace: "test"})
+		require.NoError(t, err)
+		require.Equal(t, certified, ans.DescribesRows)
+		if certified {
+			require.Equal(t, int64(1), ans.Count)
+		}
+	}
+	check(false)
+	require.NoError(t, db.FlushWriteBehind(ctx))
+	check(true)
+	// A pending mutation in another database cannot change this count.
+	other, err := db.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	defer other.Rollback()
+	require.NoError(t, other.SetImplicit(true))
+	require.NoError(t, other.SetNamespace("other"))
+	_, err = other.CreateNode(ctx, &Node{ID: "other:c"})
+	require.NoError(t, err)
+	require.NoError(t, other.Commit())
+	require.Positive(t, db.writeBehind.PendingOps())
+	check(true)
+	bufferedWrite(t, db, func(tx *BadgerTransaction) error {
+		return tx.DeleteEdge(ctx, "test:link")
+	})
+	check(false)
+	require.NoError(t, db.FlushWriteBehind(ctx))
+	check(true)
+}
