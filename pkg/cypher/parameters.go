@@ -579,9 +579,11 @@ var paramRowsKey = paramRowsKeyType{}
 // context.WithValue did.
 type queryParamsContext struct {
 	context.Context
-	params map[string]interface{}
-	once   sync.Once
-	rows   map[string]interface{}
+	params         map[string]interface{}
+	once           sync.Once
+	rows           map[string]interface{}
+	referencesOnce sync.Once
+	references     *listReferenceSet
 }
 
 // Value answers paramsKey and paramRowsKey and defers every other key to

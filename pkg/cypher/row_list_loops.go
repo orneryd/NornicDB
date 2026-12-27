@@ -41,16 +41,28 @@ func rowQuantifierLoop(ctx context.Context, function string, list interface{}, b
 // holds (nil without a predicate) whether an element is kept, project (nil
 // without a projection) its value. An element either can't evaluate leaves
 // the comprehension unresolved.
-func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error)) (interface{}, bool, error) {
+func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error), sources ...map[string]interface{}) (interface{}, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	var budget *rangeResultBudget
 	items := rowListItems(list)
-	if items.progression.step != 0 {
-		budget = newRangeResultBudget(ctx)
+	budget := newRangeResultBudget(ctx, items.progression.step != 0)
+	budget.borrowBindings(sources...)
+	budget.borrowTracked(list)
+	if budget != nil {
+		bytes := int64(valueSlotBytes+sliceHeaderBytes) + int64(len(items.items))*valueSlotBytes
+		if err := budget.hold(bytes, bytes); err != nil {
+			return nil, false, err
+		}
+		budget.spare = int64(len(items.items)) * valueSlotBytes
 	}
 	result := make([]interface{}, 0, len(items.items))
+	var frame *listExpressionMemory
+	if budget != nil {
+		frame = budget.frame
+	}
+	mark := frame.mark()
+	defer frame.release(mark)
 	for item, ok := items.next(); ok; item, ok = items.next() {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
@@ -65,6 +77,7 @@ func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(inter
 				return nil, false, nil
 			}
 			if !kept {
+				frame.release(mark)
 				continue
 			}
 		}
@@ -80,12 +93,18 @@ func rowComprehensionLoop(ctx context.Context, list interface{}, bind func(inter
 				return nil, false, nil
 			}
 		}
+		frame.release(mark)
 		if budget != nil {
-			if err := budget.grow(estimateValueBytes(value) + valueSlotBytes); err != nil {
+			if err := budget.addValue(value, false); err != nil {
 				return nil, false, err
 			}
 		}
 		result = append(result, value)
+		if budget != nil {
+			if err := budget.resizeSpare(result); err != nil {
+				return nil, false, err
+			}
+		}
 	}
 	if budget != nil {
 		budget.noteList(result)
@@ -113,7 +132,7 @@ func rowConditionHolds(condition interface{}, evaluated bool, err error) (bool, 
 // step's operand index when the step has an append plan (nil: none). A
 // step, operand or predicate that can't be evaluated leaves the form
 // unresolved.
-func rowReduceLoop(ctx context.Context, form reduceForm, accumulator, listValue interface{}, scope map[string]interface{}, step, predicate func() (interface{}, bool, error), term func(index int) (interface{}, bool, error)) (interface{}, bool, error) {
+func rowReduceLoop(ctx context.Context, form reduceForm, accumulator, listValue interface{}, scope map[string]interface{}, step, predicate func() (interface{}, bool, error), term func(index int) (interface{}, bool, error), sources ...map[string]interface{}) (interface{}, bool, error) {
 	bind := func(evaluate func() (interface{}, bool, error)) func(accumulator, item interface{}) (interface{}, error) {
 		return func(accumulator, item interface{}) (interface{}, error) {
 			// A reduce over a long list evaluates its step once per element, and
@@ -138,10 +157,10 @@ func rowReduceLoop(ctx context.Context, form reduceForm, accumulator, listValue 
 		}}
 	}
 	items := rowListItems(listValue)
-	var budget *rangeResultBudget
-	if items.progression.step != 0 {
-		budget = newRangeResultBudget(ctx)
-	}
+	budget := newRangeResultBudget(ctx, items.progression.step != 0)
+	budget.borrowBindings(sources...)
+	budget.borrowTracked(listValue)
+	budget.borrowTracked(accumulator)
 	result, err := runReduceItems(form, accumulator, items, bind(step), bind(predicate), appender, budget)
 	if err == errRowArgumentUnresolved {
 		return nil, false, nil

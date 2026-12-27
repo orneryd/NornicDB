@@ -7,12 +7,13 @@ import (
 	"math"
 	"strings"
 	"unicode"
+	"unsafe"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 )
 
-// Bound a single eager range result even when transaction budgeting is off.
+// Bound eager range-derived results before allowing unbounded allocation.
 const maxMaterializedRangeBytes = 64 << 20
 
 func evaluateCypherRange(ctx context.Context, arguments []interface{}) ([]interface{}, error) {
@@ -37,8 +38,9 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 	if bytes > maxMaterializedRangeBytes {
 		return nil, rangeMaterializationLimitError(bytes)
 	}
-	scope := memoryScopeFromContext(ctx)
-	if err := scope.grow(bytes); err != nil {
+	budget := newRangeResultBudget(ctx)
+	scope := budget.scope
+	if err := budget.hold(bytes, bytes); err != nil {
 		return nil, err
 	}
 	values := make([]interface{}, int(length))
@@ -47,7 +49,7 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 		if index%readProjectionCancellationInterval == 0 {
 			if err := ctx.Err(); err != nil {
 				if scope != nil {
-					scope.give(bytes)
+					budget.close()
 				}
 				return nil, err
 			}
@@ -55,6 +57,7 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 		values[index] = value
 		index++
 	}
+	budget.identity = listValueIdentity(values)
 	if scope != nil && len(values) >= knownListMin {
 		scope.tracker.noteList(values, bytes)
 	}
@@ -375,32 +378,169 @@ func materializeRowList(ctx context.Context, list interface{}) (interface{}, boo
 	return list, true, nil
 }
 
-// A streaming consumer never charges for an input list it didn't build.
-// Charge output values as comprehensions and list-producing reductions keep them.
+// rangeResultBudget counts a loop's retained result. The fixed ceiling counts
+// newly retained payloads; values borrowed from live inputs keep their owner.
 type rangeResultBudget struct {
-	scope *memoryScope
-	bytes int64
+	scope            *memoryScope
+	frame            *listExpressionMemory
+	bytes            int64
+	own              int64
+	spare            int64
+	bounded          bool
+	borrowed         listBorrowedValues
+	borrowedReady    bool
+	identity         unsafe.Pointer
+	parameterContext context.Context
+	sourceBindings   map[string]interface{}
 }
 
-func newRangeResultBudget(ctx context.Context) *rangeResultBudget {
-	return &rangeResultBudget{scope: memoryScopeFromContext(ctx)}
+func newRangeResultBudget(ctx context.Context, bounded ...bool) *rangeResultBudget {
+	scope := memoryScopeFromContext(ctx)
+	limit := len(bounded) == 0 || bounded[0]
+	if scope == nil && !limit {
+		return nil
+	}
+	frame, _ := ctx.Value(listExpressionMemoryKey{}).(*listExpressionMemory)
+	b := &rangeResultBudget{scope: scope, frame: frame, bounded: limit, parameterContext: ctx}
+	if len(getParamsFromContext(ctx)) == 0 {
+		b.borrowedReady = true
+		b.parameterContext = nil
+	}
+	if frame != nil {
+		frame.budgets = append(frame.budgets, b)
+	}
+	return b
 }
-
-func (b *rangeResultBudget) grow(bytes int64) error {
-	if bytes > maxMaterializedRangeBytes-b.bytes {
-		return rangeMaterializationLimitError(bytes)
+func (b *rangeResultBudget) close() {
+	if b.scope != nil && b.bytes > 0 {
+		b.scope.give(b.bytes)
 	}
-	if err := b.scope.grow(bytes); err != nil {
-		return err
+	b.bytes = 0
+}
+func (b *rangeResultBudget) hold(bytes, own int64) error {
+	if b.bounded && own > maxMaterializedRangeBytes {
+		return memoryLimitExceededError(transactionMemoryLimitCode, own-b.own, max(maxMaterializedRangeBytes, b.own), b.own, "range() materialization")
 	}
-	b.bytes += bytes
+	if delta := bytes - b.bytes; delta > 0 {
+		if err := b.scope.grow(delta); err != nil {
+			return err
+		}
+	} else if delta < 0 && b.scope != nil {
+		b.scope.give(-delta)
+	}
+	b.bytes, b.own = bytes, own
 	return nil
 }
-
 func (b *rangeResultBudget) noteList(values []interface{}) {
+	b.identity = listValueIdentity(values)
 	if b.scope != nil && len(values) >= knownListMin {
-		b.scope.tracker.noteList(values, b.bytes)
+		b.scope.tracker.noteList(values, estimateOwnedValueBytes(values, 0, nil))
 	}
+}
+func (b *rangeResultBudget) borrowTracked(value interface{}) {
+	if b == nil || b.frame == nil {
+		return
+	}
+	identity := listValueIdentity(value)
+	for _, owner := range b.frame.budgets {
+		if owner != b && identity != nil && owner.identity == identity {
+			b.borrow(value)
+			return
+		}
+	}
+}
+
+// borrowBindings keeps the immutable outer scope, never the loop's mutable locals.
+// Its graph is visited only when the loop actually retains a reference value.
+func (b *rangeResultBudget) borrowBindings(sources ...map[string]interface{}) {
+	if b != nil && len(sources) > 0 && len(sources[0]) > 0 {
+		b.sourceBindings = sources[0]
+	}
+}
+func (b *rangeResultBudget) initializeBorrowed(value interface{}) {
+	if b.sourceBindings != nil && listValueIdentity(value) != nil {
+		if !b.borrowedReady {
+			b.borrowed.parameters = parameterReferenceValues(b.parameterContext)
+			b.borrowedReady = true
+			b.parameterContext = nil
+		}
+		for _, source := range b.sourceBindings {
+			if _, borrowed := b.borrowed.valueBytes(source); borrowed || listValueIdentity(source) == nil {
+				continue
+			}
+			if b.borrowed.local == nil {
+				b.borrowed.local = &listReferenceSet{}
+			}
+			b.borrowed.local.add(source, 0)
+		}
+		if b.borrowed.local != nil {
+			b.borrowed.local.prepare()
+		}
+		b.sourceBindings = nil
+	}
+
+	if !b.borrowedReady && listValueIdentity(value) != nil {
+		b.borrowed.parameters = parameterReferenceValues(b.parameterContext)
+		b.borrowedReady = true
+		b.parameterContext = nil
+	}
+}
+func (b *rangeResultBudget) borrow(value interface{}) {
+	if b != nil {
+		b.initializeBorrowed(value)
+		if b.borrowedReady {
+			if b.borrowed.local == nil {
+				b.borrowed.local = &listReferenceSet{}
+			}
+			b.borrowed.local.add(value, 0)
+			b.borrowed.local.prepare()
+		}
+	}
+}
+func (b *rangeResultBudget) addValue(value interface{}, spread bool) error {
+	b.initializeBorrowed(value)
+	if spread {
+		if list, ok := valueconvert.ReadList(value); ok {
+			bytes := int64(0)
+			for i := 0; i < list.Len(); i++ {
+				bytes += estimateOwnedValueBytes(list.At(i), 0, &b.borrowed) + 8
+			}
+			return b.hold(b.bytes+bytes, b.own+bytes)
+		}
+	}
+	bytes := estimateOwnedValueBytes(value, 0, &b.borrowed) + 8
+	return b.hold(b.bytes+bytes, b.own+bytes)
+}
+func (b *rangeResultBudget) holdValue(value interface{}) error {
+	b.initializeBorrowed(value)
+	bytes := estimateOwnedValueBytes(value, 0, &b.borrowed)
+	b.spare = 0
+	if list, ok := value.([]interface{}); ok {
+		if _, borrowed := b.borrowed.valueBytes(value); !borrowed {
+			b.spare = int64(cap(list)-len(list)) * valueSlotBytes
+		}
+	}
+	return b.hold(bytes, bytes)
+}
+
+// copyBudget admits a new list backing array before allocation. Payloads
+// referenced by its elements keep their existing parameter/source owners.
+func (b *rangeResultBudget) copyBudget(values []interface{}, capacity int) (int64, error) {
+	bytes := int64(valueSlotBytes+sliceHeaderBytes) + int64(capacity-len(values))*valueSlotBytes
+	for _, value := range values {
+		bytes += estimateOwnedValueBytes(value, 0, &b.borrowed) + 8
+	}
+	// Scope charges include overlapping arrays; the result ceiling already
+	// reserves headroom for a copy, so it counts the retained result once.
+	return bytes, b.hold(b.bytes+bytes, bytes)
+}
+func (b *rangeResultBudget) resizeSpare(values []interface{}) error {
+	spare := int64(cap(values)-len(values)) * valueSlotBytes
+	if err := b.hold(b.bytes+spare-b.spare, b.own+spare-b.spare); err != nil {
+		return err
+	}
+	b.spare = spare
+	return nil
 }
 
 // The context evaluator keeps its entity and path bindings in its callback;

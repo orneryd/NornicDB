@@ -247,10 +247,6 @@
     "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets.",
     "sha256": "db089cb920dc122b6d2ea001b351ad911371778dc05c20c3980bd0637e2f5e81"
   },
-  "pkg/cypher/reduce_form.go:runReduceItems": {
-    "reason": "The fold accounts for the backing capacity of an already evaluated accumulator. It only reads the length or capacity of known carriers and leaves input admission and coercion with the shared readers. The append optimization still requires its own ordinary list representation before mutating storage.",
-    "sha256": "d003ae0145a66e48b6f61cf967690f85651b2b120bd21a8084d5a4a508210c30"
-  },
   "pkg/cypher/relationship_merge_identity.go:relationshipMergeIdentityContainsNaN": {
     "reason": "Existing storage/identity/comparison-key contract, distinct from generic coordinate reading; do not change adjudicated equivalence or physical write detection.",
     "sha256": "834b2b512012d0818184deb385a7ec8a68e08012c7ec449cc6e4620f146ef60d"
@@ -335,10 +331,6 @@
     "reason": "#1618 retained-memory accounting specializes fixed-width scalar footprints, then delegates other carriers to the shared estimator. It sizes representations without interpreting or converting numeric values.",
     "sha256": "e19ffe8709605980eb0a9a07653c9281b358947a8e386674913c7186849b03e7"
   },
-  "pkg/cypher/transaction_memory_estimate.go:estimateValueBytesAt": {
-    "reason": "#1618 retained-memory layout counts scalar slots, container capacities and entity references. Native slice element widths are physical memory sizes, not generic list or numeric conversions.",
-    "sha256": "a093cb44807fedb430000195545a320cf9982c2d9cd12226f887b77f274a77a3"
-  },
   "pkg/cypher/transaction_memory_estimate.go:value": {
     "reason": "#1618 row accounting identifies shared native slice/map backing storage so retained memory is counted once per column. It preserves carriers and reads their identity, not their numeric/list values.",
     "sha256": "1fdfcded1375829cb2a18a49787d3d5a21232dd0d15d3dd7510b1cbd1dbc3185"
@@ -366,5 +358,13 @@
   "pkg/cypher/static_operator_types.go:staticParameterOperand": {
     "reason": "Classifies parameter types without converting byte arrays to numeric input; runtime consumers retain byte-array type errors.",
     "sha256": "3b76631a1008c7fb64fc0aa8eaa3578a0ad602d02c82e5c2f361fea1116a954a"
+  },
+  "pkg/cypher/list_borrowed_values.go:add": {
+    "reason": "Walks reference carriers to record allocation identity and containment, without numeric conversion or element interpretation.",
+    "sha256": "9b6236541da8f86f9e4d12e7ec553ecbafd8089804867bfdac22a085ec9d77e8"
+  },
+  "pkg/cypher/transaction_memory_estimate.go:estimateRetainedValueBytes": {
+    "reason": "Estimates canonical retained layout; borrowed storage retains only its value headers because the source owner retains the payload.",
+    "sha256": "89c7c9eddd44faa5ae7e7d68f9865c9a82b375d2ca0a294f2bfb02405502a8e3"
   }
 }
