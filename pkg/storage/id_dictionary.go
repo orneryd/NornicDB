@@ -908,6 +908,10 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 		var nodePending, edgePending int64
 		var maxStamp uint64
 		for _, kind := range [2]byte{freelistKindNode, freelistKindEdge} {
+			next := &d.nextNode
+			if kind == freelistKindEdge {
+				next = &d.nextEdge
+			}
 			prefix := []byte{prefixIDFreelist, kind}
 			flOpts := badgerIteratorOptions()
 			flOpts.Prefix = prefix
@@ -918,6 +922,11 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 				if key := flIt.Item().Key(); len(key) == 1+1+8+8 {
 					if stamp := binary.BigEndian.Uint64(key[2:10]); stamp > maxStamp {
 						maxStamp = stamp
+					}
+					// Retired entities have no forward entry; the freelist retains
+					// the evidence that this number has already been allocated.
+					if num := binary.BigEndian.Uint64(key[10:]); num > next.Load() {
+						next.Store(num)
 					}
 				}
 			}
