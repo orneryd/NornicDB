@@ -11,9 +11,11 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	"github.com/orneryd/nornicdb/pkg/memory"
 )
 
-// Bound eager range-derived results before allowing unbounded allocation.
+// Keep the 64 MiB fast path. Larger eager results reserve at most half the
+// runtime headroom they would leave without their own retained allocation.
 const maxMaterializedRangeBytes = 64 << 20
 
 func evaluateCypherRange(ctx context.Context, arguments []interface{}) ([]interface{}, error) {
@@ -36,7 +38,9 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 	}
 	bytes := int64(length)*bytesPerValue + listOverhead
 	if bytes > maxMaterializedRangeBytes {
-		return nil, rangeMaterializationLimitError(bytes)
+		if ceiling := rangeCeiling(0); bytes > ceiling {
+			return nil, memoryLimitExceededError(transactionMemoryLimitCode, bytes, ceiling, 0, "range() materialization")
+		}
 	}
 	budget := newRangeResultBudget(ctx)
 	scope := budget.scope
@@ -65,7 +69,26 @@ func (sequence cypherRange) materialize(ctx context.Context) ([]interface{}, err
 }
 
 func rangeMaterializationLimitError(bytes int64) error {
-	return memoryLimitExceededError(transactionMemoryLimitCode, bytes, maxMaterializedRangeBytes, 0, "range() materialization")
+	return memoryLimitExceededError(transactionMemoryLimitCode, bytes, rangeCeiling(0), 0, "range() materialization")
+}
+
+// rangeCeilingFor is overflow-safe admission arithmetic. Capping the credit
+// at half the runtime limit avoids over-crediting owned estimates that a GC
+// has not yet included in its live-heap sample. An absent limit keeps 64 MiB.
+func rangeCeilingFor(owned, headroom, limit int64) int64 {
+	if headroom < 0 || limit == math.MaxInt64 {
+		return maxMaterializedRangeBytes
+	}
+	owned = max(owned, 0)
+	ceiling := headroom/2 + owned/2 + (headroom%2+owned%2)/2
+	return max(maxMaterializedRangeBytes, min(ceiling, limit/2))
+}
+func rangeCeiling(owned int64) int64 {
+	headroom := memory.RuntimeLiveHeapHeadroom()
+	if headroom < 0 {
+		return maxMaterializedRangeBytes
+	}
+	return rangeCeilingFor(owned, headroom, memory.RuntimeBudget().Limit)
 }
 
 type cypherRange struct{ start, end, step int64 }
@@ -387,6 +410,7 @@ type rangeResultBudget struct {
 	own              int64
 	spare            int64
 	bounded          bool
+	ceiling          int64
 	borrowed         listBorrowedValues
 	borrowedReady    bool
 	identity         unsafe.Pointer
@@ -401,7 +425,7 @@ func newRangeResultBudget(ctx context.Context, bounded ...bool) *rangeResultBudg
 		return nil
 	}
 	frame, _ := ctx.Value(listExpressionMemoryKey{}).(*listExpressionMemory)
-	b := &rangeResultBudget{scope: scope, frame: frame, bounded: limit, parameterContext: ctx}
+	b := &rangeResultBudget{scope: scope, frame: frame, bounded: limit, ceiling: maxMaterializedRangeBytes, parameterContext: ctx}
 	if len(getParamsFromContext(ctx)) == 0 {
 		b.borrowedReady = true
 		b.parameterContext = nil
@@ -418,8 +442,13 @@ func (b *rangeResultBudget) close() {
 	b.bytes = 0
 }
 func (b *rangeResultBudget) hold(bytes, own int64) error {
-	if b.bounded && own > maxMaterializedRangeBytes {
-		return memoryLimitExceededError(transactionMemoryLimitCode, own-b.own, max(maxMaterializedRangeBytes, b.own), b.own, "range() materialization")
+	if b.bounded && own > b.ceiling {
+		ceiling := rangeCeiling(b.own)
+		if own > ceiling {
+			return memoryLimitExceededError(transactionMemoryLimitCode, own-b.own, max(ceiling, b.own), b.own, "range() materialization")
+		}
+		// Re-observe pressure after no more than another 64 MiB of growth.
+		b.ceiling = min(ceiling, own+maxMaterializedRangeBytes)
 	}
 	if delta := bytes - b.bytes; delta > 0 {
 		if err := b.scope.grow(delta); err != nil {
