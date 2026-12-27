@@ -263,11 +263,15 @@ func rangeOperandCall(expression string) (functionCallFacts, int, bool) {
 		offset += len(expression) - len(strings.TrimLeftFunc(expression[1:], unicode.IsSpace))
 		expression = inner
 	}
-	if len(expression) < len("range()") || !equalFoldASCII(expression[:len("range")], "range") {
+	open := strings.IndexByte(expression, '(')
+	if open <= 0 {
+		return functionCallFacts{}, 0, false
+	}
+	if name, ok := canonicalCallableName(expression[:open]); !ok || !equalFoldASCII(name, "range") {
 		return functionCallFacts{}, 0, false
 	}
 	var call functionCallFacts
-	if !inspectFunctionCall(expression, qualifiedFunctionCall, "", &call) || !equalFoldASCII(call.name, "range") {
+	if !inspectFunctionCall(expression, qualifiedFunctionCall, "", &call) {
 		return functionCallFacts{}, 0, false
 	}
 	return call, offset, true
