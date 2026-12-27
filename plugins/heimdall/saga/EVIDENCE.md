@@ -124,6 +124,53 @@ relationships. Evaluate operand and plan correctness before answer
 formatting. Run the same plan against swapped, absent, or unauthorized
 records without substituting values from the question.
 
+## Fourth experiment: operation selection and checked execution
+
+`TestSAGAPlanExecutionPilot` fits a four-way cosine nearest-centroid head
+(`unknown`, `earlier`, `sum`, `follow`) on 12 pooled question features from
+the frozen native model. Training labels name only the operation. The
+head sees no records or answer values. A fixed 0.01 top-two margin rejects
+low-separation predictions; it is not a calibrated confidence estimate.
+An independent exact-name control binds operand references to two held-out
+fixture keys. This does not test learned entity linking.
+
+The fixture uses NornicDB's Cypher executor over namespaced memory storage.
+A typed plan selects from fixed read-only statements. It cannot specify
+Cypher, a database name, arithmetic input, or an answer value. One fixed
+query resolves both operands or the entire two-hop path. Go compares
+strict ISO dates; the pinned in-process Lean library adds two bounded
+integers read from the graph. The experiment checks operation, operands,
+answer or abstention, and an independently supplied oracle plan.
+
+The fixture checks read authorization before and after querying using a
+test resolver. `TestPlanFixtureGuards` covers denial before I/O, revocation
+before arithmetic, missing and duplicate references, ill-typed data, and
+ambiguous graph paths. This is a policy fixture, not an HTTP RBAC test or a
+deployed tool. The pilot also changes graph records and reruns the same
+plans without retraining. Unrelated held-out prompts probe false execution.
+
+Run as above with `-test.run '^(TestSAGAPlanExecutionPilot|TestPlanFixtureGuards)$'`
+and set `SAGA_ARITHMETIC_LIBRARY` to the shared library built from the
+[pinned Lean arithmetic toolchain](arithmetic/README.md). The guard test
+alone uses a recording stub for the arithmetic handoff.
+
+On Radeon VII/Vulkan, the raw head ranked the correct operation first on
+8/8 questions, but every margin fell below 0.01, so it answered 0/6 supported
+requests. An exploratory follow-up used the same holdout, normalized
+each question vector, and subtracted the mean of the 12 training vectors.
+At the same threshold this got 7/8 plans and 5/6 supported answers right,
+with no reads for the two unsupported requests. Both heads bound 8/8
+operand sets by exact name. The centered head mislabeled one sum question
+as a two-hop traversal; its two operands did not satisfy that operation's
+arity, so the executor refused it instead of answering.
+
+The centered head got 5/6 after the database-only update; the oracle plan
+got 6/6 before and after. Holding the fitted two-loop head fixed, the
+one-loop and one-expert controls each got 5/6 before the update. These
+results show that the executor can compose verified data for the supplied
+plans. They do not establish a calibrated selector or a benefit from depth.
+Use a fresh split for the next tuning comparison.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the
