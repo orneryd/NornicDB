@@ -2186,51 +2186,63 @@ func (sm *SchemaManager) PropertyIndexDelete(label, property string, nodeID Node
 // the value indexed or it doesn't) and the executor still applies the rest
 // of the pattern's filter on the returned candidates.
 func (sm *SchemaManager) PropertyIndexLookupAnyLabel(ctx context.Context, property string, value interface{}) ([]NodeID, error) {
+	ids, _, err := sm.PropertyIndexLookupAnyLabelAvailable(ctx, property, value)
+	return ids, err
+}
+
+// PropertyIndexLookupAnyLabelAvailable distinguishes a complete union (including
+// an empty one) from unavailable postings. If any selected index is retired or
+// incomplete, callers must scan their graph view instead of using a partial union.
+func (sm *SchemaManager) PropertyIndexLookupAnyLabelAvailable(ctx context.Context, property string, value interface{}) ([]NodeID, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	valueKey, ok, err := indexValueKey(ctx, value)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !ok {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 	if err := sm.mu.RLockContext(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	indexes := make([]*PropertyIndex, 0, 2)
 	for _, idx := range sm.compositeIndexes {
 		if err := ctx.Err(); err != nil {
 			sm.mu.RUnlock()
-			return nil, err
+			return nil, false, err
 		}
 		if idx == nil || len(idx.Properties) != 1 || idx.Properties[0] != property {
 			continue
 		}
 		if idx.unfilled.Load() {
 			sm.mu.RUnlock()
-			return nil, nil
+			return nil, false, nil
 		}
 		indexes = append(indexes, idx)
 	}
 	sm.mu.RUnlock()
 	view, source, err := sm.beginPendingRead(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer endPendingRead(source)
 	var ids []NodeID
 	for _, idx := range indexes {
-		ids, _, err = idx.lookupLocked(ctx, view, ids, property, valueKey, false)
+		var answered bool
+		ids, answered, err = idx.lookupLocked(ctx, view, ids, property, valueKey, true)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !answered {
+			return nil, false, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return ids, nil
+	return ids, len(indexes) > 0, nil
 }
 
 // lookupLocked appends the index's node IDs for valueKey to out, merged with
@@ -2239,6 +2251,10 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 	pending := view.valueMatchSet(idx.Label, property, valueKey)
 	if err := idx.mu.RLockContext(ctx); err != nil {
 		return nil, false, err
+	}
+	if idx.dropped.Load() {
+		idx.mu.RUnlock()
+		return nil, false, nil
 	}
 	if requireComplete && idx.incompleteValues != nil {
 		if _, incomplete := idx.incompleteValues[valueKey]; incomplete {
