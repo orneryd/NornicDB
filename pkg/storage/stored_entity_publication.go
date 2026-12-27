@@ -100,7 +100,7 @@ func (v storedEntityView) node(ctx context.Context, b *BadgerEngine, id NodeID) 
 	return b.loadNodeEmbeddingState(v.read, node, id, true)
 }
 
-func (v storedEntityView) edge(ctx context.Context, b *BadgerEngine, id EdgeID) (*Edge, error) {
+func (v storedEntityView) edge(ctx context.Context, b *BadgerEngine, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
 	if v.absent {
 		return nil, nil
 	}
@@ -108,7 +108,7 @@ func (v storedEntityView) edge(ctx context.Context, b *BadgerEngine, id EdgeID) 
 	if err != nil {
 		return nil, err
 	}
-	edge, _, err := b.readStoredEdgeImage(v.read, state, id)
+	edge, _, err := b.readStoredEdgeImage(v.read, state, id, projection...)
 	return edge, err
 }
 

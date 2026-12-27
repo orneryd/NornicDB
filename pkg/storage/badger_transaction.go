@@ -1464,8 +1464,12 @@ func (tx *BadgerTransaction) scanCommittedEmbeddingKeysLocked(ctx context.Contex
 // from reads still connects its endpoints, and a delete that skipped it left
 // it dangling. Bodies come from the stored records, as the engine's own
 // cascade reads them (nodeDeletionEdges).
-func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID NodeID) ([]*Edge, error) {
+func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID NodeID, headers bool) ([]*Edge, error) {
 	var edges []*Edge
+	var projection []compactEdgeProjection
+	if headers {
+		projection = []compactEdgeProjection{{AnyEndpoints: true, Include: map[string]struct{}{}}}
+	}
 	listed := make(map[EdgeID]struct{})
 	include := func(edge *Edge) {
 		listed[edge.ID] = struct{}{}
@@ -1509,7 +1513,7 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 	// A node whose write lock is held reads committed incidence after a
 	// later commit as well (NOR-213), including during delete preparation.
 	if tx.engine.writeBehind != nil || tx.readsLockedAdjacencyLatestLocked(nodeID) {
-		incident, err := readAdjacentEdges(ctx, tx.engine, AdjacentEdgeRead{Direction: AdjacentBoth, Node: nodeID}, nil, storedRead)
+		incident, err := readAdjacentEdges(ctx, tx.engine, AdjacentEdgeRead{Direction: AdjacentBoth, Node: nodeID, Headers: headers}, nil, storedRead)
 		if err != nil {
 			return nil, err
 		}
@@ -1557,7 +1561,7 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 			if skip(edgeID) {
 				continue
 			}
-			edge, err := tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, edgeID)
+			edge, err := tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, edgeID, projection...)
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
@@ -1752,7 +1756,7 @@ func (tx *BadgerTransaction) IncidentEdges(ctx context.Context, nodeID NodeID) (
 	if err := tx.pinNamespaceFromIDLocked(string(nodeID)); err != nil {
 		return nil, err
 	}
-	edges, err := tx.incidentEdgesLocked(ctx, nodeID)
+	edges, err := tx.incidentEdgesLocked(ctx, nodeID, false)
 	if err != nil {
 		return nil, err
 	}

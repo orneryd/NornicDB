@@ -1,6 +1,9 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"github.com/dgraph-io/badger/v4"
+)
 
 // prepareCascadeIndexProjection selects only the predecessor values owned by
 // retained or building equality indexes. Open deletes keep IDs/facts instead of
@@ -28,6 +31,7 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 	}
 	release := set.registration.RUnlock
 	indexed := make(map[string]map[string]struct{})
+	selected := make(map[string]struct{})
 	add := func(key relationshipUniqueIndexKey, properties []string) {
 		if key.namespace != tx.namespace {
 			return
@@ -39,6 +43,7 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 		}
 		for _, property := range properties {
 			names[property] = struct{}{}
+			selected[property] = struct{}{}
 		}
 	}
 	if err := set.mu.RLockContext(ctx); err != nil {
@@ -59,11 +64,14 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 	// against the pinned cut before projection. A post-snapshot neighbor
 	// refuses the cascade even when it was subsequently locked as current.
 	// Acknowledged buffered predecessors keep their existing overlay authority.
-	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx}, acknowledged: tx.engine.writeBehind}
+	// Each item is decoded before the next lookup; keep physical-read scratch
+	// for this projection only, not for the open transaction lifetime.
+	var point badger.PointReader
+	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, point: &point}, acknowledged: tx.engine.writeBehind}
 	images := make(map[EdgeID]*Edge)
 	seen := make(map[EdgeID]struct{})
 	for _, op := range operations {
-		for _, id := range op.DeletedEdgeIDs {
+		for position, id := range op.DeletedEdgeIDs {
 			if err := ctx.Err(); err != nil {
 				release()
 				return nil, func() {}, err
@@ -72,7 +80,15 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 				continue
 			}
 			seen[id] = struct{}{}
-			edge, err := before.edge(ctx, tx.engine, id)
+			properties := selected
+			typeKnown := position < len(op.DeletedEdgeFacts) && op.DeletedEdgeFacts[position].EdgeID == id
+			if typeKnown {
+				properties = indexed[op.DeletedEdgeFacts[position].Type]
+				if properties == nil {
+					properties = map[string]struct{}{} // header only, not all properties
+				}
+			}
+			edge, err := before.edge(ctx, tx.engine, id, compactEdgeProjection{AnyEndpoints: true, Include: properties})
 			if err != nil {
 				release()
 				return nil, func() {}, err
@@ -80,12 +96,27 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 			if edge == nil {
 				continue
 			}
-			properties := indexed[edge.Type]
+			properties = indexed[edge.Type]
 			if len(properties) == 0 {
 				continue
 			}
-			image := &Edge{ID: id, Type: edge.Type, Properties: copySelectedEmbeddingProperties(edge.Properties, properties, nil)}
-			images[id] = image
+			// A prior own-write may have changed the cascade fact's type. The
+			// stored predecessor header decides which index owns its old values.
+			if typeKnown && edge.Type != op.DeletedEdgeFacts[position].Type {
+				edge, err = before.edge(ctx, tx.engine, id, compactEdgeProjection{AnyEndpoints: true, Include: properties})
+				if err != nil {
+					release()
+					return nil, func() {}, err
+				}
+			}
+			// The canonical projected reader returns an owned image. Remove keys
+			// selected only for other relationship types without copying values again.
+			for name := range edge.Properties {
+				if _, keep := properties[name]; !keep {
+					delete(edge.Properties, name)
+				}
+			}
+			images[id] = edge
 		}
 	}
 	return images, release, nil

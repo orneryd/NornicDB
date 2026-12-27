@@ -70,7 +70,7 @@ func (b *BadgerEngine) executeNodeDeletion(ctx context.Context, w kvWriter, id N
 	}
 	var incident []*Edge
 	if isStaged {
-		incident, err = tx.incidentEdgesLocked(ctx, id)
+		incident, err = tx.incidentEdgesLocked(ctx, id, true)
 	} else {
 		incident, err = b.nodeDeletionEdges(raw, id)
 	}
