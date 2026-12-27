@@ -429,6 +429,8 @@ type lifecycleWrite struct {
 	// with; a change by the time it finishes means stored token meanings were
 	// replaced and the identity cut must advance.
 	bindingDomain uint64
+	// releaseGuard releases a caller's outer admission before notifications.
+	releaseGuard func()
 }
 
 // beginLifecycleWrite admits a write that replaces or removes stored state
@@ -440,21 +442,26 @@ type lifecycleWrite struct {
 // deletes: a transaction open across it that writes there fails its commit
 // (prefixDroppedSince). finish, deferred by the caller, releases everything
 // and then delivers the notifications of the drained commits and of the
-// write itself, after every lock.
-func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string) (lifecycleWrite, error) {
+// write itself, after every lock. If the caller supplies a pre-held guard,
+// failed admission and finish both release it before notifying listeners.
+func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string, releaseGuard func()) (lifecycleWrite, error) {
+	l := lifecycleWrite{releaseGuard: releaseGuard}
 	if err := b.writeBarrier.LockContext(ctx); err != nil {
+		l.completeNotification()
 		return lifecycleWrite{}, err
 	}
 	if err := b.ensureOpen(true); err != nil {
 		b.writeBarrier.Unlock()
+		l.completeNotification()
 		return lifecycleWrite{}, err
 	}
-	l := lifecycleWrite{b: b, held: b.queueCommitNotification(&commitNotification{})}
+	l.b = b
+	l.held = b.queueCommitNotification(&commitNotification{})
 	if w := b.writeBehind; w != nil {
 		if err := w.order.lockContext(ctx, &allOrderStripes, true); err != nil {
 			// lockContext already released any partial stripe acquisition.
 			b.writeBarrier.Unlock()
-			b.completeCommitNotification(l.held)
+			l.completeNotification()
 			return lifecycleWrite{}, err
 		}
 		if err := w.flushContext(ctx, false, false); err != nil {
@@ -486,7 +493,7 @@ func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string) 
 // commit with a retryable conflict, as across a prefix delete
 // (prefixDroppedSince).
 func (b *BadgerEngine) beginMaintenanceWrite(ctx context.Context, scope []string) (lifecycleWrite, error) {
-	l, err := b.beginLifecycleWrite(ctx, "")
+	l, err := b.beginLifecycleWrite(ctx, "", nil)
 	if err != nil {
 		return l, err
 	}
@@ -535,7 +542,16 @@ func (l lifecycleWrite) finish() {
 		w.order.unlock(&allOrderStripes, true)
 	}
 	l.b.writeBarrier.Unlock()
-	l.b.completeCommitNotification(l.held)
+	l.completeNotification()
+}
+
+func (l lifecycleWrite) completeNotification() {
+	if l.releaseGuard != nil {
+		l.releaseGuard()
+	}
+	if l.b != nil {
+		l.b.completeCommitNotification(l.held)
+	}
 }
 
 // prefixDrops records the prefix deletes (beginLifecycleWrite): per prefix,

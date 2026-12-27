@@ -273,9 +273,8 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	if err := b.mvccPruneMu.LockContext(ctx); err != nil {
 		return err
 	}
-	defer b.mvccPruneMu.Unlock()
 
-	lifecycle, err := b.beginLifecycleWrite(ctx, "")
+	lifecycle, err := b.beginLifecycleWrite(ctx, "", b.mvccPruneMu.Unlock)
 	if err != nil {
 		if errors.Is(err, ErrStorageClosed) {
 			return localizedError(localization.StorageClientStorageClosed(), ErrStorageClosed)
@@ -459,7 +458,7 @@ func (b *BadgerEngine) deleteByPrefixContext(ctx context.Context, prefix string)
 	// Every write acknowledged before the delete is applied first, no write
 	// runs during it, and a transaction open across it that writes under the
 	// prefix fails its commit (beginLifecycleWrite).
-	lifecycle, err := b.beginLifecycleWrite(ctx, prefix)
+	lifecycle, err := b.beginLifecycleWrite(ctx, prefix, nil)
 	if err != nil {
 		return 0, 0, err
 	}

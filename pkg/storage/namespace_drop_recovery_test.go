@@ -187,7 +187,7 @@ func TestNamespaceDropIntentUsesAtomicLargeWriter(t *testing.T) {
 	b := newTestEngine(t)
 	defer b.Close()
 	ctx := context.Background()
-	lease, err := b.beginLifecycleWrite(ctx, "")
+	lease, err := b.beginLifecycleWrite(ctx, "", nil)
 	require.NoError(t, err)
 	defer lease.finish()
 	intent := &namespaceDropIntent{namespace: "large", nodes: make(map[uint64]struct{}), edges: make(map[uint64]struct{})}
