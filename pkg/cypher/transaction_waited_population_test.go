@@ -12,6 +12,31 @@ import (
 // A write must not persist a count that omits a peer's matching insertion
 // after the transaction waits for and uses a key from the peer's commit.
 func TestWaitedMergeDoesNotStoreOutdatedPopulation(t *testing.T) {
+	testMergeDoesNotStoreOutdatedPopulation(t, true)
+}
+
+// The same check applies when the other transaction committed before MERGE
+// acquired the key. The lock can admit the newer holder without a wait.
+func TestUnwaitedMergeDoesNotStoreOutdatedPopulation(t *testing.T) {
+	testMergeDoesNotStoreOutdatedPopulation(t, false)
+}
+
+func testMergeDoesNotStoreOutdatedPopulation(t *testing.T, waitsForPeer bool) {
+	t.Helper()
+	for _, holder := range []struct {
+		name, seed string
+	}{
+		{name: "new-holder"},
+		{name: "existing-holder", seed: "CREATE (:Doc {id:'key-b', taken:0})"},
+	} {
+		t.Run(holder.name, func(t *testing.T) {
+			testMergePopulationWithHolder(t, waitsForPeer, holder.seed)
+		})
+	}
+}
+
+func testMergePopulationWithHolder(t *testing.T, waitsForPeer bool, holderSeed string) {
+	t.Helper()
 	const held = "MERGE (t:Doc {id:'key-b'}) SET t.taken = coalesce(t.taken, 0) + 1"
 	const wait = "UNWIND ['key-a','key-b'] AS id MERGE (t:Doc {id:id}) SET t.taken = coalesce(t.taken, 0) + 1"
 	const observe = "MATCH (m:Doc {id:'m'}) RETURN m.copy"
@@ -113,8 +138,25 @@ func TestWaitedMergeDoesNotStoreOutdatedPopulation(t *testing.T) {
 			if tc.seed != "" {
 				seed = append(seed, tc.seed)
 			}
+			if holderSeed != "" {
+				seed = append(seed, holderSeed)
+			}
 			setup, waiter, holder, waits := newStaleSourceWriterFixture(t, ctx, seed)
-			runStaleSourceWriterWait(t, ctx, holder, waiter, []string{held, tc.peerWrite}, wait, waits)
+			if waitsForPeer {
+				runStaleSourceWriterWait(t, ctx, holder, waiter, []string{held, tc.peerWrite}, wait, waits)
+			} else {
+				for _, statement := range []string{held, tc.peerWrite, "COMMIT"} {
+					_, err := holder.Execute(ctx, statement, nil)
+					require.NoError(t, err, statement)
+				}
+				_, err := waiter.Execute(ctx, held, nil)
+				require.NoError(t, err, "MERGE must admit the newer holder")
+				select {
+				case <-waits:
+					t.Fatal("MERGE waited despite the peer already committing")
+				default:
+				}
+			}
 			if tc.hidden {
 				ctx = rightsContext(t, ctx, auth.FineGrainedEntitlement{
 					ID: "hidden-node", Action: "graph.node.traverse", Deny: true,
@@ -137,7 +179,15 @@ func TestWaitedMergeDoesNotStoreOutdatedPopulation(t *testing.T) {
 				require.True(t, tc.conflictAllowed, "unrelated writes must not reject a transaction: %v", err)
 				require.ErrorIs(t, err, storage.ErrConflict)
 				require.Equal(t, [][]any{{int64(-1)}}, stored.Rows, "retryable rejection must leave no stale write")
-				return
+				key, readErr := setup.Execute(t.Context(), "MATCH (k:Doc {id:'key-b'}) RETURN k.taken", nil)
+				require.NoError(t, readErr)
+				require.Equal(t, [][]any{{int64(1)}}, key.Rows, "the rejected transaction's MERGE must roll back")
+				for _, statement := range []string{"BEGIN", held, tc.writer, "COMMIT"} {
+					_, retryErr := waiter.Execute(ctx, statement, nil)
+					require.NoError(t, retryErr, "retry of %s", statement)
+				}
+				stored, readErr = setup.Execute(t.Context(), observe, nil)
+				require.NoError(t, readErr)
 			}
 			require.Equal(t, [][]any{{tc.expected}}, stored.Rows, "an accepted write must include the matching publication")
 		})

@@ -22,7 +22,7 @@ func (tx *BadgerTransaction) mutationPopulationNeedsCheckLocked(ctx context.Cont
 }
 
 // ValidateMutationNodePopulation checks for changed membership that furnished
-// no entity observation after a MERGE wait. matches applies the read's
+// no entity observation after MERGE uses a newer holder. matches applies the read's
 // candidate admission rules to the decoded properties and labels. It runs
 // with the transaction lock held and receives images from the two read cuts.
 func (tx *BadgerTransaction) ValidateMutationNodePopulation(ctx context.Context, labels, properties []string, matches func(*Node) bool) error {
@@ -102,7 +102,7 @@ func (tx *BadgerTransaction) mutationPopulationNodeReader(ctx context.Context, c
 }
 
 // ValidateMutationEdgePopulation checks pinned relationship membership after
-// a MERGE wait. An adjacency that already reads current relationships needs
+// MERGE uses a newer holder. An adjacency that already reads current relationships needs
 // no check. In addition to relationship writes, endpoint visibility changes
 // can introduce or remove otherwise unchanged relationships from the scope.
 func (tx *BadgerTransaction) ValidateMutationEdgePopulation(ctx context.Context, adjacent *AdjacentEdgeRead, types, endpointProperties []string, endpointVisible func(*Node) bool, matches func(*Edge, func(NodeID) (*Node, error)) (bool, error)) error {
