@@ -34,6 +34,17 @@ type fixturePlan struct {
 	refs []string
 }
 
+func (p fixturePlan) valid() bool {
+	switch p.op {
+	case fixtureFollow:
+		return len(p.refs) == 1
+	case fixtureEarlier, fixtureSum:
+		return len(p.refs) == 2 && p.refs[0] != p.refs[1]
+	default:
+		return false
+	}
+}
+
 func fixtureOperands(question string, known []string) []string {
 	var refs []string
 	for _, ref := range glossaryTerms(question) {
@@ -54,17 +65,17 @@ type planFixtureDB struct {
 const fixtureDatabase = "actual" // name used by loopAuthCtx
 
 func (db *planFixtureDB) execute(ctx context.Context, plan fixturePlan) (string, error) {
+	if !plan.valid() {
+		return "", errors.New("invalid fixture plan")
+	}
 	var query string
-	switch {
-	case plan.op == fixtureFollow && len(plan.refs) == 1:
+	switch plan.op {
+	case fixtureFollow:
 		query = `MATCH (:PlanFixture {key: $root})-[:PILOT_STEP]->(:PlanFixture)-[:PILOT_STEP]->(end:PlanFixture)
 RETURN end.key LIMIT 2`
-	case (plan.op == fixtureEarlier || plan.op == fixtureSum) && len(plan.refs) == 2 &&
-		plan.refs[0] != plan.refs[1]:
+	default:
 		query = `MATCH (a:PlanFixture {key: $root}), (b:PlanFixture {key: $other})
 RETURN a.opens, b.opens, a.units, b.units LIMIT 2`
-	default:
-		return "", errors.New("invalid fixture plan")
 	}
 	allowed := func() bool {
 		mode, resolve := h.DatabaseAccessModeFromContext(ctx), h.ResolvedAccessResolverFromContext(ctx)
@@ -221,7 +232,8 @@ func (p fixtureHead) rank(x []float32) (fixtureOp, float64) {
 	return op, best - runner
 }
 
-func TestSAGAPlanExecutionPilot(t *testing.T) {
+func openPlanPilot(t *testing.T) (*Generator, *arithmetic.Engine) {
+	t.Helper()
 	dir := os.Getenv("SAGA_EVIDENCE_PILOT")
 	if dir == "" {
 		t.Skip("set SAGA_EVIDENCE_PILOT")
@@ -238,12 +250,25 @@ func TestSAGAPlanExecutionPilot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer g.Close()
+	t.Cleanup(func() { _ = g.Close() })
 	lean, err := arithmetic.Open(lib)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := newPlanFixtureDB(t, lean.Answer)
+	return g, lean
+}
+
+func planFeature(t *testing.T, m *model, question string) []float32 {
+	t.Helper()
+	x, err := m.pooledText(t.Context(), question)
+	if err != nil || len(x) != width || !finite(float32(magnitude(x))) || magnitude(x) == 0 {
+		t.Fatalf("invalid feature for %q: %v", question, err)
+	}
+	return x
+}
+
+func fitFixtureHeads(t *testing.T, m *model) (fixtureHead, fixtureHead, []float32) {
+	t.Helper()
 	var p, centered fixtureHead
 	mean := make([]float32, width)
 	trainCount := 0
@@ -257,10 +282,7 @@ func TestSAGAPlanExecutionPilot(t *testing.T) {
 		p[op] = make([]float32, width)
 		centered[op] = make([]float32, width)
 		for _, q := range examples {
-			x, err := g.model.pooledText(t.Context(), q)
-			if err != nil || len(x) != width || !finite(float32(magnitude(x))) || magnitude(x) == 0 {
-				t.Fatalf("invalid training feature for %q: %v", q, err)
-			}
+			x := planFeature(t, m, q)
 			norm := float32(math.Sqrt(magnitude(x)))
 			for j, v := range x {
 				p[op][j] += v
@@ -276,6 +298,22 @@ func TestSAGAPlanExecutionPilot(t *testing.T) {
 			centered[op][j] -= float32(len(seeds[op])) * mean[j]
 		}
 	}
+	return p, centered, mean
+}
+
+func centerPlanFeature(x, mean []float32) []float32 {
+	norm := float32(math.Sqrt(magnitude(x)))
+	x = slices.Clone(x)
+	for j := range x {
+		x[j] = x[j]/norm - mean[j]
+	}
+	return x
+}
+
+func TestSAGAPlanExecutionPilot(t *testing.T) {
+	g, lean := openPlanPilot(t)
+	db := newPlanFixtureDB(t, lean.Answer)
+	p, centered, mean := fitFixtureHeads(t, g.model)
 	allow := true
 	ctx := loopAuthCtx(&allow)
 	questions := []struct {
@@ -295,11 +333,7 @@ func TestSAGAPlanExecutionPilot(t *testing.T) {
 		t.Helper()
 		features := make([][]float32, len(questions))
 		for i, row := range questions {
-			x, err := g.model.pooledText(t.Context(), row.q)
-			if err != nil || len(x) != width || !finite(float32(magnitude(x))) || magnitude(x) == 0 {
-				t.Fatalf("invalid held-out feature for %q: %v", row.q, err)
-			}
-			features[i] = x
+			features[i] = planFeature(t, g.model, row.q)
 		}
 		return features
 	}
@@ -310,11 +344,7 @@ func TestSAGAPlanExecutionPilot(t *testing.T) {
 		for i, row := range questions {
 			x := features[i]
 			if subtractMean {
-				norm := float32(math.Sqrt(magnitude(x)))
-				x = slices.Clone(x)
-				for j := range x {
-					x[j] = x[j]/norm - mean[j]
-				}
+				x = centerPlanFeature(x, mean)
 			}
 			top, gap := head.rank(x)
 			if top == row.plan.op {

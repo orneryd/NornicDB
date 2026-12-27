@@ -171,6 +171,40 @@ results show that the executor can compose verified data for the supplied
 plans. They do not establish a calibrated selector or a benefit from depth.
 Use a fresh split for the next tuning comparison.
 
+## Fifth experiment: calibrating when to read
+
+`TestSAGAPlanCalibration` keeps the same frozen model and centered head,
+fitted to the same 12 synthetic operation labels. It adds 12 calibration
+questions about `maple yard` and `quartz yard` (six supported, six
+unsupported) and 14 test questions about `north dock` and `south dock`
+(six supported, eight unsupported). No test question was used to select
+the margin threshold. The other inputs to the executor are exact operand
+references and fixed operation-arity checks, as in the preceding pilot.
+
+Select the threshold from a fixed grid by requiring zero wrong reads on
+calibration, then maximizing correct admissions. Break ties toward the
+larger threshold. An all-abstain fallback is available. Wrong reads count
+an admitted operation or operand set that disagrees with the expected
+plan, even if execution could produce a plausible result. Calibration
+does not query the graph or use answer values.
+
+On Radeon VII/Vulkan, the chosen threshold was **0.60**, admitting one
+of six supported calibration questions and none of the unsupported
+ones. On the fresh test set:
+
+| Arm | Correct supported answers | Supported abstentions | Wrong reads | Unsupported reads |
+| --- | ---: | ---: | ---: | ---: |
+| Prior fixed threshold (0.01) | 2/6 | 4/6 | 2 | 2/8 |
+| Calibrated threshold (0.60) | 1/6 | 5/6 | 0 | 0/8 |
+
+The fixed threshold treated a date comparison with an unresolved operand
+and an out-of-scope route question as valid two-hop plans. Both returned
+unrequested results. The reference plans were correct on all six
+supported questions. Run with `-test.run '^TestSAGAPlanCalibration$'`
+under the same pinned Lean and Radeon setup. These are small synthetic
+splits: zero observed wrong reads is not a safety guarantee, and the
+calibrated selector does not have sufficient coverage for live use.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the
