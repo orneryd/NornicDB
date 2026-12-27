@@ -87,6 +87,43 @@ all 36 examples per device across the three configurations. The calibrated
 bias was 2.49670 on Vulkan and 2.54337 on Metal. These scores are specific
 to the template and single-token vocabulary tested here.
 
+## Third experiment: multi-token copying and two-fact composition
+
+`TestRecordCompositionPilot` reuses the synthetic field selector. For
+dates, quantities with units, and site names, it uses the real `Quote`
+hook to copy the selected value exactly. It reads the value from the
+selected field and supplies no preformatted answer template. The hook
+must round-trip every token in the copied span. There are four requests
+per value type, with both fields queried before and after a value swap.
+This is an in-memory record control; it does not test database permissions.
+
+Separately, a frozen SAGA receives two short facts and a question. Paired
+cases change which site opens first, change a quantity in a two-operand
+sum, or switch the first leg of a two-hop relationship. There is no copy
+hook, token bias, tool dispatch, or computed answer in the prompt. The
+no-facts and first-fact-only controls retain the same question. Count an
+answer only when its entire text, with outer whitespace and a trailing
+period removed, matches the expected result case-insensitively. Count a
+counterfactual pair only if both variants are correct.
+
+Use the same native test binary and hardware setup with
+`-test.run '^TestRecordCompositionPilot$'`. These synthetic templates
+test a narrow capability and do not use SciFact or BEAM as supervision.
+
+On Radeon VII/Vulkan and Louise/Metal, the lookup hook returned all 12
+values verbatim. Unaided generation got 0/6 answers and 0/3 counterfactual
+pairs correct on each device even when both facts were supplied. The
+one-fact and no-facts controls also scored 0/6 on both devices. Exact
+copying therefore did not establish composition on these templates.
+
+For a tool-based composition control, train selection of an operation and
+its operand references separately from result generation. Compare the
+selected plan against a deterministic reference: calendar comparison for
+dates, checked arithmetic for quantities, and a two-hop join for
+relationships. Evaluate operand and plan correctness before answer
+formatting. Run the same plan against swapped, absent, or unauthorized
+records without substituting values from the question.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the
