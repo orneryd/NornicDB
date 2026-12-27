@@ -265,6 +265,54 @@ Run with `-test.run '^TestRRFConsultationPilot$'`, `SAGA_RRF_PILOT` set to the
 sealed fixture JSON, and the same checkpoint and backend settings. The
 fixture schema is in `rrf_consult_test.go`; no Lean library is used.
 
+## Question-selected span probe
+
+`TestRRFSpanSelectionPilot` replaces pooling across the whole packet
+with a single selected record. Each synthetic packet has ten ranked
+records. The question's subject, field, and approval status are supplied
+as typed fields to the selector; it rejects zero or multiple eligible
+records. The pilot does not infer those fields or statuses from prose.
+Unlike the previous probe, these are stipulated ranks, not search-engine
+results.
+
+There are three subjects and two assignments per subject. Each pair swaps
+`approved` and `not approved` between the same two destination candidates
+at ranks 1 and 8. The packet retains the same vocabulary and value
+positions. Distractors include other subjects, other fields, and proposed
+or expired values. This isolates whether a read follows the approval
+relation rather than a convenient rank or a frequent token.
+
+Hold the model and question fixed across five arms: no evidence, an L2-1
+rank-weighted packet delta, an L2-1 selected-record delta, the selected
+record as text in the prompt, and exact `Quote` of the selected fixture
+value. Both deltas inject only at the final prompt token before
+the second recurrent pass. For non-quote arms, compare the first-token
+preference between the two candidates, require both directions for a
+successful swap, and separately score the complete greedy answer. The
+quote arm measures exact copying only; it does not measure learned
+reasoning. The selector's inputs are held constant across arms.
+
+Run with `-test.run '^(TestConsultSpanSelection|TestRRFSpanSelectionPilot)$'`
+and the same published checkpoint and GPU flags. No external evidence
+fixture or Lean library is needed.
+
+Both Radeon VII/Vulkan and Louise/Metal produced the same counts:
+
+| Arm | Correct candidate preference | Both sides of swap | Exact answer |
+| --- | ---: | ---: | ---: |
+| No evidence | 3/6 | 0/3 | 0/6 |
+| Rank-weighted packet delta | 3/6 | 0/3 | 0/6 |
+| Selected-record delta | 3/6 | 0/3 | 0/6 |
+| Selected-record text | 6/6 | 3/3 | 0/6 |
+| Exact quote | — | — | 6/6 |
+
+The typed selector found the right span in all six cases. As text, it
+made the correct candidate's first token outrank the other candidate's
+first token after every swap. That comparison does not constrain the
+actual decoder. The greedy output mentioned the correct site in the
+three East cases as part of a sentence, but in none of the West cases.
+Neither delta changed the candidate preference compared with no evidence.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the
