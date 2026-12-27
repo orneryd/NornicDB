@@ -2256,20 +2256,7 @@ func loadMVCCHeadAndPhysicalVersion(txn *badger.Txn, logical []byte) (MVCCHead, 
 	if err != nil {
 		return MVCCHead{}, 0, err
 	}
-	item, err := txn.Get(key)
-	if err == badger.ErrKeyNotFound {
-		return MVCCHead{}, 0, ErrNotFound
-	}
-	if err != nil {
-		return MVCCHead{}, 0, err
-	}
-	var head MVCCHead
-	err = item.Value(func(val []byte) error {
-		var decodeErr error
-		head, decodeErr = decodeMVCCHead(val)
-		return decodeErr
-	})
-	return head, item.Version(), err
+	return loadMVCCHeadRecordInTxn(txn, key)
 }
 
 func (b *BadgerEngine) writeMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical []byte, version MVCCVersion, tombstoned bool, floorVersion MVCCVersion) error {
