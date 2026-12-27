@@ -1030,6 +1030,16 @@ func (h *Handler) logToolResult(requestID, action string, duration time.Duration
 	h.logPrintf("[Heimdall] Tool result: request=%s action=%s duration=%v success=true", requestID, action, duration)
 }
 
+type requestUserMessageKey struct{}
+
+// RequestUserMessage returns the user's original message on first-round
+// prompt-based generation. Providers should use this rather than parsing
+// the formatted model prompt when dispatching a literal user command.
+func RequestUserMessage(ctx context.Context) (string, bool) {
+	message, ok := ctx.Value(requestUserMessageKey{}).(string)
+	return message, ok
+}
+
 // runAgenticLoopPromptBased uses prompt-based multi-round for local GGUF (or any provider without native tools).
 func (h *Handler) runAgenticLoopPromptBased(ctx context.Context, lifecycle *requestLifecycle, systemPrompt, userMessage string, tools []MCPTool, params GenerateParams) (string, error) {
 	answerFromContextHint := "If the ADDITIONAL CONTEXT above contains KNOWLEDGE FROM GRAPH DATABASE, answer from it in one short sentence. Otherwise output one line: {\"action\": \"<name>\", \"params\": {...}} or a direct answer.\n\nAssistant: "
@@ -1061,10 +1071,14 @@ func (h *Handler) runAgenticLoopPromptBased(ctx context.Context, lifecycle *requ
 	for round := 0; round < MaxAgenticRounds; round++ {
 		var response string
 		var err error
+		roundCtx := ctx
+		if round == 0 {
+			roundCtx = context.WithValue(ctx, requestUserMessageKey{}, userMessage)
+		}
 		if lifecycle.promptCtx.ConversationID != "" {
-			response, err = h.generateConversationRound(ctx, lifecycle, prompt, params)
+			response, err = h.generateConversationRound(roundCtx, lifecycle, prompt, params)
 		} else {
-			response, err = h.manager.Generate(ctx, prompt, params)
+			response, err = h.manager.Generate(roundCtx, prompt, params)
 		}
 		if err != nil {
 			return response, err
@@ -1378,7 +1392,8 @@ func (h *Handler) handleStreamingResponse(w http.ResponseWriter, ctx context.Con
 	// envelopes from leaking into the client stream.
 	var fullResponse strings.Builder
 
-	err := h.manager.GenerateStream(ctx, prompt, params, func(token string) error {
+	streamCtx := context.WithValue(ctx, requestUserMessageKey{}, lifecycle.promptCtx.UserMessage)
+	err := h.manager.GenerateStream(streamCtx, prompt, params, func(token string) error {
 		fullResponse.WriteString(token)
 		return nil
 	})

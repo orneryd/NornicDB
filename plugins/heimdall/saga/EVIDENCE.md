@@ -332,6 +332,9 @@ quote arm requires the shortlist source to be confirmed by that set.
 The manifest is an experimental control for completeness. A larger
 search result window alone does not supply it, and the fixture does
 not implement live Heimdall authorization or concurrent revision reads.
+The opt-in [live destination lookup](APPROVAL.md) uses native Bifrost
+routing and an exact authorized read of the published revision instead of
+a fixture manifest.
 
 In the lower-ranked revocation case, the top ten looked unanimous. The
 revocation appeared at rank 14 in the deeper RRF run, and the exact

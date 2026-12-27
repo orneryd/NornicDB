@@ -26,6 +26,7 @@ type Plugin struct {
 	loopDatabase    string
 	loopQuery       string
 	glossary        glossaryIndex
+	approval        approvalLookup
 	arithmetic      *arithmetic.Engine
 	// Accessed only under Generator.gate. Never cache subjects or results.
 	lastPlan     string
@@ -75,6 +76,9 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	if o.GlossaryDatabase != "" && o.glossaryRouter == nil {
 		return nil, errors.New("SAGA glossary lookup requires the host database router")
 	}
+	if o.ApprovalDatabase != "" && o.approvalRouter == nil {
+		return nil, errors.New("SAGA approval lookup requires the host database router")
+	}
 	var mathEngine *arithmetic.Engine
 	if o.ArithmeticLibrary != "" {
 		var err error
@@ -90,6 +94,7 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	return &Plugin{
 		Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase,
 		loopQuery: o.LoopQuery, glossary: glossaryIndex{router: o.glossaryRouter, database: o.GlossaryDatabase},
+		approval:   approvalLookup{router: o.approvalRouter, database: o.ApprovalDatabase},
 		arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized,
 	}, nil
 }
@@ -100,6 +105,9 @@ const stateTool = "heimdall_saga_state"
 // from the immediately preceding user request, never from assistant prose.
 func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, params h.GenerateParams) (string, []h.ParsedToolCall, error) {
 	if len(msg) > 0 && msg[len(msg)-1].Role == "user" {
+		if text, handled, err := p.approval.answer(ctx, msg[len(msg)-1].Content); handled {
+			return text, nil, err
+		}
 		if text, handled, err := p.answerArithmetic(ctx, msg[len(msg)-1].Content); handled {
 			return text, nil, err
 		}
@@ -232,6 +240,13 @@ func (*Plugin) Configure(settings map[string]any) error {
 // Generate applies the configured authorized loop-database hook to a direct
 // generation request. Without LoopDatabase/loopQuery it is the base generator.
 func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams) (string, error) {
+	command := q
+	if userMessage, ok := h.RequestUserMessage(ctx); ok {
+		command = userMessage
+	}
+	if answer, handled, err := p.approval.answer(ctx, command); handled {
+		return answer, err
+	}
 	if answer, handled, err := p.answerArithmetic(ctx, q); handled {
 		return answer, err
 	}

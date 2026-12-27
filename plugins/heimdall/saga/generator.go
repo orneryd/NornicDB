@@ -30,6 +30,9 @@ type Options struct {
 	// GlossaryDatabase enables reads from ingested SagaGlossaryEntry records.
 	GlossaryDatabase string
 	glossaryRouter   h.DatabaseRouter
+	// ApprovalDatabase enables verified destination lookups in one database.
+	ApprovalDatabase string
+	approvalRouter   h.DatabaseRouter
 	// ConsultHead enables the experimental read-only directory policy.
 	ConsultHead string
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.

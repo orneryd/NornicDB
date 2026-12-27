@@ -67,5 +67,8 @@ func ReadOptions(path, model string, router h.DatabaseRouter) (Options, error) {
 	if o.GlossaryDatabase != "" {
 		o.glossaryRouter = router
 	}
+	if o.ApprovalDatabase != "" {
+		o.approvalRouter = router
+	}
 	return o, nil
 }

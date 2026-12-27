@@ -64,6 +64,8 @@ This selects CPU. For Metal or Vulkan, change the corresponding `false` to
 
 To supply definitions for unfamiliar terms, see the optional
 [glossary ingest and lookup contract](GLOSSARY.md).
+See [verified destination lookup](APPROVAL.md) for the optional inline
+approval route.
 
 ```bash
 # Keep these keys with this local database so you can restart it.
