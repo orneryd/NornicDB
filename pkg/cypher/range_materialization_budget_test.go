@@ -69,6 +69,41 @@ func TestRangeConsumersUseOnlyTheValuesTheyNeed(t *testing.T) {
 	}
 }
 
+func TestRangeMaterializationRefundsCanceledCharge(t *testing.T) {
+	resetTransactionMemory(t)
+	SetDatabaseTransactionMemoryLimits("nornic", DatabaseTransactionMemoryLimits{TransactionMax: new(int64(1 << 20))})
+	tracker := newTestMemoryTracker("nornic")
+	t.Cleanup(tracker.end)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	poll := &cancelRangeOnPoll{
+		Context: context.WithValue(ctx, memoryScopeKey{}, &tracker.root),
+		cancel:  cancel,
+		// The initial context check and the first chunk are admitted.
+		remaining: 3,
+	}
+	sequence := cypherRange{start: 1, end: 2 * readProjectionCancellationInterval, step: 1}
+
+	values, err := sequence.materialize(poll)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, values)
+	require.Zero(t, tracker.used.Load(), "cancellation refunds the list's transaction charge")
+}
+
+type cancelRangeOnPoll struct {
+	context.Context
+	cancel    context.CancelFunc
+	remaining int
+}
+
+func (c *cancelRangeOnPoll) Err() error {
+	c.remaining--
+	if c.remaining == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 func TestRangeContextMembershipUsesSequence(t *testing.T) {
 	resetTransactionMemory(t)
 	SetDatabaseTransactionMemoryLimits("nornic", DatabaseTransactionMemoryLimits{TransactionMax: new(int64(32 << 10))})

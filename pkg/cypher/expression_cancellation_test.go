@@ -113,7 +113,9 @@ func TestPublicCypherRangeStopsOnCancellation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, [][]interface{}{{[]interface{}{int64(1), int64(2), int64(3)}}}, result.Rows)
 
-		requireCanceledWithinBudget(t, exec, "RETURN range(1, 5000000) AS v", nil, 20*time.Millisecond)
+		// Exercise cancellation during a range admitted by the materialization
+		// ceiling. The larger reported range now fails admission immediately.
+		requireCanceledWithinBudget(t, exec, "RETURN range(1, 2000000) AS v", nil, 5*time.Millisecond)
 	})
 }
 
