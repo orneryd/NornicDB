@@ -225,7 +225,7 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 			heldNode := tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID)))
 			useLocked := heldNode != nil && heldNode.latest && tx.observedLocked() &&
 				(tx.readsPinnedSnapshotBodyLocked() || heldNode.waited || wasAbsent)
-			if useLocked && tx.engine.writeBehind == nil && (heldNode.waited || wasAbsent) {
+			if useLocked && tx.engine.writeBehind == nil {
 				tx.mixedReadCut.Store(true)
 			}
 			tx.mu.Unlock()
