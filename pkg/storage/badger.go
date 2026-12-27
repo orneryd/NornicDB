@@ -1022,6 +1022,10 @@ func VerifyBadgerEncryptionKey(dataDir string, key []byte) error {
 }
 
 func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngine, error) {
+	// Validate the process budget before we can create an encryption marker.
+	if _, err := configuredBadgerReadCacheBytes(); err != nil {
+		return nil, err
+	}
 	if opts.AllowLegacyRestore {
 		if err := requireFreshLegacyRestoreDestination(opts.DataDir); err != nil {
 			return nil, err

@@ -78,6 +78,10 @@ var largeCommitIntentKey = []byte{prefixMVCCMeta, prefixMVCCMetaLargeCommitInten
 // releases, which let Badger assign timestamps, continue seamlessly), and
 // rolls back a large commit that a crash interrupted.
 func openManagedBadger(opts badger.Options) (*managedBadgerDB, error) {
+	opts, err := withProcessBadgerReadCache(opts)
+	if err != nil {
+		return nil, err
+	}
 	db, err := badger.OpenManaged(opts)
 	if err != nil {
 		return nil, err
