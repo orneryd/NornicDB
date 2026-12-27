@@ -69,17 +69,15 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 	var point badger.PointReader
 	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, point: &point}, acknowledged: tx.engine.writeBehind}
 	images := make(map[EdgeID]*Edge)
-	seen := make(map[EdgeID]struct{})
 	for _, op := range operations {
 		for position, id := range op.DeletedEdgeIDs {
 			if err := ctx.Err(); err != nil {
 				release()
 				return nil, func() {}, err
 			}
-			if _, exists := seen[id]; exists {
+			if _, exists := images[id]; exists {
 				continue
 			}
-			seen[id] = struct{}{}
 			properties := selected
 			typeKnown := position < len(op.DeletedEdgeFacts) && op.DeletedEdgeFacts[position].EdgeID == id
 			if typeKnown {
@@ -94,10 +92,12 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 				return nil, func() {}, err
 			}
 			if edge == nil {
+				images[id] = nil // absence is still a completed predecessor read
 				continue
 			}
 			properties = indexed[edge.Type]
 			if len(properties) == 0 {
+				images[id] = nil // an unindexed predecessor also needs no reread
 				continue
 			}
 			// A prior own-write may have changed the cascade fact's type. The
@@ -109,11 +109,14 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 					return nil, func() {}, err
 				}
 			}
-			// The canonical projected reader returns an owned image. Remove keys
-			// selected only for other relationship types without copying values again.
-			for name := range edge.Properties {
-				if _, keep := properties[name]; !keep {
-					delete(edge.Properties, name)
+			// Known types already selected exactly these properties, including
+			// a changed predecessor type read again above. Only the union used
+			// without an aligned fact can include another type's keys.
+			if !typeKnown {
+				for name := range edge.Properties {
+					if _, keep := properties[name]; !keep {
+						delete(edge.Properties, name)
+					}
 				}
 			}
 			images[id] = edge
