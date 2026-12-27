@@ -15,7 +15,7 @@ UPSERT = """
 UNWIND $entries AS entry
 MERGE (g:SagaGlossaryEntry {id: entry.id})
 SET g.version = 1, g.name = entry.name, g.aliases = entry.aliases,
-    g.terms = entry.terms, g.definition = entry.definition,
+    g.terms = entry.terms, g.trigrams = entry.trigrams, g.definition = entry.definition,
     g.scope = entry.scope, g.source = entry.source
 RETURN count(g) AS count
 """
@@ -46,7 +46,8 @@ def entry(row):
     terms = sorted({key(name) for name in [row["name"], *aliases]})
     if any(not term or len(term.encode()) > 96 or len(term.split()) > 6 for term in terms):
         raise ValueError("each normalized name or alias must contain one to six words")
-    return {**row, "terms": terms}
+    trigrams = sorted({term[i:i+3] for term in terms for i in range(len(term)-2)})
+    return {**row, "terms": terms, "trigrams": trigrams}
 
 
 def main():

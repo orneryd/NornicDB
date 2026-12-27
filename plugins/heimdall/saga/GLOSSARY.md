@@ -57,7 +57,10 @@ python3 plugins/heimdall/saga/glossary_ingest.py glossary.json \
 
 The importer validates the entire manifest before writing. It upserts
 `:SagaGlossaryEntry {id}` records in one transaction and replaces each
-entry's aliases and derived `terms` list. Retrying a manifest is idempotent.
+entry's aliases, normalized `terms` and derived `trigrams` (unique contiguous
+three-character sequences from each normalized term, including spaces).
+Re-ingest existing manifests to populate trigrams; older records still
+support exact lookup. Retrying a manifest is idempotent.
 Entries absent from a manifest remain as they were. To retire an entry, an
 authorized ingest operator can run
 `MATCH (g:SagaGlossaryEntry {id: $id}) DELETE g` in the same database.
@@ -68,8 +71,20 @@ The plugin reads the current glossary on a request's behalf and checks the
 configured database's read permission before and after lookup. It matches
 whole phrases in the latest question, up to the first 1,024 UTF-8 bytes.
 The longest exact match supplies one definition; equally specific matches
-across entries are skipped. The first version searches these curated terms;
-trigram and semantic fallback are not implemented.
+across entries are skipped. If the exact query returns no rows for a definition
+question, the plugin searches for entries sharing a character trigram. This
+is a bounded Cypher candidate search, without BM25 scoring or semantic search.
+Both queries stop at 65 rows; the plugin declines to pick from a potentially
+truncated set. Frequent trigrams can reach this limit on larger glossaries.
+
+Spelling correction requires a target of 8 or more characters, at most 96
+UTF-8 bytes and six words, with no digits. Only one word may change, and it
+must have at least four letters in both spellings. A single insertion,
+deletion, substitution or adjacent transposition qualifies. The response
+names the proposed correction (“If you mean …”). Two qualifying records
+trigger clarification. The explicit `Define …` command reports a miss when
+the authorized glossary has no matching entry. Conversational questions
+such as “What is …?” still fall through to generation on a miss.
 
 For explicit definition requests such as “What is a maint window?”,
 “What does maint window mean?”, or “Define maintenance window”, a match across
@@ -90,3 +105,10 @@ from “A paper seal.” to “A glass seal.” the same alias query returned th
 definition without restarting the server. Re-importing the original manifest
 did not create duplicates. These checks measure definition lookup, not
 improved model reasoning.
+
+In a separate live Radeon VII check, the exact-only build missed all three
+synthetic typos (`Velmroa latch`, `Talvn paste`, `Merrow flig`). The trigram
+build recovered all three and preserved all three exact reads. After adding
+`Talvan paste` alongside `Talven paste`, `Define Talvn paste` requested
+clarification. `Define Lorwick lamp` reported a miss. These are small
+functional checks; they do not estimate false matches in a production corpus.
