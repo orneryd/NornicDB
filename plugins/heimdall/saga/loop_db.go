@@ -124,5 +124,16 @@ func (p *Plugin) generateWithLoopDatabase(ctx context.Context, msg []h.ToolRound
 	if err != nil {
 		return "", nil, err
 	}
-	return p.Generator.generateWithTools(ctx, msg, tools, params, hook)
+	var reference string
+	if len(msg) > 0 && msg[len(msg)-1].Role == "user" {
+		match, err := p.glossary.lookup(ctx, msg[len(msg)-1].Content)
+		if err != nil {
+			return "", nil, err
+		}
+		if match.definition != "" {
+			return match.definition, nil, nil
+		}
+		reference = match.reference
+	}
+	return p.Generator.generateWithTools(ctx, msg, tools, params, hook, reference)
 }

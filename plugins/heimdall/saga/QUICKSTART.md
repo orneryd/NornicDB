@@ -62,6 +62,9 @@ EOF
 This selects CPU. For Metal or Vulkan, change the corresponding `false` to
 `true`; select only one. Leave drafting off for this checkpoint.
 
+To supply definitions for unfamiliar terms, see the optional
+[glossary ingest and lookup contract](GLOSSARY.md).
+
 ```bash
 # Keep these keys with this local database so you can restart it.
 if [ ! -f local-keys.env ]; then

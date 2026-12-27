@@ -25,6 +25,7 @@ type Plugin struct {
 	loopDB          h.DatabaseRouter
 	loopDatabase    string
 	loopQuery       string
+	glossary        glossaryIndex
 	arithmetic      *arithmetic.Engine
 	// Accessed only under Generator.gate. Never cache subjects or results.
 	lastPlan     string
@@ -71,6 +72,9 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 			return nil, errors.New("invalid SAGA loop database lookup configuration")
 		}
 	}
+	if o.GlossaryDatabase != "" && o.glossaryRouter == nil {
+		return nil, errors.New("SAGA glossary lookup requires the host database router")
+	}
 	var mathEngine *arithmetic.Engine
 	if o.ArithmeticLibrary != "" {
 		var err error
@@ -83,7 +87,11 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Plugin{Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase, loopQuery: o.LoopQuery, arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
+	return &Plugin{
+		Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase,
+		loopQuery: o.LoopQuery, glossary: glossaryIndex{router: o.glossaryRouter, database: o.GlossaryDatabase},
+		arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized,
+	}, nil
 }
 
 const stateTool = "heimdall_saga_state"
@@ -231,7 +239,14 @@ func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams
 	if err != nil {
 		return "", err
 	}
-	return p.Generator.GenerateWithHooks(ctx, q, params, nil, hook)
+	match, err := p.glossary.lookup(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	if match.definition != "" {
+		return match.definition, nil
+	}
+	return p.Generator.generateWithReference(ctx, q, params, nil, hook, match.reference)
 }
 
 func (p *Plugin) answerArithmetic(ctx context.Context, q string) (string, bool, error) {

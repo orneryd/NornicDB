@@ -64,5 +64,8 @@ func ReadOptions(path, model string, router h.DatabaseRouter) (Options, error) {
 	if o.LoopQuery != "" {
 		o.LoopDatabase = router
 	}
+	if o.GlossaryDatabase != "" {
+		o.glossaryRouter = router
+	}
 	return o, nil
 }

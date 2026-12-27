@@ -128,10 +128,10 @@ func propose(tools []h.MCPTool, name, key, value string) (string, []h.ParsedTool
 // GenerateWithTools selects a learned action, then binds only supported
 // arguments. Tool execution remains with Heimdall, including authorization.
 func (g *Generator) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, p h.GenerateParams) (string, []h.ParsedToolCall, error) {
-	return g.generateWithTools(ctx, msg, tools, p, nil)
+	return g.generateWithTools(ctx, msg, tools, p, nil, "")
 }
 
-func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, p h.GenerateParams, loopHook LoopHook) (string, []h.ParsedToolCall, error) {
+func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, p h.GenerateParams, loopHook LoopHook, reference string) (string, []h.ParsedToolCall, error) {
 	hist, err := parseHistory(msg)
 	if err != nil {
 		return "", nil, err
@@ -166,10 +166,6 @@ func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMess
 		}
 		return fmt.Sprintf("There are %d %s nodes.", hist.counts[n-1], hist.label), nil, nil
 	}
-	ids, err := g.model.tok.encode(hist.prompt)
-	if err != nil {
-		return "", nil, err
-	}
 	seq := sequence{m: g.model, loopHook: loopHook}
 	action, err := seq.userAction(ctx, last.Content)
 	if err != nil {
@@ -202,6 +198,13 @@ func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMess
 			return fmt.Sprint(hist.counts[n-2]), nil, nil
 		}
 	case "answer", "refuse":
+		if action == "refuse" {
+			reference = ""
+		}
+		ids, err := g.model.encodeWithReference(hist.prompt, reference, p.MaxTokens)
+		if err != nil {
+			return "", nil, err
+		}
 		text, err := g.model.decodeWith(ctx, ids, p, nil, loopHook)
 		if strings.Contains(text, "<tool_call>") {
 			return "", nil, errRound

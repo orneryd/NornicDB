@@ -27,6 +27,9 @@ type Options struct {
 	PlanDirectory bool
 	// ReadingDatabase opts into Bifrost current-state requests for one host-selected database.
 	ReadingDatabase string
+	// GlossaryDatabase enables reads from ingested SagaGlossaryEntry records.
+	GlossaryDatabase string
+	glossaryRouter   h.DatabaseRouter
 	// ConsultHead enables the experimental read-only directory policy.
 	ConsultHead string
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
@@ -406,12 +409,16 @@ func (g *Generator) GenerateWithLoopHook(ctx context.Context, q string, p h.Gene
 // GenerateWithHooks combines the token decision hook and the in-loop
 // unknown-token consultation hook. Either may be nil.
 func (g *Generator) GenerateWithHooks(ctx context.Context, q string, p h.GenerateParams, hook Hook, loopHook LoopHook) (string, error) {
+	return g.generateWithReference(ctx, q, p, hook, loopHook, "")
+}
+
+func (g *Generator) generateWithReference(ctx context.Context, q string, p h.GenerateParams, hook Hook, loopHook LoopHook, reference string) (string, error) {
 	ctx, release, err := g.acquire(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	ids, err := g.model.tok.encode(prompt(q))
+	ids, err := g.model.encodeWithReference(prompt(q), reference, p.MaxTokens)
 	if err != nil {
 		return "", err
 	}
