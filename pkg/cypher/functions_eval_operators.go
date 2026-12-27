@@ -131,6 +131,12 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullOperators(
 
 func (e *StorageExecutor) evaluateInOperator(ctx context.Context, leftExpr, rightExpr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, paths map[string]*PathResult, allPathEdges []*storage.Edge, allPathNodes []*storage.Node, pathLength int) (interface{}, bool) {
 	value := e.evaluateExpressionWithContextFull(ctx, leftExpr, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+	if _, _, directRange := rangeOperandCall(rightExpr); directRange {
+		listValue := e.evaluateContextRangeOperand(ctx, rightExpr, func(part string) interface{} {
+			return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		})
+		return cypherMembership(value, listValue)
+	}
 	listValue := e.evaluateExpressionWithContextFull(ctx, rightExpr, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
 	return cypherMembership(value, listValue)
 }
@@ -142,6 +148,9 @@ func (e *StorageExecutor) evaluateInOperator(ctx context.Context, leftExpr, righ
 func cypherMembership(value, listValue interface{}) (interface{}, bool) {
 	if listValue == nil {
 		return nil, true
+	}
+	if sequence, lazy := listValue.(cypherRange); lazy {
+		return sequence.contains(value), true
 	}
 	list, ok := toInterfaceSlice(listValue)
 	if !ok {

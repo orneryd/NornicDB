@@ -2,8 +2,6 @@ package cypher
 
 import (
 	"context"
-	"iter"
-	"slices"
 	"strings"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
@@ -124,64 +122,37 @@ func pipelineUnwindUsesRange(ctx context.Context, clause string) bool {
 	if !found {
 		return false
 	}
-	var callFacts1 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(product.expression), qualifiedFunctionCall, "", &callFacts1)
-	function := callFacts1.name
-	return call && strings.EqualFold(function, "range")
+	_, _, rangeCall := rangeOperandCall(product.expression)
+	return rangeCall
 }
 
-func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (iter.Seq[interface{}], bool) {
-	var callFacts2 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(expression), qualifiedFunctionCall, "", &callFacts2)
-	function, arguments := callFacts2.name, callFacts2.inner
-	if call && strings.EqualFold(function, "range") {
-		origin := rowExpressionOrigin(row)
-		var parts rowValuePartList
-		if origin.had {
-			var buffer [8]expressionFragment
-			parts.spans = appendExpressionParts(buffer[:0], arguments, false)
-		} else {
-			parts.texts = e.splitFunctionArgs(arguments)
+func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (rowListCursor, bool) {
+	if call, offset, ok := rangeOperandCall(expression); ok {
+		if saved, advanced := advanceRowExpressionOrigin(row, offset+call.argumentStart, rowExpressionOrigin(row)); advanced {
+			defer restoreRowExpressionOrigin(row, saved)
 		}
-		values := make([]interface{}, parts.count())
-		for index := range values {
-			part, start := parts.at(index)
-			saved, bound := advanceRowExpressionOrigin(row, callFacts2.argumentStart+start, origin)
-			value, resolved := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(part), row)
-			if bound {
-				restoreRowExpressionOrigin(row, saved)
-			}
-			if !resolved {
-				pipelineItemUnevaluable(ctx, part)
-				return nil, false
-			}
-			values[index] = value
-		}
-		sequence, err := newCypherRange(values)
+		sequence, resolved, err := e.evaluateRowRange(ctx, call.inner, row,
+			func(ctx context.Context, part string, values map[string]interface{}) (interface{}, bool, error) {
+				value, ok := e.evaluateRowExpressionWithContext(ctx, part, values)
+				if !ok {
+					pipelineItemUnevaluable(ctx, part)
+				}
+				return value, ok, nil
+			})
 		if err != nil {
 			recordExpressionFailure(ctx, err)
-			return nil, false
 		}
-		return func(yield func(interface{}) bool) {
-			for value := range sequence.values() {
-				if !yield(value) {
-					return
-				}
-			}
-		}, true
+		if !resolved {
+			return rowListCursor{}, false
+		}
+		return rowListCursor{progression: sequence}, true
 	}
 	items, ok := e.evaluateListForPipelineWithContext(ctx, expression, row)
 	if !ok {
 		pipelineItemUnevaluable(ctx, expression)
-		return nil, false
+		return rowListCursor{}, false
 	}
-	return func(yield func(interface{}) bool) {
-		for _, value := range items {
-			if !yield(value) {
-				return
-			}
-		}
-	}, true
+	return rowListCursor{items: items}, true
 }
 
 func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []pipelineRow, clause pipelineClause) error {
@@ -830,9 +801,9 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		for _, input := range rows {
 			// Prepared values are the same expression's evaluation, so they
 			// stream as they came; claiming them releases the reference.
-			var values iter.Seq[interface{}]
+			var values rowListCursor
 			if prepared != nil {
-				values = slices.Values(prepared)
+				values = rowListCursor{items: prepared}
 				prepared = nil
 			} else {
 				var evaluated bool
@@ -852,7 +823,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for name, value := range input {
 				child[name] = value
 			}
-			for value := range values {
+			for value, ok := values.next(); ok; value, ok = values.next() {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
 					return false

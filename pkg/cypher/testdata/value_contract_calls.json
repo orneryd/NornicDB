@@ -891,6 +891,15 @@
     "reason": "Native DISTINCT, aggregate grouping and distinct collection values use the canonical index with explicit Cypher equivalence."
   },
   {
+    "id": "range_semantics.go:cypherRange.contains:cypherEquality:1",
+    "file": "range_semantics.go",
+    "caller": "cypherRange.contains",
+    "callee": "cypherEquality",
+    "contract": "three-valued equality adapter",
+    "line": 0,
+    "reason": "Range membership verifies exact Cypher equality after interpreting the probe as an integer candidate. This preserves equality with the materialized list when conversion loses precision or changes the numeric value."
+  },
+  {
     "id": "row_expression.go:compareCypherOrderedValues:compareTemporalOrdering:1",
     "file": "row_expression.go",
     "caller": "compareCypherOrderedValues",

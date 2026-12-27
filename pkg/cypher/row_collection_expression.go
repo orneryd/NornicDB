@@ -15,7 +15,7 @@ func (e *StorageExecutor) evaluateRowReduce(ctx context.Context, function, argum
 	if err != nil || !resolved {
 		return nil, false, err
 	}
-	listValue, resolved, err := evaluate(ctx, form.list, values)
+	listValue, resolved, err := e.evaluateRowRangeOperand(ctx, form.list, values, evaluate)
 	if err != nil || !resolved {
 		return nil, false, err
 	}

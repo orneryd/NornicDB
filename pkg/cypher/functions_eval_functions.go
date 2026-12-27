@@ -75,6 +75,24 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	if ok := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); ok {
 		name, inner := callFacts1.name, callFacts1.inner
 
+		if equalFoldASCII(name, "size") || equalFoldASCII(name, "head") || equalFoldASCII(name, "last") {
+			if _, _, directRange := rangeOperandCall(inner); directRange {
+				value := e.evaluateContextRangeOperand(ctx, inner, func(part string) interface{} {
+					return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+				})
+				if sequence, lazy := value.(cypherRange); lazy {
+					result, err := sequence.scalar(lowerASCII(name))
+					if err != nil {
+						recordExpressionFailure(ctx, err)
+					}
+					return result
+				}
+				if getExpressionFailure(ctx) != nil {
+					return nil
+				}
+			}
+		}
+
 		args := e.splitFunctionArgs(inner)
 		fnCtx := e.registryFunctionContext(ctx, func(argExpr string) (interface{}, error) {
 			return e.checkedPropertyExpression(ctx, argExpr, e.entityRowWithPaths(ctx, nodes, rels, paths))
@@ -250,6 +268,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		}
 		result, err := evaluateCypherRange(ctx, arguments)
 		if err != nil {
+			recordExpressionFailure(ctx, err)
 			return nil
 		}
 		return result
