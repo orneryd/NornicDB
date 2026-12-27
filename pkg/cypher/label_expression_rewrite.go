@@ -1705,7 +1705,7 @@ func (r *labelExpressionRewriter) comprehension(open, close int) (bool, error) {
 	if startsPathAssignment(q, i, close) {
 		i = skipASCIISpaces(q, strings.IndexByte(q[i:close], '=')+i+1, close)
 	}
-	if i >= close || q[i] != '(' {
+	if i >= close || q[i] != '(' && q[i] != '[' {
 		return false, nil
 	}
 	chainEnd, ok := relationshipChainEnd(r.query, i, close)
@@ -1762,9 +1762,14 @@ func (r *labelExpressionRewriter) projectionBar(start, end int) int {
 // expression: the label-expression rewriter, the free-variable scan and the
 // pattern placement check use it.
 func relationshipChainEnd(q string, open, end int) (int, bool) {
-	close := cyphertext.FindMatchingDelimiter(q[:end], open, '(', ')', cyphertext.OpeningDelimiter)
+	close := patternEndpointEnd(q[:end], open)
 	if close < 0 {
 		return 0, false
+	}
+	if q[open] == '[' {
+		if _, ok := edgeEndpointName(q[open : close+1]); !ok {
+			return 0, false
+		}
 	}
 	inner := skipASCIISpaces(q, open+1, close)
 	if inner < close && q[inner] == '(' {
@@ -1799,13 +1804,7 @@ func relationshipChainEnd(q string, open, end int) (int, bool) {
 			i++
 		}
 		i = skipASCIISpaces(q, i, end)
-		if open := edgeEndpointOpen(q[:end], i); open >= 0 {
-			i = open
-		}
-		if i >= end || q[i] != '(' {
-			break
-		}
-		node := cyphertext.FindMatchingDelimiter(q[:end], i, '(', ')', cyphertext.OpeningDelimiter)
+		node := patternEndpointEnd(q[:end], i)
 		if node < 0 {
 			break
 		}
@@ -1827,7 +1826,7 @@ func startsPathAssignment(q string, i, end int) bool {
 		return false
 	}
 	paren := skipASCIISpaces(q, eq+1, end)
-	return paren < end && q[paren] == '('
+	return paren < end && (q[paren] == '(' || q[paren] == '[')
 }
 
 // clauseKeywordStart returns where the clause keyword that ends at

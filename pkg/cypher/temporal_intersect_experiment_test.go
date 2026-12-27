@@ -19,14 +19,14 @@ func TestEdgeEndpointDualAxisCypher(t *testing.T) {
        (c:Origin)-[t:CLOCK]->(d:Calendar),
        (x:Action)-[f:EVENT {activity:'first'}]->(y:State),
        (x)-[g:EVENT {activity:'second'}]->(y)
-    CREATE EDGE(s)-[:ABOUT]->EDGE(f),
-           EDGE(s)-[:ABOUT]->EDGE(g),
-           EDGE(t)-[:NEXT {validFrom:1,validTo:4}]->EDGE(f),
-           EDGE(t)-[:NEXT {validFrom:4,validTo:8}]->EDGE(g)`, nil)
+    CREATE [s]-[:ABOUT]->[f],
+           [s]-[:ABOUT]->[g],
+           [t]-[:NEXT {validFrom:1,validTo:4}]->[f],
+           [t]-[:NEXT {validFrom:4,validTo:8}]->[g]`, nil)
 	const query = `MATCH ()-[s:SUBJECT]->()
  MATCH ()-[t:CLOCK]->()
- MATCH EDGE(s)-[p:ABOUT*1..3]->EDGE(e)
- MATCH EDGE(t)-[q:NEXT*1..3]->EDGE(e)
+ MATCH [s]-[p:ABOUT*1..3]->[e]
+ MATCH [t]-[q:NEXT*1..3]->[e]
  WHERE all(link IN q WHERE link.validFrom <= $at AND $at < link.validTo)
  RETURN e.activity, size(p) + size(q) AS distance ORDER BY distance`
 	for i, want := range []string{"first", "second", ""} {

@@ -1290,7 +1290,7 @@ func validateExpressionPatternBindings(ctx context.Context, scope staticTypeScop
 		if !chain {
 			continue
 		}
-		if err := validateBoundPatternKinds(ctx, local(index).kinds, structure[endpointStart(structure, index):end]); err != nil {
+		if err := validateBoundPatternKinds(ctx, local(index).kinds, structure[index:end]); err != nil {
 			return err
 		}
 		index = end - 1

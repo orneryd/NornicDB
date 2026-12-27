@@ -29,7 +29,7 @@ func (e *StorageExecutor) parseEndpoint(ctx context.Context, text string) (patte
 		return patternEndpoint{nodePatternInfo: nodePatternInfo{variable: name}, relationship: true}, nil
 	}
 	if !strings.HasPrefix(text, "(") {
-		return patternEndpoint{}, sharedClauseSyntaxError("Expected a node or EDGE(variable) endpoint")
+		return patternEndpoint{}, sharedClauseSyntaxError("Expected a node or [relationship] endpoint")
 	}
 	info, err := e.parseNodePattern(ctx, text)
 	return patternEndpoint{nodePatternInfo: info}, err
@@ -250,7 +250,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 			}
 			segments := mergePathSegments(normalizeAnonymousTraversalRelationships(strings.TrimSpace(part)))
 			if len(segments) == 0 {
-				return nil, sharedClauseSyntaxError("EDGE requires a relationship pattern")
+				return nil, sharedClauseSyntaxError("Expected a connected relationship pattern")
 			}
 			walks := make([]endpointWalk, len(current))
 			for index, input := range current {

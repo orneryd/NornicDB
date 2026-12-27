@@ -92,7 +92,7 @@ func (e *StorageExecutor) evaluateRowPatternComprehensionAtom(expr string, value
 }
 
 // patternComprehensionHead reports whether pattern is the head of a pattern
-// comprehension: a node pattern "(", optionally prefixed by a path-variable
+// comprehension: a connected pattern, optionally prefixed by a path-variable
 // assignment ("p = "). A list comprehension head is an identifier followed by
 // IN, which this rejects.
 func patternComprehensionHead(pattern string) bool {
@@ -100,7 +100,7 @@ func patternComprehensionHead(pattern string) bool {
 	if _, _, start, ok := namedPathDeclaration(head, 0); ok {
 		head = head[start:]
 	}
-	if !strings.HasPrefix(head, "(") {
+	if !strings.HasPrefix(head, "(") && !strings.HasPrefix(head, "[") {
 		return false
 	}
 	end, chain := relationshipChainEnd(head, 0, len(head))

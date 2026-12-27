@@ -6,60 +6,35 @@ import (
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 )
 
-// endpointStart recognizes the EDGE prefix at a pattern endpoint. EDGE
-// elsewhere stays a legal identifier. The grammar owns delimiter admission.
-func endpointStart(text string, open int) int {
-	prefix := strings.TrimRightFunc(text[:open], cyphertext.IsWhitespace)
-	if len(prefix) >= 4 && strings.EqualFold(prefix[len(prefix)-4:], "EDGE") && (len(prefix) == 4 || !cyphertext.NamePartAt(text, len(prefix)-5)) {
-		return len(prefix) - 4
-	}
-	return open
-}
-
-func edgeEndpointOpen(text string, at int) int {
-	if at+4 > len(text) || !strings.EqualFold(text[at:at+4], "EDGE") {
-		return -1
-	}
-	open := queryGapEnd(text, at+4)
-	if open >= len(text) || text[open] != '(' {
-		return -1
-	}
-	return open
-}
-
+// A bracket in endpoint position refers to an edge. It does not declare
+// the intervening relationship, whose type, direction and variable are independent.
 func edgeEndpointName(text string) (string, bool) {
-	open := edgeEndpointOpen(text, 0)
-	if open < 0 {
+	if len(text) < 3 || text[0] != '[' || text[len(text)-1] != ']' {
 		return "", false
 	}
-	name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, open+1))
-	if !ok {
+	name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, 1))
+	if !ok || queryGapEnd(text, name.End) != len(text)-1 {
 		return "", false
 	}
-	end := queryGapEnd(text, name.End)
-	return name.Value, end+1 == len(text) && text[end] == ')'
+	return name.Value, true
 }
 
-// A pattern endpoint touches an arrow on at least one side. In particular
-// RETURN edge(x) is a function call, and quoted text cannot add a binding.
-func edgePatternAt(text string, at, open int) bool {
-	if at > 0 && cyphertext.NamePartAt(text, at-1) {
-		return false
+func patternEndpointEnd(text string, at int) int {
+	if at >= 0 && at < len(text) {
+		switch text[at] {
+		case '(':
+			return findMatchingParen(text, at)
+		case '[':
+			return findMatchingBracket(text, at)
+		}
 	}
-	left := strings.TrimSpace(text[:at])
-	if strings.HasSuffix(left, ">") || strings.HasSuffix(left, "-") {
-		return true
-	}
-	close := findMatchingParen(text, open)
-	if close < 0 {
-		return false
-	}
-	right := strings.TrimSpace(text[close+1:])
-	return strings.HasPrefix(right, "-") || strings.HasPrefix(right, "<-")
+	return -1
 }
 
+// A bare [r] is also a list expression. Only collect references in a
+// connected pattern, never a bracket in the middle of a connector.
 func edgeEndpointVariables(text string) []string {
-	if indexASCIIFold(text, "edge") < 0 {
+	if !strings.Contains(text, "[") || !strings.Contains(text, "-") {
 		return nil
 	}
 	var vars []string
@@ -68,18 +43,34 @@ func edgeEndpointVariables(text string) []string {
 			i = end - 1
 			continue
 		}
-		open := edgeEndpointOpen(text, i)
-		if open < 0 || !edgePatternAt(text, i, open) {
+		if text[i] != '[' {
 			continue
 		}
-		if name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, open+1)); ok {
-			vars = append(vars, name.Value)
-			i = name.End - 1
+		if relationshipBracketAt(text, 0, i) {
+			if end := findMatchingBracket(text, i); end > i {
+				i = end
+			}
+			continue
 		}
+		name, ok := cyphertext.ScanIdentifier(text, queryGapEnd(text, i+1))
+		if !ok {
+			continue
+		}
+		end := queryGapEnd(text, name.End)
+		if end >= len(text) || text[end] != ']' {
+			continue
+		}
+		left := trimRightIndex(text, 0, i)
+		right := queryGapEnd(text, end+1)
+		if left > 0 && (text[left-1] == '-' || strings.HasSuffix(text[:left], "->")) ||
+			strings.HasPrefix(text[right:], "<-") || strings.HasPrefix(text[right:], "--") || strings.HasPrefix(text[right:], "-[") {
+			vars = append(vars, name.Value)
+		}
+		i = end
 	}
 	return vars
 }
 
 func edgeEndpointTypeError(variable string) error {
-	return newSemanticError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType", "EDGE("+variable+") requires a bound relationship")
+	return newSemanticError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType", "["+variable+"] requires a bound relationship")
 }

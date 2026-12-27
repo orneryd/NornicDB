@@ -9,3 +9,10 @@
 - [x] Exercise both directions, mixed endpoints and parallel facts through mutation and traversal.
 - [x] Validate persistence, deletion, temporal eligibility and caller visibility.
 - [x] Document the endpoint syntax and general temporal chains and verify the temporal example.
+
+## Bracketed relationship endpoints
+- [x] Reproduce rejection of relationships in existing endpoint positions on both parsers.
+- [x] Replace the wrapper with `[r]` in both parsers and keep `(n)` node-only.
+- [x] Check reads, writes, paths, scope, and ordinary node behavior.
+- [x] Verify all four endpoint combinations with one shared connector type.
+- [x] Update the guide and verify the draft examples through focused tests.

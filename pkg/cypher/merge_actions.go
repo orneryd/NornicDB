@@ -207,9 +207,8 @@ func mergePathSegments(pattern string) []string {
 			if end < 0 {
 				return nil
 			}
-			if character == '(' {
-				start := endpointStart(body, index)
-				nodes = append(nodes, [2]int{start, end})
+			if character == '(' || !relationshipBracketAt(body, 0, index) {
+				nodes = append(nodes, [2]int{index, end})
 			}
 			index = end
 		}
@@ -247,7 +246,7 @@ func directedMergePath(pattern string) string {
 			}
 			before := strings.TrimRightFunc(pattern[:index], cyphertext.IsWhitespace)
 			after := strings.TrimLeftFunc(pattern[end+1:], cyphertext.IsWhitespace)
-			if !strings.HasSuffix(before, "<-") && undirectedEndpoint(after) {
+			if relationshipBracketAt(pattern, 0, index) && !strings.HasSuffix(before, "<-") && undirectedEndpoint(after) {
 				builder.WriteString(pattern[last : end+1])
 				builder.WriteString("->")
 				last = len(pattern) - len(after) + 1

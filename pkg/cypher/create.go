@@ -128,7 +128,7 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 	}
 	for _, fragment := range splitTopLevelComma(pattern) {
 		_, body := parseCreatePathAssignment(strings.TrimSpace(fragment))
-		if (!strings.HasPrefix(body, "(") && edgeEndpointOpen(body, 0) < 0) || !strings.HasSuffix(strings.TrimSpace(body), ")") {
+		if len(body) < 2 || body[0] != '(' && body[0] != '[' || body[len(body)-1] != ')' && body[len(body)-1] != ']' {
 			return nil, newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "Invalid CREATE pattern")
 		}
 	}
@@ -248,7 +248,11 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 			if remainder != "" && (strings.HasPrefix(remainder, "-[") || strings.HasPrefix(remainder, "<-[")) {
 				// Build the next pattern: (targetContent) + remainder
 				chainedSourceNode = targetNode
-				currentPattern = "(" + targetContent + ")" + remainder
+				if strings.HasPrefix(targetContent, "[") {
+					currentPattern = targetContent + remainder
+				} else {
+					currentPattern = "(" + targetContent + ")" + remainder
+				}
 			} else {
 				currentPattern = ""
 			}
@@ -572,6 +576,21 @@ func (e *StorageExecutor) scanCreatePatterns(pattern string) []string {
 			}
 		}
 
+		// A bracket endpoint can finish a fragment without a closing
+		// parenthesis. Consume bracket contents as one unit, including lists.
+		if c == '[' && depth == 0 && braceDepth == 0 {
+			if end := findMatchingBracket(pattern, i); end >= 0 {
+				current.WriteString(pattern[i : end+1])
+				i = end
+				next := queryGapEnd(pattern, end+1)
+				if next == len(pattern) || pattern[next] == ',' {
+					patterns = append(patterns, current.String())
+					current.Reset()
+					inRelationship = false
+				}
+				continue
+			}
+		}
 		// Normal parsing outside string literals
 		if cyphertext.IsWhitespaceAt(pattern, i) {
 			if depth > 0 || inRelationship {

@@ -251,23 +251,19 @@ func shortestPathExpressionError(query string, wordStart, wordEnd, end int) erro
 // one).
 func shortestPathEndpointPatterns(pattern string) (string, string, bool) {
 	pattern = strings.TrimSpace(pattern)
-	startEnd := -1
-	if open := edgeEndpointOpen(pattern, 0); open >= 0 {
-		startEnd = findMatchingParen(pattern, open)
-	} else if strings.HasPrefix(pattern, "(") {
-		startEnd = findMatchingParen(pattern, 0)
-	}
-	rest := startEnd + 1
-	if open := strings.IndexByte(pattern[rest:], '['); startEnd >= 0 && open >= 0 {
-		if close := findMatchingBracket(pattern, rest+open); close > 0 {
-			rest = close + 1
-		}
-	}
-	endOpen := rest + strings.IndexByte(pattern[rest:], '(')
-	if startEnd < 0 || endOpen < rest || findMatchingParen(pattern, endOpen) != len(pattern)-1 {
+	startEnd := patternEndpointEnd(pattern, 0)
+	if startEnd < 0 {
 		return "", "", false
 	}
-	return pattern[:startEnd+1], pattern[endpointStart(pattern, endOpen):], true
+	rest := startEnd + 1
+	if open, close := readRelationshipBracket(pattern, rest, requireClosedRelationship); open >= 0 {
+		rest = close + 1
+	}
+	endOpen := rest + strings.IndexAny(pattern[rest:], "([")
+	if endOpen < rest || patternEndpointEnd(pattern, endOpen) != len(pattern)-1 {
+		return "", "", false
+	}
+	return pattern[:startEnd+1], pattern[endOpen:], true
 }
 
 // pipelineApplyShortestPathMatch runs a shortestPath MATCH for each row. An

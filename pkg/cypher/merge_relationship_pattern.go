@@ -51,7 +51,7 @@ func undirectedEndpoint(after string) bool {
 		return false
 	}
 	rest = strings.TrimSpace(rest)
-	return strings.HasPrefix(rest, "(") || edgeEndpointOpen(rest, 0) >= 0
+	return strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "[")
 }
 
 // parseMergeRelationshipShape converts every supported relationship

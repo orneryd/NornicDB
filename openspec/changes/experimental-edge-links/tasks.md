@@ -1,4 +1,4 @@
-# EDGE(r) release qualification
+# Relationship endpoint release qualification
 
 - [x] Rebase the existing draft onto release/v1.5.6.
 - [x] Reproduce native-write and constraint-creation ALLOWED-policy bypasses for typed relationship endpoints.

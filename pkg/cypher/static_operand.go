@@ -23,7 +23,7 @@ type staticOperand struct {
 	// path or list of them whose type isn't otherwise known (a node's
 	// property, an aggregate): the match validator's value kind (#1055).
 	nonEntity bool
-	// A path with explicit EDGE endpoints can contain nodes and relationships.
+	// A path with bracketed relationship endpoints can contain nodes and relationships.
 	mixedEndpoints bool
 	// accumulated marks a property value reduce accumulated
 	// (reduce(a = n.k, x IN l | a)): a list literal of one holds a value of

@@ -258,7 +258,6 @@ LOAD: 'LOAD';
 CSV: 'CSV';
 HEADERS: 'HEADERS';
 FIELDTERMINATOR: 'FIELDTERMINATOR';
-EDGE: 'EDGE';
 // ID must come after numbers so they aren't matched as IDs
 ID: Letter LetterOrDigit*;
 

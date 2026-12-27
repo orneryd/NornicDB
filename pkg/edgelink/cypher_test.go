@@ -19,7 +19,7 @@ func TestCypherRelationshipEndpoints(t *testing.T) {
 	r, err := exec.Execute(ctx, "MATCH (a:Event)-[p:NEXT]->(b:Event) RETURN p.sourceEdgeId AS source, p.targetEdgeId AS target", nil)
 	require.NoError(t, err)
 	require.Empty(t, r.Rows)
-	r, err = exec.Execute(ctx, "MATCH EDGE(a)-[p:NEXT]->EDGE(b) RETURN p.weight AS weight", nil)
+	r, err = exec.Execute(ctx, "MATCH [a]-[p:NEXT]->[b] RETURN p.weight AS weight", nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{int64(7)}}, r.Rows)
 }

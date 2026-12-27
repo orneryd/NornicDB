@@ -339,7 +339,7 @@ func (r *mutationReadReader) walk(node cypherantlr.SyntaxNode) {
 		// A path holds the elements of its pattern, which have names of their own.
 		r.bind(node.ChildRule(cypherantlr.CypherParserRULE_symbol))
 		r.from(node.ChildRule(cypherantlr.CypherParserRULE_symbol), "")
-	case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail:
+	case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail, cypherantlr.CypherParserRULE_relationshipEndpoint:
 		r.element(node)
 		return
 	case cypherantlr.CypherParserRULE_setItem, cypherantlr.CypherParserRULE_removeItem:
