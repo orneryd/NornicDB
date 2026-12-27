@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Large list results above the 64 MiB fast-path threshold use the configured Go
+  runtime heap headroom, reserving room for copies. Without a runtime limit the
+  conservative threshold remains. Billion-element ranges are refused before
+  allocation; configured transaction limits still cover live temporary results.
+- Badger's read cache is shared by the process. Installations with several busy
+  stores can set `NORNICDB_BADGER_READ_CACHE_BYTES` to an integer byte budget;
+  the first store selects the shared pool's capacities.
+
 ### Added
 
 - `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
@@ -28,6 +38,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     A NornicDB extension.
 
 ### Fixed
+
+- Temporal and duration uniqueness use the same value identity during constraint
+  creation, writes and reopen. Async UNIQUE publication prepares pending holders
+  before exposing the rule, preventing a duplicate that would make reopen fail.
+- A retired property index falls back to the complete query view, including
+  unlabeled MATCH. Cache fills that finish after close cannot resurrect old rows.
+- Reopening includes reusable numeric IDs in the allocation ceiling; free-list
+  scans advance safely across rollback, failed claims and restore.
+- List and reduce memory accounting follows live owners and handoffs. Borrowed
+  vectors, row values and aliases are not repeatedly charged as new payloads;
+  initial, nested, simultaneous, capacity and final-copy allocations are checked.
+  Quoted range calls keep their lazy consumer path and bound parameter errors
+  retain their Cypher status classes.
+- Staged cascade deletes retain relationship facts instead of full payloads;
+  commit publication projects the current index owners' required predecessor
+  values while preserving full history and recovery images.
 
 - The graph functions answer as GDS does in more cases (N152-431).
   `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not

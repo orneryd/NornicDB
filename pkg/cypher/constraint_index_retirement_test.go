@@ -52,7 +52,7 @@ func TestConstraintIndexRetirementPreservesMatch(t *testing.T) {
 				require.NoError(t, err)
 				store := storage.NewNamespacedEngine(b, "test")
 				e := NewStorageExecutor(store)
-				_, err = e.Execute(t.Context(), "CREATE (:Doc {k:'x'}),(:Doc:Other {k:'y'})", nil)
+				_, err = e.Execute(t.Context(), "CREATE (:Doc {k:'x'}),(:Doc:Other {k:'y'}),(:Other {k:'x'}),(:Outside {k:'x'}),({k:'x'})", nil)
 				require.NoError(t, err)
 				def := &storage.SchemaDefinition{PropertyIndexes: []storage.SchemaPropertyIndexDef{{Name: "legacy", Label: "Doc", Properties: []string{"k"}}, {Name: "other", Label: "Other", Properties: []string{"k"}}}}
 				if shared {
@@ -62,7 +62,7 @@ func TestConstraintIndexRetirementPreservesMatch(t *testing.T) {
 				require.NoError(t, sm.ReplaceDefinitionDurable(t.Context(), store, def))
 				ctx := &retireSelectedIndexContext{Context: t.Context(), retire: func() { require.NoError(t, sm.DropIndex("legacy")) }}
 				pattern := "(n {k:'x'})"
-				count := 1
+				count := 4
 				if label != "" {
 					pattern = "(n:Doc {k:'x'})"
 					count = 1

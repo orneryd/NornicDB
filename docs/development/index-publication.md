@@ -60,3 +60,29 @@ blocking context census and the existing cancellation/publication regressions;
 renaming records alone is not runtime proof.
 
 No Badger keys, stored payloads, WAL format or storage version change.
+
+
+## v1.5.7 source revalidation
+
+The merged node-index ownership change removed `publishUniqueValues`; its old
+context exception is retired rather than carried to another function. Node
+uniqueness uses the property index through `publishNodeIndexMembership`.
+`AppendCommit` and `publishRelationshipIndexMembership` still run on the accepted
+buffer/publication side of the same durable decision. Their exact moved context
+occurrences are refreshed without changing request-driven index-build lifetimes.
+
+Cascade deletion now keeps IDs/facts while the transaction is open. At commit,
+`prepareCascadeIndexProjection` selects only retained or building equality-index
+properties. New build registration is excluded until that frame publishes;
+existing builds and lookups retain their ordinary locks. The separate
+`cascadeIndexBefore` map is consumed only by index publication. MVCC, change
+capture and recovery continue obtaining full predecessor images through their
+existing body readers.
+
+The compensation source review keeps the original two rollback caller edges and
+all thirteen source pins. Only `openManagedBadger` changed: before opening Badger
+it calls `withProcessBadgerReadCache`, whose helpers parse the optional cache byte
+setting and select shared cache capacities. They create no context or write
+admission and do not change rollback's nil-journal compensation route. The
+compiled static closure was re-derived; the positive and source/body/helper/new
+caller rejection controls remain in `TestInstalledRollbackPhaseRecord`.
