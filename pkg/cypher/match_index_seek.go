@@ -985,12 +985,9 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 	indexProperty := spec.propName
 	switch mode {
 	case indexOrderExplicitNotNull:
-		if !strings.EqualFold(strings.TrimSpace(spec.propName), strings.TrimSpace(whereProp)) {
+		if spec.propName != whereProp {
 			return orderedIndexRead{}, false, nil
 		}
-		// The admission match is case-insensitive, but the index lookup keeps
-		// the property spelling the WHERE used.
-		indexProperty = whereProp
 	default:
 		// A WHERE that bounds the first sort property (n.t > $last, the keyset
 		// form n.t > $t OR (n.t = $t AND n.id > $id)) starts the index scan at
@@ -1077,7 +1074,7 @@ func (e *StorageExecutor) indexCandidateLabels(ctx context.Context, schema *stor
 				}
 			}
 		}
-		if !strings.EqualFold(strings.TrimSpace(prop), property) {
+		if prop != property {
 			continue
 		}
 		labels[label] = struct{}{}
@@ -1331,7 +1328,7 @@ func (e *StorageExecutor) parseSimpleIndexedIsNotNull(ctx context.Context, varia
 		}
 		part = unwrapOuterParens(part)
 		if p, ok := parseSimpleSingleIndexedIsNotNull(variable, part); ok {
-			if targetProp != "" && !strings.EqualFold(targetProp, p) {
+			if targetProp != "" && targetProp != p {
 				return "", false
 			}
 			targetProp = p
@@ -1536,7 +1533,7 @@ func parseVariableProperty(expr, variable string) (string, bool) {
 		return "", false
 	}
 	lhs := strings.TrimSpace(expr[:dot])
-	if !strings.EqualFold(lhs, strings.TrimSpace(variable)) {
+	if lhs != strings.TrimSpace(variable) {
 		return "", false
 	}
 	// n.q % 3, n.at.year and n.l[0] read a property and are none.
