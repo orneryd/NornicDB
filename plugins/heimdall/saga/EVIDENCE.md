@@ -313,6 +313,40 @@ actual decoder. The greedy output mentioned the correct site in the
 three East cases as part of a sentence, but in none of the West cases.
 Neither delta changed the candidate preference compared with no evidence.
 
+## Prose shortlist and conflict verification
+
+`TestRRFProseEvidence` creates eight synthetic sets of operations notes
+in NornicDB memory storage. It retrieves the top ten with the real BM25
+and vector fusion service (`rrf_hybrid`, fallback disabled), using
+deterministic two-dimensional fixture vectors. This tests the ranker's
+window and the parser, not a production corpus or an embedding model.
+The parser extracts a subject, destination and explicit status from a
+closed prose grammar. A relevant note outside that grammar, no approval,
+two distinct approvals, or denial/revocation of the approved value
+causes abstention. Duplicate reports of one approval do not conflict.
+
+The test then verifies the shortlisted value against the complete
+Alder Yard decision set. A fixture manifest supplies its exact IDs; code
+reloads those records from storage independently of retrieval. The
+quote arm requires the shortlist source to be confirmed by that set.
+The manifest is an experimental control for completeness. A larger
+search result window alone does not supply it, and the fixture does
+not implement live Heimdall authorization or concurrent revision reads.
+
+In the lower-ranked revocation case, the top ten looked unanimous. The
+revocation appeared at rank 14 in the deeper RRF run, and the exact
+scope check withheld the quote. Across all cases, the top-ten-only
+selector would have accepted three valid values and one stale value.
+Scope verification preserves the three valid values and abstains on
+all five remaining cases. The native decode hook returned all three
+confirmed values verbatim on Radeon VII/Vulkan and Louise/Metal; it was
+not invoked in the five abstention cases.
+
+Run `TestRRFProseEvidence` without model files. For the native copy check,
+use the usual published checkpoint and GPU flags with
+`-test.run '^TestRRFProseQuotePilot$'`. No Lean library or external
+embedding service is required.
+
 ## Next experiment: learn contextual binding without memorizing facts
 
 Keep the authorized lookup in Heimdall. Pass typed observations to the
