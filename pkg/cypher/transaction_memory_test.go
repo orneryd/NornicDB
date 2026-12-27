@@ -108,7 +108,7 @@ func TestExplicitTransactionRetiresCompletedCollectLists(t *testing.T) {
 		tracker := executor.txContext.running.memory.Load()
 		require.NotNil(t, tracker)
 		for _, known := range tracker.known {
-			require.Nil(t, known.data, "completed collect array remains rooted after statement settlement")
+			require.Nil(t, known.data.Value(), "completed collect array remains rooted after statement settlement")
 		}
 		used, _ := TransactionMemoryPoolUsage("nornic")
 		require.Less(t, used, int64(8<<20))
