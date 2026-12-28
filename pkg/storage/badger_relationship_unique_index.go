@@ -135,7 +135,8 @@ type relationshipUniqueIndexSet struct {
 	generation uint64
 }
 
-// Composite/list keys serialize equal-value commits, but remain scan validated.
+// Keys of lists, maps, temporal values and durations serialize equal-value commits, but
+// these values remain scan validated.
 // ctx is the lifetime the keys are prepared for: preparing a list or map value
 // observes that lifetime's cancellation and yields no keys at all rather than a
 // partially prepared set.
@@ -161,7 +162,7 @@ func relationshipConstraintValueKey(ctx context.Context, value interface{}, incl
 		return key, v == v, nil // NaN is not an equality/map key.
 	case int64, uint64, string, bool:
 		return key, true, nil
-	case compositeIndexKey:
+	case compositeIndexKey, temporalIndexKey, durationIndexKey:
 		return key, includeComposite, nil
 	default:
 		return nil, false, nil

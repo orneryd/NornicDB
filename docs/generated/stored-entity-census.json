@@ -5237,7 +5237,7 @@
       "field": "pkg/storage.relationshipUniqueIndexSet.generation",
       "class": "publication-order",
       "func": "pkg/storage.BadgerEngine.resetRelationshipUniqueIndexes",
-      "pos": "pkg/storage/badger_relationship_unique_index.go:475"
+      "pos": "pkg/storage/badger_relationship_unique_index.go:476"
     },
     {
       "field": "pkg/storage.relationshipUniqueIndexSet.generation",
