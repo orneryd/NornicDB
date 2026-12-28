@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -417,94 +418,108 @@ func TestTransactionMemoryPoolFailsWhileSmallStatementsSucceed(t *testing.T) {
 	requirePoolsEmpty(t, "nornic")
 }
 
-// TestTransactionMemoryConcurrentHeavyAggregationsUnderPool runs six
-// TOPIC_GROUPS-style aggregations at once under a pool that holds about
-// two of them, with small statements alongside: each heavy statement
-// either returns its full result or fails with MemoryPoolOutOfMemoryError,
-// every small statement succeeds, and the pool is empty afterwards.
+// TestTransactionMemoryConcurrentHeavyAggregationsUnderPool holds one real
+// TOPIC_GROUPS aggregation's reservation while other heavy and small statements
+// run. The gate guarantees overlap even on one processor; admission does not
+// depend on sampling a transient peak or winning a scheduler race.
 func TestTransactionMemoryConcurrentHeavyAggregationsUnderPool(t *testing.T) {
 	resetTransactionMemory(t)
 	engine := newTransactionMemoryEngine(t)
-	seed := NewStorageExecutor(engine, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+	newExecutor := func() *StorageExecutor {
+		return NewStorageExecutor(engine, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+	}
+	seed := newExecutor()
 	seedTopicGroupsGraph(t, seed, 120, 40)
-
-	// Measure one statement's peak under a generous limit.
 	ConfigureTransactionMemory(1<<40, TransactionMemoryLimits{})
 	expected, err := seed.Execute(context.Background(), topicGroupsQuery, nil)
 	require.NoError(t, err)
-	peak := measureStatementPeak(t, seed, topicGroupsQuery)
-	require.Positive(t, peak)
-	ConfigureTransactionMemory(peak*5/2, TransactionMemoryLimits{})
+	requirePoolsEmpty(t, "nornic")
 
-	const heavy = 6
-	succeeded, failed := 0, 0
-	for round := 0; round < 20 && (succeeded == 0 || failed == 0); round++ {
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		results := make([]error, heavy)
-		values := make([]interface{}, heavy)
-		smallErrors := make([]error, heavy)
-		for worker := 0; worker < heavy; worker++ {
-			wg.Add(2)
-			go func(worker int) {
-				defer wg.Done()
-				<-start
-				result, err := NewStorageExecutor(engine).Execute(context.Background(), topicGroupsQuery+fmt.Sprintf(", %d AS tag", round*heavy+worker), nil)
-				results[worker] = err
-				if err == nil {
-					values[worker] = result.Rows[0][0]
-				}
-			}(worker)
-			go func(worker int) {
-				defer wg.Done()
-				<-start
-				_, smallErrors[worker] = NewStorageExecutor(engine).Execute(context.Background(), "MATCH (d:MemDoc {id: 'doc-1'}) RETURN d.id", nil)
-			}(worker)
-		}
-		close(start)
-		wg.Wait()
-		for worker := 0; worker < heavy; worker++ {
-			require.NoError(t, smallErrors[worker], "a small statement failed")
-			if results[worker] == nil {
-				succeeded++
-				require.Equal(t, expected.Rows[0][0], values[worker])
-				continue
-			}
-			failed++
-			requireMemoryError(t, results[worker], "Neo.TransientError.General.MemoryPoolOutOfMemoryError", "dbms.memory.transaction.total.max")
-		}
-		requirePoolsEmpty(t, "nornic")
+	type heldCharge struct {
+		used, reserved, global, database int64
 	}
-	require.Positive(t, succeeded, "no heavy statement completed under the pool")
-	require.Positive(t, failed, "the pool never refused a heavy statement")
-}
-
-// measureStatementPeak is the highest estimate a statement reached: the
-// pool's reservations while it runs alone, read through the tracker.
-func measureStatementPeak(t testing.TB, executor *StorageExecutor, query string) int64 {
-	t.Helper()
-	var peak int64
+	held := make(chan heldCharge, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	gate := newStatementGate(func(workCtx context.Context) error {
+		scope := memoryScopeFromContext(workCtx)
+		if scope == nil || scope.tracker == nil {
+			return fmt.Errorf("aggregation gate has no statement memory tracker")
+		}
+		global, database := TransactionMemoryPoolUsage("nornic")
+		held <- heldCharge{scope.tracker.used.Load(), scope.tracker.reserved.Load(), global, database}
+		select {
+		case <-release:
+			return nil
+		case <-workCtx.Done():
+			return workCtx.Err()
+		}
+	}).install(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	done := make(chan struct{})
+	var holderResult *ExecuteResult
+	var holderErr error
+	// Register the join after installing the gate: cleanup releases the running
+	// query before the gate, storage and memory configuration are dismantled.
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		<-done
+	})
 	go func() {
 		defer close(done)
-		_, err := executor.Execute(context.Background(), query, nil)
-		require.NoError(t, err)
+		query := strings.Replace(topicGroupsQuery, "RETURN size(groups) AS n", "RETURN "+statementGateFunction+"(size(groups)) AS n", 1)
+		holderResult, holderErr = newExecutor().Execute(ctx, query, nil)
 	}()
-	for {
-		select {
-		case <-done:
-			if peak == 0 {
-				// Too fast to sample: the statement's memory is at least
-				// what one collect of its rows needs.
-				peak = 4 << 20
-			}
-			return peak
-		default:
-			if used := transactionMemory.global.used.Load(); used > peak {
-				peak = used
-			}
-		}
+	var charge heldCharge
+	select {
+	case charge = <-held:
+	case <-done:
+		t.Fatalf("holder ended before its aggregation gate: execute=%v gate=%v", holderErr, gate.Err())
+	case <-ctx.Done():
+		t.Fatal("holder did not reach its aggregation gate: ", ctx.Err())
 	}
+	// The account's statement handoff keeps real pool reservations until the
+	// statement ends. Measure that stable charge, not retained Go objects.
+	require.Positive(t, charge.used)
+	require.GreaterOrEqual(t, charge.reserved, charge.used)
+	require.Greater(t, charge.reserved, int64(transactionMemoryReservationChunk))
+	require.Equal(t, charge.reserved, charge.global)
+	require.Equal(t, charge.reserved, charge.database)
+	// Running trackers retain their admitted ceiling. New statements have one
+	// reservation chunk of headroom, enough for the small read but not another
+	// heavy aggregation. No artificial pool reservation is involved.
+	ConfigureTransactionMemory(charge.global+transactionMemoryReservationChunk, TransactionMemoryLimits{})
+	succeeded, failed := 0, 0
+	for attempt := 0; attempt < 6; attempt++ {
+		_, err := newExecutor().Execute(ctx, topicGroupsQuery, nil)
+		requireMemoryError(t, err, memoryPoolOutOfMemoryCode, globalTransactionMemorySetting)
+		failed++
+		global, database := TransactionMemoryPoolUsage("nornic")
+		require.Equal(t, charge.global, global, "failed contender leaked or released the holder's reservation")
+		require.Equal(t, charge.database, database)
+		result, err := newExecutor().Execute(ctx, "MATCH (d:MemDoc {id: 'doc-1'}) RETURN d.id", nil)
+		require.NoError(t, err, "a small statement failed while the holder was active")
+		require.Equal(t, [][]interface{}{{"doc-1"}}, result.Rows)
+		global, database = TransactionMemoryPoolUsage("nornic")
+		require.Equal(t, charge.global, global)
+		require.Equal(t, charge.database, database)
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("holder did not complete after release: ", ctx.Err())
+	}
+	require.NoError(t, gate.Err())
+	require.Equal(t, int64(1), gate.Calls())
+	require.NoError(t, holderErr)
+	require.Equal(t, expected.Rows, holderResult.Rows)
+	succeeded++
+	require.Positive(t, succeeded, "no heavy statement completed under the pool")
+	require.Positive(t, failed, "the pool never refused a heavy statement")
+	requirePoolsEmpty(t, "nornic")
 }
 
 func TestTransactionMemoryReleasedAfterCommitRollbackAndFailure(t *testing.T) {
