@@ -512,6 +512,16 @@ func (group *pipelineAggregateGroup) value(ctx context.Context, executor *Storag
 	if len(projection.states) == 0 {
 		return projection.grouping, true
 	}
+	// A standalone count's rewritten expression is just the internal
+	// placeholder for its result. It has no user expression or binding use
+	// to evaluate, so don't compile the placeholder as a statement program.
+	if len(projection.states) == 1 && projection.states[0].name == "count" && projection.expression == traversalAggPlaceholder(0) {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, false
+		}
+		return projection.states[0].result(ctx, executor)
+	}
 	values := group.first
 	if len(projection.states) != 0 {
 		values = make(pipelineRow, len(group.first)+len(projection.states))
