@@ -2330,9 +2330,9 @@
     {
       "space": "prefixMVCCMeta+\"wal-property-clean\"",
       "class": "store-metadata",
-      "origin": "pkg/storage/wal_property_epoch_close.go:377",
-      "func": "pkg/storage.BadgerEngine.finishPropertyWALOnClose$2 pkg/storage/wal_property_epoch_close.go:377",
-      "where": "pkg/storage.BadgerEngine.finishPropertyWALOnClose$2 pkg/storage/wal_property_epoch_close.go:377"
+      "origin": "pkg/storage/wal_property_epoch_close.go:383",
+      "func": "pkg/storage.BadgerEngine.finishPropertyWALOnClose$2 pkg/storage/wal_property_epoch_close.go:383",
+      "where": "pkg/storage.BadgerEngine.finishPropertyWALOnClose$2 pkg/storage/wal_property_epoch_close.go:383"
     },
     {
       "space": "prefixMVCCMeta+\"wal-property-identity\"",
@@ -2351,23 +2351,23 @@
     {
       "space": "prefixMVCCMeta+\"wal-v4-msgpack-upgrade-pending\"",
       "class": "store-metadata",
-      "origin": "pkg/storage/wal_v4_directory_migration.go:419",
-      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$1 pkg/storage/wal_v4_directory_migration.go:419",
+      "origin": "pkg/storage/wal_v4_directory_migration.go:481",
+      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$1 pkg/storage/wal_v4_directory_migration.go:481",
       "where": "pkg/storage.BadgerEngine.recoverV4WALAtOpen -"
     },
     {
       "space": "prefixMVCCMeta+\"wal-v4-upgrade-pending\"",
       "class": "store-metadata",
-      "origin": "pkg/storage/wal_v4_directory_migration.go:419",
-      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$1 pkg/storage/wal_v4_directory_migration.go:419",
+      "origin": "pkg/storage/wal_v4_directory_migration.go:481",
+      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$1 pkg/storage/wal_v4_directory_migration.go:481",
       "where": "pkg/storage.BadgerEngine.recoverV4WALAtOpen -"
     },
     {
       "space": "prefixMVCCMeta+\"wal-v4-msgpack-upgrade-pending\"",
       "class": "store-metadata",
-      "origin": "pkg/storage/wal_v4_directory_migration.go:443",
-      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$2 pkg/storage/wal_v4_directory_migration.go:443",
-      "where": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$2 pkg/storage/wal_v4_directory_migration.go:443"
+      "origin": "pkg/storage/wal_v4_directory_migration.go:505",
+      "func": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$2 pkg/storage/wal_v4_directory_migration.go:505",
+      "where": "pkg/storage.BadgerEngine.recoverV4WALAtOpen$2 pkg/storage/wal_v4_directory_migration.go:505"
     }
   ],
   "fieldWrites": [
@@ -3611,13 +3611,13 @@
       "field": "pkg/storage.BatchWriter.bytes",
       "class": "WAL batch encoded buffer bytes",
       "func": "pkg/storage.BatchWriter.CommitWithSeq",
-      "pos": "pkg/storage/wal_batch.go:319"
+      "pos": "pkg/storage/wal_batch.go:322"
     },
     {
       "field": "pkg/storage.BatchWriter.bytes",
       "class": "WAL batch encoded buffer bytes",
       "func": "pkg/storage.BatchWriter.Rollback",
-      "pos": "pkg/storage/wal_batch.go:332"
+      "pos": "pkg/storage/wal_batch.go:335"
     },
     {
       "field": "pkg/storage.CommitBuffer.beginPins",
@@ -6065,7 +6065,7 @@
       "field": "pkg/storage.snapshotFrameWriter.scratch",
       "class": "snapshot frame serialization scratch",
       "func": "pkg/storage.snapshotFrameWriter.write",
-      "pos": "pkg/storage/snapshot_stream.go:381"
+      "pos": "pkg/storage/snapshot_stream.go:384"
     },
     {
       "field": "pkg/storage.sortedKeyPieces.count",
@@ -6131,13 +6131,13 @@
       "field": "pkg/storage.valueEncoder.walCompressed",
       "class": "caller-owned WAL compression scratch",
       "func": "pkg/storage.WAL.appendWithDatabaseForcedFlush",
-      "pos": "pkg/storage/wal.go:1133"
+      "pos": "pkg/storage/wal.go:1131"
     },
     {
       "field": "pkg/storage.walBufferedAppend.sequence",
       "class": "publication-order",
       "func": "pkg/storage.WAL.ackAppendBatches",
-      "pos": "pkg/storage/wal.go:1015"
+      "pos": "pkg/storage/wal.go:1012"
     },
     {
       "field": "pkg/storage.walEntityCommitData.Payload",
@@ -6203,67 +6203,67 @@
       "field": "pkg/storage.walRecordAssembler.count",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.add",
-      "pos": "pkg/storage/wal_spanned_record.go:218"
+      "pos": "pkg/storage/wal_spanned_record.go:217"
     },
     {
       "field": "pkg/storage.walRecordAssembler.count",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.reset",
-      "pos": "pkg/storage/wal_spanned_record.go:260"
+      "pos": "pkg/storage/wal_spanned_record.go:257"
     },
     {
       "field": "pkg/storage.walRecordAssembler.dropped",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.drop",
-      "pos": "pkg/storage/wal_spanned_record.go:254"
+      "pos": "pkg/storage/wal_spanned_record.go:251"
     },
     {
       "field": "pkg/storage.walRecordAssembler.next",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.add",
-      "pos": "pkg/storage/wal_spanned_record.go:218"
+      "pos": "pkg/storage/wal_spanned_record.go:217"
     },
     {
       "field": "pkg/storage.walRecordAssembler.next",
-      "class": "WAL spanned-record read scratch",
-      "func": "pkg/storage.walRecordAssembler.add",
-      "pos": "pkg/storage/wal_spanned_record.go:227"
-    },
-    {
-      "field": "pkg/storage.walRecordAssembler.next",
-      "class": "WAL spanned-record read scratch",
-      "func": "pkg/storage.walRecordAssembler.reset",
-      "pos": "pkg/storage/wal_spanned_record.go:260"
-    },
-    {
-      "field": "pkg/storage.walRecordAssembler.payload",
-      "class": "WAL spanned-record read scratch",
-      "func": "pkg/storage.walRecordAssembler.add",
-      "pos": "pkg/storage/wal_spanned_record.go:221"
-    },
-    {
-      "field": "pkg/storage.walRecordAssembler.payload",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.add",
       "pos": "pkg/storage/wal_spanned_record.go:226"
     },
     {
+      "field": "pkg/storage.walRecordAssembler.next",
+      "class": "WAL spanned-record read scratch",
+      "func": "pkg/storage.walRecordAssembler.reset",
+      "pos": "pkg/storage/wal_spanned_record.go:257"
+    },
+    {
+      "field": "pkg/storage.walRecordAssembler.payload",
+      "class": "WAL spanned-record read scratch",
+      "func": "pkg/storage.walRecordAssembler.add",
+      "pos": "pkg/storage/wal_spanned_record.go:220"
+    },
+    {
+      "field": "pkg/storage.walRecordAssembler.payload",
+      "class": "WAL spanned-record read scratch",
+      "func": "pkg/storage.walRecordAssembler.add",
+      "pos": "pkg/storage/wal_spanned_record.go:225"
+    },
+    {
       "field": "pkg/storage.walRecordAssembler.payload",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.reset",
-      "pos": "pkg/storage/wal_spanned_record.go:260"
+      "pos": "pkg/storage/wal_spanned_record.go:257"
     },
     {
       "field": "pkg/storage.walRecordAssembler.seq",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.add",
-      "pos": "pkg/storage/wal_spanned_record.go:218"
+      "pos": "pkg/storage/wal_spanned_record.go:217"
     },
     {
       "field": "pkg/storage.walRecordAssembler.seq",
       "class": "WAL spanned-record read scratch",
       "func": "pkg/storage.walRecordAssembler.reset",
-      "pos": "pkg/storage/wal_spanned_record.go:260"
+      "pos": "pkg/storage/wal_spanned_record.go:257"
     }
   ],
   "decisions": [

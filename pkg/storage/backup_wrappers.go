@@ -23,26 +23,23 @@ func (n *NamespacedEngine) Restore(path string) error {
 	return restoreEngine(n.inner, path)
 }
 
-// Backup holds the WAL mutation barrier while Badger creates its consistent
-// streaming snapshot.
+// Backup takes no share of the mutation barrier. It streams a view that Badger
+// has pinned, on a large store for minutes. A snapshot cut waits for every share,
+// and while it waits no new write gets one, so a share held that long would stop
+// all writes. Backup and cut each read a view of their own and need no order.
+// Badger keeps a restore out: it waits for the pinned view, or refuses.
 func (w *WALEngine) Backup(path string) error {
 	if w == nil || w.engine == nil {
 		return ErrStorageClosed
 	}
-	w.mutationMu.RLock()
-	defer w.mutationMu.RUnlock()
 	return backupEngine(w.engine, path)
 }
 
-// BackupTo holds the same mutation barrier for a streamed native backup.
+// BackupTo is Backup for a streamed native backup.
 func (w *WALEngine) BackupTo(ctx context.Context, dst io.Writer) error {
 	if w == nil || w.engine == nil {
 		return ErrStorageClosed
 	}
-	if err := w.mutationMu.RLockContext(ctx); err != nil {
-		return err
-	}
-	defer w.mutationMu.RUnlock()
 	if backup, ok := w.engine.(NativeBackupStreamer); ok {
 		return backup.BackupTo(ctx, dst)
 	}

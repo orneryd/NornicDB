@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -72,6 +73,7 @@ func checkEncryptedSnapshotSuite(t *testing.T, suite string, version byte) {
 	cfg.Database.RecoverySnapshotEncryptionSuite = suite
 	cfg.Database.WALAutoCompactionEnabled = true
 	cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
+	fixtureowner.KeepSnapshotsDue(t, dir)
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -136,6 +138,7 @@ func TestEncryptedArtifactInventoryProbe(t *testing.T) {
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Database.WALAutoCompactionEnabled = true
 	cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
+	fixtureowner.KeepSnapshotsDue(t, dir)
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	secret := "sensitive-artifact-probe-8170d29f86644af6"
