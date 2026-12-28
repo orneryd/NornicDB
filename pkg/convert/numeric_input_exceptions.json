@@ -331,6 +331,10 @@
     "reason": "#1618 retained-memory accounting specializes fixed-width scalar footprints, then delegates other carriers to the shared estimator. It sizes representations without interpreting or converting numeric values.",
     "sha256": "e19ffe8709605980eb0a9a07653c9281b358947a8e386674913c7186849b03e7"
   },
+  "pkg/cypher/result_stream_size.go:add": {
+    "reason": "Sizes the rows of a streamed answer to end a batch. It reads the kind and the length of a value, never a number or an element, and a kind it does not know fills the batch.",
+    "sha256": "305500c45594328985f1d1247f99721d616854b2187abe021ee47845e438c9a7"
+  },
   "pkg/cypher/transaction_memory_estimate.go:value": {
     "reason": "#1618 row accounting identifies shared native slice/map backing storage so retained memory is counted once per column. It preserves carriers and reads their identity, not their numeric/list values.",
     "sha256": "1fdfcded1375829cb2a18a49787d3d5a21232dd0d15d3dd7510b1cbd1dbc3185"

@@ -144,7 +144,7 @@ func (e *StorageExecutor) visitOrderedNodeStream(ctx context.Context, stream *or
 func (e *StorageExecutor) visitOrderedNodeStreamNullTail(ctx context.Context, stream *orderedNodeStream, visit func(*storage.Node) error) error {
 	read, pattern := stream.read, stream.pattern
 	property := read.specs[0].propName
-	err := e.visitNodesWithStreamingProjection(ctx, pattern.labels, pattern.properties, pattern.variable, "", -1, nil, nil, func(node *storage.Node) error {
+	err := e.visitNodesWithStreamingProjection(ctx, pattern.labels, pattern.properties, pattern.variable, "", -1, nil, func(node *storage.Node) error {
 		if value, present := node.Properties[property]; present && value != nil {
 			return nil
 		}
@@ -166,7 +166,7 @@ func (e *StorageExecutor) visitOrderedNodeStreamNullTail(ctx context.Context, st
 func (e *StorageExecutor) visitOrderedNodeStreamByScan(ctx context.Context, stream *orderedNodeStream, visit func(*storage.Node) error) error {
 	read, pattern := stream.read, stream.pattern
 	var nodes []*storage.Node
-	err := e.visitNodesWithStreamingProjection(ctx, pattern.labels, pattern.properties, pattern.variable, "", -1, nil, nil, func(node *storage.Node) error {
+	err := e.visitNodesWithStreamingProjection(ctx, pattern.labels, pattern.properties, pattern.variable, "", -1, nil, func(node *storage.Node) error {
 		if !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
 			return nil
 		}

@@ -143,22 +143,20 @@ func TestCallSubqueryHelpers_ModifiersAndJoin(t *testing.T) {
 	require.True(t, desc)
 
 	e, _ := newTestExecutor(t)
-	value, ok := e.parseIntModifier(context.Background(), "ORDER BY n.age DESC SKIP 1 LIMIT 2", "SKIP")
-	require.True(t, ok)
-	require.Equal(t, 1, value)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age DESC SKIP 1 LIMIT 2", "LIMIT")
-	require.True(t, ok)
-	require.Equal(t, 2, value)
-	_, ok = e.parseIntModifier(context.Background(), "LIMIT nope", "LIMIT")
-	require.False(t, ok)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", "SKIP")
-	require.True(t, ok)
-	require.Equal(t, 2, value)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", "LIMIT")
-	require.True(t, ok)
-	require.Equal(t, 3, value)
-	_, ok = e.parseIntModifier(context.Background(), "LIMIT 1 - 2", "LIMIT")
-	require.False(t, ok)
+	for _, tc := range []struct {
+		clause string
+		window rowWindow
+		ok     bool
+	}{
+		{"ORDER BY n.age DESC SKIP 1 LIMIT 2", rowWindow{skip: 1, limit: 2}, true},
+		{"ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", rowWindow{skip: 2, limit: 3}, true},
+		{"LIMIT nope", rowWindow{limit: -1}, false},
+		{"SKIP 4 LIMIT 1 - 2", rowWindow{skip: 4, limit: -1}, false},
+	} {
+		window, ok := e.clauseWindow(context.Background(), tc.clause, nil)
+		require.Equal(t, tc.ok, ok, tc.clause)
+		require.Equal(t, tc.window, window, tc.clause)
+	}
 
 	joined := crossJoinCallResults(
 		&ExecuteResult{Columns: []string{"left", "shared"}, Rows: [][]interface{}{{"l1", "keep"}}},

@@ -9,21 +9,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startedFunc is a ResultStreamStarter.
+type startedFunc func()
+
+func (f startedFunc) ResultStreamStarted() { f() }
+
 // The stream's own edge cases: a threshold below 1 is 1, and a cancelled
 // context stops a statement waiting for demand or for the consumer to take
 // a batch.
 func TestResultStreamStopsOnCancelledContext(t *testing.T) {
-	stream := NewResultStream(0, nil)
-	require.Equal(t, 1, stream.threshold)
-	ctx, cancel := context.WithCancel(context.Background())
 	owner := NewStorageExecutor(newTestMemoryEngine(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := NewResultStream(0, startedFunc(cancel))
+	require.Equal(t, 1, stream.threshold)
 	require.True(t, stream.emit(ctx, owner, []interface{}{1}))
-	require.True(t, stream.emit(ctx, owner, []interface{}{2}))
+	require.False(t, stream.emit(ctx, owner, []interface{}{2}), "waiting for demand")
 	require.True(t, stream.streamed())
-	cancel()
-	require.False(t, stream.emit(ctx, owner, []interface{}{3}), "waiting for demand")
-	stream.want = 1
-	require.False(t, stream.emit(ctx, owner, []interface{}{4}), "waiting to hand over a batch")
+
+	// This consumer asks for a row and does not take it.
+	ctx, cancel = context.WithCancel(context.Background())
+	stream = NewResultStream(1, startedFunc(func() {
+		go func() {
+			stream.demand <- struct{}{}
+			cancel()
+		}()
+	}))
+	stream.want.Store(1)
+	require.True(t, stream.emit(ctx, owner, []interface{}{1}))
+	require.False(t, stream.emit(ctx, owner, []interface{}{2}), "waiting to hand over a batch")
 }
 
 func TestVisitNodeListStopsAndFails(t *testing.T) {
@@ -118,7 +131,10 @@ func TestResultStreamDeclineBeforeAndAfterStreaming(t *testing.T) {
 	require.False(t, handled)
 	require.Nil(t, columns)
 
-	_, _, handled, err = exec.pipelineStreamReturn(ctx, NewResultStream(1, nil), nil, declineAfter(2), clauses, clauses, 0, scope, false)
+	var stream *ResultStream
+	stream = NewResultStream(1, startedFunc(func() { go stream.Next(-1) }))
+	defer stream.Finish()
+	_, _, handled, err = exec.pipelineStreamReturn(ctx, stream, nil, declineAfter(2), clauses, clauses, 0, scope, false)
 	require.True(t, handled)
 	require.ErrorContains(t, err, "after it had sent rows")
 }
