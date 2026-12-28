@@ -313,10 +313,10 @@ func TestMutationPendingOwnMarkerPreservesLegacyHandouts(t *testing.T) {
 }
 
 func TestMutationPendingQuotaCancellationAndEnd(t *testing.T) {
-	for _, kind := range []string{"delivery_quota", "cancel_activation", "ignored_end", "unresolved_domain"} {
+	for _, kind := range []string{"delivery_quota", "stream_delivery_quota", "cancel_activation", "ignored_end", "unresolved_domain"} {
 		t.Run(kind, func(t *testing.T) {
 			engine := newTestEngine(t)
-			_, err := engine.CreateNode(t.Context(), &Node{ID: "test:source"})
+			_, err := engine.CreateNode(t.Context(), &Node{ID: "test:source", Labels: []string{"Source"}})
 			require.NoError(t, err)
 			tx := beginAdjacencyTransaction(t, engine, false)
 			end := tx.BeginMutationReads(nil)
@@ -340,6 +340,15 @@ func TestMutationPendingQuotaCancellationAndEnd(t *testing.T) {
 				refuse = true
 				_, err = tx.GetNode(ctx, "test:source")
 				require.ErrorIs(t, err, quota)
+			} else if kind == "stream_delivery_quota" {
+				refuse = true
+				err = tx.StreamNodesWithOptions(ctx, StreamNodesOptions{Label: "Source", QueryNodes: true}, func(*Node) error {
+					t.Fatal("a refused observation must not reach the visitor")
+					return nil
+				})
+				require.ErrorIs(t, err, quota)
+				require.ErrorIs(t, end(t.Context()), quota)
+				require.True(t, tx.MutationReadAborted())
 			} else if kind == "cancel_activation" {
 				node, err := tx.GetNode(ctx, "test:source")
 				require.NoError(t, err)

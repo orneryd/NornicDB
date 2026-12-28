@@ -263,6 +263,7 @@ var storageMutatorClassification = map[string]string{
 	"BadgerTransaction.PrepareMergeNodeForWrite":        "admits MERGE write keys and may land previously published buffered commits; new entity writes are published by its Commit",
 	"BadgerTransaction.LockNodeForWrite":                "takes a node's write lock and reads its committed image; the write is published by UpdateGraphNode/DeleteGraphNode at Commit",
 	"BadgerTransaction.LockEdgeForWrite":                "takes a relationship's write lock and reads its committed image; the write is published by UpdateEdge/DeleteEdge at Commit",
+	"BadgerTransaction.ValidateMutationNodePopulation":  "compares membership across read cuts and can discard a failed transaction; it publishes no entity state",
 	"BadgerEngine.Close":                                "deletes the stored suppressions of entities deleted before it (endSuppressions); no entity state",
 	"BadgerEngine.Restore":                              "replaces the whole store offline; DB.Restore owns the reset of search (restartSearchAfterRestore)",
 	"BadgerEngine.RestoreFrom":                          "loads the native stream into an offline store; offline admin restore loads a private destination, and DB.Restore rebuilds search after the live restore wrapper returns",

@@ -1093,6 +1093,10 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 	if !sources.tracking {
 		return nil
 	}
+	if session := sources.pending; session != nil {
+		session.delivering = true
+		defer func() { session.delivering = false }()
+	}
 	var key mutationSourceKey
 	var image mutationSourceImage
 	var node *Node

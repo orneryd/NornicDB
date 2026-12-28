@@ -33,6 +33,8 @@ type MutationPendingSession struct {
 	bytes        int64
 	closed       bool
 	failed       atomic.Bool
+	delivering   bool
+	deliveryErr  error
 }
 
 // MutationPendingSource is one admitted producer invocation. A source token is
@@ -45,7 +47,6 @@ type MutationPendingSource struct {
 	domain             bool
 	complete           bool
 	resolved           bool
-	stopped            bool
 	deliveries         uint64
 	readScope          *MutationReadScope
 	populationDeferred bool
@@ -143,8 +144,16 @@ func (session *MutationPendingSession) validLocked(ctx context.Context) error {
 	if session.closed || session.tx.mutationSources.pending != session || !session.tx.mutationSources.tracking {
 		return ErrTransactionClosed
 	}
-	if err := session.tx.ensureOperationAllowedLocked(transactionRead); err != nil {
-		return err
+	if !session.delivering {
+		// The outer storage read already admitted delivery under tx.mu.
+		// Rechecking its snapshot lifetime inside the visitor could close a
+		// snapshot that still owns an iterator.
+		if err := session.tx.ensureOperationAllowedLocked(transactionRead); err != nil {
+			return err
+		}
+	}
+	if session.deliveryErr != nil {
+		return session.abortLocked(session.deliveryErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return session.abortLocked(err)
@@ -176,6 +185,15 @@ func (session *MutationPendingSession) reserveLocked(ctx context.Context, bytes 
 }
 
 func (session *MutationPendingSession) abortLocked(err error) error {
+	if session.delivering {
+		// A streaming delivery can still hold a native Badger iterator.
+		// Let the reader unwind before End discards its snapshot. The
+		// pending session continues to bar publication in the meantime.
+		if session.deliveryErr == nil {
+			session.deliveryErr = err
+		}
+		return session.deliveryErr
+	}
 	if cleanupErr := session.tx.abortMutationReadLocked(err); cleanupErr != nil {
 		return errors.Join(err, cleanupErr)
 	}
@@ -388,7 +406,7 @@ func (binding MutationPendingBinding) Use(site int) (MutationPendingUse, error) 
 
 // Complete records the actual producer completion (including stopped/empty).
 // It never resolves a domain or infers a certificate from delivery count.
-func (source *MutationPendingSource) Complete(ctx context.Context, stopped bool) error {
+func (source *MutationPendingSource) Complete(ctx context.Context, _ bool) error {
 	session := source.session
 	tx := session.tx
 	if err := session.lock(ctx); err != nil {
@@ -401,7 +419,7 @@ func (source *MutationPendingSource) Complete(ctx context.Context, stopped bool)
 	if source.complete {
 		return ErrInvalidData
 	}
-	source.complete, source.stopped = true, stopped
+	source.complete = true
 	return nil
 }
 
@@ -425,6 +443,7 @@ func (session *MutationPendingSession) closeLocked() {
 		observation.next = nil
 	}
 	session.first, session.observations, session.byKey = nil, nil, nil
+	session.deliveryErr = nil
 	if session.release != nil {
 		session.release(session.bytes)
 	}
