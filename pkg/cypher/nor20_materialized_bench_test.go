@@ -146,7 +146,7 @@ func BenchmarkNor20CandidateScanMaterialized(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		nodes, err := exec.collectNodesWithStreamingProjection(ctx, []string{"Item"}, nil, "n", "", -1, []string{"payload", "rank"})
+		nodes, err := exec.collectNodesWithStreamingProjection(ctx, []string{"Item"}, nil, "n", "", rowBound{}, []string{"payload", "rank"})
 		if err != nil {
 			b.Fatal(err)
 		}

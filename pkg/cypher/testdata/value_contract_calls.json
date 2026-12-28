@@ -1305,9 +1305,9 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
-    "id": "traversal_scan_plan.go:*StorageExecutor.requiredLabelEquality:cypherEquality:1",
+    "id": "traversal_scan_plan.go:*StorageExecutor.requiredStoredValue:cypherEquality:1",
     "file": "traversal_scan_plan.go",
-    "caller": "*StorageExecutor.requiredLabelEquality",
+    "caller": "*StorageExecutor.requiredStoredValue",
     "callee": "cypherEquality",
     "contract": "three-valued equality adapter",
     "line": 0,

@@ -76,7 +76,7 @@ func TestLabellessPropertyMatchFullReadOutcomes(t *testing.T) {
 
 	gone := &vanishingNodeEngine{NamespacedEngine: inner, getNodeErr: storage.ErrNotFound}
 	nodes, err := NewStorageExecutor(gone).collectNodesWithStreamingProjection(
-		context.Background(), nil, map[string]interface{}{"id": "a"}, "", "", -1, nil,
+		context.Background(), nil, map[string]interface{}{"id": "a"}, "", "", rowBound{}, nil,
 	)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1, "the node the scan supplied is the match")
@@ -87,7 +87,7 @@ func TestLabellessPropertyMatchFullReadOutcomes(t *testing.T) {
 	failure := errors.New("read failed")
 	failing := &vanishingNodeEngine{NamespacedEngine: inner, getNodeErr: failure}
 	nodes, err = NewStorageExecutor(failing).collectNodesWithStreamingProjection(
-		context.Background(), nil, map[string]interface{}{"id": "a"}, "", "", -1, nil,
+		context.Background(), nil, map[string]interface{}{"id": "a"}, "", "", rowBound{}, nil,
 	)
 	require.NoError(t, err, "the failing point read is never performed")
 	require.Len(t, nodes, 1)
