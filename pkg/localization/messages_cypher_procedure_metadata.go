@@ -194,7 +194,7 @@ func CypherProcedureMetadataDbIndexVectorDrop() Message {
 
 // CypherProcedureMetadataDbIndexVectorEmbed describes db.index.vector.embed in procedure listings.
 func CypherProcedureMetadataDbIndexVectorEmbed() Message {
-	return Message{ID: MessageCypherProcedureMetadataDbIndexVectorEmbed, Fallback: "Embeds text using configured embedder"}
+	return Message{ID: MessageCypherProcedureMetadataDbIndexVectorEmbed, Fallback: "Embeds a text, or a list of text and image parts, with the configured embedder"}
 }
 
 // CypherProcedureMetadataDbIndexVectorQueryNodes describes db.index.vector.queryNodes in procedure listings.

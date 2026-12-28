@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
+	"slices"
 	"strings"
 )
 
@@ -78,6 +79,7 @@ type executionDeterminismPolicy struct {
 	functions  []string // plugin loading can override a built-in after compilation
 	temporal   []executionInputValue
 	calls      []executionCallPolicy
+	content    []executionInputValue // arguments that can be a list of content parts
 }
 
 type executionCallPolicy struct {
@@ -179,6 +181,9 @@ func compileExecutionPolicy(ctx context.Context, text string, depth int) *execut
 				// A handler that runs statements without declaring the text it
 				// interprets is opaque: nothing resolves what it executes.
 				return policy
+			}
+			if value, known := contentArgument(text, from, declaration.ContentArgument, depth+1); known {
+				policy.content = append(policy.content, value)
 			}
 			continue
 		}
@@ -290,6 +295,47 @@ func compileExecutionPolicy(ctx context.Context, text string, depth int) *execut
 	}
 	policy.cacheable = true
 	return policy
+}
+
+// embedsContent reports whether the bound arguments hand content parts to an embedding
+// provider. No key is built for such a statement, since it would copy the images.
+func (policy *executionDeterminismPolicy) embedsContent(ctx context.Context) bool {
+	if len(policy.content) == 0 {
+		return false
+	}
+	bindings := newExecutionBindings(ctx)
+	return slices.ContainsFunc(policy.content, func(input executionInputValue) bool {
+		value, known := input.resolve(bindings)
+		return known && embeddingInputOf(value) == inputParts
+	})
+}
+
+// contentArgument reads the one-based argument of the call whose name begins at name, if
+// it can be a list of content parts by its text: a parameter, or a list of maps or
+// parameters. A row's value is known only to the call (doNotKeepResult).
+func contentArgument(text string, name, position, depth int) (executionInputValue, bool) {
+	open := strings.IndexByte(text[name:], '(')
+	if position == 0 || open < 0 {
+		return executionInputValue{}, false
+	}
+	open += name
+	end := findMatchingCallParen(text, open)
+	if end < 0 {
+		return executionInputValue{}, false
+	}
+	arguments := splitTopLevelComma(text[open+1 : end])
+	if len(arguments) < position {
+		return executionInputValue{}, false
+	}
+	argument := arguments[position-1]
+	first := queryGapEnd(argument, 0)
+	for first < len(argument) && argument[first] == '[' {
+		first = queryGapEnd(argument, first+1)
+	}
+	if first >= len(argument) || argument[first] != '$' && argument[first] != '{' {
+		return executionInputValue{}, false
+	}
+	return compileExecutionInput(argument, depth)
 }
 
 func (policy *executionDeterminismPolicy) allows(ctx context.Context, bindings executionBindings, depth int) bool {

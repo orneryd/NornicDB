@@ -429,15 +429,23 @@
   },
   "pkg/voyage/client.go:Client.postJSON": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "9929d970d2edd4336b8352ac6e06f710fbb905c08fe20fc5f62b72673f45882e"
+    "sha256": "3c3d958568b75dfde2a6c24e666f6a6720915e4284e8b80b80e391a45dc6e63e"
   },
-  "pkg/voyage/multimodal.go:ParseMultimodalContent": {
-    "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "184175feb0c66c81cdd8f68c93a7dcc9e062ee3320e66a947483980e68384cf2"
+  "pkg/voyage/multimodal.go:readMultimodalContent": {
+    "reason": "Reads the content parts of a node or a call: their values are texts, never graph numbers; a value of another kind is refused.",
+    "sha256": "fada4ea9a4fa3d0fe7f01fab5f173dbc09c2079891fa935a303e735c61f080b9"
+  },
+  "pkg/voyage/multimodal.go:readAsText": {
+    "reason": "Tells whether JSON writes a stored value of a content part as a text, such as a date; a number is refused.",
+    "sha256": "77c82dc80b0747a65c6cf47742bb79d2c4cdfff4442c75f3097ce47236187923"
   },
   "pkg/voyage/multimodal.go:validateMultimodalInputs": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "d0c62afc937b3152a7daed3d86ace16bb90a69b4e94ff5d9f9d3778689f170d8"
+    "sha256": "f723e63c330d54fa8d7705dacf0577fbbcd76a5739ed23ad3e4ede92f851c2c0"
+  },
+  "pkg/voyage/multimodal_request.go:newJSONWriter": {
+    "reason": "Writes the texts of a multimodal request; its two numbers are declared model values and written as integers.",
+    "sha256": "762305e1f9dd5e8edb81152e8f752da33b2323bca88c67f74ce689ac31aa913d"
   },
   "plugins/heimdall/plugin.go:WatcherPlugin.buildSynthesisPrompt": {
     "reason": "Narrative synthesis prompt rendering, not graph property import/result transport.",

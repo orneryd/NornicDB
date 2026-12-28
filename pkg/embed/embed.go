@@ -155,6 +155,18 @@ type DocumentPropertyChunkEmbedder interface {
 	EmbedDocumentPropertyChunks(ctx context.Context, fallbackText string, properties map[string]any, maxTokens, overlap int) (*DocumentChunkResult, error)
 }
 
+// ContentEmbedder is an optional provider-neutral capability for embedders that
+// make one vector of a list of content parts, such as texts and images in their
+// order. The provider owns the schema of the parts and checks it, and the limits of a list
+// before it copies anything of it. The vector of a
+// document equals the one that DocumentPropertyChunkEmbedder makes of the same
+// parts in a node.
+type ContentEmbedder interface {
+	// TakesContent reports whether the configured model takes content parts.
+	TakesContent() bool
+	EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error)
+}
+
 // DocumentPropertyBatchChunkEmbedder embeds several structured documents in
 // one bounded provider request. Implementations retain ownership of property
 // schemas; the worker only preserves input/result ordering.

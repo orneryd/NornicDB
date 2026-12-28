@@ -1,6 +1,9 @@
 package embed
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // What a provider can do beyond Embedder is asked here, for the wrappers and for Background.
 
@@ -16,6 +19,27 @@ func embeddingSpace(provider Embedder) string {
 func takesProperties(provider Embedder) bool {
 	structured, ok := provider.(DocumentPropertyChunkEmbedder)
 	return ok && structured.UsesDocumentProperties()
+}
+
+// takesContent reports whether a provider makes a vector of content parts.
+func takesContent(provider Embedder) bool {
+	content, ok := provider.(ContentEmbedder)
+	return ok && content.TakesContent()
+}
+
+func contentUnsupported(provider Embedder) error {
+	return fmt.Errorf("embedding model %q takes text only", provider.Model())
+}
+
+// forwardContent hands content parts to the inner provider of a wrapper. No wrapper keeps
+// them or their vector: they can hold an image that must not stay anywhere.
+func forwardContent(ctx context.Context, inner Embedder, content any, inputType string) ([]float32, error) {
+	if !takesContent(inner) {
+		return nil, contentUnsupported(inner)
+	}
+	return call(ctx, inner, func() ([]float32, error) {
+		return inner.(ContentEmbedder).EmbedContent(ctx, content, inputType)
+	})
 }
 
 // documentWrapper is an embedder that holds another one, as CachedEmbedder and TracedEmbedder

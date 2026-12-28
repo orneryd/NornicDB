@@ -106,6 +106,28 @@ func (t *TracedEmbedder) EmbedDocumentPropertyBatchChunks(ctx context.Context, f
 	return results, err
 }
 
+// TakesContent preserves the wrapped provider's content-part capability.
+func (t *TracedEmbedder) TakesContent() bool { return takesContent(t.inner) }
+
+// EmbedContent traces the embedding of content parts. The span says nothing of them.
+func (t *TracedEmbedder) EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error) {
+	ctx, span := otel.Tracer("nornicdb/embed").Start(ctx, "nornicdb.embed.content",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("embed.model", t.inner.Model()),
+			attribute.String("embed.backend", t.inner.Backend()),
+		),
+	)
+	defer span.End()
+
+	result, err := forwardContent(ctx, t.inner, content, inputType)
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		span.RecordError(err)
+	}
+	return result, err
+}
+
 // EmbedDocumentBatchChunks traces a cross-document provider batch while
 // retaining provider-managed contextual chunking when the inner embedder has it.
 func (t *TracedEmbedder) EmbedDocumentBatchChunks(ctx context.Context, texts []string, maxTokens, overlap int) ([]*DocumentChunkResult, error) {

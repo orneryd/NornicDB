@@ -19,6 +19,20 @@ import (
 // The Cypher layer uses a minimal QueryEmbedder interface, so chunking and
 // sequential embedding stay provider-specific without importing embed.
 func embedQueryChunked(ctx context.Context, embedder QueryEmbedder, text string) ([]float32, error) {
+	return embedTextChunked(ctx, embedder, text, embedInputQuery)
+}
+
+// embedText embeds one text as a question or as a document. Embed is every provider's form
+// of a question; a provider that knows no other embeds a document with it, too.
+func embedText(ctx context.Context, embedder QueryEmbedder, text, inputType string) ([]float32, error) {
+	if typed, ok := embedder.(typedQueryEmbedder); ok && inputType != embedInputQuery {
+		return typed.EmbedWithInputType(ctx, text, inputType)
+	}
+	return embedder.Embed(ctx, text)
+}
+
+// embedTextChunked is embedQueryChunked for either input type.
+func embedTextChunked(ctx context.Context, embedder QueryEmbedder, text, inputType string) ([]float32, error) {
 	if embedder == nil {
 		return nil, localizedError(localization.CypherCoreEmbedderNotConfigured(), nil)
 	}
@@ -44,12 +58,12 @@ func embedQueryChunked(ctx context.Context, embedder QueryEmbedder, text string)
 		return nil, err
 	}
 	if len(chunks) <= 1 {
-		return embedder.Embed(ctx, text)
+		return embedText(ctx, embedder, text, inputType)
 	}
 
 	var sum []float32
 	for index, c := range chunks {
-		emb, err := embedder.Embed(ctx, c)
+		emb, err := embedText(ctx, embedder, c, inputType)
 		if err != nil {
 			return nil, err
 		}

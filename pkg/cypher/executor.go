@@ -684,6 +684,18 @@ type typedQueryEmbedder interface {
 	EmbedWithInputType(ctx context.Context, text, inputType string) ([]float32, error)
 }
 
+// contentQueryEmbedder is embed.ContentEmbedder, for the same reason.
+type contentQueryEmbedder interface {
+	TakesContent() bool
+	EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error)
+}
+
+// The input types of a provider that tells questions from documents (embed.InputType…).
+const (
+	embedInputQuery    = "query"
+	embedInputDocument = "document"
+)
+
 // InferenceManager is the minimal LLM contract used by Cypher db.infer.
 // It mirrors Heimdall manager methods to keep adapters thin.
 type InferenceManager interface {
@@ -1726,7 +1738,6 @@ func (e *StorageExecutor) applyInlineEmbeddingMutations(ctx context.Context, ids
 		return localizedError(localization.CypherCoreEmbeddingConfiguredRequired(), nil)
 	}
 	store := e.getStorage(ctx)
-	typedEmbedder, hasTypedEmbedder := embedder.(typedQueryEmbedder)
 	for id := range ids {
 		node, err := store.GetNode(ctx, storage.NodeID(id))
 		if err != nil {
@@ -1749,13 +1760,7 @@ func (e *StorageExecutor) applyInlineEmbeddingMutations(ctx context.Context, ids
 		}
 		embeddings := make([][]float32, 0, len(chunks))
 		for _, chunk := range chunks {
-			var emb []float32
-			var err error
-			if hasTypedEmbedder {
-				emb, err = typedEmbedder.EmbedWithInputType(ctx, chunk, "document")
-			} else {
-				emb, err = embedder.Embed(ctx, chunk)
-			}
+			emb, err := embedText(ctx, embedder, chunk, embedInputDocument)
 			if err != nil {
 				return localizedError(localization.CypherCoreEmbeddingNodeFailed(id, err), err)
 			}

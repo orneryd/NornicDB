@@ -37,7 +37,7 @@
 - id: cypherproceduremetadata.db_index_vector_drop
   other: "[!! Drops vector index !!]"
 - id: cypherproceduremetadata.db_index_vector_embed
-  other: "[!! Embeds text using configured embedder !!]"
+  other: "[!! Embeds a text, or a list of text and image parts, with the configured embedder !!]"
 - id: cypherproceduremetadata.db_index_vector_querynodes
   other: "[!! Query the given node vector index.\nReturns requested number of nearest neighbors to the provided query vector,\nand their similarity score to that query vector, based on the configured similarity function for the index.\nNative cosine scores are in [-1, 1]; Euclidean scores are in (0, 1]; native dot-product scores are unbounded.\n !!]"
 - id: cypherproceduremetadata.db_index_vector_queryrelationships

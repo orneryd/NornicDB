@@ -73,6 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `gds.nodeSimilarity.rows.stream`: similarity to one node over rows that the
     statement builds itself, with no projection, also by resource allocation.
     A NornicDB extension.
+- **Embed a picture, or a document, on request (N152-1382).** With a multimodal model
+  `db.index.vector.embed` also takes a list of text and image parts, those of the property
+  `_embedding_content`, and gives one vector for them; up to 32,000 parts and 30 MB in the request. The third argument of
+  `db.index.vector.queryNodes` and `queryRelationships` takes such a list too: a search with
+  a picture. The picture is not stored, logged or cached. A second argument,
+  `{inputType: 'query'}` or `{inputType: 'document'}`, says what the vector is for, also of
+  a text; `query` stays the default. See
+  [Pictures and Other Content Parts](docs/features/vector-embeddings.md#pictures-and-other-content-parts).
 - Pause and resume automatic embedding without a restart: `CALL apoc.embedding.pause()`,
   `apoc.embedding.resume()` and `apoc.embedding.status() YIELD paused, pending`, or
   `POST /nornicdb/embed/pause`, `POST /nornicdb/embed/resume` and
@@ -189,6 +197,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
   (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
   nodes by their own `q` and then sorted those by the new value.
+- The error of a multimodal provider that repeats a picture it has refused is cleaned of it:
+  no 8 characters in a row of the picture's data stay, in the spelling in which it was sent. Until now up to 4 KB could reach the log, also from the embedding worker (N152-1382).
+- The embedding worker needs less memory for a node with pictures: it no longer copies them
+  to check them, and it checks each one once (N152-1382).
 - A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
   Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
   and ended the server, for a user with read access too; from 2^62 on they broke

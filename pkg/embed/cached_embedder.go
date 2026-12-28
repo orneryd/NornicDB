@@ -292,6 +292,15 @@ func (c *CachedEmbedder) EmbedDocumentPropertyBatchChunks(ctx context.Context, f
 	return forwardPropertyBatch(ctx, c.base, c, fallbackTexts, properties, maxTokens, overlap)
 }
 
+// TakesContent preserves the wrapped provider's content-part capability.
+func (c *CachedEmbedder) TakesContent() bool { return takesContent(c.base) }
+
+// EmbedContent delegates content parts. Like structured documents they bypass the
+// cache, so the same parts are embedded again.
+func (c *CachedEmbedder) EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error) {
+	return forwardContent(ctx, c.base, content, inputType)
+}
+
 // EmbedDocumentBatchChunks preserves provider-managed batching when available
 // and otherwise batches deterministic chunks from several documents together.
 func (c *CachedEmbedder) EmbedDocumentBatchChunks(ctx context.Context, texts []string, maxTokens, overlap int) ([]*DocumentChunkResult, error) {

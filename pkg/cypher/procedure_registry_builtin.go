@@ -154,11 +154,11 @@ func ensureBuiltInProceduresRegistered() {
 			}, cypherfn.CanonicalReads)
 		registerProcedure(ProcedureSpec{
 			Name:               "db.index.vector.embed",
-			Signature:          procedureReturnSignature("db.index.vector.embed(text :: STRING)", dbIndexVectorEmbedColumns),
+			Signature:          procedureReturnSignature("db.index.vector.embed(text :: ANY, options = {} :: MAP)", dbIndexVectorEmbedColumns),
 			DescriptionMessage: localization.CypherProcedureMetadata("db.index.vector.embed"),
 			Mode:               ProcedureModeRead,
 			MinArgs:            1,
-			MaxArgs:            1,
+			MaxArgs:            2,
 			WorksOnSystem:      false,
 			Description:        localization.CypherProcedureMetadata("db.index.vector.embed").Fallback,
 		},

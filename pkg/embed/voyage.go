@@ -276,13 +276,18 @@ func (e *VoyageEmbedder) embedContextualizedTexts(ctx context.Context, texts []s
 	return results, usage, nil
 }
 
+// multimodalInput is a voyageapi.MultimodalInput, checked or not.
+type multimodalInput interface {
+	Parts() []voyageapi.MultimodalPart
+}
+
+// embedMultimodalBatch sends inputs in as few requests as the provider takes.
 func (e *VoyageEmbedder) embedMultimodalBatch(ctx context.Context, inputs []any, inputType string) ([][]float32, []providerBatchUsage, error) {
 	var results [][]float32
 	var usage []providerBatchUsage
 	err := providerbatch.ForBatches(ctx, "embedding inputs", len(inputs), voyageapi.MultimodalMaxInputs, 320000, func(i int) int {
-		input := inputs[i].(voyageapi.MultimodalInput)
 		bytes := 64
-		for _, part := range input.Content {
+		for _, part := range inputs[i].(multimodalInput).Parts() {
 			// Remote image dimensions aren't known. A valid input containing
 			// an image can consume the full 32K context window.
 			if part.Type != "text" {
@@ -332,6 +337,28 @@ func (e *VoyageEmbedder) UsesDocumentProperties() bool {
 	return e.mode == VoyageModeMultimodal
 }
 
+// TakesContent reports whether the configured model takes content parts.
+func (e *VoyageEmbedder) TakesContent() bool {
+	return e.mode == VoyageModeMultimodal
+}
+
+// EmbedContent makes one vector of content parts that no node holds. The parts are
+// read, checked and sent as those of a managed document.
+func (e *VoyageEmbedder) EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error) {
+	if !e.TakesContent() {
+		return nil, contentUnsupported(e)
+	}
+	input, err := voyageapi.CheckMultimodalRequest(content)
+	if err != nil {
+		return nil, err
+	}
+	vectors, _, err := e.embedMultimodalBatch(ctx, []any{input}, inputType)
+	if err != nil {
+		return nil, err
+	}
+	return vectors[0], nil
+}
+
 // EmbedDocumentPropertyChunks embeds a managed document. The Voyage package
 // owns the property name, structured schema, and input validation.
 func (e *VoyageEmbedder) EmbedDocumentPropertyChunks(ctx context.Context, fallbackText string, properties map[string]any, maxTokens, overlap int) (*DocumentChunkResult, error) {
@@ -357,19 +384,16 @@ func (e *VoyageEmbedder) EmbedDocumentPropertyBatchChunks(ctx context.Context, f
 	inputs := make([]any, len(fallbackTexts))
 	textChunks := make([][]string, len(fallbackTexts))
 	for index, fallbackText := range fallbackTexts {
-		parts := []voyageapi.MultimodalPart{{Type: "text", Text: fallbackText}}
+		var content any = []voyageapi.MultimodalPart{{Type: "text", Text: fallbackText}}
 		if raw, ok := properties[index][voyageapi.MultimodalContentProperty]; ok {
-			parsed, err := voyageapi.ParseMultimodalContent(raw)
-			if err != nil {
-				return nil, fmt.Errorf("multimodal document %d: %w", index, err)
-			}
-			parts = parsed
+			content = raw
 		}
-		if err := voyageapi.ValidateMultimodalContent(parts); err != nil {
+		input, err := voyageapi.CheckMultimodalInput(content)
+		if err != nil {
 			return nil, fmt.Errorf("multimodal document %d: %w", index, err)
 		}
-		inputs[index] = voyageapi.MultimodalInput{Content: parts}
-		for _, part := range parts {
+		inputs[index] = input
+		for _, part := range input.Content {
 			if part.Type == "text" {
 				textChunks[index] = append(textChunks[index], part.Text)
 			}

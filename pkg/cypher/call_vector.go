@@ -8,6 +8,8 @@ import (
 	"fmt"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
@@ -222,9 +224,13 @@ func storageHasManagedNodeEmbeddings(ctx context.Context, store storage.Engine) 
 	return errors.Is(err, stop), nil
 }
 
-// callDbIndexVectorEmbed implements db.index.vector.embed: the embedding of
-// the call's evaluated STRING argument.
+const vectorEmbedProcedure = "db.index.vector.embed"
+
+// callDbIndexVectorEmbed implements db.index.vector.embed: the one embedding of
+// the call's evaluated argument, a STRING or a LIST of content parts, as a
+// question or as a document.
 // Syntax: CALL db.index.vector.embed('query text') YIELD embedding
+// Syntax: CALL db.index.vector.embed($parts, {inputType: 'document'}) YIELD embedding
 func (e *StorageExecutor) callDbIndexVectorEmbed(ctx context.Context, args []interface{}) (*ExecuteResult, error) {
 	ctx, finish, err := e.queryEmbedder.BeginUse(ctx)
 	if err != nil {
@@ -235,17 +241,28 @@ func (e *StorageExecutor) callDbIndexVectorEmbed(ctx context.Context, args []int
 	if embedder == nil {
 		return nil, localizedError(localization.CypherSpecializedCallsEmbedderNotConfigured(), nil)
 	}
-	text, err := requiredProcedureString("db.index.vector.embed", args, 0, "text")
+	inputType, err := vectorEmbedInputType(args)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(text) == "" {
-		return nil, localizedError(localization.CypherSpecializedCallsVectorEmbedTextRequired(), nil)
+	input := procedureArgument(args, 0)
+	var embedding []float32
+	switch embeddingInputOf(input) {
+	case inputText:
+		text := input.(string)
+		if strings.TrimSpace(text) == "" {
+			return nil, localizedError(localization.CypherSpecializedCallsVectorEmbedTextRequired(), nil)
+		}
+		if embedding, err = embedTextChunked(ctx, embedder, text, inputType); err != nil {
+			err = localizedError(localization.CypherSpecializedCallsVectorEmbedFailed(err), err)
+		}
+	case inputParts:
+		embedding, err = embedContentParts(ctx, embedder, input, inputType)
+	default:
+		err = embeddingInputError(vectorEmbedProcedure, "text", "STRING or LIST<MAP>", input)
 	}
-
-	embedding, err := embedQueryChunked(ctx, embedder, text)
 	if err != nil {
-		return nil, localizedError(localization.CypherSpecializedCallsVectorEmbedFailed(err), err)
+		return nil, err
 	}
 
 	return &ExecuteResult{
@@ -254,16 +271,38 @@ func (e *StorageExecutor) callDbIndexVectorEmbed(ctx context.Context, args []int
 	}, nil
 }
 
+// vectorEmbedInputType reads the options of db.index.vector.embed. A name that the
+// caller gave is cut in the error, since anything can stand there.
+func vectorEmbedInputType(args []interface{}) (string, error) {
+	if procedureArgument(args, 1) == nil {
+		return embedInputQuery, nil
+	}
+	options, err := optionalProcedureMap(vectorEmbedProcedure, args, 1, "options")
+	if err != nil {
+		return "", err
+	}
+	const longestName = 32
+	for _, name := range slices.Sorted(maps.Keys(options)) {
+		if name != "inputType" {
+			return "", localizedError(localization.CypherSpecializedCallsVectorEmbedOptionUnknown(truncateRuneSafe(name, longestName)), nil)
+		}
+	}
+	inputType, err := optionalProcedureString(vectorEmbedProcedure, []interface{}{options["inputType"]}, 0, "inputType", embedInputQuery)
+	if err != nil {
+		return "", err
+	}
+	if inputType != embedInputQuery && inputType != embedInputDocument {
+		return "", localizedError(localization.CypherSpecializedCallsVectorEmbedInputTypeUnknown(truncateRuneSafe(inputType, longestName)), nil)
+	}
+	return inputType, nil
+}
+
 // noSuchVectorIndexError is the failure of a vector query naming no vector
 // index, as Neo4j's ProcedureCallFailed.
 func noSuchVectorIndexError(indexName string) error {
 	return newSemanticError("Neo.ClientError.Procedure.ProcedureCallFailed", "ProcedureCallFailed",
 		fmt.Sprintf("There is no such vector schema index: %s", indexName))
 }
-
-// vectorQueryInputTypes is the third argument's contract in the diagnostics a
-// vector query reports for a value of another type.
-const vectorQueryInputTypes = "[]float32, []float64, []interface{}, or string"
 
 // vectorQueryInputDiagnostics names the localized messages one vector query
 // procedure reports while it resolves its third argument. The node and
@@ -290,11 +329,13 @@ var (
 
 // vectorQueryCoordinates is the one owner of a vector query's third-argument
 // resolution. The statement has already evaluated and bound the argument, so
-// this is the actual value: search text is embedded server-side, a numeric
-// list is the query vector, and any other value is the argument error its type
-// earns.
+// this is the actual value: search text and a list of content parts are embedded
+// server-side, a numeric list is the query vector, and any other value is the
+// argument error its type earns.
 func (e *StorageExecutor) vectorQueryCoordinates(ctx context.Context, procedure string, diagnostics vectorQueryInputDiagnostics, query interface{}) ([]float32, error) {
-	if text, isText := query.(string); isText {
+	switch embeddingInputOf(query) {
+	case inputText:
+		text := query.(string)
 		if text == "" {
 			return nil, localizedError(diagnostics.queryInputRequired(), nil)
 		}
@@ -306,11 +347,12 @@ func (e *StorageExecutor) vectorQueryCoordinates(ctx context.Context, procedure 
 			return nil, localizedError(diagnostics.embedQueryFailed(text, err), err)
 		}
 		return embedded, nil
+	case inputParts:
+		return e.embedVectorQueryContent(ctx, query)
+	case inputOther:
+		return nil, embeddingInputError(procedure, "query", "STRING, LIST<FLOAT> or LIST<MAP>", query)
 	}
-	list, isList := valueconvert.ReadList(query)
-	if !isList {
-		return nil, localizedError(localization.CypherProceduresArgumentType(procedure, "query", vectorQueryInputTypes, cypherTypeName(query)), nil)
-	}
+	list, _ := valueconvert.ReadList(query)
 	coordinates, issue := list.Numbers32()
 	if issue != nil {
 		if issue.OutOfRange {

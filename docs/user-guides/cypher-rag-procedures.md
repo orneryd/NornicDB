@@ -38,7 +38,8 @@ These procedures are read-only and designed to map directly to internal contract
   - Use `rerankTopK` / `rerankMinScore` to tune rerank behavior.
 
 - `db.index.vector.embed`
-  - Embeds a text string using the configured embedding service for the current database.
+  - Embeds a text string using the configured embedding service for the current database, or with a multimodal model a list of text and image parts: see [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+  - Makes the vector for a question, or for a document with `{inputType: 'document'}` as the second argument.
   - Returns a vector array via `YIELD embedding`.
   - This is useful for fully manual Cypher search pipelines.
 

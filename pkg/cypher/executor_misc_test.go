@@ -2191,7 +2191,7 @@ func TestEmbedQueryChunkedAndVectorQueryNodeBranches(t *testing.T) {
 	require.ErrorContains(t, err, "Neo.ClientError.Statement.ParameterMissing: Expected parameter(s): q")
 
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('idx', 2, $q)", map[string]interface{}{"q": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 	require.NotContains(t, err.Error(), "parameter $")
 
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('idx', 2)", map[string]interface{}{"q": true})

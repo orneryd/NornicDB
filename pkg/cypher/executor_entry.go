@@ -1230,7 +1230,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 // own statement is not kept either.
 func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, statement *statementExecutionContext) {
 	rests, keeps := statement.notes.taken()
-	if ctx.Err() != nil || !keeps || !e.restsHold(ctx, rests) {
+	if ctx.Err() != nil || !statement.embedders.keepsResult() || !keeps || !e.restsHold(ctx, rests) {
 		return
 	}
 	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, resultSources{embedders: statement.embedders.used(), rests: rests})
