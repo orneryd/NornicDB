@@ -249,6 +249,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the journal cannot be shortened after a snapshot, the next check repeats only that step,
   after it has read the snapshot to its end and synced it. It used to write another copy of the
   whole store each time, without a limit on their number (N152-1259).
+- **An exact vector search over vectors in files no longer reads all of them when they
+  do not fit in memory (N152-1248).** It goes over int8 codes, a quarter of the size,
+  and reads only the vectors that can be hits: with 50,000 vectors of 2,048 numbers and
+  room for 300 MiB of file pages a search with 50 hits takes 0.04 to 0.07 s instead of
+  1.9 to 2.3 s. So do indexed searches while there is no graph. An indexed search by a
+  property, for the vectors at that property, still reads all of them. Hits and scores are
+  unchanged, and the order but for equal scores (N152-1280).
+  On Linux the server makes the codes in the background when they are needed; they use
+  disk space while it runs and are in no saved file.
+- **Vector queries return hits with equal scores in one order, that of their IDs
+  (N152-1280).** For indexed searches for nodes, for `MATCH ... ORDER BY` over a vector
+  similarity and for `db.index.vector.queryRelationships` the order was left to chance,
+  and with it which of them a limit kept. With a limit, relationships whose scores differ
+  only in the last digits are now chosen by these scores and not by a rougher ranking.
+  One case stays as before (N152-1287): when a filter or a label leaves few nodes, and
+  the vectors for one index lie partly at a property and partly under a name, or nodes
+  have vectors under several names, an indexed search can miss better nodes and those with
+  lower IDs, and return its hits out of the order of scores and IDs.
+- **An indexed vector query no longer returns a node more than once.** When the graph did
+  not reach all nodes, and fewer than the limit had the label or passed the filter, the
+  search added the nodes with a vector at the queried property with every further block of
+  candidates: 3 matching nodes came as 10 rows with a limit of 10, also from
+  `db.index.vector.queryNodes`.
 - **The search service keeps nothing for nodes and relationships that no search
   can find (N152-1171).** It kept the labels and a record of sizes for every node
   and a record of sizes for every relationship of a database, also for those

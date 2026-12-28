@@ -309,37 +309,8 @@ func (b *FileStoreBruteForceCandidateGen) searchExactCandidates(ctx context.Cont
 	default:
 	}
 
-	candidateLimit := boundCandidateLimit(k)
-	normalizedQuery := vector.Normalize(query)
-	candidates := make([]Candidate, 0, util.LimitCap(candidateLimit))
-
-	// Explicit brute-force path over file-backed vectors.
-	if err := b.vectorStore.IterateChunked(4096, func(ids []string, vecs [][]float32) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		for i := range ids {
-			score := float64(vector.DotProduct(normalizedQuery, vecs[i]))
-			if score < minSimilarity {
-				continue
-			}
-			candidates = append(candidates, Candidate{ID: ids[i], Score: score})
-		}
-		return nil
-	}); err != nil {
-		return exactCandidatePage{}, err
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].Score > candidates[j].Score
-	})
-	population := len(candidates)
-	if population > candidateLimit {
-		candidates = candidates[:candidateLimit]
-	}
-	return exactCandidatePage{candidates: candidates, population: population}, nil
+	candidates, population, err := b.vectorStore.bestRows(ctx, vector.Normalize(query), boundCandidateLimit(k), minSimilarity)
+	return exactCandidatePage{candidates: candidates, population: population}, err
 }
 
 // HNSWCandidateGen implements CandidateGenerator using HNSW approximate search.
@@ -854,12 +825,7 @@ func (p *VectorSearchPipeline) scoreNodes(ctx context.Context, query []float32, 
 			out = append(out, n.best)
 		}
 	}
-	slices.SortFunc(out, func(a, b ScoredCandidate) int {
-		if order := cmp.Compare(b.Score, a.Score); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(out, func(a, b ScoredCandidate) int { return compareVectors(Candidate(a), Candidate(b)) })
 	if k > 0 && len(out) > k {
 		return out[:k], true, nil
 	}
@@ -876,12 +842,7 @@ func (p *VectorSearchPipeline) scoreAllNodes(ctx context.Context, query []float3
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(scored, func(a, b ScoredCandidate) int {
-		if order := cmp.Compare(b.Score, a.Score); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(scored, func(a, b ScoredCandidate) int { return compareVectors(Candidate(a), Candidate(b)) })
 	out := make([]ScoredCandidate, 0)
 	seen := make(map[string]struct{})
 	work := newSearchBatch(ctx)
