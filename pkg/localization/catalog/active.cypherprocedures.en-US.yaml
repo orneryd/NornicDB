@@ -88,6 +88,8 @@
   other: "procedure body cannot be empty"
 - id: cypherprocedures.already_exists
   other: "procedure {{.Procedure}} already exists"
+- id: cypherprocedures.built_in_only
+  other: "procedure {{.Procedure}} is built in and cannot be replaced"
 - id: cypherprocedures.encode_record_failed
   other: "failed to encode procedure record: {{.Cause}}"
 - id: cypherprocedures.update_catalog_failed

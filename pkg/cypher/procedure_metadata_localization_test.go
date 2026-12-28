@@ -248,6 +248,9 @@ func TestBuiltInProcedureMetadataDescriptorCoverage(t *testing.T) {
 		}
 		if len(spec.Name) >= len("apoc.") && spec.Name[:len("apoc.")] == "apoc." {
 			apocCount++
+			if strings.HasPrefix(spec.Name, "apoc.embedding.") {
+				apocCount-- // TestEmbeddingControlProcedures
+			}
 			require.Empty(t, spec.DescriptionMessage.ID, "APOC metadata must remain literal: %s", spec.Name)
 			continue
 		}

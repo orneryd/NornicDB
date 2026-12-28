@@ -7,7 +7,7 @@ import "context"
 type AdministrationKey struct{}
 
 // AdministrationObserver learns of accepted changes to databases, aliases,
-// users, roles and rights.
+// users, roles, rights and the pause of automatic embedding.
 type AdministrationObserver interface{ ObserveAdministration() }
 
 // Administered tells the statement ctx belongs to, if any, that an owner of

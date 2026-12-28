@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/providerbatch"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/search"
@@ -39,12 +40,27 @@ func (db *DB) relationshipEmbedFunc(dbName string) search.RelationshipEmbedFunc 
 		if text == "" {
 			return search.RelationshipEmbedding{}, nil
 		}
-		chunks, embeddings, _, err := queue.embedDocumentWith(embedder, text, storage.NodeID(edge.ID))
-		if err != nil {
+		question := &submission{ew: queue, subjects: []embeddingSubject{relationshipInWork{ctx.Err, providerbatch.Question(ctx), db, dbName}}}
+		document, err := queue.embedDocument(embed.InBackground(embedder), question.ask, text, storage.NodeID(edge.ID))
+		if err != nil || document == nil {
 			return search.RelationshipEmbedding{}, err
 		}
-		return search.RelationshipEmbedding{Vectors: embeddings, Spans: relationshipChunkSpans(edge, config, chunks, len(embeddings)), Model: identity}, nil
+		return search.RelationshipEmbedding{Vectors: document.Embeddings, Spans: relationshipChunkSpans(edge, config, document.Chunks, len(document.Embeddings)), Model: identity}, nil
 	}
+}
+
+// relationshipInWork is a relationship whose text the search has given to the queue.
+type relationshipInWork struct {
+	ended    func() error // whether the search of the database has ended
+	same     func() error // the search reads the relationship and compares it
+	db       *DB
+	database string
+}
+
+func (r relationshipInWork) inWork() bool     { return r.ended() == nil }
+func (r relationshipInWork) unchanged() error { return r.same() }
+func (r relationshipInWork) decision() embeddingDecision {
+	return r.db.decideEmbedding(r.database, nil)
 }
 
 // trimTypeLine removes the type line from a chunk's start: the whole line,
@@ -161,9 +177,9 @@ func relationshipEmbeddingText(edge *storage.Edge, config *EmbedWorkerConfig) st
 }
 
 // wakeRelationshipEmbedding wakes every database's relationship embedding whenever
-// another model can work than before, so that the relationships are embedded before the
-// next search needs them. It decides nothing: which vectors count is asked when they
-// are used (search.SetRelationshipModel).
+// another model can work than before or a pause has ended, so that the relationships are
+// embedded before the next search needs them. It decides nothing: which vectors count is
+// asked when they are used (search.SetRelationshipModel).
 func (db *DB) wakeRelationshipEmbedding() {
 	db.searchServicesMu.RLock()
 	defer db.searchServicesMu.RUnlock()

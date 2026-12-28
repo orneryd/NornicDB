@@ -30,6 +30,7 @@ package embed
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/providerbatch"
 	"github.com/orneryd/nornicdb/pkg/localllm"
 	"github.com/orneryd/nornicdb/pkg/observability"
 )
@@ -370,9 +372,11 @@ func contains(s, substr string) bool {
 //	}
 //	// Use vec for similarity search
 func (e *LocalGGUFEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
-	e.embedCount.Add(1)
-	e.lastEmbedTime.Store(time.Now().Unix())
-	return e.embedWithRecovery(ctx, text)
+	return providerbatch.Send(ctx, func() ([]float32, error) {
+		e.embedCount.Add(1)
+		e.lastEmbedTime.Store(time.Now().Unix())
+		return e.embedWithRecovery(ctx, text)
+	})
 }
 
 // EmbedBatch generates embeddings for multiple texts.
@@ -396,6 +400,9 @@ func (e *LocalGGUFEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][
 		}
 
 		emb, err := e.Embed(ctx, t)
+		if errors.Is(err, ErrNotSent) {
+			return results, err
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("text %d: %w", i, err)

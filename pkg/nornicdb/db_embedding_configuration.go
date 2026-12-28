@@ -15,14 +15,9 @@ func configureEmbeddingStore(engine *storage.BadgerEngine, config *Config) {
 		options.PropertiesInclude, options.PropertiesExclude, options.IncludeLabels)))
 }
 
-func (db *DB) embeddingPolicyEngine(database string) *storage.BadgerEngine {
-	if catalog := db.embedStoreCatalog.Load(); catalog != nil {
-		engine, err := catalog.BackgroundGraphStore(database)
-		if err != nil {
-			return nil
-		}
-		return unwrapToBadgerEngine(engine)
-	}
+// embeddingPolicies is the engine that holds the embedding settings of every database,
+// also of those with a store of their own (openIsolatedStore), stopped or not.
+func (db *DB) embeddingPolicies() *storage.BadgerEngine {
 	return unwrapToBadgerEngine(db.baseStorage)
 }
 
@@ -146,8 +141,9 @@ func (db *DB) refreshEmbedFailureRedactor() {
 // SetDatabaseEmbeddingsEnabled applies the persisted managed-generation setting.
 // Enabling requests a background pending-index refresh so records written while
 // disabled become eligible without blocking the admin request on a full scan.
+// After it is disabled, no text of this database leaves any more.
 func (db *DB) SetDatabaseEmbeddingsEnabled(database string, enabled bool) {
-	engine := db.embeddingPolicyEngine(database)
+	engine := db.embeddingPolicies()
 	if engine == nil {
 		return
 	}
@@ -158,29 +154,12 @@ func (db *DB) SetDatabaseEmbeddingsEnabled(database string, enabled bool) {
 	if queue != nil && changed {
 		if enabled {
 			queue.pendingScanRequested.Store(true)
+		} else {
+			queue.awaitQuestions()
 		}
 		queue.signalAllWorkers()
 	}
-}
-
-func (db *DB) managedEmbeddingAllowed(id storage.NodeID) bool {
-	database, ok := db.EmbeddingDatabaseOfNodeID(id)
-	if !ok {
-		return false
+	if enabled && changed {
+		db.wakeRelationshipEmbedding()
 	}
-	engine := db.embeddingPolicyEngine(database)
-	return engine == nil || engine.IsDatabaseEmbeddingsEnabled(database)
-}
-
-func (ew *EmbedWorker) setEmbeddingAdmission(admit func(storage.NodeID) bool) {
-	if admit == nil {
-		ew.embeddingAdmission.Store(nil)
-	} else {
-		ew.embeddingAdmission.Store(&admit)
-	}
-}
-
-func (ew *EmbedWorker) admitsEmbedding(id storage.NodeID) bool {
-	admit := ew.embeddingAdmission.Load()
-	return admit == nil || (*admit)(id)
 }

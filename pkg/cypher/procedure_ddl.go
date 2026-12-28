@@ -112,6 +112,9 @@ func (e *StorageExecutor) executeCreateProcedure(ctx context.Context, cypher str
 // and registers it. CREATE PROCEDURE and apoc.custom share it.
 func (e *StorageExecutor) installPersistedProcedure(ctx context.Context, record persistedProcedureRecord, replace bool) error {
 	name := record.Name
+	if isBuiltInOnlyProcedure(name) {
+		return localizedError(localization.CypherProceduresBuiltInOnly(name), nil)
+	}
 	spec, handler, record, err := e.compilePersistedProcedure(ctx, record)
 	if err != nil {
 		return err
@@ -339,6 +342,9 @@ func (e *StorageExecutor) loadPersistedProcedures(ctx context.Context) error {
 		record, err := decodeProcedureCatalogRecord(node)
 		if err != nil {
 			return err
+		}
+		if isBuiltInOnlyProcedure(record.Name) {
+			continue // stored before the name was built in; the others are still loaded
 		}
 		spec, handler, _, err := e.compilePersistedProcedure(ctx, record)
 		if err != nil {
