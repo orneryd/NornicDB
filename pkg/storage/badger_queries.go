@@ -1482,7 +1482,7 @@ func (b *BadgerEngine) readAdjacentEdges(ctx context.Context, request AdjacentEd
 	if err != nil {
 		return nil, err
 	}
-	if request.Direction != AdjacentBoth {
+	if request.Direction != AdjacentBoth || request.ProbeFirst && len(first) > 0 {
 		return first, nil
 	}
 	incoming, err := reader.read(ctx, false)
@@ -1561,71 +1561,6 @@ func (b *BadgerEngine) materializeAdjEdges(ctx context.Context, ids []EdgeID, v 
 		return nil, err
 	}
 	return out, nil
-}
-
-// collectEdgesByIndexPrefix iterates the outgoing/incoming edge index under
-// prefix. Returns the live (non-decayed) edges AND the ordered EdgeID list
-// the caller should hand to the adjacency cache. The ID list is the
-// authoritative cache value — using it on subsequent reads lets us skip the
-// Badger iterator entirely.
-//
-// Edge bodies are looked up in the per-engine edge cache before falling
-// back to a Badger Txn.Get. The cache turns BFS-style traversals (which
-// revisit a small set of edges thousands of times per request) into
-// memory-bound work after the first encounter. edgeGen is the edge cache's
-// generation captured before txn was opened (cacheGeneration).
-//
-// types is the request's type set. An entry whose value names another type is
-// rejected before its relationship is read, so the unrelated part of a node's
-// adjacency costs one value comparison and no allocation. For one type,
-// ids contains only that type's committed IDs, including decayed edges.
-// Untyped and multi-type reads retain the complete directional list.
-func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte, nowNanos int64, edgeGen uint64, v readVisibility, types []string) ([]*Edge, []EdgeID, error) {
-	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-	defer it.Close()
-
-	var edges []*Edge
-	var ids []EdgeID
-	for it.Rewind(); it.Valid(); it.Next() {
-		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(it.Item().KeyCopy(nil))
-		if !ok {
-			continue
-		}
-		edgeID, ok := b.idDict.lookupEdgeIDByNum(edgeNum)
-		if !ok {
-			continue
-		}
-		if len(types) != 1 {
-			ids = append(ids, edgeID)
-		}
-
-		if len(types) > 0 {
-			rejected := false
-			_ = it.Item().Value(func(value []byte) error {
-				matched, known := adjacencyEntryTypeMatches(value, types)
-				rejected = known && !matched
-				return nil
-			})
-			if rejected {
-				continue
-			}
-		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(types) == 1 && edge != nil && edge.Type == types[0] {
-			ids = append(ids, edgeID)
-		}
-		if edge == nil || b.filterEntityByDecay(v, edge, nowNanos) {
-			continue
-		}
-		if len(types) > 0 && !adjacentTypesAdmit(types, edge.Type) {
-			continue
-		}
-		edges = append(edges, edge)
-	}
-	return edges, ids, nil
 }
 
 // readAdjacentEdgeHeaders answers a header request from the adjacency entries'

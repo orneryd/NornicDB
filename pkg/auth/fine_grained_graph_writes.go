@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -56,7 +57,7 @@ func (g *fineGrainedGraph) CreateNode(ctx context.Context, node *storage.Node) (
 	return id, err
 }
 
-func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Edge) error {
+func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Edge, batch map[storage.EdgeID]*storage.Edge) error {
 	if edge == nil {
 		return storage.ErrInvalidData
 	}
@@ -71,6 +72,20 @@ func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Ed
 		return err
 	}
 	for _, id := range [...]storage.NodeID{edge.StartNode, edge.EndNode} {
+		if rel, ok := storage.ParseEdgeEndpointID(id); ok {
+			// Earlier batch members already passed endpoint authorization.
+			// The referencing write still requires permission to traverse them.
+			if prior := batch[rel]; prior != nil {
+				if !g.request.Access.Allows("graph.relationship.traverse", g.edgeResource(prior)) {
+					return storage.ErrNotFound
+				}
+				continue
+			}
+			if _, err := g.GetEdge(ctx, rel); err != nil {
+				return err
+			}
+			continue
+		}
 		node, err := g.engine.GetNode(g.forRights(ctx), id)
 		if err != nil {
 			return err
@@ -85,7 +100,7 @@ func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Ed
 
 func (g *fineGrainedGraph) CreateEdge(ctx context.Context, edge *storage.Edge) error {
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
-	if err := g.allowEdgeCreate(ctx, edge); err != nil {
+	if err := g.allowEdgeCreate(ctx, edge, nil); err != nil {
 		return err
 	}
 	if err := g.engine.CreateEdge(ctx, edge); err != nil {
@@ -179,10 +194,9 @@ func (g *fineGrainedGraph) readsConstraintProperties(target FineGrainedResource,
 	readAction, _ := propertyActions(target.Kind)
 	traverseAction := "graph.node.traverse"
 	if target.Kind == FineGrainedRelationship {
-		// A relationship is hidden when either endpoint is hidden, regardless
-		// of the relationship's own TRAVERSE and READ grants. Its endpoints
-		// may have any labels, so a type-scoped node grant is insufficient.
-		if !g.request.Access.AllowsEntireGraphAction("graph.node.traverse", target.DatabaseID, target.HomeDatabaseID) {
+		// A competing value can belong to a link with ancestors of any
+		// type. Decide from grants alone, before checking the value.
+		if !g.canTraverseAllEndpoints() {
 			return false
 		}
 		traverseAction = "graph.relationship.traverse"
@@ -482,6 +496,20 @@ func (g *fineGrainedGraph) allowEdgeDelete(ctx context.Context, edge *storage.Ed
 	return nil
 }
 
+func (g *fineGrainedGraph) canTraverseAllEndpoints() bool {
+	return g.request.Access.AllowsEntireGraphAction("graph.node.traverse", g.databaseID, g.request.HomeDatabaseID) &&
+		g.request.Access.AllowsEntireGraphAction("graph.relationship.traverse", g.databaseID, g.request.HomeDatabaseID)
+}
+
+// A dependency can be outside the visible graph. Do not expose its existence
+// in a storage diagnostic, including when a node deletion cascades to edges.
+func (g *fineGrainedGraph) deletionResult(err error) error {
+	if errors.Is(err, storage.ErrRelationshipReferenced) && !g.canTraverseAllEndpoints() {
+		return ErrFineGrainedForbidden
+	}
+	return err
+}
+
 func (g *fineGrainedGraph) validateNodeDeletion(ctx context.Context, id storage.NodeID, mode storage.NodeDeletionMode) error {
 	node, err := g.engine.GetNode(g.forRights(ctx), id)
 	if err != nil {
@@ -523,12 +551,12 @@ func (g *fineGrainedGraph) DeleteGraphNode(ctx context.Context, id storage.NodeI
 	if owner, ok := g.engine.(interface {
 		DeleteGraphNode(context.Context, storage.NodeID, storage.NodeDeletionMode) error
 	}); ok {
-		return owner.DeleteGraphNode(ctx, id, mode)
+		return g.deletionResult(owner.DeleteGraphNode(ctx, id, mode))
 	}
 	if mode != storage.CascadeEdges {
 		return ErrFineGrainedForbidden
 	}
-	return g.engine.DeleteNode(ctx, id)
+	return g.deletionResult(g.engine.DeleteNode(ctx, id))
 }
 
 func (g *fineGrainedGraph) DeleteEdge(ctx context.Context, id storage.EdgeID) error {
@@ -539,7 +567,7 @@ func (g *fineGrainedGraph) DeleteEdge(ctx context.Context, id storage.EdgeID) er
 	if err := g.allowEdgeDelete(ctx, edge); err != nil {
 		return err
 	}
-	return g.engine.DeleteEdge(ctx, id)
+	return g.deletionResult(g.engine.DeleteEdge(ctx, id))
 }
 
 func (g *fineGrainedGraph) BulkCreateNodes(ctx context.Context, nodes []*storage.Node) error {
@@ -560,10 +588,12 @@ func (g *fineGrainedGraph) BulkCreateNodes(ctx context.Context, nodes []*storage
 
 func (g *fineGrainedGraph) BulkCreateEdges(ctx context.Context, edges []*storage.Edge) error {
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
+	batch := make(map[storage.EdgeID]*storage.Edge, len(edges))
 	for _, edge := range edges {
-		if err := g.allowEdgeCreate(ctx, edge); err != nil {
+		if err := g.allowEdgeCreate(ctx, edge, batch); err != nil {
 			return err
 		}
+		batch[edge.ID] = edge
 	}
 	if err := g.engine.BulkCreateEdges(ctx, edges); err != nil {
 		return err
@@ -580,7 +610,7 @@ func (g *fineGrainedGraph) BulkDeleteNodes(ctx context.Context, ids []storage.No
 			return err
 		}
 	}
-	return g.engine.BulkDeleteNodes(ctx, ids)
+	return g.deletionResult(g.engine.BulkDeleteNodes(ctx, ids))
 }
 
 func (g *fineGrainedGraph) BulkDeleteEdges(ctx context.Context, ids []storage.EdgeID) error {
@@ -593,5 +623,5 @@ func (g *fineGrainedGraph) BulkDeleteEdges(ctx context.Context, ids []storage.Ed
 			return err
 		}
 	}
-	return g.engine.BulkDeleteEdges(ctx, ids)
+	return g.deletionResult(g.engine.BulkDeleteEdges(ctx, ids))
 }

@@ -92,7 +92,7 @@ func (e *StorageExecutor) evaluateRowPatternComprehensionAtom(expr string, value
 }
 
 // patternComprehensionHead reports whether pattern is the head of a pattern
-// comprehension: a node pattern "(", optionally prefixed by a path-variable
+// comprehension: a connected pattern, optionally prefixed by a path-variable
 // assignment ("p = "). A list comprehension head is an identifier followed by
 // IN, which this rejects.
 func patternComprehensionHead(pattern string) bool {
@@ -100,7 +100,7 @@ func patternComprehensionHead(pattern string) bool {
 	if _, _, start, ok := namedPathDeclaration(head, 0); ok {
 		head = head[start:]
 	}
-	if !strings.HasPrefix(head, "(") {
+	if !strings.HasPrefix(head, "(") && !strings.HasPrefix(head, "[") {
 		return false
 	}
 	end, chain := relationshipChainEnd(head, 0, len(head))
@@ -134,7 +134,7 @@ func (e *StorageExecutor) evaluateBoundPatternRows(ctx context.Context, pattern 
 // matched the pattern: ok is false for a pattern it doesn't take or an error,
 // which isn't "no rows" (#1055).
 func (e *StorageExecutor) boundPatternRows(ctx context.Context, pattern string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, values map[string]interface{}) ([]traversalOptRow, bool) {
-	pattern = strings.TrimSpace(pattern)
+	pattern, _ = canonicalizeStatementText(ctx, strings.TrimSpace(pattern))
 	if end := keywordEndAt(pattern, 0, "MATCH"); end > 0 &&
 		keywordBoundaryOK(pattern, end, keywordBoundaryWord, keywordAfter) && !clauseKeywordUsedAsName(ctx, pattern, 0, end, "MATCH") {
 		pattern = strings.TrimSpace(pattern[queryGapEnd(pattern, end):])

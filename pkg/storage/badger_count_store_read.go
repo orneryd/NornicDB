@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -87,17 +88,37 @@ func (b *BadgerEngine) readCountStoreAt(ctx context.Context, request CountStoreR
 		defer b.writeBehind.mu.RUnlock()
 	}
 	var answer CountStoreRead
-	var hidden bool
 	err := view(func(txn *badger.Txn) error {
 		count, err := b.sumCountStoreInTxn(ctx, txn, request)
 		if err != nil {
 			return err
 		}
 		answer.Count = count
-		if request.HiddenLabelPrefix == "" {
+		if request.HiddenLabelPrefix != "" {
+			hidden, err := b.scopeHasRelevantHiddenInTxn(ctx, txn, request)
+			if err != nil || hidden {
+				return err
+			}
+		}
+		if request.Kind == CountStoreNodesByLabel || !b.idDict.hasRelationshipEndpoints(request.Namespace) {
+			answer.DescribesRows = true
 			return nil
 		}
-		hidden, err = b.scopeHasRelevantHiddenInTxn(ctx, txn, request)
+		// The raw count includes links. Only correct a namespace-local type
+		// count when the same snapshot describes the entire population.
+		// Positional, staged and buffered rows still require normal binding.
+		if request.Kind != CountStoreRelationshipsByType || request.Namespace == "" || request.Scope != nil {
+			return nil
+		}
+		// The buffer read lock pins this decision through the delta read.
+		// Unflushed writes in other namespaces cannot change these links.
+		if _, idle := b.writeBehind.idleReadEpoch(request.Namespace); !idle {
+			return nil
+		}
+		links, complete, err := sparseLinkCount(ctx, txn, request)
+		if complete && links <= count {
+			answer.Count, answer.DescribesRows = count-links, true
+		}
 		return err
 	})
 	if err != nil {
@@ -112,8 +133,72 @@ func (b *BadgerEngine) readCountStoreAt(ctx context.Context, request CountStoreR
 		}
 		answer.Count += delta
 	}
-	answer.DescribesRows = !hidden
 	return answer, nil
+}
+
+// sparseLinkCount uses the same pinned dictionary and adjacency entries as
+// the counters. Both endpoint directions can name the same relationship, so
+// count numeric edge IDs once, including links from a relationship to itself.
+// Bound both seeks and entries even when one endpoint has very high degree.
+// Dense graphs and unreadable legacy headers decline to the row traversal.
+func sparseLinkCount(ctx context.Context, txn *badger.Txn, request CountStoreReadRequest) (int64, bool, error) {
+	const maxWork = 128
+	work := 0
+	seen := make(map[uint64]struct{})
+	prefix := nodeIDForwardKey(NodeID(request.Namespace + ":" + edgeEndpointTag))
+	slots := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+	defer slots.Close()
+	for slots.Rewind(); slots.Valid(); slots.Next() {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		work++
+		if work > maxWork {
+			return 0, false, nil
+		}
+		var num uint64
+		err := slots.Item().Value(func(raw []byte) error {
+			if len(raw) == 8 {
+				num = binary.BigEndian.Uint64(raw)
+			}
+			return nil
+		})
+		if err != nil || num == 0 {
+			return 0, false, err
+		}
+		for _, adj := range [][]byte{outgoingIndexPrefix(num), incomingIndexPrefix(num)} {
+			it := txn.NewIterator(badgerPrefixIteratorOptions(adj))
+			for it.Rewind(); it.Valid(); it.Next() {
+				work++
+				item := it.Item()
+				id, ok := extractEdgeNumIDFromOutgoingKey(item.Key())
+				if !ok || work > maxWork {
+					it.Close()
+					return 0, false, nil
+				}
+				if _, counted := seen[id]; counted {
+					continue
+				}
+				if len(request.Types) > 0 {
+					var matched, known bool
+					err := item.Value(func(raw []byte) error {
+						matched, known = adjacencyEntryTypeMatches(raw, request.Types)
+						return nil
+					})
+					if err != nil || !known {
+						it.Close()
+						return 0, false, err
+					}
+					if !matched {
+						continue
+					}
+				}
+				seen[id] = struct{}{}
+			}
+			it.Close()
+		}
+	}
+	return int64(len(seen)), true, nil
 }
 
 // rebuildCountStoreFamilyLocked rebuilds one count family from authoritative

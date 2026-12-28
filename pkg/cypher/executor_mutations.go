@@ -507,7 +507,7 @@ func forEachRelationshipSource(pattern string, visit func(start, open, close, en
 			index = end
 			continue
 		}
-		if pattern[index] != '[' || index == 0 || pattern[index-1] != '-' {
+		if pattern[index] != '[' || index == 0 || pattern[index-1] != '-' || !relationshipBracketAt(pattern, 0, index) {
 			continue
 		}
 		close := cyphertext.FindMatchingDelimiter(pattern, index, '[', ']', cyphertext.OpeningDelimiter)

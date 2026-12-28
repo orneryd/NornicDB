@@ -51,6 +51,37 @@ func ReadHit[ID ~string, T any](ctx context.Context, id ID, read func(context.Co
 	return entity, nil
 }
 
+// ReadHitEndpoints resolves a ranked relationship's endpoint slots by kind.
+// The caller supplies its admitted view and node hit reader: native filters
+// require full nodes while statement projection can use metadata images.
+// Hidden or missing endpoints are null, never typed nil pointers.
+func ReadHitEndpoints(ctx context.Context, edge *storage.Edge, store storage.Engine, readNode func(storage.NodeID) (*storage.Node, error)) (any, any, error) {
+	read := func(id storage.NodeID) (any, error) {
+		if rid, ok := storage.ParseEdgeEndpointID(id); ok {
+			parent, err := ReadHit(ctx, rid, store.GetEdge)
+			queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), parent, err)
+			if parent == nil || err != nil {
+				return nil, err
+			}
+			return parent, nil
+		}
+		node, err := readNode(id)
+		if node == nil || err != nil {
+			return nil, err
+		}
+		return node, nil
+	}
+	start, err := read(edge.StartNode)
+	if err != nil {
+		return nil, nil, err
+	}
+	end, err := read(edge.EndNode)
+	if err != nil {
+		return nil, nil, err
+	}
+	return start, end, nil
+}
+
 // ReadHits reads the entities ids with read. One that is gone or hidden is missing
 // from the result.
 func ReadHits[ID ~string, T any](ctx context.Context, ids []ID, read func(context.Context, []ID) (map[ID]*T, error)) (map[ID]*T, error) {

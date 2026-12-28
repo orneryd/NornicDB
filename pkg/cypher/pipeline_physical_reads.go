@@ -31,7 +31,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	}
 	// This counter plan owns a relationship pattern, never a path assignment
 	// or shortestPath call. Decline their syntax before reading any values.
-	if !strings.HasPrefix(matchBody, "(") || !containsRelationshipPattern(matchBody) {
+	if !strings.HasPrefix(matchBody, "(") || !containsRelationshipPattern(matchBody) || len(edgeEndpointVariables(matchBody)) > 0 {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	if len(splitTopLevelComma(matchBody)) != 1 {

@@ -2042,11 +2042,15 @@ func graphReadingExpression(ctx context.Context, cypher string) string {
 				i = end - 1
 				continue
 			}
+		case '[':
+			if _, end := edgeEndpointAt(cypher, i); end > i && connectorTarget(cypher, end+1) >= 0 && !inPatternClause(cypher, i, false) {
+				pattern = graphReadingPatternPredicate
+			}
 		case ')':
 			// A relationship pattern after a node pattern: (a)-->, (a)--,
 			// (a)-[, (a)->, (a)<--, (a)<-[ (a subtraction such as (x) - 1
 			// or a comparison such as (x) <-1 is none).
-			if pattern == "" && relationshipPatternFollows(cypher, i+1) && !inPatternClause(cypher, i+1) {
+			if pattern == "" && relationshipPatternFollows(cypher, i+1) && !inPatternClause(cypher, i+1, false) {
 				pattern = graphReadingPatternPredicate
 			}
 			continue

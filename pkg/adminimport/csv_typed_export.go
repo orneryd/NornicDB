@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -105,6 +106,13 @@ func prepareCSVExportParts[T any](entities []T, properties func(T) map[string]an
 func exportTypedCSVEntities(nodes []*storage.Node, edges []*storage.Edge, opts Neo4jCSVExportOptions) error {
 	if err := validateExportNodeLabels(nodes, opts); err != nil {
 		return err
+	}
+	// START_ID and END_ID reference only node ID spaces in Neo4j CSV.
+	// Check the collected snapshot before opening any output files.
+	for _, edge := range edges {
+		if storage.IsReservedNodeID(edge.StartNode) || storage.IsReservedNodeID(edge.EndNode) {
+			return unsupported(localization.AdminCSVRelationshipEndpoint())
+		}
 	}
 	parts, err := prepareCSVExportParts(nodes, func(n *storage.Node) map[string]any { return n.Properties }, inferNodeColumns, exportNodesCSV, "nodes", opts)
 	if err != nil {

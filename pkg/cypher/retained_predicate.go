@@ -121,7 +121,7 @@ func (c *retainedPredicateContext) outcome(holds bool) (bool, error) {
 // start and end as null, a relationship candidate reads node as null.
 func (e *StorageExecutor) compileRetainedWhere(ctx context.Context, where string, relationships bool) (
 	node func(context.Context, *storage.Node) (bool, error),
-	relationship func(context.Context, *storage.Edge, *storage.Node, *storage.Node) (bool, error),
+	relationship func(context.Context, *storage.Edge, any, any) (bool, error),
 ) {
 	compiling := withStatementClausePlans(e.withRetainedBindings(ctx), where)
 	committed := e.committedView()
@@ -130,7 +130,7 @@ func (e *StorageExecutor) compileRetainedWhere(ctx context.Context, where string
 		scope := valueBindingsLayer(compiling, 3)
 		scope["relationship"], scope["start"], scope["end"] = nil, nil, nil
 		nodeCompiling = withValueBindings(compiling, scope)
-		relationship = func(asking context.Context, edge *storage.Edge, start, end *storage.Node) (bool, error) {
+		relationship = func(asking context.Context, edge *storage.Edge, start, end any) (bool, error) {
 			evaluation := newRetainedPredicateContext(asking, compiling)
 			return evaluation.outcome(retainedEvaluator(asking, committed).relationshipWherePredicate(evaluation, where, edge, start, end))
 		}

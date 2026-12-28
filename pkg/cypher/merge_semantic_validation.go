@@ -170,7 +170,12 @@ func (e *StorageExecutor) validateMergeClause(ctx context.Context, scope *semant
 	}
 
 	relationshipPattern := patternHasRelationship(pattern)
-	relationshipVariables := extractRelationshipVariables(pattern)
+	for _, variable := range edgeEndpointVariables(pattern) {
+		if !scope.contains(variable) {
+			return createUndefinedVariableError(variable)
+		}
+	}
+	relationshipVariables := extractDeclaredRelationshipVariables(pattern)
 	for _, variable := range relationshipVariables {
 		if scope.contains(variable) {
 			return mergeVariableAlreadyBoundError(variable)

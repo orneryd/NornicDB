@@ -156,8 +156,23 @@ func ProjectMutationPopulationNode(graph storage.Engine, node *storage.Node) *st
 // read rights to a candidate from the cut readNode resolves. The candidate
 // remains private to the validation of the write's input membership.
 func ProjectMutationPopulationEdge(ctx context.Context, graph storage.Engine, edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (*storage.Edge, error) {
+	if readNode == nil {
+		if protected, ok := fineGrainedGraphOf(graph); ok {
+			return protected.projectEdge(ctx, edge)
+		}
+		return edge, nil
+	}
+	return ProjectMutationPopulationEdgeAt(ctx, graph, edge, storage.MutationEndpointReader{Node: readNode})
+}
+
+// ProjectMutationPopulationEdgeAt resolves nested endpoints without re-entering
+// the transaction that holds the comparison cut.
+func ProjectMutationPopulationEdgeAt(ctx context.Context, graph storage.Engine, edge *storage.Edge, read storage.MutationEndpointReader) (*storage.Edge, error) {
 	if protected, ok := fineGrainedGraphOf(graph); ok {
-		return protected.projectEdgeAt(ctx, edge, readNode)
+		if read.Node == nil {
+			return nil, storage.ErrInvalidData
+		}
+		return protected.projectEdgeAt(ctx, edge, &read)
 	}
 	return edge, nil
 }

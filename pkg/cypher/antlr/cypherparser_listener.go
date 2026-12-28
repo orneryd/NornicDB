@@ -490,6 +490,9 @@ type CypherParserListener interface {
 	// EnterUseReferencePrefix is called when entering the useReferencePrefix production.
 	EnterUseReferencePrefix(c *UseReferencePrefixContext)
 
+	// EnterRelationshipEndpoint is called when entering the relationshipEndpoint production.
+	EnterRelationshipEndpoint(c *RelationshipEndpointContext)
+
 	// ExitScript is called when exiting the script production.
 	ExitScript(c *ScriptContext)
 
@@ -972,4 +975,7 @@ type CypherParserListener interface {
 
 	// ExitUseReferencePrefix is called when exiting the useReferencePrefix production.
 	ExitUseReferencePrefix(c *UseReferencePrefixContext)
+
+	// ExitRelationshipEndpoint is called when exiting the relationshipEndpoint production.
+	ExitRelationshipEndpoint(c *RelationshipEndpointContext)
 }

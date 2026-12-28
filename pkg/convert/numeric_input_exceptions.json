@@ -124,8 +124,8 @@
     "sha256": "669666ccb6e2abce773554afd5848d65c33f6174136d3fc4c79b1236e35115f6"
   },
   "pkg/cypher/executor_mutations_delete_guard.go:collectDeleteTargetValue": {
-    "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets.",
-    "sha256": "b3c30a36f59cb2baa25c4b4b9d2ce127df30a90d39025ce9e295ed3657fe5453"
+    "reason": "DELETE walks graph carriers, including relationship descriptors in paths. It dispatches entity identities and performs no numeric conversion.",
+    "sha256": "f27448ff7c23eede626634f39a793f60a5d4b378680560ecd66e6fd677125d27"
   },
   "pkg/cypher/executor_mutations_delete_guard.go:isDeleteTargetValue": {
     "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets.",

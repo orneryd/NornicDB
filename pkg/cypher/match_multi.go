@@ -1521,14 +1521,18 @@ func (e *StorageExecutor) evaluateRowRelationshipPattern(ctx context.Context, cl
 		recordExpressionFailure(ctx, err)
 		return false, true
 	}
-	match, recognized := e.parseBoundRelationshipPattern(rowCtx, pattern)
-	if !recognized {
-		return false, false
+	var match *TraversalMatch
+	if len(edgeEndpointVariables(pattern)) == 0 {
+		var recognized bool
+		match, recognized = e.parseBoundRelationshipPattern(rowCtx, pattern)
+		if !recognized {
+			return false, false
+		}
 	}
 	// A node-only traversal cannot enforce relationship identity or seed a
 	// row carrying just an edge. Use the correlated EXISTS owner for those
 	// patterns, preserving the direct path for anonymous relationships.
-	if match.hasRelationshipBinding(values) {
+	if match == nil || match.hasRelationshipBinding(values) {
 		value, _ := e.evaluateRowSubqueryValue(rowCtx, "EXISTS", pattern, values)
 		matched, _ := value.(bool)
 		return matched, true

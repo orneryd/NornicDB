@@ -1330,7 +1330,7 @@ func readCanonicalQueryText(ctx context.Context, query string, admit bool) (stri
 			if admit && unclosed >= 0 {
 				return query, nil, unclosedCommentError(query, unclosed, ModeNormal)
 			}
-			if index > 0 && end < len(query) && arrowGap(query[index-1], query[end]) && inPatternClause(query, index) {
+			if index > 0 && end < len(query) && arrowGap(query[index-1], query[end]) && inPatternClause(query, index, true) {
 				replace(index, end, "")
 				if memoized != nil {
 					return memoized.Text, memoized, nil
@@ -1389,7 +1389,9 @@ const (
 // is inside no parenthesis or bracket of that clause. There a dash or an
 // arrowhead is part of an arrow; in an expression, x < - -1 and (2) - [3][0]
 // keep their spaces.
-func inPatternClause(query string, index int) bool {
+// Include expression arrows only when stripping whitespace. Permission
+// classification must distinguish graph reads from pattern writes.
+func inPatternClause(query string, index int, includeExpressions bool) bool {
 	type frame struct {
 		keyword string
 		depth   int
@@ -1416,6 +1418,17 @@ func inPatternClause(query string, index int) bool {
 		case c == '(' || c == '[':
 			frames[len(frames)-1].depth++
 		case c == ')' || c == ']':
+			// Inside an expression only compact gaps belonging to an
+			// entire connector, never a subtraction or list subscript.
+			if includeExpressions {
+				if target := connectorTarget(query, i+1); target > index &&
+					(c == ']' || query[target] == '[' || strings.ContainsAny(query[i+1:target], "[]<>")) {
+					// Expressions in a connector's property map keep their gaps.
+					if open := strings.IndexByte(query[i+1:target], '['); open < 0 || i+1+open > index || findMatchingBracket(query, i+1+open) < index {
+						return true
+					}
+				}
+			}
 			frames[len(frames)-1].depth--
 		case cyphertext.NamePartAt(query, i) && !cyphertext.IsDigit(c) && (i == 0 || !cyphertext.NamePartAt(query, i-1) && query[i-1] != '.' && query[i-1] != '$'):
 			end := i + 1

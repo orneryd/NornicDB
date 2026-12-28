@@ -353,24 +353,24 @@ func newRelPolicyCheck(ctx context.Context, engine Engine, c Constraint) relEdge
 	}
 
 	return relEdgeCheck{visit: ofType(c.Label, func(edge *Edge) error {
-		srcNode, err := GetStoredNode(ctx, engine, edge.StartNode)
-		if err != nil || srcNode == nil {
-			return nil
+		srcLabels, err := storedPolicyEndpointLabels(ctx, engine, edge.StartNode)
+		if err != nil {
+			return err
 		}
-		tgtNode, err := GetStoredNode(ctx, engine, edge.EndNode)
-		if err != nil || tgtNode == nil {
-			return nil
+		tgtLabels, err := storedPolicyEndpointLabels(ctx, engine, edge.EndNode)
+		if err != nil {
+			return err
 		}
 
 		switch c.PolicyMode {
 		case "DISALLOWED":
-			if hasLabel(srcNode.Labels, c.SourceLabel) && hasLabel(tgtNode.Labels, c.TargetLabel) {
+			if hasLabel(srcLabels, c.SourceLabel) && hasLabel(tgtLabels, c.TargetLabel) {
 				message := localization.StorageValidationDisallowedPolicyCreation(string(edge.ID), string(edge.StartNode), c.SourceLabel, string(edge.EndNode), c.TargetLabel, c.Label)
 				return newLocalizedConstraintViolation(ConstraintPolicy, c.Label, nil, message, nil)
 			}
 		case "ALLOWED":
 			for _, ap := range allowedSet {
-				if hasLabel(srcNode.Labels, ap.SourceLabel) && hasLabel(tgtNode.Labels, ap.TargetLabel) {
+				if hasLabel(srcLabels, ap.SourceLabel) && hasLabel(tgtLabels, ap.TargetLabel) {
 					return nil
 				}
 			}
@@ -379,6 +379,20 @@ func newRelPolicyCheck(ctx context.Context, engine Engine, c Constraint) relEdge
 		}
 		return nil
 	})}
+}
+
+func storedPolicyEndpointLabels(ctx context.Context, engine Engine, id NodeID) ([]string, error) {
+	if edgeEndpointSlot(id) {
+		return nil, nil
+	}
+	node, err := GetStoredNode(ctx, engine, id)
+	if err != nil {
+		return nil, err
+	}
+	if node == nil {
+		return nil, ErrNotFound
+	}
+	return node.Labels, nil
 }
 
 // newRelPropertyTypeCheck checks a relationship property type constraint.

@@ -57,7 +57,7 @@ func syntaxPatternDefinitions(root cypherantlr.SyntaxNode, visit func(int, cyphe
 			return nil
 		}
 		switch node.Rule() {
-		case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail, cypherantlr.CypherParserRULE_patternPart:
+		case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail, cypherantlr.CypherParserRULE_relationshipEndpoint, cypherantlr.CypherParserRULE_patternPart:
 			symbol := node.ChildRule(cypherantlr.CypherParserRULE_symbol)
 			if symbol.Valid() {
 				visit(node.Rule(), symbol)

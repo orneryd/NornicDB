@@ -78,7 +78,7 @@ func (e *StorageExecutor) buildPipelineCreateTemplate(ctx context.Context, patte
 			continue
 		}
 		pathVar, body := parseCreatePathAssignment(fragment)
-		if pathVar != "" {
+		if pathVar != "" || len(edgeEndpointVariables(body)) > 0 {
 			return template
 		}
 		if !strings.HasPrefix(body, "(") || !strings.HasSuffix(strings.TrimSpace(body), ")") {

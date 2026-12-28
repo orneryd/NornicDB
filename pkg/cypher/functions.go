@@ -118,7 +118,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFull(ctx context.Context,
 				(strings.EqualFold(callFacts1.name, "shortestPath") || strings.EqualFold(callFacts1.name, "allShortestPaths")) {
 				name, inner := callFacts1.name, callFacts1.inner
 
-				if value, handled, err := e.evaluateShortestPathValue(ctx, name, inner, nodes); handled {
+				if value, handled, err := e.evaluateShortestPathValue(ctx, name, inner, entityRow(ctx, nodes, rels)); handled {
 					if err != nil {
 						recordExpressionFailure(ctx, err)
 					}

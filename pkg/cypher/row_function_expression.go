@@ -55,14 +55,7 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		value, _, resolved, err := e.evaluateRowGraphFunction(operationCtx, function, argument, values)
 		return value, true, resolved, err
 	case "shortestpath", "allshortestpaths":
-		nodes := make(map[string]*storage.Node, len(values))
-		for name, value := range values {
-			if node, ok := value.(*storage.Node); ok {
-				nodes[name] = node
-			}
-		}
-		search := operationCtx
-		value, handled, err := e.evaluateShortestPathValue(withValueBindings(search, values), function, argument, nodes)
+		value, handled, err := e.evaluateShortestPathValue(withValueBindings(operationCtx, values), function, argument, values)
 		return value, true, handled, err
 	case "startnode", "endnode":
 		if value, handled, err := e.rowRelationshipEndpoint(operationCtx, function, argument, values); handled || err != nil {

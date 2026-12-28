@@ -80,6 +80,7 @@ var CatalogManifest = [...]CatalogManifestEntry{
 	{ID: "adminimport.bad_start_relationship", Constructor: "AdminImportBadStartRelationship", Fields: []string{"Row"}, PluralForms: []string{"other"}},
 	{ID: "adminimport.bad_start_tolerance_exceeded", Constructor: "AdminImportBadStartToleranceExceeded", Fields: []string{"BadCount", "Row", "Tolerance"}, PluralForms: []string{"other"}},
 	{ID: "adminimport.csv_parse_error", Constructor: "AdminImportCSVParseError", Fields: []string{"Where"}, PluralForms: []string{"other"}},
+	{ID: "adminimport.csv_relationship_endpoint", Constructor: "AdminCSVRelationshipEndpoint", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "adminimport.custom_quote_unsupported", Constructor: "AdminImportCustomQuoteUnsupported", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "adminimport.database_name_required", Constructor: "AdminImportDatabaseNameRequired", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "adminimport.duplicate_node_id", Constructor: "AdminImportDuplicateNodeID", Fields: []string{"Row"}, PluralForms: []string{"other"}},

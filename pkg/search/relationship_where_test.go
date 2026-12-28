@@ -51,3 +51,47 @@ func TestSearchRelationshipsWhereFiltersBeforeLimit(t *testing.T) {
 		require.Nil(t, starts[0])
 	}
 }
+
+func TestSearchRelationshipsTypedFilterReads(t *testing.T) {
+	ctx := t.Context()
+	store := &hitReads{NamespacedEngine: relationshipTestEngine(t).(*storage.NamespacedEngine)}
+	// A node with the same local ID must never stand in for r1.
+	_, err := store.CreateNode(ctx, &storage.Node{ID: "r1"})
+	require.NoError(t, err)
+	require.NoError(t, store.CreateEdge(ctx, &storage.Edge{ID: "connector", StartNode: storage.EdgeEndpointID("r1"), EndNode: storage.EdgeEndpointID("r2"), Type: "LINK", Properties: map[string]any{"note": "iridescent"}}))
+	svc := startRelationshipService(t, store, nil, nil)
+	opts := &SearchOptions{Limit: 1, RelationshipWhere: func(_ context.Context, _ *storage.Edge, start, end *storage.Node) (bool, error) {
+		require.Nil(t, start)
+		require.Nil(t, end)
+		return true, nil
+	}}
+	opts.RelationshipEndpointWhere = func(_ context.Context, edge *storage.Edge, start, end any) (bool, error) {
+		require.Equal(t, storage.EdgeID("connector"), edge.ID)
+		require.Equal(t, storage.EdgeID("r1"), start.(*storage.Edge).ID)
+		require.Equal(t, storage.EdgeID("r2"), end.(*storage.Edge).ID)
+		return false, nil
+	}
+	result, err := svc.SearchRelationships(ctx, "iridescent", nil, opts)
+	require.NoError(t, err)
+	require.Empty(t, result.Results, "both callbacks must admit the hit")
+	store.mu.Lock()
+	store.armed = true
+	store.fail = 3 // candidate, start, then end
+	store.mu.Unlock()
+	result, err = svc.SearchRelationships(ctx, "iridescent", nil, opts)
+	require.ErrorIs(t, err, errTestHitRead)
+	require.True(t, IsHitReadError(err))
+	require.Nil(t, result)
+	store.mu.Lock()
+	store.gone = "r1"
+	store.mu.Unlock()
+	opts.RelationshipEndpointWhere = func(_ context.Context, _ *storage.Edge, start, end any) (bool, error) {
+		require.Nil(t, start)
+		require.Equal(t, storage.EdgeID("r2"), end.(*storage.Edge).ID)
+		return false, errTestHitRead
+	}
+	result, err = svc.SearchRelationships(ctx, "iridescent", nil, opts)
+	require.ErrorIs(t, err, ErrFilterEvaluation)
+	require.ErrorIs(t, err, errTestHitRead)
+	require.Nil(t, result)
+}
