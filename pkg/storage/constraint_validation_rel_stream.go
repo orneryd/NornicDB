@@ -111,6 +111,10 @@ func validateRelationshipConstraintOnCreationForEngine(ctx context.Context, engi
 }
 
 func newRelationshipConstraintCheck(ctx context.Context, engine Engine, c Constraint) (relEdgeCheck, error) {
+	// Without a property every relationship would share the empty value.
+	if (c.Type == ConstraintUnique || c.Type == ConstraintRelationshipKey) && len(c.Properties) == 0 {
+		return relEdgeCheck{}, fmt.Errorf("%s constraint %q on relationships has no property: %w", c.Type, c.Name, ErrInvalidData)
+	}
 	switch c.Type {
 	case ConstraintUnique:
 		return newRelUniquenessCheck(ctx, c), nil
@@ -151,7 +155,7 @@ func newRelUniquenessCheck(ctx context.Context, c Constraint) relEdgeCheck {
 			return err
 		} else if found {
 			message := localization.StorageValidationRelationshipUniqueDuplicate(existingID, string(edge.ID), property, value)
-			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, nil)
+			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, &sharedValueError{existingID, string(edge.ID)})
 		}
 		return nil
 	})}
@@ -178,7 +182,7 @@ func newRelCompositeUniquenessCheck(ctx context.Context, c Constraint) relEdgeCh
 				parts[i] = fmt.Sprint(value)
 			}
 			message := localization.StorageValidationRelationshipCompositeDuplicate(existingID, string(edge.ID), parts)
-			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, c.Properties, message, nil)
+			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, c.Properties, message, &sharedValueError{existingID, string(edge.ID)})
 		}
 		return nil
 	})}

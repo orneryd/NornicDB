@@ -210,6 +210,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	prefix = append(prefix, prefixNode)
 	prefix = append(prefix, []byte(namespace)...)
 	prefix = append(prefix, ':')
+	sharedNamed := make(map[nodePropertyKey]bool)
 
 	// Called by loadPersistedSchemas, a loader: it reads past a restore's
 	// hold (viewHeld).
@@ -238,7 +239,18 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 				for _, label := range node.Labels {
 					for propName, propValue := range node.Properties {
 						if err := sm.CheckUniqueConstraint(b.work.Context(), label, propName, propValue, node.ID); err != nil {
-							return fmt.Errorf("schema: rebuild unique values: namespace=%q: %w", namespace, err)
+							if ctxErr := b.work.Context().Err(); ctxErr != nil {
+								return fmt.Errorf("schema: rebuild unique values: namespace=%q: %w", namespace, ctxErr)
+							}
+							// Both nodes and the constraint were accepted when they were written, so
+							// they do not keep the store closed. Both are filed as holders of the
+							// value below: any other write of it is refused until none is left.
+							if key := (nodePropertyKey{label: label, property: propName}); !sharedNamed[key] {
+								sharedNamed[key] = true
+								holder, _, _, _, _ := sm.LookupUniqueConstraintValue(b.work.Context(), label, propName, propValue)
+								b.log.Warn("stored nodes share a value under a UNIQUE constraint; the constraint applies to new writes. This is the first such pair",
+									"namespace", namespace, "label", label, "property", propName, "node", holder, "other_node", node.ID)
+							}
 						}
 					}
 				}
