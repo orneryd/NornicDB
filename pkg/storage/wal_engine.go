@@ -518,16 +518,18 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	if err := removeInterruptedSnapshotFiles(snapshotDir); err != nil {
 		return err
 	}
-	snapshotSequence := w.wal.sequence.Load()
-	if !force && w.hasCompacted.Load() && snapshotSequence == w.compactedSequence.Load() {
+	if !force && w.hasCompacted.Load() && w.wal.sequence.Load() == w.compactedSequence.Load() {
 		return nil
+	}
+	snapshotSequence, err := w.wal.cutForSnapshot()
+	if err != nil {
+		return fmt.Errorf("failed to seal the journal for a snapshot: %w", err)
 	}
 	if err := w.wal.Checkpoint(); err != nil {
 		return fmt.Errorf("failed to create snapshot checkpoint: %w", err)
 	}
 
 	checkpointSequence := w.wal.sequence.Load()
-	vectorGenerationAtCut := w.wal.managedVectorGeneration.Load()
 
 	// Save snapshot with high-resolution timestamp to avoid filename collisions
 	// when snapshots happen multiple times within the same second.
@@ -584,7 +586,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 			slog.Any("error", err),
 		)
 	}
-	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshotPath, snapshotSequence, vectorGenerationAtCut); err != nil {
+	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshotPath, snapshotSequence); err != nil {
 		return fmt.Errorf("failed to record managed vector snapshot proof: %w", err)
 	}
 

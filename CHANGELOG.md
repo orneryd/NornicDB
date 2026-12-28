@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db.nornic.embedding.enabled=false` now also holds back the relationships of the
   database and the retries of its failed nodes. Until now only its other nodes were
   held back. All of them are embedded when the setting is on again (#1021).
+- A native restore is refused, before it replaces anything, if a write to the journal has failed
+  and the journal cannot be repaired yet, for example because the disk is still full. Free the
+  disk and restore again.
 
 ### Added
 
@@ -183,6 +186,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   logged, and it is tried again after growing breaks.
 - Labels that are excluded for the whole server were embedded in a database after its
   `db.nornic.embedding.enabled` had been switched off and on again.
+- **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
+  a recovery snapshot every record of the journal was read under the lock that each COMMIT needs.
+  With a long journal, or one of many small records, all writes stood still for seconds. Now only
+  what has come in meanwhile is read under that lock, as a rule at most 1 MiB, and the journal is
+  rewritten only where asynchronous writes have left an open list of property names in a file that
+  retention keeps. It is never more than 32 MiB: if the journal grows as fast as it can be read,
+  the log says so and the next check tries again.
+- A start checks a journal of many small records faster: it reads them in blocks instead of four
+  file operations for each record, twice.
+- A roll-over of the journal that fails before its new file is listed, for example on a full
+  disk, no longer leaves the journal closed until a restart.
+- **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
+  journal was shortened after a snapshot and one of its records could not be read, everything
+  behind that record was dropped without an error. Now nothing is removed, and the log names the
+  file and the record. The next snapshot covers the damaged file and frees the journal. A start
+  and a rebuild could also go on without the records behind such a damage in a finished journal
+  file, without records that were cut off at its end, or without one that is missing in the
+  middle. They now refuse it and name the file. The list of the journal files has the number of
+  records for this; a file that an older version has listed has none, and there a record missing
+  in the middle still goes unnoticed.
+- `storage.RecoverFromWAL` and `storage.RecoverWithTransactions`, two rebuilds for programs, now
+  refuse as the rebuild of the server does if the snapshot is missing or older than the part of
+  the journal that has been removed. They used to return an incomplete store without an error.
 
 ### Performance
 

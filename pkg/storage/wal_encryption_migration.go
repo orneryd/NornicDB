@@ -222,8 +222,5 @@ func convertPlaintextWALFile(path string, cipher *walFrameCipher, mode os.FileMo
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(path))
+	return replaceRecoveryFile(tempPath, path)
 }
