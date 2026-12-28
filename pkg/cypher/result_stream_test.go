@@ -170,7 +170,16 @@ func TestResultStreamLeavesOtherStatementsWhole(t *testing.T) {
 		{"MATCH (n:Item) RETURN count(n) AS c", 1, false},
 		{"MATCH (n:Item) WHERE n.k < 5 RETURN n.k AS k", 5, false},
 		{"MATCH (n:Item) RETURN DISTINCT n.k % 7 AS k", 7, false},
-		{"MATCH (n:Item) RETURN n.k AS k LIMIT 150", 150, false},
+		{"MATCH (n:Item) RETURN n.k AS k LIMIT 100", 100, false},
+		{"MATCH (n:Item) RETURN n.k AS k LIMIT 150", 150, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 50", 250, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 50 LIMIT 5000", 250, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 280 LIMIT 5000", 20, false},
+		{"UNWIND range(1, 1000) AS i WITH i ORDER BY i RETURN i LIMIT 400", 400, true},
+		{"MATCH (n:Item) RETURN *", 300, true},
+		{"MATCH (n:Item) RETURN *, n.k AS k", 300, true},
+		{"MATCH (n:Item) RETURN *, count(*) AS c", 300, false},
+		{"MATCH (n:Item) RETURN n.k AS k ORDER BY k LIMIT 200", 200, false},
 		{"MATCH (n:Item) SET n.seen = true RETURN n.k AS k", 300, false},
 		{"MATCH (`odd name`:Item) RETURN `odd name`.k AS k", 300, false},
 		{"MATCH (n:Item) RETURN n.k AS k UNION ALL MATCH (n:Item) RETURN n.k AS k", 600, false},
@@ -183,6 +192,7 @@ func TestResultStreamLeavesOtherStatementsWhole(t *testing.T) {
 			require.True(t, done, tc.query)
 			got = len(streamed)
 			<-run.stream.Done()
+			require.Len(t, streamed[0], len(run.stream.Columns()), tc.query)
 			require.True(t, tc.streamed, "%s streamed", tc.query)
 		default:
 			<-run.stream.Done()
@@ -294,4 +304,46 @@ func TestFineGrainedResultStreamLimitsLabelReadsToDemand(t *testing.T) {
 	require.GreaterOrEqual(t, engine.visited.Load(), int64(100), "the authorized read must reach the label iterator")
 	// The stream buffers threshold+1 rows and produces up to one batch ahead.
 	require.LessOrEqual(t, engine.visited.Load(), int64(11+2*100), "the first page must not hydrate the label")
+}
+
+// A clause that takes its rows one by one gets them while the scan reads: an
+// error in the first row ends the scan there, with a stream and without one, and
+// with the list of all matches there would be nothing left to read.
+func TestScanFeedsTheNextClause(t *testing.T) {
+	exec, engine := newStreamTestExecutor(t, 300)
+	for _, query := range []string{
+		"MATCH (n:Item) UNWIND [1 / (n.k - n.k)] AS x RETURN count(*) AS c",
+		"MATCH (n:Item) UNWIND [1 / (n.k - n.k)] AS x RETURN x, count(*) AS c ORDER BY c",
+		"MATCH (n:Item) UNWIND [n.k] AS x UNWIND [1 / (x - x)] AS y RETURN count(*) AS c",
+	} {
+		engine.visited.Store(0)
+		_, err := exec.Execute(t.Context(), query, nil)
+		require.ErrorContains(t, err, "/ by zero", query)
+		require.LessOrEqual(t, engine.visited.Load(), int64(2), query)
+		run := executeStreamed(t.Context(), exec, query, 10)
+		<-run.stream.Done()
+		require.ErrorContains(t, run.err, "/ by zero", query)
+	}
+	_, err := exec.Execute(t.Context(), "UNWIND range(0, 9) AS i CREATE (:Two:Labels {k: i, list: [i, i + 1]})", nil)
+	require.NoError(t, err)
+	for query, want := range map[string][][]interface{}{
+		"MATCH (n:Two) UNWIND labels(n) AS l RETURN l, count(*) AS c ORDER BY l":                            {{"Labels", int64(10)}, {"Two", int64(10)}},
+		"MATCH (n:Two) UNWIND n.list AS i WITH i WHERE i > 8 RETURN i, count(*) AS c ORDER BY i":            {{int64(9), int64(2)}, {int64(10), int64(1)}},
+		"MATCH (n:Two) UNWIND [] AS i RETURN count(*) AS c":                                                 {{int64(0)}},
+		"MATCH (n:Two) UNWIND n.list AS i MATCH (m:Two {k: i}) RETURN count(m) AS c":                        {{int64(19)}},
+		"MATCH (n:Two) UNWIND n.list AS i RETURN 1 AS one SKIP 19":                                          {{int64(1)}},
+		"MATCH (n:Two) RETURN 1 AS one SKIP 9 LIMIT 5":                                                      {{int64(1)}},
+		"MATCH (n:Two) RETURN n.k AS k SKIP 10 LIMIT 5":                                                     {},
+		"UNWIND [1, 2] AS a CALL (a) { MATCH (n:Two) UNWIND n.list AS i RETURN count(*) AS c } RETURN a, c": {{int64(1), int64(20)}, {int64(2), int64(20)}},
+		"MATCH (n:Two {k: 3}) RETURN COUNT { MATCH (n) UNWIND n.list AS i RETURN i } AS c":                  {{int64(2)}},
+		"MATCH (n:Two {k: 3}) RETURN COUNT { MATCH (n) RETURN n.k SKIP 1 } AS c":                            {{int64(0)}},
+	} {
+		result, err := exec.Execute(t.Context(), query, nil)
+		require.NoError(t, err, query)
+		require.ElementsMatch(t, want, result.Rows, query)
+	}
+	// A clause that writes sees none of what it writes.
+	result, err := exec.Execute(t.Context(), "MATCH (n:Two) UNWIND n.list AS i CREATE (:Two {k: i, list: [1]}) RETURN count(*) AS c", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{int64(20)}}, result.Rows)
 }

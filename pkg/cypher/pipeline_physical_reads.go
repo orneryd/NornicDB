@@ -66,7 +66,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 // still projected by the pipeline, so indexed and scanned inputs share the
 // same expression semantics.
 func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Context, clauses []pipelineClause, params map[string]interface{}) pipelineDispatchOutcome {
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
+	stream := armedResultStream(ctx)
 	if len(clauses) != 2 || clauses[0].kind != pipelineClauseMatch || clauses[1].kind != pipelineClauseReturn {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
@@ -81,7 +81,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	if !e.isSingleNodePattern(matchBody) || extractPathAssignmentVariable(matchBody) != "" {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
-	if !patternMapsAreConstant(matchBody) || !patternMapsAreConstant(whereClause) || stream.forClause(ctx, &clauses[1]) != nil {
+	if !patternMapsAreConstant(matchBody) || !patternMapsAreConstant(whereClause) {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	nodePattern, parseErr := e.parseNodePattern(ctx, matchBody)
@@ -152,22 +152,22 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 			return outcome
 		}
 	}
-	if !boundedSimpleProjection {
+	if !boundedSimpleProjection || stream.forClause(&clauses[1]) != nil {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	// boundedSimpleProjection requires an empty WHERE, so no seek can
 	// have applied one here.
 	var projection *profileRuntimeRecord
 	ctx, projection = profileRuntimeInvocation(ctx, "NodeProjection", clauses[1].text, 0)
+	window := rowWindow{skip: hint.earlyLimit - hint.limit, limit: hint.limit}
+	hint.window = &window
 	candidates, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
-	// The read bound includes the skipped prefix. This fused projection
-	// returns directly, so apply the window here before projecting.
-	start := min(len(candidates), hint.earlyLimit-hint.limit)
-	end := min(len(candidates), hint.earlyLimit)
-	candidates = candidates[start:end]
+	// The read bound includes the rows that SKIP leaves out. This fused projection
+	// returns directly, so what the read has left of the window is applied here.
+	candidates = sliceRows(candidates, window.skip, window.limit)
 	result := e.projectVisiblePipelineNodeRead(candidates, items, nodePattern.variable)
 	projection.invocationRows(len(result.Rows))
 	return pipelineDispatchOutcome{state: pipelineDispatchHandledObserved, result: result}

@@ -36,6 +36,14 @@ func pipelineClauseAggregates(ctx context.Context, clause pipelineClause) bool {
 	return plan != nil && plan.hasAggregate
 }
 
+// pipelineClauseGroupsSource reports whether clause aggregates and can read its
+// rows one by one from their source. A * needs the rows themselves: they name
+// its columns.
+func pipelineClauseGroupsSource(ctx context.Context, clause pipelineClause) bool {
+	plan := pipelineClauseProjection(ctx, clause)
+	return plan != nil && plan.hasAggregate && !plan.star
+}
+
 // pipelineClauseOnlyAggregates reports whether clause reduces all its rows to
 // one row of aggregates.
 func pipelineClauseOnlyAggregates(ctx context.Context, clause pipelineClause) bool {
@@ -254,7 +262,7 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 	variable string
 	nodes    []*storage.Node
 }, plan *returnProjectionPlan, forcedWorkers int) ([]*pipelineAggregateGroup, bool, error) {
-	if !plan.valid || !plan.hasAggregate {
+	if !plan.valid || !plan.hasAggregate || plan.star {
 		return nil, false, nil
 	}
 	rows := 1

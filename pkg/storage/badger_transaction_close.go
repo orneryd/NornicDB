@@ -158,6 +158,7 @@ func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
 	tx.snapshotEquality = nil
 	tx.snapshotLabelNodes = nil
 	tx.snapshotProjectedLabelNodes = nil
+	tx.snapshotLabelPopulationBytes = 0
 	tx.snapshotOutgoingAdjacency.clear()
 	tx.snapshotIncomingAdjacency.clear()
 	tx.snapshotLabelPrefixNodes = nil

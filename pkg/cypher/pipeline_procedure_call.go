@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
-	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // pipelineProcedureCallsAreClauses reports whether every CALL in the statement
@@ -94,19 +93,12 @@ func (e *StorageExecutor) fulltextProcedureTailLimit(ctx context.Context, call s
 			return 0, false
 		}
 	}
-	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		// The projection reads the bound again, so it has to be the same then.
-		if !stablePagination(ctx, pipelinePaginationExpression(ctx, ret, keyword)) {
-			return 0, false
-		}
-	}
-	limit, ok := e.parseIntModifier(ctx, ret, "LIMIT")
-	skip, _ := e.parseIntModifier(ctx, ret, "SKIP")
-	end, fits := util.SafeIntAdd(skip, limit)
-	if !ok || limit <= 0 || !fits {
+	if !stableWindow(ctx, ret) {
 		return 0, false
 	}
-	return end, true
+	window, ok := e.clauseWindow(ctx, ret, nil)
+	rows, bounded := window.prefix()
+	return rows, ok && bounded && window.limit > 0
 }
 
 // pipelineApplyProcedureCall runs CALL proc(args) YIELD items [WHERE p] for

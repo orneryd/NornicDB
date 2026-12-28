@@ -273,9 +273,13 @@ type BadgerTransaction struct {
 	// none is left (resolveConnectedDeletesLocked). Nil until the first one.
 	connectedDeletes map[NodeID]*Node
 	// snapshotLabelNodes retains completed, immutable label streams for the
-	// lifetime of this pinned snapshot. Bounded/aborted streams are never
-	// cached, so LIMIT preserves early termination and memory proportionality.
+	// lifetime of this pinned snapshot, up to the bound of
+	// snapshotLabelPopulation. Bounded/aborted streams are never cached, so
+	// LIMIT preserves early termination and memory proportionality.
 	snapshotLabelNodes map[snapshotLabelCacheKey][]*Node
+	// snapshotLabelPopulationBytes is what those streams and the projected
+	// ones hold together.
+	snapshotLabelPopulationBytes int64
 	// snapshotLabelNodeByID indexes the whole nodes of those completed label
 	// streams by ID, so a write to a node the statement just read from the
 	// snapshot (MATCH (n:L) SET ...) doesn't read the node again

@@ -344,6 +344,15 @@ func TestSessionSendFailure(t *testing.T) {
 	}
 }
 
+// sendTestRecord sends one record as PULL does, and flushes it.
+func sendTestRecord(t *testing.T, session *Session, fields []any) error {
+	t.Helper()
+	if err := session.sendRecordsBatched(t.Context(), [][]any{fields}, session.database); err != nil {
+		return err
+	}
+	return session.flushDelivery()
+}
+
 func TestSessionSendRecord_TimeEncodingRespectsNegotiatedCompatibility(t *testing.T) {
 	dt := time.Date(2026, 6, 9, 18, 47, 32, 123456789, time.FixedZone("MST", -7*3600))
 
@@ -352,7 +361,7 @@ func TestSessionSendRecord_TimeEncodingRespectsNegotiatedCompatibility(t *testin
 		session := newTestSession(conn, nil)
 		session.version = BoltV4_4
 
-		err := session.sendRecord(t.Context(), []any{dt})
+		err := sendTestRecord(t, session, []any{dt})
 		if err != nil {
 			t.Fatalf("sendRecord() error = %v", err)
 		}
@@ -378,7 +387,7 @@ func TestSessionSendRecord_TimeEncodingRespectsNegotiatedCompatibility(t *testin
 		}
 		conn.writeData = nil
 
-		err = session.sendRecord(t.Context(), []any{dt})
+		err = sendTestRecord(t, session, []any{dt})
 		if err != nil {
 			t.Fatalf("sendRecord() error = %v", err)
 		}
@@ -392,7 +401,7 @@ func TestSessionSendRecord_TimeEncodingRespectsNegotiatedCompatibility(t *testin
 		session := newTestSession(conn, nil)
 		session.version = 0x0500
 
-		err := session.sendRecord(t.Context(), []any{dt})
+		err := sendTestRecord(t, session, []any{dt})
 		if err != nil {
 			t.Fatalf("sendRecord() error = %v", err)
 		}
@@ -2157,7 +2166,7 @@ func TestSendRecord(t *testing.T) {
 	// Send a record
 	done := make(chan error, 1)
 	go func() {
-		err := session.sendRecord(t.Context(), []any{"Alice", 30, true, 3.14})
+		err := sendTestRecord(t, session, []any{"Alice", 30, true, 3.14})
 		done <- err
 	}()
 

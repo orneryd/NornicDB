@@ -407,17 +407,16 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if !containsFold(clause.text, "LIMIT") || !stablePagination(ctx, clause.text) {
 			return hint
 		}
-		limit, hasLimit := e.parseIntModifier(ctx, clause.text, "LIMIT")
-		skip, _ := e.parseIntModifier(ctx, clause.text, "SKIP")
-		end, fits := util.SafeIntAdd(skip, limit)
-		if !hasLimit || limit <= 0 || !fits {
+		window, ok := e.clauseWindow(ctx, clause.text, nil)
+		end, bounded := window.prefix()
+		if !ok || !bounded || window.limit == 0 {
 			return hint
 		}
 		if orderIndex >= 0 {
 			// This narrow pushdown preserves the one projected node's order.
 			// An alias, expression, multiple projections or SKIP stays on the
 			// general WITH path. No unordered early cap may precede the sort.
-			if skip != 0 || projection.star || len(projection.projections) != 1 {
+			if window.skip != 0 || projection.star || len(projection.projections) != 1 {
 				return hint
 			}
 			item := projection.projections[0]
@@ -428,7 +427,7 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 			if _, direct := e.parseNodeOrderSpecs(ctx, orderExpr, item.expression); !direct {
 				return hint
 			}
-			hint.limit, hint.orderExpr = limit, orderExpr
+			hint.limit, hint.orderExpr = window.limit, orderExpr
 			return hint
 		}
 		hint.limit, hint.earlyLimit = end, end
@@ -461,12 +460,12 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	// The keyword readers need RETURN in front of the projection item: without
 	// it a keyword-named variable before ORDER BY, SKIP or LIMIT is read as a
 	// keyword and the modifier after it as its name.
-	skip, _ := e.parseIntModifier(ctx, terminalReturn, "SKIP")
-	limit, hasLimit := e.parseIntModifier(ctx, terminalReturn, "LIMIT")
-	end, fits := util.SafeIntAdd(skip, limit)
-	if !hasLimit || !fits {
+	window, ok := e.clauseWindow(ctx, terminalReturn, nil)
+	end, bounded := window.prefix()
+	if !ok || !bounded {
 		return hint
 	}
+	skip, limit := window.skip, window.limit
 	hint.limit = limit
 	if orderIndex := topLevelKeywordIndex(ctx, terminalReturn, "ORDER BY"); orderIndex >= 0 {
 		if skip != 0 {

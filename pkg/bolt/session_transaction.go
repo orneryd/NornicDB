@@ -49,7 +49,8 @@ func (s *Session) sendTransactionTimeoutAfterJoin(statementErrors ...error) erro
 // flushPendingExecutorWrites performs the legacy deferred Flush under explicit
 // transaction lifecycle ownership. Autocommit Flush behavior is unchanged.
 func (s *Session) flushPendingExecutorWrites() error {
-	if !s.pendingFlush {
+	if !s.pendingFlush || s.inTransaction && s.lastLazy != nil && !s.lastLazy.ended {
+		// A read of the transaction is still running: a later summary flushes.
 		return nil
 	}
 	// The pending work is consumed by this attempt. In particular, a timeout
@@ -102,6 +103,8 @@ func (s *Session) sendFlushLifecycleFailure(err error) error {
 // rollbackExplicitTransaction clears protocol state only after lifecycle
 // cleanup succeeds; failure keeps the executor installed and fail-closed.
 func (s *Session) rollbackExplicitTransaction(reason transactionTerminalReason) error {
+	// A statement that is still producing rows has to stop first.
+	s.closeLazyResult()
 	err := s.txLifecycle.rollback(reason)
 	if err == nil {
 		s.clearExplicitTransactionState()
@@ -109,6 +112,15 @@ func (s *Session) rollbackExplicitTransaction(reason transactionTerminalReason) 
 		s.markTransactionCleanupFailed()
 	}
 	return err
+}
+
+// noteClientActive tells the open transaction that its client takes or gives up rows:
+// with every PULL and DISCARD, whatever answer it is for, and with every batch of rows
+// that one PULL sends.
+func (s *Session) noteClientActive() {
+	if s.inTransaction {
+		s.txLifecycle.noteClientActive()
+	}
 }
 
 // markTransactionCleanupFailed suppresses teardown Flush and quarantines a raw

@@ -266,7 +266,7 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 	}
 	var rows []pipelineRow
 	var input []pipelineRowSource
-	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseAggregates(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
+	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseGroupsSource(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
 		// An aggregation keeps no row it reads, so one row serves them all.
 		input = append(input, callTailRowSource(ctx, seed))
 	} else {

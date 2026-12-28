@@ -228,7 +228,7 @@ func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Cont
 }
 
 func (e *StorageExecutor) pipelineApplyUnwindPrefix(ctx context.Context, rows []pipelineRow, clauses []pipelineClause) ([]pipelineRow, int, bool) {
-	source, consumed, ok := e.pipelineUnwindSource(ctx, rows, clauses, nil)
+	source, consumed, ok := e.pipelineUnwindSource(ctx, pipelineRowsSource(rows), clauses, nil)
 	if !ok {
 		return nil, 0, false
 	}
@@ -764,47 +764,18 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 
 func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pipelineRowSource, rows []pipelineRow, projection pipelineClause) (pipelineRowSource, bool) {
 	clause := projection.text
-	end := len(clause)
-	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		if index := topLevelKeywordIndex(ctx, clause, keyword); index >= 0 && index < end {
-			end = index
-		}
-	}
-	if end == len(clause) || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
+	if pipelinePaginationExpression(ctx, clause, "SKIP") == "" && pipelinePaginationExpression(ctx, clause, "LIMIT") == "" || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
 		return nil, false
 	}
 	plan, ok := compilePipelineRowWith(ctx, projection, true)
 	if !ok {
 		return nil, false
 	}
-	skip, limit := 0, -1
-	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
-		if !ok {
-			return nil, false
-		}
+	window, ok := e.clauseWindow(ctx, clause, rows)
+	if !ok {
+		return nil, false
 	}
-	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
-		if !ok {
-			return nil, false
-		}
-	}
-	projected := e.pipelineWithRowSource(ctx, input, plan)
-	return func(yield func(pipelineRow) bool) bool {
-		if limit == 0 {
-			return true
-		}
-		seen, kept := 0, 0
-		return projected(func(row pipelineRow) bool {
-			if seen < skip {
-				seen++
-				return true
-			}
-			kept++
-			return yield(row) && (limit < 0 || kept < limit)
-		})
-	}, true
+	return e.pipelineWithRowSource(ctx, window.source(input), plan), true
 }
 
 // pipelineUnwindSource is the one owner of an UNWIND clause's values. prepared
@@ -812,7 +783,7 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 // where the statement prepared its leading UNWIND; it is read once for the
 // input row it belongs to and released. Without one, every input row
 // evaluates the expression itself, as before.
-func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipelineRow, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
+func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, inputSource pipelineRowSource, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
 	iteration, ok := iterationClauseFor(clauses[0])
 	if err := ctx.Err(); err != nil {
 		recordExpressionFailure(ctx, err)
@@ -836,7 +807,8 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		plans = append(plans, plan)
 	}
 	source := pipelineRowSource(func(yield func(pipelineRow) bool) bool {
-		for _, input := range rows {
+		valid := true
+		completed := inputSource(func(input pipelineRow) bool {
 			// Prepared values are the same expression's evaluation, so they
 			// stream as they came; claiming them releases the reference.
 			var values rowListCursor
@@ -854,6 +826,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 					restoreRowExpressionOrigin(input, saved)
 				}
 				if !evaluated {
+					valid = false
 					return false
 				}
 			}
@@ -864,15 +837,17 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for value, ok := values.next(); ok; value, ok = values.next() {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
+					valid = false
 					return false
 				}
 				child[alias] = value
 				if !yield(child) {
-					return true
+					return false
 				}
 			}
-		}
-		return true
+			return true
+		})
+		return completed && valid
 	})
 	for _, plan := range plans {
 		source = e.pipelineWithRowSource(ctx, source, plan)
