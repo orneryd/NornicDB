@@ -52,7 +52,15 @@ func TestConstraintIndexRetirementPreservesMatch(t *testing.T) {
 				require.NoError(t, err)
 				store := storage.NewNamespacedEngine(b, "test")
 				e := NewStorageExecutor(store)
-				_, err = e.Execute(t.Context(), "CREATE (:Doc {k:'x'}),(:Doc:Other {k:'y'}),(:Other {k:'x'}),(:Outside {k:'x'}),({k:'x'})", nil)
+				seed := "CREATE (:Doc {k:'x'}),(:Doc:Other {k:'y'}),(:Other {k:'x'}),(:Outside {k:'x'}),({k:'x'})"
+				if label == "" {
+					// A label-free index union is admitted only when an indexed
+					// label covers the namespace. Keep that proof valid so this
+					// test actually retires a selected index. The separate whole-
+					// graph test below covers nodes outside the indexed labels.
+					seed = "CREATE (:Doc {k:'x'}),(:Doc:Other {k:'y'})"
+				}
+				_, err = e.Execute(t.Context(), seed, nil)
 				require.NoError(t, err)
 				def := &storage.SchemaDefinition{PropertyIndexes: []storage.SchemaPropertyIndexDef{{Name: "legacy", Label: "Doc", Properties: []string{"k"}}, {Name: "other", Label: "Other", Properties: []string{"k"}}}}
 				if shared {
@@ -62,16 +70,57 @@ func TestConstraintIndexRetirementPreservesMatch(t *testing.T) {
 				require.NoError(t, sm.ReplaceDefinitionDurable(t.Context(), store, def))
 				ctx := &retireSelectedIndexContext{Context: t.Context(), retire: func() { require.NoError(t, sm.DropIndex("legacy")) }}
 				pattern := "(n {k:'x'})"
-				count := 4
 				if label != "" {
 					pattern = "(n:Doc {k:'x'})"
-					count = 1
 				}
 				result, err := e.Execute(ctx, "MATCH "+pattern+" RETURN n", nil)
 				require.NoError(t, err)
 				require.True(t, ctx.fired, "test must retire the selected index at read admission")
-				require.Len(t, result.Rows, count, "a retired or partial posting must fall back to the query's graph view")
+				require.Len(t, result.Rows, 1, "retiring the selected index must preserve the matching node")
+				node, ok := result.Rows[0][0].(*storage.Node)
+				require.True(t, ok)
+				require.Equal(t, "x", node.Properties["k"])
+				require.Equal(t, []string{"Doc"}, node.Labels)
 			})
 		}
+	}
+}
+
+// Per-label postings cannot answer an unlabeled MATCH over nodes outside all
+// indexed labels. Preserve that complete public result independently of whether
+// the optimizer selects an index, both before and after a declaration is removed.
+func TestConstraintIndexRetirementPreservesWholeGraphMatch(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		name := "standalone"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: t.TempDir(), LowMemory: true}))
+			require.NoError(t, err)
+			store := storage.NewNamespacedEngine(b, "test")
+			e := NewStorageExecutor(store)
+			_, err = e.Execute(t.Context(), "CREATE (:Doc {k:'x',tag:'doc'}),(:Doc:Other {k:'y',tag:'nonmatch'}),(:Other {k:'x',tag:'other'}),(:Outside {k:'x',tag:'outside'}),({k:'x',tag:'unlabeled'})", nil)
+			require.NoError(t, err)
+			def := &storage.SchemaDefinition{PropertyIndexes: []storage.SchemaPropertyIndexDef{{Name: "legacy", Label: "Doc", Properties: []string{"k"}}, {Name: "other", Label: "Other", Properties: []string{"k"}}}}
+			if shared {
+				def.Constraints = []storage.Constraint{{Name: "uk", Label: "Doc", Type: storage.ConstraintUnique, Properties: []string{"k"}}}
+			}
+			require.NoError(t, b.GetSchemaForNamespace("test").ReplaceDefinitionDurable(t.Context(), store, def))
+			for _, phase := range []string{"before_drop", "after_drop"} {
+				t.Run(phase, func(t *testing.T) {
+					if phase == "after_drop" {
+						_, err := e.Execute(t.Context(), "DROP INDEX legacy", nil)
+						require.NoError(t, err)
+					}
+					ctx := &retireSelectedIndexContext{Context: t.Context(), retire: func() {}}
+					result, err := e.Execute(ctx, "MATCH (n {k:'x'}) RETURN n.tag", nil)
+					require.NoError(t, err)
+					require.False(t, ctx.fired, "no indexed label covers this namespace, so no label-index union may be admitted")
+					require.ElementsMatch(t, [][]interface{}{{"doc"}, {"other"}, {"outside"}, {"unlabeled"}}, result.Rows,
+						"label-local postings must not omit nonindexed or unlabeled graph matches")
+				})
+			}
+		})
 	}
 }
