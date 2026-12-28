@@ -54,6 +54,16 @@ func (b *consumerObservationBarrier) GetNode(ctx context.Context, id storage.Nod
 	return node, err
 }
 
+func (b *consumerObservationBarrier) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	nodes, err := b.Engine.BatchGetNodes(ctx, ids)
+	for _, id := range ids {
+		if b.Armed.Load() && err == nil && nodes[id] == nil && b.observed(nil, storage.ErrNotFound) {
+			b.Pause(b.Armed, b.Entered)
+		}
+	}
+	return nodes, err
+}
+
 // consumerSuppressionBarrier also unwraps for reveal() and suppression. Only the
 // unsuppress probe uses it: an unwrappable engine lets the executor bypass
 // the barrier for ordinary reads.

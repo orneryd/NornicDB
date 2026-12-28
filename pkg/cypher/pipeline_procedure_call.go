@@ -94,6 +94,12 @@ func (e *StorageExecutor) fulltextProcedureTailLimit(ctx context.Context, call s
 			return 0, false
 		}
 	}
+	for _, keyword := range []string{"SKIP", "LIMIT"} {
+		// The projection reads the bound again, so it has to be the same then.
+		if !stablePagination(ctx, pipelinePaginationExpression(ctx, ret, keyword)) {
+			return 0, false
+		}
+	}
 	limit, ok := e.parseIntModifier(ctx, ret, "LIMIT")
 	skip, _ := e.parseIntModifier(ctx, ret, "SKIP")
 	end, fits := util.SafeIntAdd(skip, limit)

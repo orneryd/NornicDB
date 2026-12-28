@@ -1,6 +1,7 @@
 package cypher
 
 import (
+	"context"
 	"slices"
 	"sort"
 	"strings"
@@ -43,18 +44,21 @@ var nodePropertyProofs = sync.OnceValue(func() *boundedCache[nodePropertyProofKe
 	})
 })
 
-func pipelineNodePredicateProperties(variable, expression string, inline map[string]interface{}) []string {
-	return nodePropertyDemand(variable, expression, inline, nil)
+func pipelineNodePredicateProperties(ctx context.Context, variable, expression string, inline map[string]interface{}) []string {
+	return nodePropertyDemand(ctx, variable, expression, inline, nil)
 }
 
-func nodePropertyDemand(variable, expression string, inline map[string]interface{}, header *nodeHeaderDemand) []string {
+func nodePropertyDemand(ctx context.Context, variable, expression string, inline map[string]interface{}, header *nodeHeaderDemand) []string {
 	key := nodePropertyProofKey{variable: variable, expression: expression, generation: cypherfn.InputImageGeneration()}
 	proofs := nodePropertyProofs()
 	proof, found := proofs.get(key)
 	if !found {
 		// The one canonical parser still decides whole-node use and decoded
 		// identities. Inline keys are supplied afresh by each invocation.
-		proof.properties = parsePipelineNodePredicateProperties(variable, expression, nil, &proof.header)
+		proof.properties = parsePipelineNodePredicateProperties(ctx, variable, expression, nil, &proof.header)
+		if ctx.Err() != nil {
+			return nil // it may have ended early, and other statements read what is kept
+		}
 		for i, property := range proof.properties {
 			proof.properties[i] = strings.Clone(property)
 		}

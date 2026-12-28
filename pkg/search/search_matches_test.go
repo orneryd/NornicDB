@@ -269,3 +269,71 @@ func TestTermMatchesRarestTermsFirst(t *testing.T) {
 	require.Equal(t, []string{"müller", "the", "the"}, terms)
 	require.Equal(t, SearchMatch{Kind: SearchMatchTerm, Chunk: -1, Term: "the", Property: "text", Start: 0, End: 3}, response.Results[0].Matches[1])
 }
+
+// endingContext ends when it has been looked at so many times.
+type endingContext struct {
+	context.Context
+	left int
+}
+
+func (c *endingContext) Err() error {
+	if c.left == 0 {
+		return context.DeadlineExceeded
+	}
+	c.left--
+	return nil
+}
+
+// cancelingAnalyzer ends the statement while it looks through a text.
+type cancelingAnalyzer struct {
+	textAnalyzer
+	cancel context.CancelFunc
+}
+
+func (a cancelingAnalyzer) locateIn(text string, terms map[string]*queryTerm, buffer []byte, visit func(term *queryTerm, start, end int)) []byte {
+	a.cancel()
+	return a.textAnalyzer.locateIn(text, terms, buffer, visit)
+}
+
+// A statement that ends within the last text has no matches either, as it ends within any other.
+func TestMatchesOfAStatementThatEndsWithinItsLastText(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	analyzer := cancelingAnalyzer{textAnalyzer: normalizeAnalyzer(nil).(textAnalyzer), cancel: cancel}
+	node := &storage.Node{Properties: map[string]any{"text": "common"}}
+	terms := matchQueryTerms(analyzer.textAnalyzer, "common", nil)
+	matches, err := termMatches(ctx, node, []string{"text"}, analyzer, terms)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, matches)
+	matches, err = termMatches(t.Context(), node, []string{"text"}, analyzer, terms)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+}
+
+// A time limit is looked at before each text in which the words of the question are looked up and
+// after the last text of a hit, not only when the last hit is done.
+func TestMatchesStopWithTheirStatement(t *testing.T) {
+	const hits, inTime = 8, 3
+	service := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 2, nil)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	service.SetFulltextProperties([]string{"text", "title"})
+	matchesWithin := func(left int) (found int, err error) {
+		results, nodes := make([]SearchResult, hits), make([]*storage.Node, hits)
+		for index := range nodes {
+			nodes[index] = &storage.Node{ID: storage.NodeID(fmt.Sprint(index)), Properties: map[string]any{"text": "common", "title": "common"}}
+		}
+		err = service.attachSearchMatches(&endingContext{Context: t.Context(), left: left}, results, nodes, hitMatchQuery{text: "common"}, &SearchOptions{})
+		for _, result := range results {
+			found += len(result.Matches)
+		}
+		return found, err
+	}
+	const looks = 3                                                                  // for the two texts of a hit
+	for _, left := range []int{looks * inTime, looks*inTime + 1, looks*inTime + 2} { // before the next hit, between its texts, after them
+		found, err := matchesWithin(left)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 2*inTime, found)
+	}
+	found, err := matchesWithin(looks * hits)
+	require.NoError(t, err)
+	require.Equal(t, 2*hits, found)
+}

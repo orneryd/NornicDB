@@ -3,9 +3,9 @@ package storage
 import (
 	"cmp"
 	"context"
-	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -149,6 +149,7 @@ func (s *badgerReadSnapshot) ReadNodeSelection(ctx context.Context, selection No
 	if err != nil {
 		return err
 	}
+	read.db = s.view.db
 	return s.view.withView(ctx, func(txn *badger.Txn) error { return read.run(ctx, txn) })
 }
 
@@ -208,12 +209,17 @@ func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSele
 	defer b.observeStorageOp(start, b.opDurScan)
 	read := newNodeSelectionRead(b, selection, visit)
 	read.keepBodies()
-	return b.withReadView(ctx, func(w *WriteBehindBuffer) { read.capture(ctx, w) }, func(txn *badger.Txn) error {
+	view, err := b.captureReadView(ctx, func(w *WriteBehindBuffer) { read.capture(ctx, w) }, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: selection.IDs})
+	if err != nil {
+		return err
+	}
+	read.db = view.db
+	return view.readAndClose(ctx, func(txn *badger.Txn) error {
 		if read.captureErr != nil {
 			return read.captureErr
 		}
 		return read.run(ctx, txn)
-	}, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: selection.IDs})
+	})
 }
 
 // nodeSelectionRead is one ReadNodeSelection call.
@@ -232,14 +238,19 @@ type nodeSelectionRead struct {
 	// one, by position.
 	buffered   map[int]bufferedEntityState
 	captureErr error
-	// decoder keeps the property names of this read's snapshot.
-	decoder projectedNodeDecoder
+	// db is the handle the read's view was opened on: helpers read at the same
+	// timestamp through transactions of their own.
+	db *managedBadgerDB
+	// lookups is whether the records left are read with one lookup each.
+	lookups atomic.Bool
 
 	// keep is whether what is read of a node's body stays in the body cache for
 	// the next read, and generation the node cache's before the view was opened
 	// (markNodeBodyCurrent).
 	keep       bool
 	generation uint64
+	// admit is whether a whole body that is read may enter the body cache.
+	admit bool
 
 	// seen is whether this read uses selection.Seen: known marks the positions
 	// it answers, found lists those storage answered for.
@@ -253,7 +264,7 @@ func newNodeSelectionRead(b *BadgerEngine, selection NodeSelection, visit func(p
 	return &nodeSelectionRead{
 		engine: b, selection: selection, ids: selection.IDs, presence: selection.Presence, seen: seen,
 		properties: selection.Properties, include: propertyProjectionSet(selection.Properties),
-		visit: visit, now: DecayScoringTime(),
+		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(len(selection.IDs))),
 	}
 }
 
@@ -348,7 +359,6 @@ func (r *nodeSelectionRead) run(ctx context.Context, txn *badger.Txn) error {
 			return err
 		}
 	}
-	r.decoder = projectedNodeDecoder{b: r.engine, txn: txn, include: r.include, stripNamed: projectionHydration(nodeItemBodyOnly, r.include) == nodeItemBodyOnly}
 	// What a visibility policy hides changes without a commit.
 	r.seen = r.seen && !r.engine.visibilityFiltered()
 	if r.seen {
@@ -384,36 +394,27 @@ func (r *nodeSelectionRead) run(ctx context.Context, txn *badger.Txn) error {
 	return ctx.Err()
 }
 
+// readStored reads the ordered records, alone or with helpers
+// (node_selection_workers.go).
 func (r *nodeSelectionRead) readStored(ctx context.Context, txn *badger.Txn, records []selectedNodeRecord, scope string) error {
 	onePass, err := r.readsInOnePass(ctx, len(records), scope)
 	if err != nil {
 		return err
 	}
-	if onePass {
-		if records, err = r.readRecords(ctx, txn, records, scope); err != nil {
-			return err
-		}
+	r.lookups.Store(!onePass)
+	if len(records) > nodeSelectionAlone {
+		return r.readShared(ctx, txn, records, scope)
 	}
-	// An item is used up before the next lookup, as one of the pass is.
-	var point badger.PointReader
-	var key []byte
-	for _, record := range records {
-		if err := r.cancel.check(ctx); err != nil {
-			return err
-		}
-		key = writtenBodyKey(key[:0], prefixNode, string(r.ids[record.position]))
-		item, err := point.Get(txn, key)
-		if errors.Is(err, badger.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := r.deliver(ctx, txn, record.position, item); err != nil {
-			return err
-		}
+	_, err = r.worker(txn, scope, r.answer).read(ctx, records)
+	return err
+}
+
+// answer hands the visitor one stored node, nil when only its presence is asked.
+func (r *nodeSelectionRead) answer(position int, node *Node) error {
+	if r.seen && r.selection.Numbers[position] != NodeWithoutNumber {
+		r.found = append(r.found, position)
 	}
-	return nil
+	return r.visit(position, node)
 }
 
 // markKept lets later reads take the body the cache now holds of a stored record
@@ -472,87 +473,4 @@ func (r *nodeSelectionRead) readsInOnePass(ctx context.Context, selected int, sc
 		return false, ctxErr
 	}
 	return err == nil && int64(selected) >= total/nodeSelectionPassShare, nil
-}
-
-// readRecords walks the scope's node records once beside the ordered selection.
-// The size of the records between the selected ones shows only on the way. When
-// stepping over them has cost more than lookups would have, the walk ends, and
-// the selected records it has not reached are returned.
-func (r *nodeSelectionRead) readRecords(ctx context.Context, txn *badger.Txn, records []selectedNodeRecord, scope string) ([]selectedNodeRecord, error) {
-	it := txn.NewIterator(badgerPrefixIteratorOptions(nodeKey(NodeID(scope))))
-	defer it.Close()
-	it.Seek(nodeKey(r.ids[records[0].position]))
-	passed, spare := 0, int64(labelScanPointLookups*nodeSelectionPassShare)
-	for len(records) > 0 && it.Valid() {
-		if err := r.cancel.check(ctx); err != nil {
-			return nil, err
-		}
-		item := it.Item()
-		stored, wanted := item.Key()[1:], r.ids[records[0].position]
-		switch {
-		case string(stored) == string(wanted):
-			// The walk stays on this record: the ID can be selected again.
-			if err := r.deliver(ctx, txn, records[0].position, item); err != nil {
-				return nil, err
-			}
-			records, passed, spare = records[1:], 0, spare+nodeSelectionPassShare
-		case string(stored) > string(wanted):
-			records, spare = records[1:], spare+nodeSelectionPassShare // no record of this node
-		case spare <= 0:
-			return records, nil
-		case passed == nodeSelectionSeekAfter:
-			it.Seek(nodeKey(wanted))
-			passed = 0
-		default:
-			spare -= 1 + item.EstimatedSize()/nodeSelectionStepBytes
-			it.Next()
-			passed++
-		}
-	}
-	return nil, ctx.Err()
-}
-
-// deliver hands the visitor what the selection asked of one stored record,
-// unless the visibility policy hides its node.
-func (r *nodeSelectionRead) deliver(ctx context.Context, txn *badger.Txn, position int, item *badger.Item) error {
-	filtered := r.engine.visibilityFiltered()
-	if r.presence && !filtered {
-		if r.seen && r.selection.Numbers[position] != NodeWithoutNumber {
-			r.found = append(r.found, position)
-		}
-		return r.visit(position, nil)
-	}
-	id := r.ids[position]
-	var node *Node
-	var err error
-	if filtered || r.properties == nil {
-		// The policy scores the whole stored body, whatever the caller reads.
-		hydration := nodeItemQueryMetadata
-		if r.presence || r.properties != nil {
-			hydration = projectionHydration(nodeItemBodyOnly, r.include)
-		}
-		admission := nodeBodyCacheNoAdmit
-		if r.keep {
-			admission = nodeBodyCacheAdmit
-		}
-		node, err = r.engine.readNodeItemInTxn(txn, item, id, hydration, admission, false, nil)
-		if err == nil {
-			r.markKept(txn, item, id)
-			if r.engine.filterEntityByDecay(visibleRead, node, r.now) {
-				return nil
-			}
-			node = r.selected(node)
-		}
-	} else {
-		node, err = r.engine.readProjectedNodeItemWithScan(txn, item, id, r.properties, r.include, nodeBodyDetached, &r.decoder, false)
-		if err == nil && r.keep && item.ExpiresAt() == 0 {
-			// The cache takes a copy of the selected properties.
-			r.engine.cacheStoreNodeBody(id, item.Version(), node, txn.ReadTs(), r.properties)
-			r.markKept(txn, item, id)
-		}
-	}
-	if err != nil {
-		return storedNodeScanError(ctx, id, err)
-	}
-	return r.visit(position, node)
 }

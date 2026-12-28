@@ -498,6 +498,9 @@ func TestCanceledFulltextRowsAreNoRows(t *testing.T) {
 	nodes, err = FulltextDocuments{}.RowNodes(canceled, rows, []string{"title"})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes)
+	nodes, err = FulltextDocuments{}.RowWholeNodes(canceled, rows, true)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, nodes)
 }
 
 // The profile counts the nodes storage returned for a search's hits: every

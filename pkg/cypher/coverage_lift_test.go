@@ -143,13 +143,13 @@ func TestCoverageLiftPureBranchHelpers(t *testing.T) {
 	assert.False(t, containsVariableLengthPathPattern("MATCH (a)-[*x..5]->(b) RETURN b"))
 
 	props := map[string]struct{}{}
-	assert.True(t, collectNodePropertyRefsForProjection("n", "n.name + n.`display name`", props))
+	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.name + n.`display name`", props))
 	assert.Contains(t, props, "name")
 	assert.Contains(t, props, "display name")
-	assert.True(t, collectNodePropertyRefsForProjection("n", "note.name", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "*", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "properties(n)", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "n.`unterminated", props))
+	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "note.name", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "*", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "properties(n)", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.`unterminated", props))
 
 	desc, ok := parseOrderByScoreDirection("score DESC", "score")
 	require.True(t, ok)

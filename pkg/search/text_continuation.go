@@ -260,19 +260,21 @@ func (s *Service) startTextContinuation(
 	searchStep := func(stepCtx context.Context, requested int) (*SearchResponse, continuationStep, error) {
 		// Graph depth covers both populations. A node-only ceiling can
 		// truncate a large set of edges between a handful of nodes.
-		population := 0
-		if !ownedOptions.Relationships {
-			population = s.EmbeddingCount() + s.FulltextDocCount()
-		}
-		if ownedOptions.Graph || ownedOptions.Relationships {
-			if rs := s.relationshipSearch(); rs != nil {
-				rs.mu.RLock()
-				population += len(rs.entries)
-				rs.mu.RUnlock()
+		population := func() (population int) {
+			if !ownedOptions.Relationships {
+				population = s.EmbeddingCount() + s.FulltextDocCount()
 			}
-			population = max(1, population)
+			if ownedOptions.Graph || ownedOptions.Relationships {
+				if rs := s.relationshipSearch(); rs != nil {
+					rs.mu.RLock()
+					population += len(rs.entries)
+					rs.mu.RUnlock()
+				}
+				population = max(1, population)
+			}
+			return population
 		}
-		step, err := execution.issue(stepCtx, requested, population)
+		step, err := execution.issue(stepCtx, requested, population())
 		if err != nil {
 			return nil, continuationStep{}, err
 		}
@@ -293,6 +295,9 @@ func (s *Service) startTextContinuation(
 			err = execution.observe(stepCtx, step, nil, 0, err)
 			return response, step, err
 		}
+		// The search may have waited until its index was filled: whether there is more is
+		// decided by the index that has answered.
+		step.population = max(step.population, population())
 		// This producer owns Stage-2 reranking after the step's chunk fusion:
 		// the fused order is the candidate list, the original query is the memo
 		// key, and the accepted windows stay stable for every deeper pull.

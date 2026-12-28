@@ -22,7 +22,7 @@ func TestProjectedPropertiesRetainReferenceBoundaries(t *testing.T) {
 		{"n", "n.name + n.name", []string{"name"}},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
-			require.Equal(t, tc.properties, pipelineNodePredicateProperties(tc.variable, tc.expression, nil))
+			require.Equal(t, tc.properties, pipelineNodePredicateProperties(t.Context(), tc.variable, tc.expression, nil))
 		})
 	}
 }
