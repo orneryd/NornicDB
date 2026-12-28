@@ -21,16 +21,28 @@ var packstreamFallbackHook func(v any)
 // PackStream Encoding
 // ============================================================================
 
+// packStreamEncoder keeps the database available to typed relationship
+// values nested in Bolt 4 lists and maps without routing every scalar through
+// the Bolt 5 entity resolver. Protocol metadata has no database.
+type packStreamEncoder struct {
+	database string
+	utc      bool
+}
+
 func encodePackStreamMapInto(dst []byte, m map[string]any) []byte {
 	return encodePackStreamMapIntoWithUTC(dst, m, true)
 }
 
 func encodePackStreamMapIntoWithUTC(dst []byte, m map[string]any, useUTCDateTimeStructs bool) []byte {
+	return (&packStreamEncoder{utc: useUTCDateTimeStructs}).appendMap(dst, m)
+}
+
+func (enc *packStreamEncoder) appendMap(dst []byte, m map[string]any) []byte {
 	m = storage.PublicRemoteMap(m)
 	dst = appendPackStreamMapHeader(dst, len(m))
 	for key, value := range m {
 		dst = encodePackStreamStringInto(dst, key)
-		dst = encodePackStreamValueIntoWithUTC(dst, value, useUTCDateTimeStructs)
+		dst = enc.appendValue(dst, value)
 	}
 	return dst
 }
@@ -44,9 +56,13 @@ func encodePackStreamListInto(dst []byte, items []any) []byte {
 }
 
 func encodePackStreamListIntoWithUTC(dst []byte, items []any, useUTCDateTimeStructs bool) []byte {
+	return (&packStreamEncoder{utc: useUTCDateTimeStructs}).appendList(dst, items)
+}
+
+func (enc *packStreamEncoder) appendList(dst []byte, items []any) []byte {
 	dst = appendPackStreamListHeader(dst, len(items))
 	for _, item := range items {
-		dst = encodePackStreamValueIntoWithUTC(dst, item, useUTCDateTimeStructs)
+		dst = enc.appendValue(dst, item)
 	}
 	return dst
 }
@@ -131,6 +147,10 @@ func encodePackStreamValueInto(dst []byte, v any) []byte {
 }
 
 func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs bool) []byte {
+	return (&packStreamEncoder{utc: useUTCDateTimeStructs}).appendValue(dst, v)
+}
+
+func (enc *packStreamEncoder) appendValue(dst []byte, v any) []byte {
 	switch val := v.(type) {
 	case nil:
 		return append(dst, 0xC0)
@@ -177,18 +197,18 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		return encodePackStreamStringInto(dst, string(val))
 	// Map types
 	case storage.RemotePathValue:
-		return encodeRemotePathInto(dst, val, useUTCDateTimeStructs, false)
+		return encodeRemotePathInto(dst, val, enc.utc, false)
 	case storage.RemoteEntityValue:
-		return encodeRemoteEntityInto(dst, val, useUTCDateTimeStructs, false)
+		return encodeRemoteEntityInto(dst, val, enc.utc, false)
 	case map[string]any:
 		if path, ok := extractPathFromMap(val); ok {
 			if fields, linked := path.LinkPathFields(val); linked {
-				return encodePackStreamMapIntoWithUTC(dst, fields, useUTCDateTimeStructs)
+				return enc.appendMap(dst, fields)
 			}
-			return encodePathIntoWithUTC(dst, path.Nodes, path.Relationships, useUTCDateTimeStructs)
+			return encodePathIntoWithUTC(dst, path.Nodes, path.Relationships, enc.utc)
 		}
 
-		return encodePackStreamMapIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return enc.appendMap(dst, val)
 	case map[string]string:
 		if len(val) == 0 {
 			return append(dst, 0xA0)
@@ -202,12 +222,12 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		return dst
 	// Storage types - Neo4j compatible node/edge encoding
 	case storage.Node:
-		return encodeStorageNodeIntoWithUTC(dst, &val, useUTCDateTimeStructs)
+		return encodeStorageNodeIntoWithUTC(dst, &val, enc.utc)
 	case *storage.Node:
 		if val == nil {
 			return append(dst, 0xC0)
 		}
-		return encodeStorageNodeIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return encodeStorageNodeIntoWithUTC(dst, val, enc.utc)
 	case []storage.Node:
 		if len(val) == 0 {
 			return append(dst, 0x90)
@@ -215,7 +235,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		size := len(val)
 		dst = appendPackStreamListHeader(dst, size)
 		for i := range val {
-			dst = encodeStorageNodeIntoWithUTC(dst, &val[i], useUTCDateTimeStructs)
+			dst = encodeStorageNodeIntoWithUTC(dst, &val[i], enc.utc)
 		}
 		return dst
 	case []*storage.Node:
@@ -225,23 +245,23 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		size := len(val)
 		dst = appendPackStreamListHeader(dst, size)
 		for _, n := range val {
-			dst = encodePackStreamValueIntoWithUTC(dst, n, useUTCDateTimeStructs)
+			dst = enc.appendValue(dst, n)
 		}
 		return dst
 	case storage.Edge:
-		return encodeStorageEdgeIntoWithUTC(dst, &val, useUTCDateTimeStructs)
+		return enc.appendEdge(dst, &val)
 	case *storage.Edge:
 		if val == nil {
 			return append(dst, 0xC0)
 		}
-		return encodeStorageEdgeIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return enc.appendEdge(dst, val)
 	case unboundRelationship:
-		return encodeUnboundRelationshipIntoWithUTC(dst, &val, useUTCDateTimeStructs)
+		return encodeUnboundRelationshipIntoWithUTC(dst, &val, enc.utc)
 	case *unboundRelationship:
 		if val == nil {
 			return append(dst, 0xC0)
 		}
-		return encodeUnboundRelationshipIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return encodeUnboundRelationshipIntoWithUTC(dst, val, enc.utc)
 	case []storage.Edge:
 		if len(val) == 0 {
 			return append(dst, 0x90)
@@ -249,7 +269,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		size := len(val)
 		dst = appendPackStreamListHeader(dst, size)
 		for i := range val {
-			dst = encodeStorageEdgeIntoWithUTC(dst, &val[i], useUTCDateTimeStructs)
+			dst = enc.appendEdge(dst, &val[i])
 		}
 		return dst
 	case []*storage.Edge:
@@ -259,7 +279,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		size := len(val)
 		dst = appendPackStreamListHeader(dst, size)
 		for _, e := range val {
-			dst = encodePackStreamValueIntoWithUTC(dst, e, useUTCDateTimeStructs)
+			dst = enc.appendValue(dst, e)
 		}
 		return dst
 	// List types
@@ -274,7 +294,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		}
 		return dst
 	case []any:
-		return encodePackStreamListIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return enc.appendList(dst, val)
 	case []bool:
 		// A stored LIST<BOOLEAN> property decodes as []bool.
 		dst = appendPackStreamListHeader(dst, len(val))
@@ -339,11 +359,11 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 		size := len(val)
 		dst = appendPackStreamListHeader(dst, size)
 		for _, m := range val {
-			dst = encodePackStreamMapIntoWithUTC(dst, m, useUTCDateTimeStructs)
+			dst = enc.appendMap(dst, m)
 		}
 		return dst
 	case time.Time:
-		return encodePackStreamZonedDateTimeIntoWithUTC(dst, val, useUTCDateTimeStructs)
+		return encodePackStreamZonedDateTimeIntoWithUTC(dst, val, enc.utc)
 	case cypher.CypherDate:
 		return encodePackStreamDateInto(dst, val.Time)
 	case cypher.CypherLocalTime:
@@ -353,7 +373,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 	case cypher.CypherLocalDateTime:
 		return encodePackStreamLocalDateTimeValueInto(dst, val.Time)
 	case cypher.CypherDateTime:
-		return encodePackStreamCypherDateTimeInto(dst, val, useUTCDateTimeStructs)
+		return encodePackStreamCypherDateTimeInto(dst, val, enc.utc)
 	case *cypher.CypherDuration:
 		return encodePackStreamCypherDurationInto(dst, val)
 	case cypher.CypherPoint:
@@ -366,7 +386,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 	case cypher.CypherVector, cypher.CypherUUID:
 		// Bolt 5 has no structure for these: Neo4j's placeholder map.
 		placeholder, _ := cypher.UnsupportedTypePlaceholder(val)
-		return encodePackStreamMapIntoWithUTC(dst, placeholder, useUTCDateTimeStructs)
+		return enc.appendMap(dst, placeholder)
 	}
 
 	// Named numeric/list extensions use the generic readers only after the
@@ -377,7 +397,7 @@ func encodePackStreamValueIntoWithUTC(dst []byte, v any, useUTCDateTimeStructs b
 	if list, ok := convert.ReadList(v); ok {
 		dst = appendPackStreamListHeader(dst, list.Len())
 		for i := 0; i < list.Len(); i++ {
-			dst = encodePackStreamValueIntoWithUTC(dst, list.At(i), useUTCDateTimeStructs)
+			dst = enc.appendValue(dst, list.At(i))
 		}
 		return dst
 	}
@@ -722,10 +742,13 @@ func encodeStorageNodeIntoWithUTC(dst []byte, node *storage.Node, useUTCDateTime
 }
 
 func encodeStorageEdgeInto(dst []byte, edge *storage.Edge) []byte {
-	return encodeStorageEdgeIntoWithUTC(dst, edge, true)
+	return (&packStreamEncoder{utc: true}).appendEdge(dst, edge)
 }
 
-func encodeStorageEdgeIntoWithUTC(dst []byte, edge *storage.Edge, useUTCDateTimeStructs bool) []byte {
+func (enc *packStreamEncoder) appendEdge(dst []byte, edge *storage.Edge) []byte {
+	if fields, ok := cypher.LinkRelationshipFields(edge, edge.Properties, func() string { return enc.database }); ok {
+		return enc.appendMap(dst, fields)
+	}
 	// Bolt Relationship structure: B5 52 (tiny struct, 5 fields, signature 'R')
 	dst = append(dst, 0xB5, 0x52)
 
@@ -748,7 +771,7 @@ func encodeStorageEdgeIntoWithUTC(dst []byte, edge *storage.Edge, useUTCDateTime
 	dst = appendPackStreamMapHeader(dst, propCount)
 	for k, v := range props {
 		dst = encodePackStreamStringInto(dst, k)
-		dst = encodePackStreamValueIntoWithUTC(dst, v, useUTCDateTimeStructs)
+		dst = enc.appendValue(dst, v)
 	}
 	return dst
 }
@@ -808,7 +831,7 @@ func encodeRecordListInto(ctx context.Context, dst []byte, items []any, useUTCDa
 	var err error
 
 	if !bolt5 {
-		return encodePackStreamListIntoWithUTC(dst, items, useUTCDateTimeStructs), nil
+		return (&packStreamEncoder{database: dbName, utc: useUTCDateTimeStructs}).appendList(dst, items), nil
 	}
 
 	if len(items) == 0 {
@@ -835,7 +858,7 @@ func encodeRecordValueInto(ctx context.Context, dst []byte, v any, useUTCDateTim
 	var err error
 
 	if !bolt5 {
-		return encodePackStreamValueIntoWithUTC(dst, v, useUTCDateTimeStructs), nil
+		return (&packStreamEncoder{database: dbName, utc: useUTCDateTimeStructs}).appendValue(dst, v), nil
 	}
 	switch val := v.(type) {
 	case *storage.Node:
@@ -924,7 +947,7 @@ func encodeRecordValueInto(ctx context.Context, dst []byte, v any, useUTCDateTim
 // encoder. Ordinary map keys are preserved in both versions.
 func encodeRecordMapInto(ctx context.Context, dst []byte, m map[string]any, useUTCDateTimeStructs, bolt5 bool, dbName string, resolvers ...boltEntityDatabaseResolver) ([]byte, error) {
 	if !bolt5 {
-		return encodePackStreamMapIntoWithUTC(dst, m, useUTCDateTimeStructs), nil
+		return (&packStreamEncoder{database: dbName, utc: useUTCDateTimeStructs}).appendMap(dst, m), nil
 	}
 
 	var err error
@@ -964,15 +987,18 @@ func encodeStorageNodeV5Into(dst []byte, node *storage.Node, dbName string) []by
 // start_node_element_id, end_node_element_id). It reuses the 4.x field
 // encoding and upgrades the struct marker before appending the element ids.
 func encodeStorageEdgeV5Into(ctx context.Context, dst []byte, edge *storage.Edge, dbName string, resolvers ...boltEntityDatabaseResolver) ([]byte, error) {
-	start := len(dst)
-	dst = encodeStorageEdgeIntoWithUTC(dst, edge, true)
-	if start+1 < len(dst) {
-		dst[start] = 0xB8 // B5 52 (5 fields) -> B8 52 (8 fields)
-	}
 	database, err := recordEntityDatabase(ctx, dbName, "", edge.ID, resolvers)
 	if err != nil {
 		return nil, err
 	}
+	start := len(dst)
+	dst = (&packStreamEncoder{database: database, utc: true}).appendEdge(dst, edge)
+	// Only upgrade a native relationship. A link map already has typed
+	// element IDs and its endpoint slots must never reach the node resolver.
+	if dst[start] != 0xB5 {
+		return dst, nil
+	}
+	dst[start] = 0xB8 // B5 52 (5 fields) -> B8 52 (8 fields)
 	startDatabase, err := recordEntityDatabase(ctx, dbName, edge.StartNode, "", resolvers)
 	if err != nil {
 		return nil, err
@@ -1299,39 +1325,8 @@ func encodeStorageNode(node *storage.Node) []byte {
 	return buf
 }
 
-// encodeStorageEdge encodes a *storage.Edge as a proper Bolt Relationship structure (signature 0x52).
-// This enables Neo4j drivers to receive relationships with proper structure.
-// Format: STRUCT(5 fields, signature 0x52) + id + startNodeId + endNodeId + type + properties
 func encodeStorageEdge(edge *storage.Edge) []byte {
-	// Bolt Relationship structure: B5 52 (tiny struct, 5 fields, signature 'R')
-	buf := []byte{0xB5, 0x52}
-
-	// Field 1: Relationship ID (as int64)
-	// Convert string ID to int64 using deterministic hash function
-	id := util.HashStringToInt64(string(edge.ID))
-	buf = append(buf, encodePackStreamInt(id)...)
-
-	// Field 2: Start Node ID (as int64)
-	// Convert string ID to int64 using deterministic hash function
-	startId := util.HashStringToInt64(string(edge.StartNode))
-	buf = append(buf, encodePackStreamInt(startId)...)
-
-	// Field 3: End Node ID (as int64)
-	// Convert string ID to int64 using deterministic hash function
-	endId := util.HashStringToInt64(string(edge.EndNode))
-	buf = append(buf, encodePackStreamInt(endId)...)
-
-	// Field 4: Relationship Type (string)
-	buf = append(buf, encodePackStreamString(edge.Type)...)
-
-	// Field 5: Properties (map)
-	props := make(map[string]any)
-	for k, v := range edge.Properties {
-		props[k] = v
-	}
-	buf = append(buf, encodePackStreamMap(props)...)
-
-	return buf
+	return encodeStorageEdgeInto(nil, edge)
 }
 
 // encodePackStreamInt encodes an integer using the smallest PackStream representation.

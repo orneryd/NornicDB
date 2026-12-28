@@ -41,6 +41,7 @@ type PathResult struct {
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
 	edgeEndpoints map[storage.NodeID]*storage.Edge
+	probeFirst    bool
 	// pathYield consumes complete paths and returns false to stop expansion.
 	pathYield        func(PathResult) bool
 	startNode        *storage.Node
@@ -187,10 +188,11 @@ func recordAdjacentPopulation(ctx context.Context, request storage.AdjacentEdgeR
 // headers are requested when the statement needs no relationship properties.
 func (e *StorageExecutor) traversalEdges(ctx *TraversalContext, nodeID storage.NodeID, direction storage.AdjacentEdgeDirection) []*storage.Edge {
 	request := storage.AdjacentEdgeRead{
-		Direction: direction,
-		Node:      nodeID,
-		Types:     ctx.relTypes,
-		Headers:   ctx.relationshipsNeedOnlyHeaders,
+		Direction:  direction,
+		Node:       nodeID,
+		Types:      ctx.relTypes,
+		Headers:    ctx.relationshipsNeedOnlyHeaders,
+		ProbeFirst: ctx.probeFirst,
 	}
 	if ctx.maxHops == 1 && ctx.endNodeID != "" {
 		other, valid := storage.EntityIdentityFromKey(string(ctx.endNodeID)).NodeLookupID(e.getStorage(ctx.cancelCtx))
@@ -1011,6 +1013,8 @@ type TraversalMatch struct {
 	TraversalLimit    int                // Early traversal cap for LIMIT-only shapes (0 = disabled)
 	// boundEndNodeID filters endpoints before they count toward TraversalLimit.
 	boundEndNodeID storage.NodeID
+	// startRelationship selects a relationship descriptor rather than a node for indexed [s] starts.
+	startRelationship bool
 	// pinnedRelationship is the one relationship a WHERE id() / elementId()
 	// equality names. findPaths walks it from its own endpoints instead of
 	// listing a start node's adjacency (relationshipIDSeedEdge).
@@ -2135,7 +2139,7 @@ func (e *StorageExecutor) findPaths(
 
 	// Traverse each edge
 	for _, edge := range edges {
-		if ctx.traversalCancelled() {
+		if ctx.traversalCancelled() || ctx.limit > 0 && ctx.resultCount >= ctx.limit {
 			return results
 		}
 		// A Cypher path may revisit a node, but it cannot reuse a relationship.

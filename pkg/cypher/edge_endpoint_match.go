@@ -136,7 +136,7 @@ func (walk endpointWalk) extend(next pipelineRow, path PathResult) endpointWalk 
 
 // endpointSegment uses the same DFS as node traversal. The only additional
 // work is loading a typed endpoint as a relationship and binding its value.
-func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk, segment string, limit int) ([]endpointWalk, error) {
+func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk, segment, where string, limit int) ([]endpointWalk, error) {
 	row := walk.row
 	ctx, segment, err := e.bindPatternProperties(ctx, segment, row)
 	if err != nil {
@@ -163,6 +163,28 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 	if err != nil || bound && target == nil {
 		return nil, err
 	}
+	// A previously matched endpoint supplies the starting identity even if
+	// written on the right. Restore path order before extending the prefix.
+	_, sourceBound := row[from.variable]
+	sourceBound = len(walk.path.Nodes) > 0 || (sourceBound && from.variable != "")
+	reverse := bound && !sourceBound
+	if reverse {
+		from, to = to, from
+		rel.Direction = reverseDirection(rel.Direction)
+		sourceBound, bound = true, false
+	}
+	match := &TraversalMatch{StartNode: from.nodePatternInfo, Relationship: *rel, startRelationship: from.relationship}
+	var seeds []*storage.Node
+	candidates, indexed, err := e.relationshipPropertySeeds(ctx, match, where)
+	if err != nil || indexed && len(candidates) == 0 {
+		return nil, err
+	}
+	if indexed {
+		seeds, err = e.pinRelationshipSeeds(ctx, candidates, match, !sourceBound, false)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var out []endpointWalk
 	expand := func(start *storage.Node, edge *storage.Edge) error {
 		if err := ctx.Err(); err != nil {
@@ -172,6 +194,7 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 			return nil
 		}
 		state := e.newTraversalContext(ctx, start, rel)
+		state.pinnedRelationship, state.pinnedByStart = match.pinnedRelationship, match.pinnedByStart
 		for _, used := range walk.path.Relationships {
 			state.usedEdges[used.Identity()] = true
 		}
@@ -211,6 +234,9 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 			if !bindEndpointValue(next, from.variable, source) || !bindEndpointValue(next, to.variable, dest) {
 				return true
 			}
+			if reverse {
+				path = reversePathResult(path)
+			}
 			var link any = path.Relationships
 			if !rel.VariableLength {
 				link = path.Relationships[0]
@@ -221,7 +247,16 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 			}
 			return true
 		}
+		// A LIMIT is a budget on accepted rows, not raw relationships.
+		// When just one row remains, try the first neighbor. If the
+		// endpoint is missing, hidden or fails the pattern, read all
+		// candidates before concluding the match is empty.
+		state.probeFirst = !indexed && !bound && rel.MinHops == 1 && rel.MaxHops == 1 && limit-len(out) == 1
 		e.findPaths(state, start, []*storage.Node{start}, nil, 0, nil, nil)
+		if state.probeFirst && len(out) < limit && getExpressionFailure(ctx) == nil {
+			state.probeFirst = false
+			e.findPaths(state, start, []*storage.Node{start}, nil, 0, nil, nil)
+		}
 		if err := getExpressionFailure(ctx); err != nil {
 			return err
 		}
@@ -232,6 +267,8 @@ func (e *StorageExecutor) endpointSegment(ctx context.Context, walk endpointWalk
 	}
 	if n := len(walk.path.Nodes); n > 0 {
 		err = expand(walk.path.Nodes[n-1], nil)
+	} else if indexed && !sourceBound {
+		err = visitNodeList(seeds, func(n *storage.Node) error { return expand(n, nil) })
 	} else {
 		err = e.visitEndpointSeeds(ctx, from, rel, row, expand)
 	}
@@ -296,7 +333,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 							break
 						}
 					}
-					matches, err := e.endpointSegment(ctx, input, segment, limit)
+					matches, err := e.endpointSegment(ctx, input, segment, where, limit)
 					if err != nil {
 						return nil, err
 					}

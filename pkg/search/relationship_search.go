@@ -870,7 +870,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		limit = 10
 	}
 	depth := max(scaledCandidateLimit(limit, 5, math.MaxInt), 50)
-	if opts.RelationshipWhere != nil {
+	if opts.hasRelationshipWhere() {
 		// A filter can reject any number of the best candidates: rank every
 		// relationship, so the admitted ones aren't cut behind them.
 		rs.mu.RLock()
@@ -1094,7 +1094,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	// predicate, which may read the vectors a node carries outside its
 	// properties, so it is never narrowed to an embedding-metadata image.
 	var endpointCounter *queryprofile.ReadCounter
-	if opts.RelationshipWhere != nil && len(ordered) > 0 {
+	if opts.hasRelationshipWhere() && len(ordered) > 0 {
 		endpointCounter = queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
 	}
 	admitted := make([]admittedRelationship, 0, min(limit, len(ordered)))
@@ -1118,14 +1118,12 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		if len(types) > 0 && !types[edge.Type] {
 			continue
 		}
-		if opts.RelationshipWhere != nil {
-			start, err := ReadHit(ctx, edge.StartNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, start, err)
-			if err != nil {
-				return nil, err
-			}
-			end, err := ReadHit(ctx, edge.EndNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, end, err)
+		if opts.hasRelationshipWhere() {
+			start, end, err := ReadHitEndpoints(ctx, edge, readEngine, func(id storage.NodeID) (*storage.Node, error) {
+				node, err := ReadHit(ctx, id, readEngine.GetNode)
+				queryprofile.EntityReadResult(endpointCounter, node, err)
+				return node, err
+			})
 			if err != nil {
 				return nil, err
 			}

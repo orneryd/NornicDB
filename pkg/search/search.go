@@ -480,10 +480,16 @@ type SearchOptions struct {
 	Where func(ctx context.Context, node *storage.Node) (bool, error)
 
 	// RelationshipWhere admits a candidate relationship of a relationship or
-	// graph search, given its start and end nodes (nil when not visible), as
+	// graph search, given its start and end nodes (nil for hidden endpoints or
+	// endpoints that are themselves relationships), as
 	// Where does a node; nil admits every relationship. It is applied with
 	// the relationship types, before the limit.
 	RelationshipWhere func(ctx context.Context, edge *storage.Edge, start, end *storage.Node) (bool, error)
+
+	// RelationshipEndpointWhere receives each visible endpoint in its native
+	// form (*storage.Node or *storage.Edge), or nil. It runs before the limit
+	// and must also pass if the node-only RelationshipWhere is set.
+	RelationshipEndpointWhere func(ctx context.Context, edge *storage.Edge, start, end any) (bool, error)
 
 	// MMR (Maximal Marginal Relevance) diversification
 	// When enabled, results are re-ranked to balance relevance with diversity

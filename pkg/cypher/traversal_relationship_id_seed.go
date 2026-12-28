@@ -99,6 +99,14 @@ func (e *StorageExecutor) pinRelationshipSeeds(ctx context.Context, edges []*sto
 		if !valid {
 			return nil
 		}
+		if match.startRelationship {
+			// The endpoint walk will fetch and authorize the original relationship
+			// when it reaches this source. A mixed posting may name a node instead.
+			if relID, ok := storage.ParseEdgeEndpointID(id); ok {
+				nodes = append(nodes, relationshipDescriptor(&storage.Edge{ID: relID, Database: identity.Database}))
+			}
+			return nil
+		}
 		node, err := reader.readRetained(ctx, id, nil)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {

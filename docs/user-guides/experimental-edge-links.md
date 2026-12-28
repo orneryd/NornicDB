@@ -239,6 +239,46 @@ binding endpoints instead of using the aggregate count shortcut.
 Remote storage, composites and native driver path encodings require
 separate qualification.
 
+### Find one use of a source
+
+Suppose a report contains a statement called `flash`. A `BACKS` link
+called `glint` connects that statement to the view `early`. A later
+report disputes that particular use of the statement.
+
+```text
+[flash] ─── glint (BACKS) ─────> [early]
+                 ^
+                 │
+           echo (DISPUTES)
+                 │
+              [bell]
+```
+
+With a unique key on `BACKS.k`, this lookup can start at the indexed
+connector. The second match can expand from the already bound `r` on
+the right.
+
+```cypher
+MATCH [s]-[r:BACKS {k:'glint'}]->[v]
+MATCH [t]-[:DISPUTES]->[r]
+RETURN t.k, r.k, v.k
+```
+
+With relationship search enabled and the word `iridescent` indexed
+on `glint`, pass `"start.k = 'flash' AND end.k = 'early'"` as
+`$filter`. Both `db.retrieveRelationships` and relationship hits in
+`db.retrieveGraph` evaluate the filter against the visible node or
+relationship at each end before applying the result limit.
+
+```cypher
+CALL db.retrieveRelationships({query:'iridescent',limit:4,where:$filter})
+YIELD relationship AS r, start, end
+RETURN r.k, start.k, end.k
+```
+
+The result is `glint, flash, early`. The endpoint columns have the same
+meaning when the filter is omitted.
+
 ### Client results and access rules
 
 `RETURN a,r,b` gives clients three separate values. A native Bolt path
@@ -248,6 +288,16 @@ return a map with ordered `endpoints`, `relationships` and `length`.
 Each endpoint comes from the caller's visible graph. A connector uses
 `startRelationship` or `endRelationship` for a relationship end.
 Ordinary node paths retain their native representation.
+
+Bolt also returns a map for an individual relationship with a
+relationship endpoint, including inside a list or another path. For
+`MATCH p=[t]-[z:DISPUTES]->[r] RETURN p,t,z,r`, compare
+`z.endRelationship` with `r._edgeId` in the client. Both identify the
+same local relationship. The fields `elementId`, `startElementId` and
+`endElementId` include the database. In Bolt 5, `z.startElementId`
+matches the native relationship `t`'s element ID. Read user properties
+under `properties`. Keep ordinary node-to-node relationships as native
+driver values.
 
 A caller must be able to traverse a link and all its endpoints, including
 nested relationships. Writing a relationship property subject to a unique

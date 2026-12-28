@@ -426,22 +426,50 @@ func nodeVersionAtNanos(node *storage.Node, createdAt int64) int64 {
 //	result := exec.edgeToMap(edge)
 //	// result = {"_edgeId": "e1", "type": "KNOWS", "startNode": "n1", ...}
 func (e *StorageExecutor) edgeToMap(edge *storage.Edge) map[string]interface{} {
-	result := map[string]interface{}{
-		"_edgeId":    string(edge.ID),
-		"type":       edge.Type,
-		"startNode":  string(edge.StartNode),
-		"endNode":    string(edge.EndNode),
-		"properties": e.decayVisibleEdgeProperties(edge),
+	props := e.decayVisibleEdgeProperties(edge)
+	if fields, ok := LinkRelationshipFields(edge, props, e.databaseName); ok {
+		return fields
 	}
-	if id, ok := storage.ParseEdgeEndpointID(edge.StartNode); ok {
-		delete(result, "startNode")
-		result["startRelationship"] = string(id)
+	return map[string]any{
+		"_edgeId": string(edge.ID), "type": edge.Type, "properties": props,
+		"startNode": string(edge.StartNode), "endNode": string(edge.EndNode),
 	}
-	if id, ok := storage.ParseEdgeEndpointID(edge.EndNode); ok {
-		delete(result, "endNode")
-		result["endRelationship"] = string(id)
+}
+
+// LinkRelationshipFields projects a relationship with at least one relationship
+// endpoint, for example [a]-[link:BACKS]->[b]. Native Bolt relationships require
+// two nodes. Use references to the endpoints, never their internal adjacency
+// keys or a recursive expansion of the graph. Pass only caller-visible properties.
+// The database is needed only for links without stored provenance.
+func LinkRelationshipFields(edge *storage.Edge, properties map[string]any, database func() string) (map[string]any, bool) {
+	start, fromEdge := storage.ParseEdgeEndpointID(edge.StartNode)
+	end, toEdge := storage.ParseEdgeEndpointID(edge.EndNode)
+	if !fromEdge && !toEdge {
+		return nil, false
 	}
-	return result
+	db := edge.Database
+	if db == "" && database != nil {
+		db = database()
+	}
+	fields := map[string]any{
+		"_edgeId": string(edge.ID), "type": edge.Type, "properties": properties,
+		"elementId": edge.ElementID(db),
+	}
+	if fromEdge {
+		fields["startRelationship"] = string(start)
+		fields["startElementId"] = (&storage.Edge{ID: start, Database: edge.Database}).ElementID(db)
+	} else {
+		fields["startNode"] = string(edge.StartNode)
+		fields["startElementId"] = edge.StartElementID(db)
+	}
+	if toEdge {
+		fields["endRelationship"] = string(end)
+		fields["endElementId"] = (&storage.Edge{ID: end, Database: edge.Database}).ElementID(db)
+	} else {
+		fields["endNode"] = string(edge.EndNode)
+		fields["endElementId"] = edge.EndElementID(db)
+	}
+	return fields, true
 }
 
 // decayVisibleEdgeProperties returns edge's properties without the ones decay
