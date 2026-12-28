@@ -256,7 +256,7 @@ func TestPipelineNodePredicatePropertiesKeepsWholeNodeOccurrences(t *testing.T) 
 		{"label-pattern-exists", "f", "NOT EXISTS { (f:File {restricted:true}) }"},
 		{"label-rematch-clause", "n", "MATCH (n:Doc {extra:7})"},
 	} {
-		require.Nil(t, pipelineNodePredicateProperties(tc.variable, tc.expression, nil), "%s: %s", tc.claim, tc.expression)
+		require.Nil(t, pipelineNodePredicateProperties(t.Context(), tc.variable, tc.expression, nil), "%s: %s", tc.claim, tc.expression)
 	}
 	for _, tc := range []struct {
 		claim      string
@@ -268,6 +268,6 @@ func TestPipelineNodePredicatePropertiesKeepsWholeNodeOccurrences(t *testing.T) 
 		{"operand-name-property", "start", "start.key", []string{"key"}},
 		{"map-key", "p", "{p: p.a}", []string{"a"}},
 	} {
-		require.Equal(t, tc.want, pipelineNodePredicateProperties(tc.variable, tc.expression, nil), "%s: %s", tc.claim, tc.expression)
+		require.Equal(t, tc.want, pipelineNodePredicateProperties(t.Context(), tc.variable, tc.expression, nil), "%s: %s", tc.claim, tc.expression)
 	}
 }

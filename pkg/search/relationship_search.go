@@ -1172,7 +1172,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			result.Matches = relationshipChunkMatches(chunkScores[c.id], chunkSpans[c.id], minSimilarity)
 		}
 		if c.bm25Rank > 0 && len(terms) > 0 {
-			result.Matches = append(result.Matches, termMatches(&storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)...)
+			matches, err := termMatches(ctx, &storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)
+			if err != nil {
+				return nil, err
+			}
+			result.Matches = append(result.Matches, matches...)
 		}
 		if scope != nil || visible.Enabled() {
 			result.Matches = visibleSearchMatches(result.Matches, edge.Properties)

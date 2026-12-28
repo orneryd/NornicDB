@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Badger's read cache is shared by the process. Installations with several busy
   stores can set `NORNICDB_BADGER_READ_CACHE_BYTES` to an integer byte budget;
   the first store selects the shared pool's capacities.
+- **`db.index.vector.queryNodes` reads its hits together, and less of them.** It read the
+  node of every hit one by one, also to return only its score or to test a label. It now
+  asks for all hits at once, and only for what the statement uses of them, as `db.retrieve` does
+  since 1.5.6. A label test (`WHERE node:Article`) needs the labels only, no longer the
+  whole node, behind every search procedure and in `MATCH`; what else the statement uses of
+  the node is read as before.
+- **Many hits are read by several goroutines.** A search that uses a property of more
+  than 1,536 hits can share the read among up to eight goroutines, its own among them.
+  All searches together get at most half of `GOMAXPROCS` as helpers, and they stop while
+  a garbage collection is due.
+- An exact Qdrant search that returns payloads without vectors no longer holds the vectors
+  of all its hits until it answers (N152-1173).
 
 ### Added
 
@@ -112,6 +124,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction with everything it had changed until the timeout was over. The timers
   of a Bolt transaction timeout, of an HTTP transaction and of a remote participant
   let go of what they refer to in the same way.
+- A subquery that tests a label of the node a search yields, such as
+  `EXISTS { MATCH (m) WHERE node:Article }` or `COUNT { ... }`, saw that node without
+  labels when the statement used nothing else of it, and answered false or 0. Behind
+  `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
+  happened to a yielded name that is also a word of the language (`YIELD node AS end`),
+  and `end {.*}` was an empty map.
+- A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
+  `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
+  `SKIP toInteger(rand() * 5)` the page could be too short.
+- `node.has_embedding` behind `db.retrieve` answered false for a node that was written
+  with vectors but without a count of them, where `MATCH` answers true.
+- A paged search that was asked while its index was still being filled, such as
+  `db.retrieveRelationships` just after a rebuild, could end after its first page and say
+  that this was all (N152-1142).
+- A time limit did not end a search while it looked up the words of the question in the
+  texts of its hits (`matches`). It took effect only after the last hit. It is looked at
+  before each text now, and after the last one (N152-1138).
 
 ### Performance
 

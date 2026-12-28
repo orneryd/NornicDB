@@ -321,8 +321,8 @@ func TestGDSAggregationReadsNodeHeaders(t *testing.T) {
 		"gds.graph.project('g', s, t, {sourceNodeProperties: {x: s.x}, targetNodeProperties: null})": {"x"},
 	} {
 		var demand nodeHeaderDemand
-		require.Equal(t, properties, parsePipelineNodePredicateProperties("s", expression, nil, &demand), expression)
+		require.Equal(t, properties, parsePipelineNodePredicateProperties(t.Context(), "s", expression, nil, &demand), expression)
 		require.True(t, demand.identity, expression)
 	}
-	require.Nil(t, parsePipelineNodePredicateProperties("s", "gds.graph.project('g', t, t, {sourceNodeProperties: properties(s), targetNodeProperties: null})", nil))
+	require.Nil(t, parsePipelineNodePredicateProperties(t.Context(), "s", "gds.graph.project('g', t, t, {sourceNodeProperties: properties(s), targetNodeProperties: null})", nil))
 }

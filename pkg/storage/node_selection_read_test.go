@@ -476,7 +476,7 @@ func TestNodeSelectionEndsAnExpensivePass(t *testing.T) {
 				onePass, err := read.readsInOnePass(t.Context(), len(records), scope)
 				require.NoError(t, err)
 				require.True(t, onePass)
-				left, err := read.readRecords(t.Context(), txn, records, scope)
+				left, _, err := read.worker(txn, scope, read.answer).readRecords(t.Context(), records)
 				require.NoError(t, err)
 				require.Equal(t, size > nodeSelectionStepBytes, len(left) > 0, "%d records left to look up", len(left))
 				return nil

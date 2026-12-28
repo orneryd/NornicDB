@@ -18,14 +18,14 @@ func BenchmarkProjectedPropertySelection(b *testing.B) {
 		{"eight_fields", "n.a + n.b + n.c + n.d + n.e + n.f + n.g + n.h", []string{"a", "b", "c", "d", "e", "f", "g", "h"}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			got := pipelineNodePredicateProperties("n", tc.expression, nil)
+			got := pipelineNodePredicateProperties(b.Context(), "n", tc.expression, nil)
 			if !slices.Equal(tc.want, got) {
 				b.Fatalf("wrong projected fields: want %q, got %q", tc.want, got)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				got = pipelineNodePredicateProperties("n", tc.expression, nil)
+				got = pipelineNodePredicateProperties(b.Context(), "n", tc.expression, nil)
 			}
 			b.StopTimer()
 			if !slices.Equal(tc.want, got) {

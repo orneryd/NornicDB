@@ -89,7 +89,7 @@ const (
 type VectorQueryHit struct {
 	ID    string
 	Score float64
-	// Node is the stored node that the score is of, with SearchOptions.HitImage.
+	// Node is the stored node that the score is of, with SearchOptions.HitImage or HitPayload.
 	Node *storage.Node
 }
 
@@ -828,13 +828,11 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 		s.mu.RUnlock()
 		s.indexMu.RUnlock()
 	}
-	returns := opts != nil && opts.HitImage
+	returns, vectors := opts != nil && (opts.HitImage || opts.HitPayload), opts != nil && opts.HitImage
 	var admits func(node *storage.Node) (bool, error)
 	if opts != nil && opts.Where != nil {
 		admits = func(node *storage.Node) (bool, error) {
-			image := *node
-			image.NamedEmbeddings, image.ChunkEmbeddings = nil, nil
-			return opts.where(ctx, &image)
+			return opts.where(ctx, withoutVectors(node))
 		}
 	}
 	scope := s.indexedScope(ctx)
@@ -845,7 +843,7 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 		s.watchChangesLocked(changed)
 		s.indexMu.RUnlock()
 		return exactHits(ctx, exactSearch[uint32]{
-			service: s, vectors: &fileVectors{store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
+			service: s, vectors: &fileVectors{store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, returnsVectors: vectors, changed: changed,
 		}, hidden || !ready)
 	}
 	if memory == nil {
@@ -853,7 +851,7 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 	}
 	return exactHits(ctx, exactSearch[memoryPlace]{
 		service: s, vectors: memoryVectors{index: memory, dimensions: len(queryEmbedding), lock: lockMemory, unlock: unlockMemory},
-		prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
+		prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, returnsVectors: vectors, changed: changed,
 	}, hidden)
 }
 

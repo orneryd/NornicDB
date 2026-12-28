@@ -94,13 +94,81 @@ func (e *StorageExecutor) readHitNode(ctx context.Context, id storage.NodeID, pr
 	})
 }
 
+// readHitNodes reads the nodes of the hits of a search procedure, in their order,
+// and only as far as demand asks: nil for one that is gone or hidden. A statement
+// that needs whole images with their vectors gets those. What is read of them is
+// read together, but whole nodes without their vectors.
+//
+// gone is told of the hits that are gone or hidden when all could be read. When one
+// cannot be read, the search ends with that error, and the next one reports them; only
+// hits read one by one are reported as they are read.
+func (e *StorageExecutor) readHitNodes(ctx context.Context, ids []storage.NodeID, demand procedureNodeDemand, gone func(storage.NodeID)) (nodes []*storage.Node, err error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	answered := false
+	reader := e.queryNodeReader(ctx, e.storage)
+	if metadata, readOnly := statementReadsMetadata(ctx); metadata && readOnly || reader != nil {
+		nodes, answered, err = search.ReadHitNodes(ctx, e.storage, ids, demand.read, demand.properties)
+	}
+	if !answered && err == nil {
+		if reader != nil || e.readsComposite() {
+			return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+				node, err := e.readHitNode(ctx, id, demand.projection())
+				if err == nil && node == nil {
+					gone(id)
+				}
+				return node, err
+			})
+		}
+		nodes, err = e.readHitImages(ctx, ids)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for index, node := range nodes {
+		if node == nil {
+			gone(ids[index])
+		}
+	}
+	return nodes, nil
+}
+
+// readsComposite reports whether the statement reads a composite database, also behind rights.
+func (e *StorageExecutor) readsComposite() bool {
+	return compositeEngineOf(e.storage) != nil || compositeEngineOf(e.fineGrainedSource) != nil
+}
+
+// readHitImages is readHitNodes for whole nodes with their vectors.
+func (e *StorageExecutor) readHitImages(ctx context.Context, ids []storage.NodeID) ([]*storage.Node, error) {
+	if e.readsComposite() {
+		// Its read of many opens every one of its databases and fails when one of them does
+		// not open. The read of one needs only the database that holds the node.
+		return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+			return e.getQueryNode(ctx, e.storage, id)
+		})
+	}
+	images, err := search.ReadHits(ctx, ids, e.storage.BatchGetNodes)
+	if len(ids) > 0 {
+		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(int64(len(images)), 1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*storage.Node, len(ids))
+	for index, id := range ids {
+		nodes[index] = images[id]
+	}
+	return nodes, nil
+}
+
 // queryNodeReader is the shared read decision for point reads and MATCH scans.
 func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Engine) storage.QueryNodeReader {
-	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
-	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+	metadata, readOnly := statementReadsMetadata(ctx)
+	if !metadata {
 		return nil
 	}
-	if !statement.nodeImages.readOnly {
+	if !readOnly {
 		// Only native staging reconciles a metadata image against stored vectors.
 		if _, transactional := store.(*transactionStorageWrapper); !transactional {
 			return nil
@@ -108,6 +176,16 @@ func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Eng
 	}
 	reader, _ := store.(storage.QueryNodeReader)
 	return reader
+}
+
+// statementReadsMetadata reports whether the statement's nodes are read without
+// their vectors, and whether it only reads.
+func statementReadsMetadata(ctx context.Context) (metadata, readOnly bool) {
+	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
+	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+		return false, false
+	}
+	return true, statement.nodeImages.readOnly
 }
 
 // streamQueryNodes carries the query-node read contract to storage. Each

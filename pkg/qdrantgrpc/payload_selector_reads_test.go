@@ -328,7 +328,20 @@ func TestSearchPageReadsItsOwnNodes(t *testing.T) {
 			Properties: map[string]any{"n": int64(i + 1)}, NamedEmbeddings: map[string][]float32{"default": {1, float32(i)}}})
 		require.NoError(t, err)
 	}
-	service := NewPointsService(DefaultConfig(), collections, sharedSearchProvider(), nil)
+	provider := sharedSearchProvider()
+	service := NewPointsService(DefaultConfig(), collections, provider, nil)
+	index, err := provider("held", engine)
+	require.NoError(t, err)
+	for vectors, held := range map[bool]int{false: 0, true: 40} { // by an exact search for a payload
+		hits, err := searchCollection(ctx, index, qpb.Distance_Cosine, "", []float32{1, 0}, nil, 100, 0, nil, 0, true, true, vectors, nil)
+		require.NoError(t, err)
+		require.Len(t, hits, 40)
+		for _, hit := range hits {
+			require.Contains(t, hit.Node.Properties, "n")
+			held -= len(hit.Node.NamedEmbeddings)
+		}
+		require.Zero(t, held, "vectors %v", vectors)
+	}
 	for _, exact := range []bool{true, false} {
 		search := func(offset uint64) []*qpb.ScoredPoint {
 			found, err := service.Search(ctx, &qpb.SearchPoints{CollectionName: "c", Vector: []float32{1, 0}, Limit: 2, Offset: &offset,

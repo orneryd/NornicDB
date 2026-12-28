@@ -459,7 +459,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	// use the principal's view.
 	store = s.pointStore(ctx, req.CollectionName, store)
 	needNode := includePayload || includeVectors
-	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minScore, ef, req.GetParams().GetExact(), needNode, req.GetParams().GetQuantization())
+	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minScore, ef, req.GetParams().GetExact(), includePayload, includeVectors, req.GetParams().GetQuantization())
 	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
 	}
@@ -1405,9 +1405,9 @@ func indexPoint(ctx context.Context, searchSvc *search.Service, node *storage.No
 // for it) has no hits, as for Cypher.
 //
 // ef is the request's hnsw_ef (0 for the index's configured ef, see
-// qdrantSearchEf); minScore is nil without a score_threshold. With returns, an exact search gives each
-// result with the node that its score is of.
-func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore *float64, ef int, exact, returns bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
+// qdrantSearchEf); minScore is nil without a score_threshold. With payload or vectors, an exact
+// search gives each result with the node that its score is of, whose vectors it has only with vectors.
+func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore *float64, ef int, exact, payload, vectors bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
 	if searchSvc == nil {
 		return nil, nil
 	}
@@ -1421,7 +1421,7 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 		opts.QuantizationRescore = q.Rescore
 		opts.QuantizationOversampling = q.GetOversampling()
 	}
-	opts.HitImage = returns
+	opts.HitImage, opts.HitPayload = vectors, payload
 	if filter != nil {
 		opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return matchesFilter(node, filter), nil }
 	}

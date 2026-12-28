@@ -254,11 +254,11 @@ func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inlin
 		return nil, nodeHeaderDemand{}, false
 	}
 	var predicate, header nodeHeaderDemand
-	properties := nodePropertyDemand(variable, whereClause, inline, &predicate)
+	properties := nodePropertyDemand(ctx, variable, whereClause, inline, &predicate)
 	if properties == nil || predicate.keys {
 		return nil, nodeHeaderDemand{}, false
 	}
-	tail, complete := pipelineTailDemand(variable, readTail, &header)
+	tail, complete := pipelineTailDemand(ctx, variable, readTail, &header)
 	if !complete {
 		return nil, nodeHeaderDemand{}, false
 	}
@@ -280,7 +280,7 @@ func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inlin
 // clauses after it under the item's own name, so a later rename is followed by
 // name; a WITH that binds it to anything else ends the demand, and the item that
 // read it is read as a consumer of the whole value.
-func pipelineTailDemand(variable string, readTail []pipelineClause, header *nodeHeaderDemand) ([]string, bool) {
+func pipelineTailDemand(ctx context.Context, variable string, readTail []pipelineClause, header *nodeHeaderDemand) ([]string, bool) {
 	properties := make([]string, 0, len(readTail))
 	// names[i] is the name the variable has entering clause i; carried[i] is
 	// the item of a WITH that hands it on, or -1 when that clause drops it.
@@ -336,7 +336,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, header *node
 			if name == "" || (position == 1 && name == output[0]) {
 				continue
 			}
-			used := nodePropertyDemand(name, expression, nil, header)
+			used := nodePropertyDemand(ctx, name, expression, nil, header)
 			if used == nil {
 				return false
 			}
@@ -359,7 +359,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, header *node
 					// name.
 					continue
 				}
-				used := nodePropertyDemand(names[index], item.expression, nil, header)
+				used := nodePropertyDemand(ctx, names[index], item.expression, nil, header)
 				if used == nil {
 					return nil, false
 				}
@@ -398,7 +398,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, header *node
 			}
 		default:
 			var clauseHeader nodeHeaderDemand
-			used := nodePropertyDemand(names[index], clause.text, nil, &clauseHeader)
+			used := nodePropertyDemand(ctx, names[index], clause.text, nil, &clauseHeader)
 			if used == nil || clauseHeader.keys {
 				return nil, false
 			}
@@ -1410,12 +1410,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return remaining, handled, err
 			}
 		case pipelineClauseCall:
-			callCtx := e.withProcedureNodeDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:])
-			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
-				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
-					callCtx = context.WithValue(callCtx, fulltextResultLimitKey{}, limit)
-				}
-			}
+			sole := idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0
+			callCtx := e.withProcedureDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:], sole)
 			var newRows []pipelineRow
 			var yielded []string
 			ok := true
@@ -1954,7 +1950,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			// The path can expose the node through nodes(path), beyond demand
 			// on the node variable. Keep its complete image when the path is
 			// read as a value; unrelated named paths retain projected scans.
-			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
+			_, pathDemandComplete := pipelineTailDemand(ctx, pathVariable, hint.readTail, nil)
 			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
 				candidateHint.readTail = nil
 			}
