@@ -34,7 +34,7 @@ func (tx *BadgerTransaction) ReconcileNodeIndexCandidates(ctx context.Context, i
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return nil, false, err
 	}
-	if tx.engine.writeBehind != nil {
+	if tx.readsLiveWriteBehindLocked() {
 		return ids, true, nil // its reads follow the current state
 	}
 	if tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() || tx.readTS.CommitSequence >= maxMVCCCommitSequence ||

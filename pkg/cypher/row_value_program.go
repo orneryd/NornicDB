@@ -89,6 +89,9 @@ func rowValueProgramFor(ctx context.Context, expr string, values map[string]inte
 		return nil
 	}
 	if rowExpressionOrigin(values).had {
+		if frame, observed := mutationReadUseFrameOf(ctx); observed {
+			return frame.valueProgram(ctx, expr)
+		}
 		if collector := profileRuntimeFromContext(ctx); collector != nil {
 			return collector.programs.program(ctx, expr, compileProfileRowValue)
 		}
@@ -200,6 +203,8 @@ type rowValueCompiler struct {
 	// that origin instead, never a guessed position. A normal program is
 	// compiled with origins false: it carries no positions and no wrapper.
 	origins bool
+	// readUses attaches actual-use receipts only for an opted-in statement.
+	readUses bool
 }
 
 // hoist returns part memoized for the innermost list evaluation when its
@@ -296,7 +301,11 @@ func (c *rowValueCompiler) compile(ctx context.Context, part expressionFragment)
 		return rowUnresolvedNode{}, impureRowValue()
 	}
 	node, info := c.compileValue(ctx, part)
-	return normalizeRowValueNode(node), info
+	node = normalizeRowValueNode(node)
+	if c.readUses {
+		node = &rowReadUseValueNode{start: part.start + leadingExpressionSpace(part.text), inner: node}
+	}
+	return node, info
 }
 
 // normalizeRowValueNode decides once, at compilation, which results need the

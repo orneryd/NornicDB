@@ -71,7 +71,9 @@ func readTransactionEntity[ID ~string, T Node | Edge, P transactionPointPolicy](
 		return entity, err
 	}
 	tx.markWriteOwnedReadOriginLocked(entity)
-	tx.noteDeliveredLocked(ctx, entity, policy.pointProperties(), false)
+	if err := tx.noteDeliveredLocked(ctx, entity, policy.pointProperties(), false); err != nil {
+		return entity, err
+	}
 	// Live visibility completion, decided once for every source: overlay images
 	// (pending writes, connected deletes) and cached snapshots never reach a
 	// loader, so this read exit applies the same filter the committed loaders

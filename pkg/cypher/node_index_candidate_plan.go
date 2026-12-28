@@ -132,7 +132,7 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
 	wrapper, transactional := nativeTransactionView(e.storage)
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
-	if err != nil || !used || !transactional || wrapper.owner == nil {
+	if err != nil || !used || !transactional || !wrapper.certifiesNativeReadCut() {
 		return plan, used, err
 	}
 	// Identity seeks read their IDs at the pinned cut, and equality seeks the

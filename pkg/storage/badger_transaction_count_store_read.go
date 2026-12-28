@@ -338,7 +338,9 @@ func (tx *BadgerTransaction) ScopeCountStoreRead(ctx context.Context, request Co
 	if tx.ensureOperationAllowedLocked(transactionRead) != nil {
 		return CountStoreReadRequest{}, false, nil
 	}
-	if tx.engine == nil || tx.snapshotTx == nil {
+	// Comparison OWN projections do not install write-counter deltas. Read
+	// the canonical rows instead of certifying an unrelated count-store view.
+	if tx.comparisonRead || tx.engine == nil || tx.snapshotTx == nil {
 		return CountStoreReadRequest{}, false, nil
 	}
 	// A request that already carries a capability belongs to another

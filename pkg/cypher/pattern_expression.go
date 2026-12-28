@@ -270,6 +270,13 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 // deleted entity's property is the statement error it raises everywhere else
 // (#907), not a null this fast path answers alone.
 func (e *StorageExecutor) evaluateBoundRowValue(ctx context.Context, expr string, values pipelineRow) (interface{}, bool, error) {
+	// Observed source-bearing reads must reach the canonical compiled wrappers,
+	// including receiver errors. Ordinary bound-value fast paths stay below.
+	if rowExpressionOrigin(values).had {
+		if _, observed := mutationReadUseFrameOf(ctx); observed {
+			return nil, false, nil
+		}
+	}
 	if value, found := values[expr]; found && !isLiteralKeyword(expr) {
 		return cypherfn.RuntimeValue(value), true, nil
 	}

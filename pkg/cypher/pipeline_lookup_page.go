@@ -305,7 +305,7 @@ func (e *StorageExecutor) pipelineApplyReturnPageSource(ctx context.Context, pla
 		clear(projected)
 		for _, p := range projs {
 			saved, bound := rowExpressionOriginBinding{}, false
-			if profileRuntimeFromContext(ctx) != nil {
+			if rowExpressionOriginsEnabled(ctx) {
 				saved, bound = bindRowExpressionOrigin(row, p.expressionStart)
 			}
 			value, ok := e.evaluateRowExpressionWithContext(ctx, p.expr, row)

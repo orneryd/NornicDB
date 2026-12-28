@@ -290,7 +290,14 @@ func (e *StorageExecutor) evaluateRowSubqueryValue(ctx context.Context, kind, bo
 // instead of recording it. It is the one evaluator of EXISTS / COUNT /
 // COLLECT subqueries: the body runs as a pipeline, so its WHERE, ORDER BY,
 // SKIP / LIMIT and RETURN all apply.
-func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body string, values map[string]interface{}) (interface{}, bool, error) {
+func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body string, values map[string]interface{}) (answer interface{}, handled bool, resultErr error) {
+	observed, err := captureMutationDerivedCount(ctx, kind, body, values)
+	if err != nil {
+		return nil, true, err
+	}
+	if observed != nil {
+		defer func() { observed.finish(answer, handled, resultErr) }()
+	}
 	// A statement profiling its rows reports this body's program as the
 	// occurrence of the expression that wrote it: two equal bodies in one
 	// projection stay two operators, and one correlated body stays one however

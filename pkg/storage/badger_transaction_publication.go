@@ -78,6 +78,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		succeeded = commitErr == nil && tx.Status == TxStatusCommitted
 	}()
+	if tx.mutationSources.pending != nil {
+		return tx.abortCommitLocked(fmt.Errorf("pending mutation reads require statement End: %w", ErrInvalidData))
+	}
 	// An outer decorator can publish this transaction directly instead of
 	// committing through its journal decorator. The transaction owns the WAL
 	// mutation admission its begin took, so its one commit attaches that

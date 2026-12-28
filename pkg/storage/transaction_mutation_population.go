@@ -257,7 +257,7 @@ func mutationEndpointAdjacency(adjacent *AdjacentEdgeRead, types []string, id No
 // Unrelated writes and edits that preserve candidate membership pass.
 func validatePopulationDelta[ID ~string](ctx context.Context, ids []ID, complete bool, superseded func(ID) bool, matches func(ID, bool) (bool, error)) error {
 	if !complete {
-		return fmt.Errorf("%w: cannot certify write input after advancing a locked key", ErrConflict)
+		return &mutationPopulationConflict{fmt.Errorf("%w: cannot certify write input after advancing a locked key", ErrConflict)}
 	}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
@@ -278,7 +278,7 @@ func rejectChangedPopulation[ID ~string](id ID, matches func(ID, bool) (bool, er
 		return err
 	}
 	if changed {
-		return fmt.Errorf("%w: write input changed while the transaction kept its snapshot", ErrConflict)
+		return &mutationPopulationConflict{fmt.Errorf("%w: write input changed while the transaction kept its snapshot", ErrConflict)}
 	}
 	return nil
 }
@@ -293,4 +293,19 @@ func populationMembershipChanged[ID ~string](id ID, matches func(ID, bool) (bool
 		return false, err
 	}
 	return before != after, nil
+}
+
+// mutationPopulationConflict identifies only the native candidate membership
+// decision. Reader/callback conflicts and existing direct guards are not one.
+type mutationPopulationConflict struct{ error }
+
+func (failure *mutationPopulationConflict) Unwrap() error { return failure.error }
+
+// IsMutationPopulationConflict reports an exact candidate-population verdict
+// returned by Native's membership validator. It deliberately does not search
+// wrapped or joined errors: an unrelated failure must not become deferrable.
+// The original error text and errors.Is(err, ErrConflict) behavior are retained.
+func IsMutationPopulationConflict(err error) bool {
+	_, ok := err.(*mutationPopulationConflict)
+	return ok
 }

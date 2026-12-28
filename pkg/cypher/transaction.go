@@ -99,6 +99,18 @@ func (tx *TransactionContext) fail(ctx context.Context, err error) {
 	}
 	first := tx.failed == nil
 	ends := endsTransaction(err)
+	// Read certification may have already discarded native storage before
+	// returning the failed statement. Acknowledge only its authenticated,
+	// confirmed abort; a generic closed/manual/committed transaction is not
+	// evidence that this controller's rollback work succeeded.
+	if !tx.storageRolledBack {
+		if storageTx, ok := tx.tx.(*storage.BadgerTransaction); ok && storageTx.MutationReadAborted() {
+			tx.storageRolledBack = true
+			if tx.running != nil {
+				tx.running.releaseMemory()
+			}
+		}
+	}
 	if !first && !ends {
 		return
 	}

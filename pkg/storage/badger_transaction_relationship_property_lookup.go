@@ -26,7 +26,7 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return nil, false, err
 	}
-	if tx.engine.writeBehind != nil || tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() || tx.readTS.CommitSequence >= maxMVCCCommitSequence ||
+	if tx.readsLiveWriteBehindLocked() || tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() || tx.readTS.CommitSequence >= maxMVCCCommitSequence ||
 		!tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return nil, false, nil
 	}

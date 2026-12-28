@@ -10,10 +10,13 @@ import (
 // validateNodeCandidatePopulation uses the same node admission for indexed
 // and streamed MATCH candidates, including those reduced into a scalar. The
 // storage owner checks the write's pinned cut without changing the rows read.
-func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, pattern nodePatternInfo, where string) error {
+func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, pattern nodePatternInfo, where string) (failure error) {
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	if recorded == nil || !recorded.owner.MutationPopulationNeedsCheck() {
 		return nil
+	}
+	if domain := mutationDerivedDomainFromContext(ctx); domain != nil {
+		defer func() { failure = domain.capture(ctx, failure) }()
 	}
 	store := e.getStorage(ctx)
 	wrapper, transactional := nativeTransactionView(store)
@@ -43,10 +46,13 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 
 // validateEdgeCandidatePopulation compares input membership for an adjacency
 // or type scan without handing newer relationships to a pinned result.
-func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, adjacent *storage.AdjacentEdgeRead, types []string, matches func(*storage.Edge) bool) error {
+func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, adjacent *storage.AdjacentEdgeRead, types []string, matches func(*storage.Edge) bool) (failure error) {
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	if recorded == nil || !recorded.owner.MutationPopulationNeedsCheck() {
 		return nil
+	}
+	if domain := mutationDerivedDomainFromContext(ctx); domain != nil {
+		defer func() { failure = domain.capture(ctx, failure) }()
 	}
 	wrapper, transactional := nativeTransactionView(store)
 	if !transactional || wrapper.tx == nil {

@@ -21,6 +21,9 @@ type pipelineRecordedSources struct {
 	images *statementImages
 	// nested are the scopes of those texts.
 	nested *sync.Map
+	// derived is populated only by opted-in derived read invocations. Its leases
+	// remain live until the actual outer native End has published dependencies.
+	derived *mutationDerivedRun
 }
 
 func withPipelineMutationSources(ctx context.Context, stores ...storage.Engine) context.Context {

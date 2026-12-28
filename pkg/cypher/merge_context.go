@@ -1046,6 +1046,15 @@ func (e *StorageExecutor) evaluateSetExpressionWithContext(ctx context.Context, 
 	if err := requireSetParameter(ctx, expr); err != nil {
 		return nil, err
 	}
+	if frame, observed := mutationReadUseFrameOf(ctx); observed {
+		origin, err := frame.expressionOrigin(ctx, expr)
+		if err != nil {
+			return checkedPropertyResult(ctx, expr, nil, false, err)
+		}
+		row := entityRow(ctx, nodes, rels)
+		bindRowExpressionOrigin(row, origin)
+		return e.checkedPropertyExpression(ctx, expr, row)
+	}
 	if value, resolved := resolveValueReference(ctx, expr, parameterName); resolved {
 		return checkedPropertyResult(ctx, expr, value, true, nil)
 	}

@@ -41,7 +41,9 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 	}
 	invokeVisit := func(edge *Edge) error {
 		tx.markWriteOwnedReadOriginLocked(edge)
-		tx.noteDeliveredLocked(ctx, edge, nil, false)
+		if err := tx.noteDeliveredLocked(ctx, edge, nil, false); err != nil {
+			return err
+		}
 		return streamVisitUnlocked(tx, ctx, &frame, edge, visit)
 	}
 	nowNanos := DecayScoringTime()
@@ -83,7 +85,7 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 
 	scope := tx.labelScanScopeLocked()
 	var err error
-	if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the engine's latest
 		// (overlaid) stream includes flushes that landed after the pinned
 		// snapshot.

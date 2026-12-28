@@ -91,7 +91,7 @@ func readNodeIndex(ctx context.Context, engine storage.Engine, schema *storage.S
 		return nil, false, err
 	}
 	if wrapper, transactional := nativeTransactionView(engine); transactional {
-		if wrapper.owner != nil && (read.composite == nil || len(values) > 0 && len(values) <= len(read.composite.Properties) && (!read.full || len(values) == len(read.composite.Properties))) {
+		if wrapper.certifiesNativeReadCut() && (read.composite == nil || len(values) > 0 && len(values) <= len(read.composite.Properties) && (!read.full || len(values) == len(read.composite.Properties))) {
 			properties := []string{read.property}
 			if read.composite != nil {
 				properties = read.composite.Properties[:len(values)]
@@ -680,7 +680,7 @@ func (w *transactionStorageWrapper) ForEachNodeIDByLabel(ctx context.Context, la
 	if visit == nil {
 		return nil
 	}
-	if !w.tx.HasPendingNodeMutations() {
+	if !w.tx.UsesMutationReadComparisonCut() && !w.tx.HasPendingNodeMutations() {
 		if lookup, ok := w.underlying.(storage.LabelNodeIDLookupEngine); ok {
 			return lookup.ForEachNodeIDByLabel(ctx, label, visit)
 		}
@@ -796,7 +796,7 @@ func (w *transactionStorageWrapper) AllEdges(ctx context.Context) ([]*storage.Ed
 }
 
 func (w *transactionStorageWrapper) GetInDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
-	if w.tx.MutationReadsTracked() {
+	if w.tx.MutationReadsTracked() || w.tx.UsesMutationReadComparisonCut() {
 		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: nodeID, Headers: true})
 		return len(edges), err
 	}
@@ -804,7 +804,7 @@ func (w *transactionStorageWrapper) GetInDegree(ctx context.Context, nodeID stor
 }
 
 func (w *transactionStorageWrapper) GetOutDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
-	if w.tx.MutationReadsTracked() {
+	if w.tx.MutationReadsTracked() || w.tx.UsesMutationReadComparisonCut() {
 		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentOutgoing, Node: nodeID, Headers: true})
 		return len(edges), err
 	}

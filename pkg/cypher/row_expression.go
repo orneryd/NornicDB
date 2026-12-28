@@ -89,7 +89,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 	// A bound origin is where the text this function was given starts, so
 	// trimming that text moves the origin by what was trimmed: every position
 	// below is then relative to the trimmed text that is actually read. Only a
-	// statement profiling this row binds one; any other reads at no cost.
+	// statement profiling or observing this row binds one; other reads do not.
 	// A bound identifier has no child syntax to attribute. Resolve that
 	// existing row reference before inspecting optional PROFILE metadata.
 	// Keep the same lookup for compound precomputed expressions below.
@@ -99,7 +99,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return boundValue, true, nil
 	}
 	origin := rowExpressionOriginBinding{}
-	if profileRuntimeFromContext(operationCtx) != nil {
+	if rowExpressionOriginsEnabled(operationCtx) {
 		origin = rowExpressionOrigin(values)
 	}
 	// Trimming re-enters once on the trimmed text rather than deferring the

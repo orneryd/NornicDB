@@ -38,6 +38,14 @@ func nativeTransactionView(store storage.Engine) (*transactionStorageWrapper, bo
 	return wrapper, ok
 }
 
+// certifiesNativeReadCut is the existing explicit-transaction index admission
+// contract, also required by a comparison reader's independently captured cut.
+// A comparison reader has no user transaction controller; inventing one merely
+// to enter these read checks would give it unrelated lifecycle authority.
+func (w *transactionStorageWrapper) certifiesNativeReadCut() bool {
+	return w.owner != nil || w.tx.UsesMutationReadComparisonCut()
+}
+
 // LockNodeForWrite takes a node's write lock in the statement's transaction
 // (storage.EntityWriteLocker) and returns its latest committed image, in the
 // wrapper's namespace, when the transaction's snapshot predates it.
@@ -93,7 +101,32 @@ func beginMutationReads(ctx context.Context, recorder storage.MutationSourceReco
 		// A limit that this exceeds ends the statement by itself.
 		charge = func(bytes int64) { _ = memory.grow(bytes) }
 	}
-	return recorder.BeginMutationReads(charge)
+	end = recorder.BeginMutationReads(charge)
+	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
+	store, engine := recorder.(storage.Engine)
+	if recorded == nil || !engine {
+		return end
+	}
+	wrapper, native := nativeTransactionView(store)
+	if !native || wrapper.tx == nil {
+		return end
+	}
+	nativeEnd := end
+	return func(inner context.Context) error {
+		err := nativeEnd(inner)
+		if recorded.derived != nil && !wrapper.tx.MutationReadsTracked() {
+			// This is the actual outer native End (or native rollback), not
+			// a nested no-op. Native publication precedes query lease close;
+			// the caller's ordinary staged-memory handoff follows both.
+			for recorded.derived != nil {
+				run := recorded.derived
+				recorded.derived = run.next
+				run.recorded, run.next = nil, nil
+				run.close()
+			}
+		}
+		return err
+	}
 }
 
 // MutationReadOwner tells which transaction owns the reads of this view.

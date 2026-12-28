@@ -976,7 +976,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			// A PROFILE statement binds the item's retained expression origin
 			// for this row; any other statement binds nothing.
 			saved, bound := rowExpressionOriginBinding{}, false
-			if profileRuntimeFromContext(ctx) != nil {
+			if rowExpressionOriginsEnabled(ctx) {
 				saved, bound = bindRowExpressionOrigin(row, p.expressionStart)
 			}
 			val, ok := e.evaluateRowExpressionWithContext(ctx, p.expr, row)
@@ -1055,7 +1055,7 @@ func (e *StorageExecutor) finishPipelineReturn(ctx context.Context, result *Exec
 // when a row could not be projected (the expression error, if any, is
 // recorded); completed is false when source declined its shape.
 func (e *StorageExecutor) pipelineProjectPlainReturn(ctx context.Context, projs []returnProjection, rows []pipelineRow, source pipelineRowSource, out *[][]interface{}, emit func([]interface{}) bool) (projected, completed bool) {
-	profiling := profileRuntimeFromContext(ctx) != nil
+	profiling := rowExpressionOriginsEnabled(ctx)
 	if rows == nil && source != nil {
 		// A local the closure captures, so the rows path below doesn't pay
 		// for a captured result variable.

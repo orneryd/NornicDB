@@ -49,7 +49,7 @@ func (tx *BadgerTransaction) readCommittedNodeAtSnapshotLocked(ctx context.Conte
 // holds, as readCommittedNodeAtSnapshotLocked documents. Caller must hold
 // tx.mu.
 func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
-	if tx.engine == nil || tx.engine.writeBehind != nil || tx.snapshotTx == nil || tx.namespace == "" {
+	if tx.engine == nil || tx.readsLiveWriteBehindLocked() || tx.snapshotTx == nil || tx.namespace == "" {
 		return false
 	}
 	// The namespace's begin-time boundary is what bound readTS at pin time

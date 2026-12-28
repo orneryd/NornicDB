@@ -84,6 +84,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Derived values used by a mutation keep their graph-read dependencies after a
+  newer write lock is acquired, including an already committed peer write. Counts
+  carried through aliases, scalar expressions, collection consumers and reduce
+  no longer silently commit stale results; unchanged answers can proceed while
+  direct native read conflicts remain protected through COMMIT.
+- Retained mutation-read programs, source facts and worker domains count against
+  transaction memory limits. Failed admission or cancellation prevents an ignored
+  statement error from publishing earlier writes, and closing joins retained work.
+
 - Temporal and duration uniqueness use the same value identity during constraint
   creation, writes and reopen. Async UNIQUE publication prepares pending holders
   before exposing the rule, preventing a duplicate that would make reopen fail.

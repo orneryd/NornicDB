@@ -43,7 +43,9 @@ func (tx *BadgerTransaction) pendingIndexLocked(ctx context.Context) (*pendingNo
 	if tx.pendingIndex != nil {
 		return tx.pendingIndex, nil
 	}
-	if len(tx.pendingNodes) <= pendingIndexMinNodes {
+	// A comparison phase owns no retained value index; the existing direct
+	// pending-node matcher reads its projected overlay without extra backing.
+	if tx.comparisonRead || len(tx.pendingNodes) <= pendingIndexMinNodes {
 		return nil, nil
 	}
 	index := newPendingNodeIndex()
