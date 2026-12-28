@@ -972,7 +972,11 @@ type Service struct {
 
 	// cypherMetadata is a small, in-memory view of node embedding availability and labels.
 	// It allows Cypher-compatible vector queries to execute without scanning storage.
+	// What is kept of a node beside its entries is kept only while it has one
+	// (keepHitValuesLocked).
 	nodeLabels       map[string][]string          // nodeID -> labels
+	labelLists       labelLists                   // the lists in nodeLabels
+	leftOut          leftOutNodes                 // what the index was offered and does not have
 	nodeTypes        map[string]string            // nodeID -> lower-case legacy "type" property
 	documentKinds    documentKinds                // number of a document's labels and type, for types filters
 	hitPresence      hitPresence                  // which documents' nodes storage was seen to hold
@@ -2678,9 +2682,10 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.mu.RLock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
+	tables := vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+	vfs.noteNodeTables(tables, true, nil)
 	s.mu.RUnlock()
-	capture, err := vfs.captureCheckpoint()
+	capture, err := vfs.captureCheckpoint(&tables)
 	var graph *hnswIndexSnapshot
 	if err == nil && hnswPath != "" {
 		graph = s.graphSnapshot(capture.meta.Generation)
@@ -3164,7 +3169,7 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 			if install == installStored || install == installStoredText {
 				// The committed replacement cannot keep serving the old image
 				// while its eligibility lookup waits for retry.
-				owed = s.removeNodeOwing(node.ID)
+				owed = s.removeNodeOwing(node.ID, nodeWithdrawn)
 			}
 			return owed, err
 		}
@@ -3492,7 +3497,6 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// accounts for the change against the node as it was before it.
 	defer s.endClusterNodeChangeLocked(string(node.ID), s.beginClusterNodeChangeLocked(string(node.ID)))
 	nodeIDStr := string(node.ID)
-	defer s.rememberChunkSpansLocked(nodeIDStr, node)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
 		fulltext.index = s.bm25Enabled.Load()
@@ -3501,7 +3505,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		// The text of a node that is not to be indexed goes, unchanged or not.
 		fulltext.unchanged = unchanged && shouldIndex
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
-		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
+		if fulltext.text.size() != 0 && (!fulltext.unchanged || (s.indexMemoryBudgetConfigured() && !recorded)) {
 			fulltext.prepare(s, node)
 		}
 	}
@@ -3548,11 +3552,17 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	if !shouldIndex {
 		return nil
 	}
-	if nodeIDStr != "" && !withdrawVectors {
-		if labels, _, _ := nodeFilterValues(node); skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labels) {
+	if nodeIDStr != "" {
+		labels, _, _ := nodeFilterValues(node)
+		if kept, known := s.nodeLabels[nodeIDStr]; skipFulltext || skipVectorMutation && known && !slices.Equal(kept, labels) {
 			s.noteChangeLocked(nodeIDStr) // otherwise removeNodeEntriesLocked did
 		}
-		s.keepFilterValuesLocked(nodeIDStr, node)
+		defer s.keepHitValuesLocked(nodeIDStr, node) // also when its vectors are refused: its text can stay
+		if s.leftOut.forgetLocked(nodeIDStr); withdrawVectors {
+			s.leftOut.noteLocked(nodeIDStr, leftOutRefused)
+		} else if install != installBuild { // a build that ends has offered all of them
+			defer s.noteWithoutVectorLocked(nodeIDStr)
+		}
 	}
 
 	// Per-DB master switch: when vector is disabled, skip every vector-side
@@ -3631,7 +3641,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	if !skipFulltext && !fulltext.unchanged && fulltext.text.size() != 0 {
 		s.installNodeFulltext(node, &fulltext)
 	}
-	s.commitNodeIndexCapacityLocked(nodeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, capacityUsage)
 
 	return errors.Join(indexErr, refused)
 }
@@ -3819,7 +3829,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		return
 	}
 	s.noteChangeLocked(nodeIDStr)
-	s.releaseNodeIndexCapacityLocked(nodeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, indexCapacityUsage{})
 
 	// Remove the same main key the entry writer stored.
 	mainKey := nodeMainVectorKey(nodeIDStr)
@@ -3837,9 +3847,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 	// Also remove from cluster index if enabled
 	s.retireClusterVectorLocked(mainKey)
 
-	delete(s.nodeLabels, nodeIDStr)
-	delete(s.nodeTypes, nodeIDStr)
-	s.documentKinds.forget(nodeIDStr)
+	s.forgetHitValuesLocked(nodeIDStr)
 
 	// Remove property vectors tracked for Cypher compatibility.
 	if props := s.nodePropVector[nodeIDStr]; len(props) > 0 {
@@ -3884,7 +3892,6 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		}
 	}
 	delete(s.nodeChunkVectors, nodeIDStr)
-	delete(s.nodeChunkSpans, nodeIDStr)
 }
 
 // RemoveNode removes a node from all search indexes. Also removes all chunk
@@ -3899,7 +3906,7 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 	}
 	owed := func() graphWork {
 		defer s.buildMu.RUnlock()
-		return s.removeNodeOwing(nodeID)
+		return s.removeNodeOwing(nodeID, nodeDropped)
 	}()
 	s.doGraphWork(owed) // after buildMu, as in IndexNode
 	return nil
@@ -3939,7 +3946,7 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 						if s.buildWrites.generation.Load() != admission.generation {
 							return err
 						}
-						withdrawOwed = s.removeNodeOwing(applyMutation.id)
+						withdrawOwed = s.removeNodeOwing(applyMutation.id, nodeWithdrawn)
 						return err
 					})
 				},
@@ -4022,7 +4029,7 @@ func (s *Service) applyReservedNodeRemoval(ctx context.Context, mutation NodeMut
 			if again {
 				owed, _, err = s.installStoredNode(ctx, applyMutation.id)
 			} else {
-				owed = s.removeNodeOwing(applyMutation.id)
+				owed = s.removeNodeOwing(applyMutation.id, nodeGone)
 			}
 			return err
 		})
@@ -4035,12 +4042,21 @@ func (s *Service) applyReservedNodeRemoval(ctx context.Context, mutation NodeMut
 
 // removeNodeOwned is RemoveNode for a caller holding buildMu.
 func (s *Service) removeNodeOwned(nodeID storage.NodeID) {
-	s.doGraphWork(s.removeNodeOwing(nodeID))
+	s.doGraphWork(s.removeNodeOwing(nodeID, nodeDropped))
 }
+
+// nodeRemoval is why the entries of a node go.
+type nodeRemoval uint8
+
+const (
+	nodeGone      nodeRemoval = iota // storage does not find it
+	nodeDropped                      // the caller of RemoveNode says so, whatever is stored
+	nodeWithdrawn                    // it is stored, but could not be read; it is tried again
+)
 
 // removeNodeOwing is removeNodeOwned without the graph work, as
 // indexNodeOwing.
-func (s *Service) removeNodeOwing(nodeID storage.NodeID) graphWork {
+func (s *Service) removeNodeOwing(nodeID storage.NodeID, why nodeRemoval) graphWork {
 	if !s.buildInProgress.Load() {
 		defer s.schedulePersist()
 		if s.resultCache != nil {
@@ -4052,6 +4068,12 @@ func (s *Service) removeNodeOwing(nodeID storage.NodeID) graphWork {
 	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	s.removeNodeLocked(string(nodeID))
+	switch why {
+	case nodeGone:
+		s.leftOut.forgetLocked(string(nodeID))
+	case nodeDropped:
+		s.leftOut.noteLocked(string(nodeID), leftOutDropped)
+	}
 	owed := s.finishLiveGraphWrite(&live, s.hnswCatchUp.owedMark()-mark)
 	if !s.buildInProgress.Load() {
 		s.scheduleStrategyTransitionCheck()
@@ -4214,7 +4236,7 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		s.edgeTypes[edgeIDStr] = edge.Type
 	}
 	s.mu.Unlock()
-	s.commitEdgeIndexCapacityLocked(edgeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, capacityUsage)
 	return refused
 }
 
@@ -4223,7 +4245,7 @@ func (s *Service) removeEdgeLocked(edgeIDStr string) {
 	if edgeIDStr == "" {
 		return
 	}
-	s.releaseEdgeIndexCapacityLocked(edgeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, indexCapacityUsage{})
 	s.mu.Lock()
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
@@ -4365,6 +4387,10 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 		if len(props) == 0 {
 			delete(s.nodePropVector, nodeID)
 		}
+		if !s.nodeIndexedLocked(nodeID) {
+			s.forgetHitValuesLocked(nodeID)
+		}
+		s.noteWithoutVectorLocked(nodeID)
 		s.publishNodeMembersLocked(nodeID)
 		s.endClusterNodeChangeLocked(nodeID, before)
 	}
@@ -4398,7 +4424,15 @@ func (s *Service) buildNodeIterator(snapshot storage.ReadSnapshotView) NodeItera
 	return nil
 }
 
-func iterateBuildNodes(ctx context.Context, iterator NodeIterator, fn func(*storage.Node) bool) (int, error) {
+// iterateBuildNodes visits the nodes of the build. skipped is how many it could not read,
+// and skip gets their IDs. A snapshot of another engine may only count them.
+func iterateBuildNodes(ctx context.Context, iterator NodeIterator, fn func(*storage.Node) bool, skip func(storage.NodeID)) (skipped int, err error) {
+	if snapshot, ok := iterator.(storage.SkippedNodeSnapshot); ok {
+		err := snapshot.IterateSearchNodesSkipping(ctx, fn, func(id storage.NodeID) { skipped++; skip(id) })
+		if !errors.Is(err, storage.ErrNotImplemented) {
+			return skipped, err
+		}
+	}
 	if snapshot, ok := iterator.(storage.SearchNodeSnapshot); ok {
 		return snapshot.IterateSearchNodes(ctx, fn)
 	}
@@ -4737,16 +4771,9 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 		if admissionErr == nil && candidate != nil {
 			s.beginSavedLoad()
-			labels, types, named, properties, chunks, complete := candidate.NodeQueryMetadataWithTypes()
 			s.mu.Lock()
 			s.replaceVectorFileStoreLocked(candidate)
-			if complete {
-				s.nodeLabels, s.nodeTypes = labels, types
-				s.documentKinds.reset()
-				s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-				s.rebuildNodeMembersLocked()
-				clear(s.nodeChunkSpans)
-			}
+			s.takeSavedNodesLocked(candidate)
 			s.mu.Unlock()
 		}
 		s.indexMu.Unlock()
@@ -4983,7 +5010,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		fulltextPath, vectorPath, hnswPath = w.working[0], w.working[1], w.working[2]
 	}
 	if skipIteration {
-		return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, true, 0)
+		return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, true, 0, nil)
 	}
 
 	// Start from 0 only when we cannot resume (missing/corrupt .vec/.meta). Otherwise keep existing .vec/.meta.
@@ -5133,18 +5160,30 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		return nil
 	}
 	skipped := 0
+	var unread map[string]struct{} // the skipped ones whose IDs the snapshot tells
 	if iterator != nil {
 		var flushErr error
 		skipped, err = iterateBuildNodes(ctx, iterator, func(node *storage.Node) bool {
 			flushErr = collect(node)
 			return flushErr == nil
+		}, func(id storage.NodeID) {
+			if unread == nil {
+				unread = make(map[string]struct{})
+			}
+			unread[string(id)] = struct{}{}
 		})
+		s.indexMu.Lock()
+		s.leftOut.scannedLocked(unread)
+		s.indexMu.Unlock()
 		s.buildUnreadable.Store(int64(skipped))
 		if err != nil {
 			return err
 		}
 		if skipped > 0 {
 			s.logPrintf("Search build omitted %d unreadable node bodies", skipped)
+		}
+		if skipped > len(unread) {
+			s.logPrintf("Search build: the storage engine does not say which nodes it could not read (%d); an exact search of a client with limited rights fails on them", skipped-len(unread))
 		}
 		if flushErr != nil {
 			return flushErr
@@ -5168,15 +5207,18 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	s.logPrintf("📊 Indexed %d total nodes", count)
 	s.logPrintf("📇 BuildIndexes: base index iteration complete (processed=%d)", count)
-	return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, false, skipped)
+	return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, false, skipped, unread)
 }
 
 // completeBuild is the end of every build, once the nodes are in the indexes:
 // the relationships and the queued writes, the base save, the warmup and the
 // final save. asSaved says that the files hold the nodes as they are stored, so
 // that they need no base save. unreadable is the number of nodes the build could
-// not read.
-func (s *Service) completeBuild(ctx context.Context, snapshot storage.ReadSnapshotView, closeSnapshot func(), fulltextPath string, asSaved bool, unreadable int) error {
+// not read, and unread are those of them whose IDs it knows.
+func (s *Service) completeBuild(ctx context.Context, snapshot storage.ReadSnapshotView, closeSnapshot func(), fulltextPath string, asSaved bool, unreadable int, unread map[string]struct{}) error {
+	s.indexMu.Lock()
+	s.leftOut.completedLocked(unread)
+	s.indexMu.Unlock()
 	// Saved files restore no relationship: all of them come from the snapshot.
 	s.setBuildPhase("iterating_relationship_vectors")
 	if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
@@ -162,8 +163,9 @@ type exactSearch[at any] struct {
 	// stored values can score, a heap with the bound as the score.
 	bounds boundHeap[at]
 	nodes  hitHeap
-	// whole are the nodes to be scored as a whole from the start.
-	whole map[string]int
+	// whole are the nodes to be scored as a whole from the start. false is for one
+	// that is read like the others, but whose score is not used (candidates).
+	whole map[string]bool
 	// known are the hits found and not given out yet, a heap once ordered is set.
 	known   hitHeap
 	ordered bool
@@ -205,9 +207,17 @@ func atLeast32(x float64) float32 {
 // place by the same rules as one of the page, but its node is read only for a filter,
 // and only its ID and score are kept.
 func (e *exactSearch[at]) hits(ctx context.Context) ([]VectorQueryHit, error) {
-	for id := range e.whole {
-		if err := e.scoreNode(ctx, id); err != nil {
+	for id, counts := range e.whole {
+		hit, err := e.readNode(ctx, id)
+		if err != nil {
+			// The build went on without this node, and so does the search.
+			if ctx.Err() == nil && e.changed.count(id) == 0 && e.service.buildSkipped(id) {
+				continue
+			}
 			return nil, err
+		}
+		if counts || e.changed.count(id) != 0 {
+			e.keep(hit)
 		}
 	}
 	for id := range e.changed.all() {
@@ -606,7 +616,10 @@ func (s *Service) exactStoredNodeScore(ctx context.Context, counter **queryprofi
 // queryVectorsOf returns the vectors that a stored node has for a query, source by
 // source (storedVectorSources); none when it has not the label, or is no node to
 // index. The node alone decides which vectors count and in which order, whatever the
-// index holds of it: that can be an earlier state.
+// index holds of it: that can be an earlier state. Of a version under a temporal constraint
+// the index knows whether it counts: it judges it when it is written or built, and not when
+// its time ends or begins. The node is read by then, so asking tells nothing of a hidden
+// vector.
 func (s *Service) queryVectorsOf(ctx context.Context, node *storage.Node, spec VectorQuerySpec, vectorName string, dims int) ([][]nodeVectorEntry, error) {
 	if spec.Label != "" && !slices.Contains(node.Labels, spec.Label) {
 		return nil, nil
@@ -615,9 +628,21 @@ func (s *Service) queryVectorsOf(ctx context.Context, node *storage.Node, spec V
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	// A node that the index holds has passed shouldIndexNode, unless it was written
-	// since. In this order: a write that no longer waits is in the index.
-	if refreshPending(s, &s.nodeMutations, node.ID) || !s.holdsNodeVectors(string(node.ID)) {
+	// In this order: a write that no longer waits is in the index.
+	waits := refreshPending(s, &s.nodeMutations, node.ID)
+	if !waits && s.holdsOneOf(string(node.ID), sources) {
+		return sources, nil
+	}
+	constraints := s.temporalConstraints(ctx)
+	if len(constraints) > 0 {
+		// The client may not see the times of the node, so node can lack them.
+		stored, err := ReadHit(queryprofile.WithObserver(ctx, nil), node.ID, s.timesReader(constraints))
+		if err != nil || stored == nil || !waits && isVersion(stored, constraints) {
+			return nil, err
+		}
+		node = stored
+	}
+	if waits {
 		if indexed, err := s.shouldIndexNode(ctx, node); err != nil || !indexed {
 			return nil, err
 		}
@@ -625,12 +650,33 @@ func (s *Service) queryVectorsOf(ctx context.Context, node *storage.Node, spec V
 	return sources, nil
 }
 
-// holdsNodeVectors reports whether the index has a vector of node id.
-func (s *Service) holdsNodeVectors(id string) bool {
+// holdsOneOf reports whether the index has one of these vectors of node id. It is not asked
+// for others: the client may not know that there are some.
+func (s *Service) holdsOneOf(id string, sources [][]nodeVectorEntry) bool {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	for _, entries := range sources {
+		for _, item := range entries {
+			var held bool
+			switch item.entry.Kind {
+			case vectorEntryNamed:
+				_, held = s.nodeNamedVector[id][item.entry.Name]
+			case vectorEntryProperty:
+				_, held = s.nodePropVector[id][item.entry.Name]
+			default:
+				held = slices.Contains(s.nodeChunkVectors[id], item.key)
+			}
+			if held {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holdsNodeVectorsLocked reports whether the index has a vector of node id. Caller holds
+// indexMu.
+func (s *Service) holdsNodeVectorsLocked(id string) bool {
 	return len(s.nodeNamedVector[id])+len(s.nodePropVector[id])+len(s.nodeChunkVectors[id]) > 0
 }
 
@@ -756,18 +802,19 @@ func (s *Service) learnRowLengths(node *storage.Node) (learned bool) {
 }
 
 // exactHits answers an exact search. everyNode reads and scores every node of the
-// index instead of going over its vectors: for a client that may not read the
-// whole graph, because vectors hidden from it must not decide how much work its
-// search does, and while the index is being built from a file.
-func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode bool) ([]VectorQueryHit, error) {
+// index instead of going over its vectors, while the index is being built from a
+// file. hidden is for a client that may not read the whole graph: vectors hidden
+// from it must not decide how much work its search does, so that it reads every
+// stored node with the label.
+func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode, hidden bool) ([]VectorQueryHit, error) {
 	if !search.prepared.valid {
 		return nil, nil
 	}
 	for {
 		attempt := search
-		if everyNode {
+		if everyNode || hidden {
 			var err error
-			if attempt.whole, err = search.service.indexedNodes(ctx, search.spec.Label, search.changed); err != nil {
+			if attempt.whole, err = search.service.candidates(ctx, search.spec.Label, hidden, search.changed); err != nil {
 				return nil, err
 			}
 		} else if err := attempt.sweep(ctx); err != nil {
@@ -789,19 +836,47 @@ func exactHits[at any](ctx context.Context, search exactSearch[at], everyNode bo
 	}
 }
 
-// indexedNodes returns the nodes of the index with this label, or all, and starts
-// the list of changed ones, which has those that come or go on the way.
-func (s *Service) indexedNodes(ctx context.Context, label string, changed *changedNodes) (map[string]int, error) {
+// candidates returns the nodes that an exact search reads one by one: the stored nodes
+// with this label, or all, but no closed version (closedAmong). It is the one list for every
+// client, and it starts the list of changed nodes, which has those that come or go on the
+// way. true is for a node whose vectors count, because the index has what is stored of it
+// (vectorsCountLocked). Whether the index has a version is asked after its read
+// (queryVectorsOf).
+//
+// Only a client from which vectors are hidden also reads nodes that do not count (false):
+// whatever the index has or lacks of a node must not show in its reads. The questions of
+// the list are the search's own and not in the client's profile (waitsWithLabel).
+//
+// The IDs come without the bodies. A node that cannot be read is met by the search, which
+// passes over it if the build did (buildSkipped).
+func (s *Service) candidates(ctx context.Context, label string, hidden bool, changed *changedNodes) (map[string]bool, error) {
 	if err := exactStep(ctx, "nodes"); err != nil {
 		return nil, err
 	}
 	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
 	s.watchChangesLocked(changed)
-	nodes := make(map[string]int)
-	step := 0
-	for id, labels := range s.nodeLabels {
-		if step++; step%exactBlock == 0 {
+	s.indexMu.RUnlock()
+	ctx = queryprofile.WithObserver(ctx, nil)
+	var ids []storage.NodeID
+	var err error
+	if label != "" {
+		ids, err = storage.NodeIDsByLabel(ctx, s.engine, label, 0)
+	} else { // only a program that uses this package itself asks without one
+		ids, err = storage.NodeIDs(ctx, s.engine)
+	}
+	if err != nil {
+		return nil, HitReadError(ctx, err)
+	}
+	closed, err := s.closedAmong(ctx, label, ids)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make(map[string]bool, len(ids))
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	hasAll := s.leftOut.none()
+	for i, nodeID := range ids {
+		if (i+1)%exactBlock == 0 { // what is written meanwhile is among the changed ones
 			s.indexMu.RUnlock()
 			err := exactStep(ctx, "nodes")
 			s.indexMu.RLock()
@@ -809,11 +884,127 @@ func (s *Service) indexedNodes(ctx context.Context, label string, changed *chang
 				return nil, err
 			}
 		}
-		if label == "" || slices.Contains(labels, label) {
-			nodes[id] = 0
+		if _, isClosed := closed[nodeID]; isClosed {
+			continue
+		}
+		id := string(nodeID)
+		if counts := hasAll || s.vectorsCountLocked(id); counts || hidden {
+			nodes[id] = counts
 		}
 	}
 	return nodes, nil
+}
+
+// closedAmong returns those of the nodes that are closed versions under a temporal
+// constraint: their time had ended when they were last written. The index never has one of
+// them, so that a long history need not be read. The stored times alone tell it, and
+// nothing of a hidden vector. A time of writing that is still to come is taken for now. A
+// node is asked about once, without its other properties and its vectors, and only if it
+// can have the label of a constraint (labeledAmong).
+//
+// label is what all of the nodes have, if it is not empty.
+func (s *Service) closedAmong(ctx context.Context, label string, ids []storage.NodeID) (map[storage.NodeID]struct{}, error) {
+	constraints := s.temporalConstraints(ctx)
+	if len(constraints) == 0 {
+		return nil, nil
+	}
+	ids, err := s.labeledAmong(ctx, label, ids, constraints)
+	if err != nil {
+		return nil, err
+	}
+	read, now := s.timesReader(constraints), time.Now()
+	closed := make(map[storage.NodeID]struct{})
+	for _, id := range ids {
+		node, err := read(ctx, id)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || node == nil {
+			continue // the search meets it itself
+		}
+		written := node.UpdatedAt
+		if written.After(now) {
+			written = now
+		}
+		for _, constraint := range constraints {
+			if _, end, ends, about := storage.TemporalWindow(node, constraint); about && ends && !end.After(written) {
+				closed[id] = struct{}{}
+			}
+		}
+	}
+	return closed, nil
+}
+
+// temporalConstraints returns the temporal constraints of nodes, if the engine judges
+// versions by them (shouldIndexNode). The question is the search's own.
+func (s *Service) temporalConstraints(ctx context.Context) []storage.Constraint {
+	if _, judges := s.engine.(storage.TemporalCurrentNodeEngine); !judges {
+		return nil
+	}
+	var temporal []storage.Constraint
+	for _, constraint := range s.schemaConstraints(queryprofile.WithObserver(ctx, nil)) {
+		if constraint.Type == storage.ConstraintTemporal && constraint.EffectiveEntityType() == storage.ConstraintEntityNode {
+			temporal = append(temporal, constraint)
+		}
+	}
+	return temporal
+}
+
+// timesReader reads a stored node with the properties of these constraints alone.
+func (s *Service) timesReader(constraints []storage.Constraint) func(context.Context, storage.NodeID) (*storage.Node, error) {
+	projected, ok := s.engine.(storage.ProjectedNodeReader)
+	if !ok {
+		return s.engine.GetNode
+	}
+	var properties []string
+	for _, constraint := range constraints {
+		properties = append(properties, constraint.Properties...)
+	}
+	return func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+		return projected.GetNodeProjected(ctx, id, properties)
+	}
+}
+
+// isVersion reports whether one of the constraints is about this stored node.
+func isVersion(stored *storage.Node, constraints []storage.Constraint) bool {
+	return slices.ContainsFunc(constraints, func(constraint storage.Constraint) bool {
+		_, _, _, about := storage.TemporalWindow(stored, constraint)
+		return about
+	})
+}
+
+// labeledAmong returns those of the nodes that can have the label of one of the
+// constraints. It looks at no more nodes with such a label than there are candidates: if
+// there are more, all of the candidates are returned.
+func (s *Service) labeledAmong(ctx context.Context, label string, ids []storage.NodeID, constraints []storage.Constraint) ([]storage.NodeID, error) {
+	if len(ids) == 0 || slices.ContainsFunc(constraints, func(c storage.Constraint) bool { return c.Label == label }) {
+		return ids, nil
+	}
+	labeled := make(map[storage.NodeID]struct{})
+	asked := make(map[string]struct{})
+	for _, constraint := range constraints {
+		if _, again := asked[constraint.Label]; again {
+			continue
+		}
+		asked[constraint.Label] = struct{}{}
+		some, err := storage.NodeIDsByLabel(ctx, s.engine, constraint.Label, len(ids))
+		if err != nil {
+			return nil, HitReadError(ctx, err)
+		}
+		if len(some) == len(ids) {
+			return ids, nil
+		}
+		for _, id := range some {
+			labeled[id] = struct{}{}
+		}
+	}
+	var among []storage.NodeID
+	for _, id := range ids {
+		if _, can := labeled[id]; can {
+			among = append(among, id)
+		}
+	}
+	return among, nil
 }
 
 // readsEveryNodeVector proves that the client can read every node with its

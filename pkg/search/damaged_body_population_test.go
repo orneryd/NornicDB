@@ -10,6 +10,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// damageStoredNode empties the stored record of node id in the closed graph at path, so
+// that nobody can decode it.
+func damageStoredNode(t *testing.T, path, id string) {
+	t.Helper()
+	raw, err := fixtureowner.OwnResult[*badger.DB](t, badger.ErrDBClosed)(badger.OpenManaged(badger.DefaultOptions(path).WithLogger(nil)))
+	require.NoError(t, err)
+	version := raw.MaxVersion()
+	txn := raw.NewTransactionAt(version, true)
+	key := append([]byte{1}, id...)
+	_, err = txn.Get(key)
+	require.NoError(t, err)
+	require.NoError(t, txn.Set(key, nil))
+	require.NoError(t, txn.CommitAt(version+1, nil))
+	require.NoError(t, raw.Close())
+}
+
 func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 	for _, damaged := range []bool{false, true} {
 		name := "intact"
@@ -31,16 +47,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 			require.NoError(t, base.Close())
 
 			if damaged {
-				raw, err := fixtureowner.OwnResult[*badger.DB](t, badger.ErrDBClosed)(badger.OpenManaged(badger.DefaultOptions(graph).WithLogger(nil)))
-				require.NoError(t, err)
-				version := raw.MaxVersion()
-				txn := raw.NewTransactionAt(version, true)
-				key := append([]byte{1}, "nornic:b"...)
-				_, err = txn.Get(key)
-				require.NoError(t, err)
-				require.NoError(t, txn.Set(key, nil))
-				require.NoError(t, txn.CommitAt(version+1, nil))
-				require.NoError(t, raw.Close())
+				damageStoredNode(t, graph, "nornic:b")
 			}
 
 			base, err = fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(graph))

@@ -329,7 +329,7 @@ func TestExactSearchHoldsNoIndexLock(t *testing.T) {
 		require.Greater(t, len(hits), 1000)
 		require.GreaterOrEqual(t, steps["pass"], (rows+exactBlock-1)/exactBlock, name)
 		require.Equal(t, 1, steps["selection"], name)
-		all, err := svc.indexedNodes(t.Context(), "", &changedNodes{})
+		all, err := svc.candidates(t.Context(), "", false, &changedNodes{})
 		require.NoError(t, err)
 		require.Len(t, all, 2500)
 		require.Equal(t, 3, steps["nodes"], name)
@@ -337,7 +337,7 @@ func TestExactSearchHoldsNoIndexLock(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	hookExactSearch(t, func(string) { cancel() })
-	_, err := memory.indexedNodes(ctx, "", &changedNodes{})
+	_, err := memory.candidates(ctx, "", false, &changedNodes{})
 	require.ErrorIs(t, err, context.Canceled)
 }
 

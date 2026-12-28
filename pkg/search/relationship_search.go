@@ -701,10 +701,14 @@ func (rs *relationshipSearch) completeLocked(entry *relationshipEntry) bool {
 // between two steps. reported is the copy to embed, nil to read it from storage. Caller
 // holds mu for writing.
 func (rs *relationshipSearch) setLocked(id string, entry *relationshipEntry, reported *storage.Edge) {
-	rs.entries[id] = entry
 	if rs.embed == nil {
+		// Nobody will ask what its vectors were made from: only vectors are worth keeping.
+		if delete(rs.entries, id); len(rs.vectorsOf(entry)) != 0 {
+			rs.entries[id] = entry
+		}
 		return
 	}
+	rs.entries[id] = entry
 	if rs.completeLocked(entry) {
 		delete(rs.pending, id)
 		return
@@ -728,6 +732,15 @@ func (rs *relationshipSearch) wakeWorker() {
 	case rs.wake <- struct{}{}:
 	default:
 	}
+}
+
+// populationLocked is at least the number of relationships that a search can find.
+// Caller holds mu.
+func (rs *relationshipSearch) populationLocked() int {
+	if rs.embed != nil {
+		return len(rs.entries) // one for each
+	}
+	return rs.fulltext.Count() + len(rs.entries)
 }
 
 // installStaged publishes embedded vectors that are saved. Whether they are of the model
@@ -927,7 +940,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		// A filter can reject any number of the best candidates: rank every
 		// relationship, so the admitted ones aren't cut behind them.
 		rs.mu.RLock()
-		depth = max(depth, len(rs.entries))
+		depth = max(depth, rs.populationLocked())
 		rs.mu.RUnlock()
 	}
 	rrfK := opts.RRFK

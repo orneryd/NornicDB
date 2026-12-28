@@ -109,16 +109,7 @@ func (b *BadgerEngine) ForEachNodeIDByLabelInScope(ctx context.Context, scope, l
 		return err
 	}
 	if b.writeBehind != nil {
-		err := b.StreamNodesByLabelProjectedInScope(ctx, scope, label, []string{}, func(node *Node) error {
-			if !visit(node.ID) {
-				return ErrIterationStopped
-			}
-			return nil
-		})
-		if err == ErrIterationStopped {
-			return nil
-		}
-		return err
+		return b.forEachBufferedNodeIDByLabel(ctx, scope, label, visit)
 	}
 
 	cachedID, cachedOK := b.labelCacheGetFirst(label)
@@ -188,6 +179,48 @@ func (b *BadgerEngine) ForEachNodeIDByLabelInScope(ctx context.Context, scope, l
 		return nil
 	}
 	return err
+}
+
+// forEachBufferedNodeIDByLabel is ForEachNodeIDByLabelInScope with a write-behind buffer:
+// the nodes that the buffer touches come from it, the others from the label index. Once
+// that index is ready no stored body is read, so a damaged one does not end the visit.
+func (b *BadgerEngine) forEachBufferedNodeIDByLabel(ctx context.Context, scope, label string, visit func(NodeID) bool) error {
+	var buffered bufferedEntityResult
+	var captureErr error
+	stopped := false
+	err := b.withReadView(ctx, func(w *WriteBehindBuffer) {
+		buffered, captureErr = b.readBufferedEntities(ctx, w, visibleRead, bufferedEntityRead{kind: bufferedLabel, label: label, prefix: scope})
+	}, func(txn *badger.Txn) error {
+		if captureErr != nil {
+			return captureErr
+		}
+		it, err := b.newLabelIndexReader(ctx, txn, scope, label, "", visibleRead, false)
+		if err != nil {
+			return err
+		}
+		defer it.Close()
+		checkTombstones := b.checksIndexTombstones(visibleRead)
+		for !stopped && it.Next() {
+			id := it.NodeID()
+			if !buffered.nodesTouched[id] && !(checkTombstones && hasIndexTombstone(txn, it.IndexKey())) {
+				stopped = !visit(id)
+			}
+		}
+		return it.Err()
+	}, readViewOptions{scope: scope, scopeKind: readPrefixScope})
+	if err != nil || stopped {
+		return err
+	}
+	var cancel bulkReadCancellation
+	for _, node := range buffered.nodes {
+		if err := cancel.check(ctx); err != nil {
+			return err
+		}
+		if nodeIDInScope(node.ID, scope) && !visit(node.ID) {
+			return nil
+		}
+	}
+	return nil
 }
 
 // GetNodesByLabel returns all nodes with the specified label.

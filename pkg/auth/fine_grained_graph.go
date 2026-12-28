@@ -499,6 +499,7 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	scan := opts
 	scan.Projection = nil
 	scan.PropertyKeysOnly = false // Policy predicates may require values outside the projection.
+	scan.IDsOnly = false          // They are about labels and properties.
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {

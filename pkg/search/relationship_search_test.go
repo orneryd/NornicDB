@@ -329,8 +329,8 @@ func TestRelationshipSearchEdges(t *testing.T) {
 	// Another dimension, and a zero vector: no vector hit.
 	rs := svc.relationshipSearch()
 	rs.mu.Lock()
-	rs.entries["r5"].Vectors = [][]float32{{1, 0}}
-	rs.entries["r6"].Vectors = [][]float32{normalizeVectorCopy([]float32{0, 0, 0})}
+	rs.entries["r5"] = &relationshipEntry{Vectors: [][]float32{{1, 0}}}
+	rs.entries["r6"] = &relationshipEntry{Vectors: [][]float32{normalizeVectorCopy([]float32{0, 0, 0})}}
 	rs.mu.Unlock()
 	response, err = svc.SearchRelationships(ctx, "nothing", []float32{0, 0, 1}, &SearchOptions{Limit: 5})
 	require.NoError(t, err)

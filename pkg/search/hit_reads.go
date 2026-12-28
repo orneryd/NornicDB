@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -19,8 +20,10 @@ import (
 
 var errHitRead = errors.New("search hit read failed")
 
-// HitReadError is the error of a search that could not read a candidate or a hit,
-// err being the cause. A cancelled search returns the cancellation itself.
+// HitReadError is the error of a search that could not read a candidate, a hit or the
+// list of candidates, err being the cause. A cancelled search returns the cancellation
+// itself. The cause can name a node that a client with fine-grained rights may not see:
+// such a client is not told its text (hiddenCause).
 func HitReadError(ctx context.Context, err error) error {
 	if canceled := ctx.Err(); canceled != nil {
 		return canceled
@@ -28,8 +31,18 @@ func HitReadError(ctx context.Context, err error) error {
 	if IsHitReadError(err) {
 		return err
 	}
+	if auth.FineGrainedRequestFromContext(ctx) != nil {
+		return hiddenCause{err}
+	}
 	return fmt.Errorf("%w: %w", errHitRead, err)
 }
+
+// hiddenCause is errHitRead with a cause that its text does not show. Its kind stays
+// known to the program, and with it the status that the client gets.
+type hiddenCause struct{ cause error }
+
+func (hiddenCause) Error() string     { return errHitRead.Error() }
+func (h hiddenCause) Unwrap() []error { return []error{errHitRead, h.cause} }
 
 // IsHitReadError reports whether err ended a search because a candidate or a hit
 // could not be read. A caller with another way to answer must not take it then.
