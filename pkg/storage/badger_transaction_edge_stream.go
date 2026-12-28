@@ -41,7 +41,7 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 	}
 	invokeVisit := func(edge *Edge) error {
 		tx.markWriteOwnedReadOriginLocked(edge)
-		if err := tx.noteDeliveredLocked(ctx, edge, nil, false); err != nil {
+		if err := tx.noteStreamDeliveryLocked(ctx, edge, nil); err != nil {
 			return err
 		}
 		return streamVisitUnlocked(tx, ctx, &frame, edge, visit)

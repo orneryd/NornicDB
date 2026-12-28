@@ -1093,10 +1093,6 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 	if !sources.tracking {
 		return nil
 	}
-	if session := sources.pending; session != nil {
-		session.delivering = true
-		defer func() { session.delivering = false }()
-	}
 	var key mutationSourceKey
 	var image mutationSourceImage
 	var node *Node
@@ -1166,6 +1162,16 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 		return sources.pending.deliveredLocked(ctx, handed, false)
 	}
 	return nil
+}
+
+// noteStreamDeliveryLocked records a delivery while a scan may still own a
+// snapshot iterator. A refusal ends the scan before native End rolls it back.
+func (tx *BadgerTransaction) noteStreamDeliveryLocked(ctx context.Context, value any, properties []string) error {
+	if session := tx.mutationSources.pending; session != nil {
+		session.delivering = true
+		defer func() { session.delivering = false }()
+	}
+	return tx.noteDeliveredLocked(ctx, value, properties, false)
 }
 
 // deliveredNewerLocked reports whether an image that a read hands out is not as the

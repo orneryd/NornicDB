@@ -528,7 +528,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// carries the caller's context like the admission above.
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
-		if err := tx.noteDeliveredLocked(ctx, node, properties, false); err != nil {
+		if err := tx.noteStreamDeliveryLocked(ctx, node, properties); err != nil {
 			return err
 		}
 		return streamVisitUnlocked(tx, ctx, &frame, node, visit)
@@ -797,7 +797,7 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	stopped := false
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
-		if err := tx.noteDeliveredLocked(ctx, node, opts.Projection, false); err != nil {
+		if err := tx.noteStreamDeliveryLocked(ctx, node, opts.Projection); err != nil {
 			return err
 		}
 		err := streamVisitUnlocked(tx, ctx, &frame, node, visit)
