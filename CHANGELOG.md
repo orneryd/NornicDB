@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A server starts again when its store holds two equal times or durations under a
+  constraint (N152-1341).** Earlier versions accepted them; the start now names the first
+  pair in the log instead of ending, and refuses new writes of that value.
 - Temporal and duration uniqueness use the same value identity during constraint
   creation, writes and reopen. Async UNIQUE publication prepares pending holders
   before exposing the rule, preventing a duplicate that would make reopen fail.

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
@@ -72,7 +71,7 @@ func TestBadgerEngine_RebuildUniqueConstraintValues_PropertyCompositeAndErrors(t
 		fullName.mu.RUnlock()
 	})
 
-	t.Run("rebuild returns error on duplicate unique values", func(t *testing.T) {
+	t.Run("rebuild files every holder of a duplicate unique value", func(t *testing.T) {
 		engine := newIsolatedBadgerEngine(t)
 		_, err := engine.CreateNode(t.Context(), &Node{ID: "dup:u1", Labels: []string{"User"}, Properties: map[string]interface{}{"email": "same@example.com"}})
 		require.NoError(t, err)
@@ -82,9 +81,10 @@ func TestBadgerEngine_RebuildUniqueConstraintValues_PropertyCompositeAndErrors(t
 		sm := NewSchemaManager()
 		require.NoError(t, sm.AddUniqueConstraint("uc_user_email", "User", "email"))
 
-		err = engine.rebuildUniqueConstraintValues("dup", sm)
-		require.Error(t, err)
-		require.True(t, strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "unique"))
+		require.NoError(t, engine.rebuildUniqueConstraintValues("dup", sm))
+		for _, id := range []NodeID{"dup:u1", "dup:u2", "dup:u3"} {
+			require.ErrorContains(t, sm.CheckUniqueConstraint(t.Context(), "User", "email", "same@example.com", id), "already exists")
+		}
 	})
 
 	t.Run("rebuild returns decode error for malformed node payload", func(t *testing.T) {
