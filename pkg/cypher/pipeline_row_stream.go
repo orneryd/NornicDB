@@ -729,47 +729,18 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 
 func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pipelineRowSource, rows []pipelineRow, projection pipelineClause) (pipelineRowSource, bool) {
 	clause := projection.text
-	end := len(clause)
-	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		if index := topLevelKeywordIndex(ctx, clause, keyword); index >= 0 && index < end {
-			end = index
-		}
-	}
-	if end == len(clause) || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
+	if pipelinePaginationExpression(ctx, clause, "SKIP") == "" && pipelinePaginationExpression(ctx, clause, "LIMIT") == "" || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
 		return nil, false
 	}
 	plan, ok := compilePipelineRowWith(ctx, projection, true)
 	if !ok {
 		return nil, false
 	}
-	skip, limit := 0, -1
-	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
-		if !ok {
-			return nil, false
-		}
+	window, ok := e.clauseWindow(ctx, clause, rows)
+	if !ok {
+		return nil, false
 	}
-	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
-		if !ok {
-			return nil, false
-		}
-	}
-	projected := e.pipelineWithRowSource(ctx, input, plan)
-	return func(yield func(pipelineRow) bool) bool {
-		if limit == 0 {
-			return true
-		}
-		seen, kept := 0, 0
-		return projected(func(row pipelineRow) bool {
-			if seen < skip {
-				seen++
-				return true
-			}
-			kept++
-			return yield(row) && (limit < 0 || kept < limit)
-		})
-	}, true
+	return e.pipelineWithRowSource(ctx, window.source(input), plan), true
 }
 
 // pipelineUnwindSource is the one owner of an UNWIND clause's values. prepared

@@ -256,10 +256,15 @@ func (b *BadgerEngine) nodeReadCacheLimit() int64 {
 // and scan batches retaining complete rows, e.g. batchBytes +=
 // storage.EstimateNodeReadCacheBytes(node).
 func EstimateNodeReadCacheBytes(node *Node) int64 {
+	return EstimateNodeBytes(node, util.EstimateCacheValueBytes)
+}
+
+// EstimateNodeBytes is that formula with size for the values of the properties.
+func EstimateNodeBytes(node *Node, size func(any) int64) int64 {
 	if node == nil {
 		return 0
 	}
-	bytes := estimateNodeBodyCacheBytes(node)
+	bytes := estimateNodeBodyBytes(node, size)
 	for _, chunk := range node.ChunkEmbeddings {
 		bytes += 24 + int64(len(chunk))*4
 	}
@@ -1323,4 +1328,9 @@ func (b *BadgerEngine) addNamespaceEdgeCount(id EdgeID, delta int64) {
 	b.namespaceCountsMu.Lock()
 	b.namespaceEdgeCounts[prefix] += delta
 	b.namespaceCountsMu.Unlock()
+}
+
+// EstimateEdgeBytes is EstimateNodeBytes for a relationship.
+func EstimateEdgeBytes(edge *Edge, size func(any) int64) int64 {
+	return estimateEdgeBodyBytes(edge, size)
 }

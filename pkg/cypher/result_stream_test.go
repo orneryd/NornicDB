@@ -170,7 +170,16 @@ func TestResultStreamLeavesOtherStatementsWhole(t *testing.T) {
 		{"MATCH (n:Item) RETURN count(n) AS c", 1, false},
 		{"MATCH (n:Item) WHERE n.k < 5 RETURN n.k AS k", 5, false},
 		{"MATCH (n:Item) RETURN DISTINCT n.k % 7 AS k", 7, false},
-		{"MATCH (n:Item) RETURN n.k AS k LIMIT 150", 150, false},
+		{"MATCH (n:Item) RETURN n.k AS k LIMIT 100", 100, false},
+		{"MATCH (n:Item) RETURN n.k AS k LIMIT 150", 150, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 50", 250, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 50 LIMIT 5000", 250, true},
+		{"MATCH (n:Item) RETURN n.k AS k SKIP 280 LIMIT 5000", 20, false},
+		{"UNWIND range(1, 1000) AS i WITH i ORDER BY i RETURN i LIMIT 400", 400, true},
+		{"MATCH (n:Item) RETURN *", 300, true},
+		{"MATCH (n:Item) RETURN *, n.k AS k", 300, true},
+		{"MATCH (n:Item) RETURN *, count(*) AS c", 300, false},
+		{"MATCH (n:Item) RETURN n.k AS k ORDER BY k LIMIT 200", 200, false},
 		{"MATCH (n:Item) SET n.seen = true RETURN n.k AS k", 300, false},
 		{"MATCH (`odd name`:Item) RETURN `odd name`.k AS k", 300, false},
 		{"MATCH (n:Item) RETURN n.k AS k UNION ALL MATCH (n:Item) RETURN n.k AS k", 600, false},
@@ -183,6 +192,7 @@ func TestResultStreamLeavesOtherStatementsWhole(t *testing.T) {
 			require.True(t, done, tc.query)
 			got = len(streamed)
 			<-run.stream.Done()
+			require.Len(t, streamed[0], len(run.stream.Columns()), tc.query)
 			require.True(t, tc.streamed, "%s streamed", tc.query)
 		default:
 			<-run.stream.Done()

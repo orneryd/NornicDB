@@ -391,7 +391,7 @@ func profileRuntimeFinishStatement(ctx context.Context, collector *profileRuntim
 		collector.noteUnobserved("the pipeline returned no result")
 		return
 	}
-	if stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream); stream != nil && stream.streamed() && outcome.result.Rows == nil {
+	if stream := armedResultStream(ctx); stream.streamed() && outcome.result.Rows == nil {
 		for _, clause := range collector.observation().Clauses {
 			if clause.Parent == 0 && clause.Kind == pipelineClauseReturn && clause.RowsObserved {
 				collector.observeFinalRows(int(clause.Rows))

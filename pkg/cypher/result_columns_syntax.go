@@ -98,6 +98,7 @@ func projectionPlanFromSyntax(clause cypherantlr.SyntaxNode, expressions ...func
 		if plan.star {
 			plan.starItems = append(plan.starItems, item.Code())
 			plan.starProjections = append(plan.starProjections, *projection)
+			plan.hasAggregate = plan.hasAggregate || projection.isAggr
 		}
 	}
 	plan.valid = plan.star || len(plan.projections) > 0

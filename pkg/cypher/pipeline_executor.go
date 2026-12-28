@@ -829,6 +829,8 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	}
 	// Parameters remain typed bindings through every clause.
 	params := getParamsFromContext(ctx)
+	stream := armedResultStream(ctx)
+	stream.bind(ctx, e, statement, clauses)
 	// The statement shortcuts read the store as if every variable were
 	// unbound, so a correlated body (EXISTS / COUNT / COLLECT over an
 	// imported variable) takes the row pipeline, which is seeded with the
@@ -863,8 +865,6 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 		scope = make(map[string]struct{})
 	}
 
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
-	stream.bind(statement, clauses)
 	clauseRowsRan = true
 	result, handled, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, originalClauses, nil, preparedUnwind)
 	return newPipelineDispatchOutcome(result, handled, err)
@@ -895,7 +895,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		}()
 	}
 	ctx = withMutationStatement(ctx, clauses)
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
+	stream := armedResultStream(ctx)
 	programClauses := originalClauses
 	// Projections and effects are looked up by the executing clause's syntax.
 	// When whitespace normalization re-read the statement, bind that source.
@@ -1040,12 +1040,22 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		}
 		// A lookup page's RETURN streams its source when the rows arrive in the
 		// page's order; every other RETURN keeps the materializing route below.
-		pageReturn := clause.kind == pipelineClauseReturn && source != nil && lookupPage != nil &&
-			lookupPage.window == idx && lookupPage.streaming()
+		pageReturn := false
+		var returnPlan *returnProjectionPlan
+		if clause.kind == pipelineClauseReturn {
+			// Fused input operators can change clause indexes; each retained
+			// syntax node still names its own canonical projection.
+			if returnPlan = returnProjectionPlanFor(ctx, clause.text, clause); returnPlan == nil {
+				return nil, true, unresolvedStatementError()
+			}
+			pageReturn = source != nil && lookupPage != nil && lookupPage.window == idx && lookupPage.streaming() &&
+				returnPlan.valid && !returnPlan.star && !returnPlan.hasAggregate && !returnPlan.distinct
+			returnPlan, rows, source = e.openReturnWindow(ctx, returnPlan, stream.windowOf(&clauses[idx]), pageReturn, rows, source)
+		}
 		if source != nil && clause.kind != pipelineClauseMatch && clause.kind != pipelineClauseWith &&
 			clause.kind != pipelineClauseLet && clause.kind != pipelineClauseFilter &&
 			!(clause.kind == pipelineClauseCreate && independentCreate) &&
-			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseAggregates(ctx, clause) || stream.forClause(ctx, &clauses[idx]) != nil)) {
+			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseGroupsSource(ctx, clause) || stream.forClause(&clauses[idx]) != nil)) {
 			var completed bool
 			rows, completed = materializePipelineSource(ctx, source)
 			source = nil
@@ -1322,13 +1332,19 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				}
 			}
 			if source != nil {
-				if !pipelineClauseAggregates(ctx, clause) {
+				if !pipelineClauseGroupsSource(ctx, clause) {
 					var completed bool
 					rows, completed = materializePipelineSource(ctx, source)
 					source = nil
 					if !completed {
 						return pipelineDecline(ctx, wrote, clause.text)
 					}
+				}
+			}
+			var windowed bool
+			if source == nil {
+				if rows, windowed = e.openWithWindow(ctx, clause, rows); !windowed && getExpressionFailure(ctx) != nil {
+					return pipelineDecline(ctx, wrote, clause.text)
 				}
 			}
 			if err := e.validatePipelineWithRows(ctx, rows, clause); err != nil {
@@ -1340,7 +1356,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if source == nil {
 				source = pipelineRowsSource(rows)
 			}
-			newRows, ok := e.pipelineApplyWith(ctx, rows, clause, source, rowsValidated)
+			newRows, ok := e.pipelineApplyOpenedWith(ctx, rows, clause, source, rowsValidated, windowed)
 			source = nil
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
@@ -1385,7 +1401,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				scope = next
 			}
 			idx += consumed
-			if idx+1 < len(clauses) && (pipelineClauseAggregates(ctx, clauses[idx+1]) || stream.forClause(ctx, &clauses[idx+1]) != nil) {
+			if idx+1 < len(clauses) && (pipelineClauseGroupsSource(ctx, clauses[idx+1]) || stream.forClause(&clauses[idx+1]) != nil) {
 				source = profileRuntimeClauseOutputSource(ctx, collector, unwound)
 				rows = nil
 				continue
@@ -1489,8 +1505,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			addQueryStats(result.Stats, stats)
 			wrote = true
 		case pipelineClauseReturn:
-			if stream.forClause(ctx, &clauses[idx]) != nil {
-				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream.forClause(ctx, &clauses[idx]), rows, source, clauses, originalClauses, idx, scope, wrote)
+			if stream.forClause(&clauses[idx]) != nil {
+				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream, rows, source, clauses, originalClauses, idx, scope, wrote)
 				if !handled || err != nil {
 					return nil, handled, err
 				}
@@ -1508,27 +1524,10 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if source == nil {
 				source = pipelineRowsSource(rows)
 			}
-			// Fused input operators can change clause indexes; each retained
-			// syntax node still names its own canonical projection.
-			original := clause
-			plan := returnProjectionPlanFor(ctx, original.text, original)
-			if plan == nil {
-				return nil, true, unresolvedStatementError()
+			if pageReturn {
+				rows = nil // the page's rows come from source, in the clause's order
 			}
-			if pageReturn && plan.valid && !plan.star && !plan.hasAggregate && !plan.distinct {
-				final, ok := e.pipelineApplyReturnPageSource(ctx, plan, source, lookupPage)
-				source = nil
-				if !ok {
-					if failure := getExpressionFailure(ctx); failure != nil && final != nil {
-						return final, true, failure
-					}
-					return pipelineDecline(ctx, wrote, clause.text)
-				}
-				result.Columns, result.Rows = final.Columns, final.Rows
-				profileRuntimeClauseOutputRows(ctx, collector, len(final.Rows))
-				return result, true, nil
-			}
-			final, ok := e.pipelineApplyReturnPlan(ctx, rows, plan, source, rowsValidated)
+			final, ok := e.pipelineApplyReturnPlan(ctx, rows, returnPlan, source, rowsValidated)
 			source = nil
 			if !ok {
 				if failure := getExpressionFailure(ctx); failure != nil && final != nil {

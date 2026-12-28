@@ -288,6 +288,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
   gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
   of a larger label in the same transaction reads the same snapshot again.
+- **A large Bolt answer goes out while it is made (N152-414, N152-704).** Until now
+  the server built the whole answer first in an explicit transaction, and when a
+  client asked for all rows at once.
+  - Rows are sent in batches, in both kinds of transaction and for every fetch size. A
+    batch ends after 1,000 rows, or with the row that brings its estimated size to 1 MiB. `RETURN *`, `SKIP` and a `LIMIT` above
+    1,000 stream as well.
+  - With a memory limit (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`), an answer that is
+    being sent in an explicit transaction is no longer checked, as in auto-commit
+    before. A complete answer is checked as before, and so is the rest of an open
+    answer that the next statement of its transaction makes the server keep.
+  - `PULL` and `DISCARD` ask for no memory of their own. When the limit was used up,
+    a client could lose a finished answer at its next `PULL`. In an explicit
+    transaction the rows a client has taken no longer count.
+  - When a transaction ends by a timeout or `TERMINATE TRANSACTIONS`, its open
+    answers give back their memory at once, not with the client's next message.
+  - As in Neo4j, an error past the first rows now arrives with the `PULL` that
+    reaches it in an explicit transaction too, not with `RUN`.
+  - `NORNICDB_BOLT_STATEMENT_TIMEOUT` (off by default) now includes the time the
+    client takes to read an answer in an explicit transaction, as it already did in
+    auto-commit.
+  - The query result cache does not keep an answer that streams.
+- **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
+  sorts, aggregates or has `DISTINCT`.
+  `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
+  division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
+  such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
 
 ### Performance
 

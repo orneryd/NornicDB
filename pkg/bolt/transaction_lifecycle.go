@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/cypher"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
@@ -61,6 +62,7 @@ type transactionLifecycle struct {
 	cleanupBase             context.Context
 	timer                   *lifecycle.OwnedTimer // retained until its callback returns or Stop succeeds
 	executor                TransactionalExecutor
+	terminated              *cypher.TransactionTermination // the end from outside the session
 	startedAt               time.Time
 	database                string
 	observe                 func(transactionTerminalReason, string, time.Duration, error)
@@ -127,6 +129,11 @@ func (l *transactionLifecycle) begin(
 		// The connection owner still cancels completion on disconnect/shutdown.
 		beginPanic, beginErr = invokeTransactionBegin(fabric.WithTransactionLifetime(txCtx, parent), executor, metadata)
 	}
+	// Until the timeout is armed below, only this BEGIN uses the executor.
+	var terminated *cypher.TransactionTermination
+	if reporter, ok := executor.(transactionTerminationReporter); ok && beginErr == nil && beginPanic == nil {
+		terminated = reporter.TransactionTermination()
+	}
 	if beginErr == nil && beginPanic == nil {
 		beginErr = txCtx.Err()
 	}
@@ -174,6 +181,7 @@ func (l *transactionLifecycle) begin(
 	// needed, avoiding an allocation on the successful COMMIT path.
 	l.cleanupBase = parent
 	l.executor = executor
+	l.terminated = terminated
 	l.startedAt = startedAt
 	l.database = database
 	l.observe = observe
@@ -265,6 +273,35 @@ func (l *transactionLifecycle) finishOperation() error {
 // finishRun preserves the RUN-specific call site.
 func (l *transactionLifecycle) finishRun() error {
 	return l.finishOperation()
+}
+
+// closedSignal is the signal of something that has happened already.
+var closedSignal = func() <-chan struct{} {
+	signal := make(chan struct{})
+	close(signal)
+	return signal
+}()
+
+// canceled is closed once the open transaction's timeout, or the end of its
+// connection, has cancelled it; nil when none is open.
+func (l *transactionLifecycle) canceled() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case l.state == transactionStateTimingOut || l.state == transactionStateTimedOut:
+		return closedSignal
+	case l.ctx == nil:
+		return nil
+	}
+	return l.ctx.Done()
+}
+
+// termination is the signal that the open transaction was ended from outside
+// the session, nil when none is open or its executor does not report it.
+func (l *transactionLifecycle) termination() *cypher.TransactionTermination {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.terminated
 }
 
 // isTimedOut reports whether timeout owns cleanup or has completed it.
@@ -531,6 +568,7 @@ func (l *transactionLifecycle) clearOwnedLocked() {
 	l.cancel = nil
 	l.cleanupBase = nil
 	l.executor = nil
+	l.terminated = nil
 	l.startedAt = time.Time{}
 	l.database = ""
 	l.observe = nil

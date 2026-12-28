@@ -379,20 +379,17 @@ func findOrderByColumnIndex(columns []string, colName string) int {
 
 // sliceRows applies Cypher SKIP and LIMIT after operators such as DISTINCT and
 // ORDER BY have produced their complete row stream. A negative limit means no
-// limit.
-func sliceRows(rows [][]interface{}, skip, limit int) [][]interface{} {
-	start := skip
-	if start < 0 {
-		start = 0
-	}
-	if start > len(rows) {
-		start = len(rows)
-	}
-	end := len(rows)
+// limit. When it leaves rows out, the others get a list of their own: a part of
+// the same list would hold those as well.
+func sliceRows[Row any](rows []Row, skip, limit int) []Row {
+	start, end := min(max(skip, 0), len(rows)), len(rows)
 	if limit >= 0 && limit < end-start {
 		end = start + limit
 	}
-	return rows[start:end]
+	if end-start == len(rows) {
+		return rows
+	}
+	return append(make([]Row, 0, end-start), rows[start:end]...)
 }
 
 func extractOrderByPropertyValue(value interface{}, propPath []string) interface{} {

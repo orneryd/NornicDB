@@ -26,7 +26,11 @@ func TestBoltApplicationDecodeAdmissionAllPayloads(t *testing.T) {
 			conn := &mockConn{}
 			session := newTestSession(conn, &mockExecutor{})
 			session.server.SetMemoryPolicy(policy)
-			require.NoError(t, session.dispatchMessage(msg, []byte{0xff}))
+			payload := []byte{0xff}
+			if msg == MsgPull || msg == MsgDiscard { // small ones reserve nothing
+				payload = bytes.Repeat(payload, smallMessage)
+			}
+			require.NoError(t, session.dispatchMessage(msg, payload))
 			require.Contains(t, string(conn.writeData), "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
 				"pressure must reject before decoding malformed client payloads")
 			require.Zero(t, policy.Reserved())

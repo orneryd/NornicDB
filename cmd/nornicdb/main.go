@@ -1712,6 +1712,17 @@ func (e *DBQueryExecutor) BeginTransaction(ctx context.Context, metadata map[str
 	return nil
 }
 
+// TransactionTermination reports the end of the open transaction from outside
+// its statements, for the Bolt session that holds its open answers.
+func (e *DBQueryExecutor) TransactionTermination() *cypher.TransactionTermination {
+	e.txMu.Lock()
+	defer e.txMu.Unlock()
+	if session, ok := e.txMgr.Get(e.txID); ok {
+		return session.Executor.TransactionTermination()
+	}
+	return nil
+}
+
 func (e *DBQueryExecutor) CommitTransaction(ctx context.Context) error {
 	e.txMu.Lock()
 	txID := e.txID
