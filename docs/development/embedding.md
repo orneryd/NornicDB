@@ -14,6 +14,31 @@ go build -tags noui .
 
 Replace `<release-tag>` with the chosen tag. `noui` excludes bundled UI assets. Optional `localllm` builds require their matching native library prerequisites; an external embedding provider does not require building local inference. See [source build setup](setup.md).
 
+## Go API migration for 1.5.7
+
+Two low-level functions of `pkg/storage` changed since v1.5.6. Applications
+that only use `pkg/nornicdb` do not call them.
+
+- `RecoverBufferedCommitsAtOpenAfter(engine, wal, afterSeq)` takes a
+  `*NativeRestore` instead of a sequence. Pass `nil` for a store that has never
+  been restored, else `&storage.NativeRestore{Through: afterSeq}`. Zero used to
+  mean both.
+- `(*WAL).RecordNativeRestoreBoundary(through)` is now
+  `(*WAL).RecordNativeRestore(storage.NativeRestore{Through: through})`.
+
+`(*WAL).LastRecord()` is new. It is the number of the last record in the journal.
+Take it, and not `Sequence()`, for a snapshot that your program writes itself.
+`Sequence()` is the last number that has been given out, and a full disk can have
+refused its record. After a restart that number can go to another record, which the
+snapshot does not hold. For the boundary of a native restore take
+`(*WAL).NativeRestoreBoundary()`, also new: it repairs the journal's writer first if
+the last write has failed.
+
+`RecoverFromWAL`, `RecoverWithTransactions` and their variants now refuse a
+snapshot that is older than the retired part of the journal, and a rebuild without
+a snapshot once a part has been retired. `RecoverIntoEngine` has done so before.
+They used to return an incomplete store without an error.
+
 ## Go API migration for 1.5.6
 
 The following low-level Go APIs changed since v1.5.5. Applications using

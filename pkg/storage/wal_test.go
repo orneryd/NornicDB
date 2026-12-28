@@ -2705,6 +2705,7 @@ func TestWALEngine_AutoCompaction(t *testing.T) {
 		err = walEngine.EnableAutoCompaction(snapshotDir)
 		require.NoError(t, err)
 		defer walEngine.DisableAutoCompaction()
+		fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 
 		// Add many nodes to WAL
 		for i := 1; i <= 50; i++ {
@@ -2787,6 +2788,7 @@ func TestWALEngine_AutoCompaction(t *testing.T) {
 			err = walEngine.EnableAutoCompaction(snapshotDir)
 			require.NoError(t, err)
 			defer walEngine.DisableAutoCompaction()
+			fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 
 			// Create nodes
 			for i := 1; i <= 100; i++ {

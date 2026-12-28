@@ -39,6 +39,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -344,7 +345,7 @@ type WALConfig struct {
 	// MaxEntries triggers rotation when exceeded
 	MaxEntries int64
 
-	// SnapshotInterval for automatic snapshots
+	// SnapshotInterval between two checks whether an automatic snapshot is due
 	SnapshotInterval time.Duration
 
 	// RetentionMaxSegments keeps at most N sealed segments (0 = unlimited).
@@ -432,7 +433,7 @@ type WAL struct {
 	propertyEpochFormatChecked bool
 	// The durable marker gates v4 control conversion at compaction and close.
 	propertyEpochUnsealed bool
-	nativeRestoreFloor    uint64 // guarded by mu, from the durable replacement marker
+	nativeRestore         *NativeRestore // guarded by mu, from the durable replacement marker
 	// syncMu serializes fsync syscalls without blocking Append. w.mu
 	// only guards Go-side state (bufio writer, encoder, segment
 	// bookkeeping) — the kernel-level fsync on w.file is independent
@@ -1867,63 +1868,73 @@ func LoadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	return &snapshot, nil
 }
 
-// snapshotFileInfo holds path and mod time for retention pruning.
-type snapshotFileInfo struct {
-	path    string
-	modTime time.Time
+// RecoverySnapshotFiles lists the published recovery snapshots of dir, newest
+// first. It reports a file it cannot inspect instead of leaving it out.
+func RecoverySnapshotFiles(dir string) ([]RecoverySnapshotFile, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("wal: list snapshot dir: %w", err)
+	}
+	var files []RecoverySnapshotFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "snapshot-") || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue // pruned meanwhile
+		}
+		if err != nil {
+			return nil, fmt.Errorf("wal: inspect snapshot: %w", err)
+		}
+		files = append(files, RecoverySnapshotFile{Path: path, Size: info.Size(), ModTime: info.ModTime()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].ModTime.After(files[j].ModTime) })
+	return files, nil
 }
 
-// PruneOldSnapshotFiles removes old snapshot files in dir according to cfg retention.
-// Keeps at most SnapshotRetentionMaxCount snapshots (newest by mtime) and deletes
-// any older than SnapshotRetentionMaxAge. Idempotent; safe to call after each save.
+// PruneOldSnapshotFiles is pruneSnapshots for a program that embeds the storage
+// and takes its snapshots itself. The one that stays whatever its age is the
+// recovery point of the store with the journal in cfg.Dir (RecoverySource): it is
+// chosen by its number, because the date of a file is wrong after a clock has been
+// set back. The program vouches that it is complete. If no snapshot can be used,
+// none is deleted. Call it after each save.
 func PruneOldSnapshotFiles(dir string, cfg *WALConfig) error {
+	files, err := RecoverySnapshotFiles(dir)
+	if err != nil || len(files) == 0 || cfg == nil {
+		return err
+	}
+	source := RecoverySource{SnapshotDir: dir, JournalDir: cfg.Dir, Key: cfg.EncryptionKey}
+	point, err := source.RecoveryPoint(context.Background())
+	if err != nil || point.Path == "" {
+		return errors.Join(err, point.Refused)
+	}
+	return pruneSnapshots(dir, cfg, vouchedSnapshot(point.RecoverySnapshotFile))
+}
+
+// pruneSnapshots deletes old snapshots of dir for a newer one. At most
+// SnapshotRetentionMaxCount stay, the newest by time, and none older than
+// SnapshotRetentionMaxAge, but the given one always does: without it the store
+// could not be recovered.
+func pruneSnapshots(dir string, cfg *WALConfig, snapshot confirmedSnapshot) error {
 	if cfg == nil || (cfg.SnapshotRetentionMaxCount <= 0 && cfg.SnapshotRetentionMaxAge <= 0) {
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
+	files, err := RecoverySnapshotFiles(dir)
 	if err != nil {
-		return fmt.Errorf("wal: list snapshot dir: %w", err)
+		return err
 	}
-	var files []snapshotFileInfo
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
+	others := slices.DeleteFunc(files, func(file RecoverySnapshotFile) bool { return file.Path == snapshot.Path })
+	room := cfg.SnapshotRetentionMaxCount - (len(files) - len(others))
+	oldest := time.Now().Add(-cfg.SnapshotRetentionMaxAge)
+	var old []string
+	for i, file := range others {
+		if cfg.SnapshotRetentionMaxCount > 0 && i >= room || cfg.SnapshotRetentionMaxAge > 0 && !file.ModTime.After(oldest) {
+			old = append(old, file.Path)
 		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "snapshot-") || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		files = append(files, snapshotFileInfo{path: path, modTime: info.ModTime()})
 	}
-	if len(files) == 0 {
-		return nil
-	}
-	now := time.Now()
-	if cfg.SnapshotRetentionMaxAge > 0 {
-		cutoff := now.Add(-cfg.SnapshotRetentionMaxAge)
-		var kept []snapshotFileInfo
-		for _, f := range files {
-			if f.modTime.After(cutoff) {
-				kept = append(kept, f)
-			} else {
-				_ = os.Remove(f.path)
-			}
-		}
-		files = kept
-	}
-	if cfg.SnapshotRetentionMaxCount <= 0 || len(files) <= cfg.SnapshotRetentionMaxCount {
-		return nil
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
-	for i := cfg.SnapshotRetentionMaxCount; i < len(files); i++ {
-		_ = os.Remove(files[i].path)
-	}
-	return nil
+	return removeRecoveryFiles(snapshot, old, nil)
 }
 
 // WALSnapshotMode selects the post-snapshot WAL work ManageSnapshot performs.

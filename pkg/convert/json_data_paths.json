@@ -374,7 +374,7 @@
 	  "property.Marshal": 1
     }
   },
-  "pkg/nornicdb/storage_recovery.go:nativeRestoreWALFloor": {
+  "pkg/nornicdb/storage_recovery.go:readNativeRestore": {
     "read_domain": "property",
     "contract": "Read the typed native restore marker with an exact WAL sequence and distinguish an absent field from zero.",
     "calls": {"property.Unmarshal": 1}

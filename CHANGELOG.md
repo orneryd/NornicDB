@@ -32,6 +32,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db.nornic.embedding.enabled=false` now also holds back the relationships of the
   database and the retries of its failed nodes. Until now only its other nodes were
   held back. All of them are embedded when the setting is on again (#1021).
+- **A recovery snapshot is written when enough has changed, not every five minutes (N152-1216).**
+  A snapshot is a copy of the whole store. Until now one changed property was enough for the
+  next one, so a busy store was copied again and again. A store now gets its next snapshot when
+  the journal since the last one has reached half of that snapshot's size (at least 8 MiB) or
+  holds as many COMMITs as the store has entities (at least 10,000, at most 1,000,000), or when
+  the last one is 24 hours old. After a crash it gets one at the first check.
+  `NORNICDB_WAL_SNAPSHOT_INTERVAL` stays the time between two
+  checks: a short interval alone no longer leads to a snapshot after every change. The journal is
+  longer than before in return, so plan its disk space, and a start reads it.
+  See [when a snapshot is written](docs/operations/wal-compaction.md#when-a-snapshot-is-written).
+- **Go source compatibility:** `storage.RecoverBufferedCommitsAtOpenAfter` and
+  `(*storage.WAL).RecordNativeRestoreBoundary` have changed. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157)
+  before upgrading embedded applications that call them.
+- The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
+  stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
+  it: the old one warns about large stores that are written to and in order.
 - A native restore is refused, before it replaces anything, if a write to the journal has failed
   and the journal cannot be repaired yet, for example because the disk is still full. Free the
   disk and restore again.
@@ -200,15 +216,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
   journal was shortened after a snapshot and one of its records could not be read, everything
   behind that record was dropped without an error. Now nothing is removed, and the log names the
-  file and the record. The next snapshot covers the damaged file and frees the journal. A start
-  and a rebuild could also go on without the records behind such a damage in a finished journal
-  file, without records that were cut off at its end, or without one that is missing in the
-  middle. They now refuse it and name the file. The list of the journal files has the number of
-  records for this; a file that an older version has listed has none, and there a record missing
-  in the middle still goes unnoticed.
+  file and the record. The next check writes a snapshot that covers the damaged file and frees
+  the journal. A start and a rebuild could also go on without the records behind such a damage in
+  a finished journal file, without records that were cut off at its end, or without one that is
+  missing in the middle. They now refuse it and name the file. The list of the journal files has
+  the number of records for this; a file that an older version has listed has none, and there a
+  record missing in the middle still goes unnoticed.
 - `storage.RecoverFromWAL` and `storage.RecoverWithTransactions`, two rebuilds for programs, now
   refuse as the rebuild of the server does if the snapshot is missing or older than the part of
   the journal that has been removed. They used to return an incomplete store without an error.
+- A damaged record in a journal file that a snapshot covers and only journal retention keeps no
+  longer stops a start or a rebuild: both read only the beginning of its first record, for the
+  format.
+- A changed byte in the header of a recovery snapshot could make a rebuild leave out journal
+  records without an error (N152-1281). New snapshots repeat the number of their last record at
+  the end, and a rebuild that finds the newest snapshot damaged takes the next good one. A
+  snapshot from an older version keeps the fault until the next one replaces it.
+- The list of the journal files (`wal/segments/manifest.json`) has a checksum, because a start now
+  reads only the journal behind the last snapshot and goes by this list. See
+  [when something fails](docs/operations/wal-compaction.md#when-something-fails). v1.5.6 can still
+  open the store: it ignores the checksum and writes the list without it.
+- The snapshot that a damaged store would be rebuilt from is never pruned, also if it is older
+  than `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE` (N152-1258). `storage.PruneOldSnapshotFiles`
+  chooses it by its number, not by the date of the file. A store without such a snapshot, for
+  example after a native restore, gets one at the next check (N152-1259).
+- If the journal cannot be shortened after a snapshot, the next check repeats only that step,
+  after it has read the snapshot to its end and synced it. It used to write another copy of the
+  whole store each time, without a limit on their number (N152-1259).
 
 ### Performance
 

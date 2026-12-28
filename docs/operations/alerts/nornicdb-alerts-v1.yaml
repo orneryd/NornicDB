@@ -65,13 +65,20 @@ spec:
             description: "Storage compaction p99 duration is {{ $value }}s."
 
         - alert: NornicDBWALLagHigh
-          expr: nornicdb_storage_wal_lag_bytes > 104857600
-          for: 10m
+          # The journal of the root database normally grows to half of its last
+          # recovery snapshot before the next one. This rule sees two sizes, not
+          # a failure: it fires when the journal is larger than the stored data
+          # and than 1 GiB. Isolated databases have journals of their own that
+          # this metric does not cover, and a smaller journal can wait as well.
+          expr: |
+            nornicdb_storage_wal_lag_bytes
+              > on (job, instance) clamp_min(sum by (job, instance) (nornicdb_storage_bytes{kind!~"wal|search"}), 1073741824)
+          for: 15m
           labels:
             severity: warning
           annotations:
-            summary: "NornicDB {{ $labels.instance }} WAL lag above 100MB"
-            description: "WAL lag is {{ $value | humanize1024 }}B."
+            summary: "NornicDB {{ $labels.instance }} root journal is larger than its data"
+            description: "{{ $value | humanize1024 }}B of the root journal wait for a recovery snapshot. Look for 'wal auto-compaction failed' in the log. Without it, snapshots are switched off, checked rarely, or slower than the writes."
 
     - name: nornicdb.replication
       rules:

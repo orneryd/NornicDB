@@ -233,7 +233,7 @@ func TestPruneOldSnapshotFiles(t *testing.T) {
 
 	dir := t.TempDir()
 	// Create 4 snapshot files (minimal valid JSON)
-	content := []byte(`{"Sequence":1,"Timestamp":"2020-01-01T00:00:00Z","Nodes":[],"Edges":[],"Version":1}`)
+	content := []byte(`{"Sequence":1,"Timestamp":"2020-01-01T00:00:00Z","Nodes":[],"Edges":[],"Version":"1"}`)
 	for i := 1; i <= 4; i++ {
 		name := fmt.Sprintf("snapshot-2020010%d-120000.json", i)
 		path := filepath.Join(dir, name)
@@ -634,6 +634,7 @@ func TestWALCompactionUnderLoad(t *testing.T) {
 		err = walEngine.EnableAutoCompaction(snapshotDir)
 		require.NoError(t, err)
 
+		fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 		// Spawn concurrent writers
 		var wg sync.WaitGroup
 		writeCount := 100
@@ -776,6 +777,7 @@ func TestWALSnapshotRecovery(t *testing.T) {
 			err = walEngine.EnableAutoCompaction(snapshotDir)
 			require.NoError(t, err)
 
+			fixtureowner.KeepSnapshotsDue(t, snapshotDir)
 			// Create nodes in batches with delays to allow multiple snapshots
 			for batch := 0; batch < 5; batch++ {
 				for i := 0; i < 20; i++ {
