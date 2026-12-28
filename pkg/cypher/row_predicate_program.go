@@ -52,6 +52,7 @@ func rowPredicateProgramFor(ctx context.Context, expression string) *rowPredicat
 type rowPredicateProgram struct {
 	expression       string
 	statementContext bool
+	lists            bool // it may make lists that count for the memory limit
 	root             rowPredicateNode
 }
 type rowPredicateNode interface {
@@ -59,7 +60,7 @@ type rowPredicateNode interface {
 }
 
 func compileRowPredicateProgram(ctx context.Context, expression string) *rowPredicateProgram {
-	p := &rowPredicateProgram{expression: expression, statementContext: rowPredicateNeedsStatementContext(ctx, expression)}
+	p := &rowPredicateProgram{expression: expression, statementContext: rowPredicateNeedsStatementContext(ctx, expression), lists: conditionMakesLists(expression)}
 	if mayContainCaseKeyword(expression) && len(caseBlockSpans(expression)) > 0 {
 		p.root = profileSourcePredicate(ctx, expression, &rowPredicateStrictNode{text: expression, value: compileRowPredicateValue(ctx, expression), arithmetic: predicateIsArithmetic(expression)})
 	} else {
@@ -71,6 +72,15 @@ func compileRowPredicateProgram(ctx context.Context, expression string) *rowPred
 	return p
 }
 func (p *rowPredicateProgram) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
+	if p.lists {
+		// Its lists go after each row. A condition is an expression of its own, whose
+		// parts are evaluated here and not by evaluateRowValue.
+		listCtx, release := beginConditionLists(ctx)
+		if release != nil {
+			ctx = listCtx
+			defer release()
+		}
+	}
 	if p.statementContext {
 		var contextBound bool
 		values, contextBound = rowValuesBindingStatementContext(ctx, values)
