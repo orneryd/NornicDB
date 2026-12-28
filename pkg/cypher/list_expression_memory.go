@@ -30,6 +30,28 @@ func beginConditionLists(ctx context.Context) (context.Context, func()) {
 	return beginListExpression(ctx)
 }
 
+// memoryMark is what a statement had taken when a read or a lookup began that gives back
+// what it takes.
+type memoryMark struct {
+	memory *memoryScope
+	taken  int64
+	lists  *listExpressionMemory // of the expression that it is a part of, if any
+	listed int
+}
+
+func markMemory(ctx context.Context) memoryMark {
+	m := memoryMark{memory: memoryScopeFromContext(ctx)}
+	m.lists, _ = ctx.Value(listExpressionMemoryKey{}).(*listExpressionMemory)
+	m.taken, m.listed = m.memory.mark(), m.lists.mark()
+	return m
+}
+
+// giveBack gives back what was taken since the mark.
+func (m memoryMark) giveBack() {
+	m.lists.release(m.listed) // first, or the expression would give the same back again
+	m.memory.releaseSince(m.taken)
+}
+
 // conditionMakesLists reports whether the text of a condition can have a comprehension, a
 // reduce() or a range(), whose lists count (rangeResultBudget), and has no query in it. It
 // may say yes to others. A query inside a condition gives back what it took by a mark of

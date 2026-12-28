@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (N152-1336).
 - The lists that the condition of a `WHERE` makes for one row no longer add up over all rows
   against `db.memory.transaction.max` (N152-1305).
+- A `COUNT` or `EXISTS` subquery inside a map literal gives the memory of its lists back once,
+  not twice. A valid statement was refused with any memory limit (N152-1371).
 - Temporal and duration uniqueness use the same value identity during constraint
   creation, writes and reopen. Async UNIQUE publication prepares pending holders
   before exposing the rule, preventing a duplicate that would make reopen fail.
