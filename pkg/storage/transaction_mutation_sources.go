@@ -777,8 +777,11 @@ type MutationRead struct {
 	scope *MutationReadScope
 	bound []*MutationReadScope
 	state mutationReadState
-	kept  bool
-	held  bool
+	// observationOnly is set before hand-out and is immutable. Historically
+	// callers inspect a delivered image without the transaction mutex.
+	observationOnly bool
+	kept            bool
+	held            bool
 	// viewed: a view told of it (NarrowMutationRead, HideMutationRead).
 	viewed bool
 	// rejected: it is no match of the pattern that it was looked at for last.
@@ -791,13 +794,12 @@ const (
 	readOpen mutationReadState = iota
 	readBound
 	readDropped
-	readObservationOnly // physical OWN delivery; never a legacy mutation dependency
 )
 
 // MutationReadOf is the hand-out of an image, nil without any.
 func MutationReadOf(node *Node, edge *Edge) *MutationRead {
 	read := mutationPhysicalReadOf(node, edge)
-	if read != nil && read.state == readObservationOnly {
+	if read != nil && read.observationOnly {
 		return nil
 	}
 	return read

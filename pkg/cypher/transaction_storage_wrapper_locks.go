@@ -101,18 +101,29 @@ func beginMutationReads(ctx context.Context, recorder storage.MutationSourceReco
 		// A limit that this exceeds ends the statement by itself.
 		charge = func(bytes int64) { _ = memory.grow(bytes) }
 	}
-	end = recorder.BeginMutationReads(charge)
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	store, engine := recorder.(storage.Engine)
 	if recorded == nil || !engine {
-		return end
+		return recorder.BeginMutationReads(charge)
 	}
 	wrapper, native := nativeTransactionView(store)
 	if !native || wrapper.tx == nil {
-		return end
+		return recorder.BeginMutationReads(charge)
 	}
-	nativeEnd := end
+	outer := !wrapper.tx.MutationReadsTracked()
+	nativeEnd := recorder.BeginMutationReads(charge)
+	if !outer {
+		return nativeEnd
+	}
 	return func(inner context.Context) error {
+		var certification error
+		for run := recorded.derived; run != nil; run = run.next {
+			if run.finishContext != nil {
+				if certification = run.finish(run.finishContext, true); certification != nil {
+					break
+				}
+			}
+		}
 		err := nativeEnd(inner)
 		if recorded.derived != nil && !wrapper.tx.MutationReadsTracked() {
 			// This is the actual outer native End (or native rollback), not
@@ -124,6 +135,9 @@ func beginMutationReads(ctx context.Context, recorder storage.MutationSourceReco
 				run.recorded, run.next = nil, nil
 				run.close()
 			}
+		}
+		if certification != nil {
+			return certification
 		}
 		return err
 	}

@@ -93,6 +93,14 @@ func mergeActionAssignments(clauses mergeActionClauses) []string {
 	return assignments
 }
 
+// mergeActionsFor returns the statement's reading of a MERGE clause.
+func mergeActionsFor(ctx context.Context, clause string) *mergeClauseActions {
+	return clauseAnalysisFor(ctx, clauseAnalysisMergeActions, clause, func(clause string) *mergeClauseActions {
+		actions := splitMergeClauseActions(ctx, pipelineClauseBody(clause, "MERGE"), nil)
+		return &actions
+	})
+}
+
 // splitMergeClauseActions splits the text after MERGE ("pattern [ON CREATE
 // SET a] [ON MATCH SET b] ...", any number of actions in any order). It is
 // the one parser of MERGE actions: the pipeline applies them

@@ -61,7 +61,7 @@ func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string,
 	plan, cached := patternRowPlans.get(pattern)
 	if !cached {
 		plan = e.compilePatternRow(ctx, pattern, nil, patternElementPrefix)
-		patternRowPlans.put(pattern, plan)
+		patternRowPlans.keep(ctx, pattern, plan)
 	}
 	elements := patternElementPrefix
 	if len(plan.hidden) != 0 {
@@ -71,7 +71,7 @@ func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string,
 		key := elements + "\x00" + pattern
 		if plan, cached = patternRowPlans.get(key); !cached {
 			plan = e.compilePatternRow(ctx, pattern, nil, elements)
-			patternRowPlans.put(key, plan)
+			patternRowPlans.keep(ctx, key, plan)
 		}
 	}
 	// A caller may use our usual private names as real query parameters.

@@ -126,6 +126,48 @@ func (c *profileRuntimeCollector) accessObservation() []profileAccessObservation
 	return out
 }
 
+// profileRows are the rows that a statement has reported until now, for forgetRowsSince:
+// those of each access, and the rows and runs of each clause.
+type profileRows struct {
+	accesses map[*profileAccessRecord]int64
+	clauses  map[*profileRuntimeRecord][2]int64
+}
+
+func (c *profileRuntimeCollector) rowsUntilNow() (seen profileRows) {
+	if c == nil {
+		return seen
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen.accesses, seen.clauses = make(map[*profileAccessRecord]int64, len(c.accessOrder)), make(map[*profileRuntimeRecord][2]int64, len(c.order))
+	for _, record := range c.accessOrder {
+		seen.accesses[record], _ = record.counter.Values()
+	}
+	for _, record := range c.order {
+		seen.clauses[record] = [2]int64{record.rows.Load(), record.executions.Load()}
+	}
+	return seen
+}
+
+// forgetRowsSince takes back the rows that were reported since seen, for a read that has
+// given way to another one: that one reads the rows of the clause, and runs the clauses
+// nested in its conditions for them. The accesses were made and stay.
+func (c *profileRuntimeCollector) forgetRowsSince(seen profileRows) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, record := range c.accessOrder {
+		rows, _ := record.counter.Values()
+		record.counter.Add(seen.accesses[record]-rows, 0)
+	}
+	for _, record := range c.order {
+		record.rows.Store(seen.clauses[record][0])
+		record.executions.Store(seen.clauses[record][1])
+	}
+}
+
 // profileKindAllRelationshipsScan names the whole relationship population a
 // PROFILE statement actually read: a token-listing procedure reads every
 // relationship, since no pattern selects a type or direction.

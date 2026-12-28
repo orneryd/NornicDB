@@ -54,6 +54,10 @@ func (e *StorageExecutor) executeUserStatement(ctx context.Context, statement st
 		}
 		return nil, e.failTransaction(ctx, statementTypeError(ctx, statement, "Administration", "Data", transaction))
 	}
+	// A statement of its own: what it prepares is not its caller's, and is given back
+	// when it ends, not when the caller does.
+	ctx = withPipelineClausePlans(ctx)
+	defer endPipelineClausePlans(ctx)
 	return e.executeInternal(ctx, statement, params)
 }
 

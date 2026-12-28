@@ -37,18 +37,14 @@ func rowPredicateProgramFor(ctx context.Context, expression string) *rowPredicat
 		// A canceled scan reads only part of the expression, so neither this
 		// marker nor the program it leads to is published: the entry must come
 		// from a completed read.
-		if ctx.Err() == nil {
-			rowPredicatePrograms.put(expression, rowPredicateSeen)
-		}
+		rowPredicatePrograms.keep(ctx, expression, rowPredicateSeen)
 		return nil
 	}
 	if program != rowPredicateSeen {
 		return program
 	}
 	program = compileRowPredicateProgram(ctx, expression)
-	if ctx.Err() == nil {
-		rowPredicatePrograms.put(expression, program)
-	}
+	rowPredicatePrograms.keep(ctx, expression, program)
 	return program
 }
 
@@ -120,7 +116,7 @@ func (p *preparedRowPredicate) holds(e *StorageExecutor, ctx context.Context, va
 	// A complete plan is the evaluator's own first choice. Prepare its stable
 	// list operands before the first row so that row does not validate the
 	// parameter list once in the evaluator and again while preparing the frame.
-	if strings.Contains(upperASCII(p.expression), " IN ") {
+	if clauseAnalysisFor(ctx, clauseAnalysisListPredicate, p.expression, func(text string) bool { return strings.Contains(upperASCII(text), " IN ") }) {
 		if plan := planRowPredicate(p.expression); plan != nil && plan.complete {
 			p.plan = plan
 			p.membership.prepareStable(ctx, &plan.root, compiledRowScope{values: values})

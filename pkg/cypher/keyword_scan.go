@@ -725,9 +725,7 @@ func cachedKeywordIndexFromDefault(ctx context.Context, s, keyword string, from 
 		return idx
 	}
 	idx := keywordIndexFromDefault(ctx, s, keyword, from)
-	if ctx.Err() == nil {
-		defaultKeywordIndexCache.put(key, idx)
-	}
+	defaultKeywordIndexCache.keep(ctx, key, idx)
 	return idx
 }
 

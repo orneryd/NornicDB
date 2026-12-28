@@ -84,11 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Derived values used by a mutation keep their graph-read dependencies after a
-  newer write lock is acquired, including an already committed peer write. Counts
-  carried through aliases, scalar expressions, collection consumers and reduce
-  no longer silently commit stale results; unchanged answers can proceed while
-  direct native read conflicts remain protected through COMMIT.
+- A supported count used directly in `SET`, including through a `WITH` alias,
+  is checked when a newer write lock advances the read cut within the same
+  statement. A changed count fails the write. This does not establish general
+  validation across statements, arbitrary scalar compositions or reducers,
+  `CREATE` values, or rows dropped by a predicate.
 - Retained mutation-read programs, source facts and worker domains count against
   transaction memory limits. Failed admission or cancellation prevents an ignored
   statement error from publishing earlier writes, and closing joins retained work.
@@ -140,6 +140,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- **A condition that calculates with a property finds its nodes.** `n.q % 3 = 0`,
+  `n.q + 1 = 5`, `n.at.year = 2026` and `n.l[0] = 1` were read as a property of that
+  whole name, which no node has. Without a label such a statement found nothing, and
+  with a label nothing as soon as it had a `LIMIT`.
+- **Names that differ only by upper and lower case are two names for an index too
+  (N152-1300).** `WITH {q: 3} AS N MATCH (n:F) WHERE N.q = 3 RETURN count(n)` read
+  only the `n` whose own `q` is 3, and `WHERE n.Q IS NOT NULL … ORDER BY n.q` left out
+  the nodes without `q`.
+- **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
+  (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
+  nodes by their own `q` and then sorted those by the new value.
 - A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
   Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
   and ended the server, for a user with read access too; from 2^62 on they broke
@@ -258,6 +269,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the journal cannot be shortened after a snapshot, the next check repeats only that step,
   after it has read the snapshot to its end and synced it. It used to write another copy of the
   whole store each time, without a limit on their number (N152-1259).
+- **An exact vector search over vectors in files no longer reads all of them when they
+  do not fit in memory (N152-1248).** It goes over int8 codes, a quarter of the size,
+  and reads only the vectors that can be hits: with 50,000 vectors of 2,048 numbers and
+  room for 300 MiB of file pages a search with 50 hits takes 0.04 to 0.07 s instead of
+  1.9 to 2.3 s. So do indexed searches while there is no graph. An indexed search by a
+  property, for the vectors at that property, still reads all of them. Hits and scores are
+  unchanged, and the order but for equal scores (N152-1280).
+  On Linux the server makes the codes in the background when they are needed; they use
+  disk space while it runs and are in no saved file.
+- **Vector queries return hits with equal scores in one order, that of their IDs
+  (N152-1280).** For indexed searches for nodes, for `MATCH ... ORDER BY` over a vector
+  similarity and for `db.index.vector.queryRelationships` the order was left to chance,
+  and with it which of them a limit kept. With a limit, relationships whose scores differ
+  only in the last digits are now chosen by these scores and not by a rougher ranking.
+  One case stays as before (N152-1287): when a filter or a label leaves few nodes, and
+  the vectors for one index lie partly at a property and partly under a name, or nodes
+  have vectors under several names, an indexed search can miss better nodes and those with
+  lower IDs, and return its hits out of the order of scores and IDs.
+- **An indexed vector query no longer returns a node more than once.** When the graph did
+  not reach all nodes, and fewer than the limit had the label or passed the filter, the
+  search added the nodes with a vector at the queried property with every further block of
+  candidates: 3 matching nodes came as 10 rows with a limit of 10, also from
+  `db.index.vector.queryNodes`.
 - **The search service keeps nothing for nodes and relationships that no search
   can find (N152-1171).** It kept the labels and a record of sizes for every node
   and a record of sizes for every relationship of a database, also for those
@@ -292,12 +326,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store that lists the IDs of a label but does not stream its nodes, a hidden node ended
   the statement with "not found", and a node that had just lost the label took the place
   of another. The server's own stores stream them (N152-1171).
-- **A transaction no longer keeps every node of a label it has read (N152-704).** An
+- A statement that is cancelled or runs into its timeout answers with that, and
+  with nothing else (N152-1266). Before, a traversal that was stopped before it
+  had found a row ended the statement as if there were none: its caller got the
+  error, but the empty answer went into the result cache, and everyone who sent
+  the same text within the next five minutes got it. A text read half way could
+  be called invalid, or be kept that way for the whole process.
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement (N152-689). Until now each row split the body into its clauses, bound
+  its names and chose how to run it anew. A statement keeps up to 1,024 texts;
+  beyond that, a text is read for each use, as before.
+- Prepare the body of `CALL { }`, also of one inside another, and an
+  `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
+  instead of once for each row (N15-21).
+- Let the rows of a statement that only reads share the set-up of a subquery's body
+  or a `CALL { }` (N152-689, N15-21): its executor, its context and the operator of
+  each `MATCH` serve one row after the other, up to four free set-ups of a body. A row only puts its values in, and they
+  are taken out again when it ends. A statement that writes and one under `PROFILE`
+  set the body up for each row, as before; so does a body in which a procedure ran,
+  or a function of a plugin that gets the context, because such code may keep it.
+  Where a memory limit is half used, nothing is kept, and what is kept goes when
+  the statement needs the room. Still worked out for each row are the conditions a
+  row has met before it is written, the items of a `SET` and the values in a
+  pattern's property map.
+- **A transaction no longer keeps every node of a label it has read.** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
   gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
   of a larger label in the same transaction reads the same snapshot again.
-- **A large Bolt answer goes out while it is made (N152-414, N152-704).** Until now
+- **A large Bolt answer goes out while it is made (N152-414).** Until now
   the server built the whole answer first in an explicit transaction, and when a
   client asked for all rows at once.
   - Rows are sent in batches, in both kinds of transaction and for every fetch size. A
@@ -305,8 +367,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1,000 stream as well.
   - With a memory limit (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`), an answer that is
     being sent in an explicit transaction is no longer checked, as in auto-commit
-    before. A complete answer is checked as before, and so is the rest of an open
-    answer that the next statement of its transaction makes the server keep.
+    before for more than 1,000 rows. In auto-commit this now also holds for up to
+    1,000 rows that are together larger than 4 MiB. A complete answer is checked as
+    before, and so is the rest of an open answer that the next statement of its
+    transaction makes the server keep.
   - `PULL` and `DISCARD` ask for no memory of their own. When the limit was used up,
     a client could lose a finished answer at its next `PULL`. In an explicit
     transaction the rows a client has taken no longer count.
@@ -327,12 +391,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`UNWIND` and `SKIP` no longer hold every match of a `MATCH` (N152-1221,
   N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
   until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
-  The nodes now go on one by one while the scan reads them.
+  The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
+  still collects its matches first, and the scan of a label that at least half of the
+  nodes carry still holds up to 128 MiB of them.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
+  A result without rows is an empty list, also that of an aggregate that has no group.
+- **`SKIP` and `LIMIT` hold for a count that is answered without its rows.**
+  `MATCH ()-[r:R]->() RETURN count(r) LIMIT 0` and `MATCH (n:L) RETURN count(*) SKIP 1`
+  returned the count instead of no row, also inside `COUNT { }`.
+- **`LIMIT` no longer costs rows when the condition uses the path or a random number
+  (N152-1277).** `MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n LIMIT 5`
+  read five nodes and tested them afterwards, so it could return none.
+  `WHERE rand() < 0.5 … LIMIT 5` tested each node twice and returned too few. Both
+  hold for `ORDER BY` an indexed property as well.
 
 ### Performance
 
@@ -344,6 +419,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written keeps its finished blocks. Before, every uncompressed block stayed until
   the file was complete, synced and opened, with Snappy and Zstd also a worst-case
   output buffer for each of them (N152-1213, N152-1200, N152-1201, N152-1212).
+- **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
+  `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
+  with the value written out it stopped after five.
+- `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
+  every path.
+- `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the
+  `MATCH` before it read the whole label.
+- `LIMIT` ends the read behind an index too (N152-1145). A condition that an index
+  answers read the node of every match before it kept the first five, which could
+  make a statement slower with an index than without one.
+- `ORDER BY` an indexed property with `SKIP` reads the rows up to the end of the page
+  from the index (N152-1056). Every page after the first read and sorted the label.
+- `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
+  few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
+  order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.
+- `LIMIT` ends the read of a relationship pattern with a condition (N152-1295).
+  `MATCH (n:L)-[:R]->(m) WHERE n.q > 0 RETURN m LIMIT 5` followed every relationship
+  of the label. It reads the start nodes as it needs them and counts only paths that
+  have passed the whole `WHERE`.
+- A clause with `LIMIT 0` works nothing out, also with `DISTINCT` and `count()`, and the
+  read directly before it is not begun, unless the clause sorts.
+  `RETURN count(10 / 0) LIMIT 0` and `UNWIND [10 / 0] AS x RETURN x LIMIT 0` failed with
+  a division by zero.
 
 ## [1.5.6]
 

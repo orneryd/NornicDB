@@ -111,11 +111,11 @@ func TestMonster728ProductSourceContracts(t *testing.T) {
 		"MATCH (a:Doc), (b:Doc) WHERE a.id = b.id",
 		"MATCH (a:Doc), (b:Doc {id: a.id})",
 	} {
-		_, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{}}, clause)
+		_, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{}}, matchClauseShapeFor(ctx, clause))
 		require.NoError(t, err)
 		require.False(t, supported, clause)
 	}
-	source, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{"$id": int64(1)}, {"$id": int64(2)}, {"$id": int64(1)}}, "MATCH (a:Doc {id: $id}), (b:Doc)")
+	source, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{"$id": int64(1)}, {"$id": int64(2)}, {"$id": int64(1)}}, matchClauseShapeFor(ctx, "MATCH (a:Doc {id: $id}), (b:Doc)"))
 	require.NoError(t, err)
 	require.True(t, supported)
 	retained, completed := materializePipelineSource(context.Background(), source)
@@ -133,7 +133,7 @@ func TestMonster728ProductSourceContracts(t *testing.T) {
 		return false
 	}))
 	require.Equal(t, 1, visited)
-	nullSource, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{"a": nil}}, "MATCH (a:Doc), (b:Doc)")
+	nullSource, supported, err := exec.pipelineNodeProductSource(ctx, []pipelineRow{{"a": nil}}, matchClauseShapeFor(ctx, "MATCH (a:Doc), (b:Doc)"))
 	require.NoError(t, err)
 	require.True(t, supported)
 	empty, completed := materializePipelineSource(context.Background(), nullSource)
@@ -141,7 +141,7 @@ func TestMonster728ProductSourceContracts(t *testing.T) {
 	require.Empty(t, empty)
 	canceled, cancel := context.WithCancel(withExpressionFailureSlot(context.Background()))
 	cancel()
-	canceledSource, supported, err := exec.pipelineNodeProductSource(canceled, []pipelineRow{{}}, "MATCH (a:Doc), (b:Doc)")
+	canceledSource, supported, err := exec.pipelineNodeProductSource(canceled, []pipelineRow{{}}, matchClauseShapeFor(canceled, "MATCH (a:Doc), (b:Doc)"))
 	require.NoError(t, err)
 	require.True(t, supported)
 	require.False(t, canceledSource(func(pipelineRow) bool { t.Error("canceled source yielded a row"); return true }))

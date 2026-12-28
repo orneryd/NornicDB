@@ -43,12 +43,14 @@ type mutationReadUseFrame struct {
 	owner                  *mutationReadUseOwner
 	invocation             uint64
 	clauseStart, clauseEnd int
+	firstClauseEnd         int
 	clauseSource           string
+	chainedClauses         []pipelineClause
 }
 
 type mutationReadUseFrameKey struct{}
 
-func (owner *mutationReadUseOwner) invocation(ctx context.Context, clause pipelineClause) (context.Context, error) {
+func (owner *mutationReadUseOwner) invocation(ctx context.Context, clause pipelineClause, following ...pipelineClause) (context.Context, error) {
 	if err := ctx.Err(); err != nil {
 		return ctx, err
 	}
@@ -61,8 +63,16 @@ func (owner *mutationReadUseOwner) invocation(ctx context.Context, clause pipeli
 		return ctx, unresolvedStatementError()
 	}
 	start, end := clause.syntax.Span()
+	firstClauseEnd := end
+	source := clause.syntax.Source()
+	for _, next := range following {
+		if !boundStatementAddresses(owner.program, next.syntax) || next.syntax.Identity() != clause.syntax.Identity() {
+			return ctx, unresolvedStatementError()
+		}
+		_, end = next.syntax.Span()
+	}
 	owner.next++
-	return context.WithValue(ctx, mutationReadUseFrameKey{}, mutationReadUseFrame{program: owner.program, owner: owner, invocation: owner.next, clauseStart: start, clauseEnd: end, clauseSource: clause.syntax.Source()[start:end]}), nil
+	return context.WithValue(ctx, mutationReadUseFrameKey{}, mutationReadUseFrame{program: owner.program, owner: owner, invocation: owner.next, clauseStart: start, clauseEnd: end, firstClauseEnd: firstClauseEnd, clauseSource: source[start:end], chainedClauses: following}), nil
 }
 
 func mutationReadUseFrameOf(ctx context.Context) (mutationReadUseFrame, bool) {
@@ -111,7 +121,7 @@ func (frame mutationReadUseFrame) namedRead(ctx context.Context, relative int, n
 	start := frame.clauseStart + relative
 	var observed mutationReadUse
 	for _, use := range owner.program.uses {
-		if use.start == start && use.name == name && use.clauseStart == frame.clauseStart && use.clauseEnd == frame.clauseEnd {
+		if use.start == start && use.name == name && frame.containsClause(use.clauseStart, use.clauseEnd) {
 			observed = mutationReadUse{program: owner.program, invocation: frame.invocation, binding: use.binding, start: use.start, end: use.end}
 			break
 		}
@@ -133,6 +143,19 @@ func (frame mutationReadUseFrame) namedRead(ctx context.Context, relative int, n
 		return err
 	}
 	return nil
+}
+
+func (frame mutationReadUseFrame) containsClause(start, end int) bool {
+	if start == frame.clauseStart {
+		return end == frame.firstClauseEnd
+	}
+	for _, clause := range frame.chainedClauses {
+		first, last := clause.syntax.Span()
+		if first == start && last == end {
+			return true
+		}
+	}
+	return false
 }
 
 func (frame mutationReadUseFrame) valueProgram(ctx context.Context, expression string) *rowValueProgram {

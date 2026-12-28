@@ -128,11 +128,11 @@ func (e *StorageExecutor) pipelineLookupPageFor(ctx context.Context, clauses []p
 			return nil, false
 		}
 	}
-	if !containsFold(window.text, "LIMIT") || !stablePagination(ctx, window.text) {
+	if !containsFold(window.text, "LIMIT") || !stableWindow(ctx, window.text) {
 		return nil, false
 	}
 	page, ok := e.clauseWindow(ctx, window.text, nil)
-	if _, bounded := page.prefix(); !ok || !bounded {
+	if !ok || !page.prefix().known {
 		return nil, false
 	}
 	orderIndex := topLevelKeywordIndex(ctx, window.text, "ORDER BY")

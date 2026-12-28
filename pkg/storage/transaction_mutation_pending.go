@@ -292,14 +292,14 @@ func (tx *BadgerTransaction) notePendingOwnDeliveryLocked(ctx context.Context, v
 		if err := session.reserveLocked(ctx, int64(unsafe.Sizeof(nodeHandOut{}))); err != nil {
 			return err
 		}
-		read := &nodeHandOut{MutationRead: MutationRead{key: mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, state: readObservationOnly}}
+		read := &nodeHandOut{MutationRead: MutationRead{key: mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, observationOnly: true}}
 		entity.setHandOut(read, properties != nil)
 		marker = &read.MutationRead
 	case *Edge:
 		if err := session.reserveLocked(ctx, int64(unsafe.Sizeof(MutationRead{}))); err != nil {
 			return err
 		}
-		marker = &MutationRead{key: mutationSourceKey{kind: bufferedEdgeEntity, id: string(entity.ID)}, state: readObservationOnly}
+		marker = &MutationRead{key: mutationSourceKey{kind: bufferedEdgeEntity, id: string(entity.ID)}, observationOnly: true}
 		entity.handed = marker
 	default:
 		return ErrInvalidData
@@ -355,7 +355,7 @@ func (source *MutationPendingSource) Admit(ctx context.Context, receipt Mutation
 }
 
 func mutationPendingHasScope(marker *MutationRead, scope *MutationReadScope) bool {
-	if marker.state == readDropped || marker.state == readObservationOnly {
+	if marker.state == readDropped || marker.observationOnly {
 		return false
 	}
 	if len(marker.bound) == 0 {

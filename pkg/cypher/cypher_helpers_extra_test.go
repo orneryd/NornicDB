@@ -663,14 +663,14 @@ func TestCypherHelpers_TraversalAndShortestPathHelpers(t *testing.T) {
 	require.NoError(t, err)
 
 	// Invalid pattern branch for executeMatchWithRelationshipsWithPathSeeded.
-	_, err = exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "this is not a pattern", "", []returnItem{{expr: "a", alias: "a"}}, nil, nil, nil, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	_, err = exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "this is not a pattern", "", []returnItem{{expr: "a", alias: "a"}}, nil, nil, nil, "", pipelineMatchPhysicalHint{})
 	require.Error(t, err)
 
 	// Valid traversal branch.
 	r, err := exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "(a:A)-[r:KNOWS]->(b:B)", "", []returnItem{
 		{expr: "a.name", alias: "aName"},
 		{expr: "b.name", alias: "bName"},
-	}, nil, nil, nil, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	}, nil, nil, nil, "", pipelineMatchPhysicalHint{})
 	require.NoError(t, err)
 	require.NotEmpty(t, r.Rows)
 

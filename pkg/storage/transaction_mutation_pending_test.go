@@ -3,10 +3,50 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestMutationReadHandOutCanBeHeldWhileBound(t *testing.T) {
+	engine := newTestEngine(t)
+	ctx := t.Context()
+	const size = 32
+	for i := range size {
+		_, err := engine.CreateNode(ctx, &Node{ID: NodeID(fmt.Sprintf("test:source-%d", i))})
+		require.NoError(t, err)
+	}
+	tx := beginAdjacencyTransaction(t, engine, false)
+	end := tx.BeginMutationReads(nil)
+	readScope := &MutationReadScope{Name: "source"}
+	boundScope := &MutationReadScope{Name: "alias"}
+	nodes := make([]*Node, 0, size)
+	for i := range size {
+		node, err := tx.GetNode(WithMutationReadScope(ctx, readScope), NodeID(fmt.Sprintf("test:source-%d", i)))
+		require.NoError(t, err)
+		require.NotNil(t, MutationReadOf(node, nil))
+		nodes = append(nodes, node)
+	}
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		<-start
+		for _, node := range nodes {
+			tx.BindMutationRead(node, nil, boundScope, readScope)
+		}
+	})
+	workers.Go(func() {
+		<-start
+		for _, node := range nodes {
+			tx.HoldMutationRead(node, nil)
+		}
+	})
+	close(start)
+	workers.Wait()
+	require.NoError(t, end(ctx))
+}
 
 type pendingReadFixture struct {
 	engine  *BadgerEngine

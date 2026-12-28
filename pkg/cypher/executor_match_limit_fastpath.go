@@ -69,7 +69,7 @@ func (e *StorageExecutor) tryFastPathSimpleMatchReturnLimit(ctx context.Context,
 		return &ExecuteResult{Columns: []string{columnName}, Rows: rows, Stats: &QueryStats{}}, true
 	}
 
-	nodes, err := e.collectNodesWithStreamingProjection(ctx, labels, nil, varName, "", limit, nil)
+	nodes, err := e.collectNodesWithStreamingProjection(ctx, labels, nil, varName, "", atMost(limit), nil)
 	if err != nil {
 		return nil, false
 	}

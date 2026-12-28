@@ -392,13 +392,13 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 			matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
 		}
 	} else {
-		matches.UnusedPropertyVariables = e.traversalUnusedPropertyVariables(ctx, matches, returnItems, whereClause)
+		matches.UnusedPropertyVariables = e.unusedPropertyVariablesFor(ctx, pattern, matches, returnItems, whereClause)
 	}
-	if hint.earlyLimit == 0 {
+	if hint.needed.none() {
 		return result, nil
 	}
-	if hint.earlyLimit > 0 && whereClause == "" {
-		matches.TraversalLimit = hint.earlyLimit
+	if hint.needed.known && whereClause == "" {
+		matches.TraversalLimit = hint.needed.rows
 	}
 
 	// A plain relationship count is answered from the counters when they can
@@ -462,6 +462,12 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// answered. An empty answer means no path starts anywhere; scanning the
 	// start label again would only find the same nothing.
 	startDecided := false
+	// Under a LIMIT the start nodes are read as they are needed. Without a WHERE
+	// and properties any start is; otherwise one with a label or properties, which
+	// no relationship type can seed.
+	streamStart := hint.needed.known && !matches.IsChained && len(seedNodes) == 0 && len(endSeedNodes) == 0 && relationship == nil &&
+		matches.pinnedRelationship == nil && matches.pinnedByStart == nil &&
+		(whereClause == "" && len(matches.StartNode.properties) == 0 || planTraversalScan(matches).access == traversalLabelScan)
 	// A bound end with an unbound start is the traversal seed when the
 	// pattern can run backwards (traverseFromEndSeeds): searching the start side first, for
 	// instance for every node whose property the WHERE requires to be non-null,
@@ -477,6 +483,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 			return nil, err
 		}
 		if planned {
+			streamStart = false
 			count, err := seek.estimate(ctx, 1)
 			if err != nil {
 				return nil, err
@@ -503,7 +510,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 			}
 			// An unindexed start-only predicate can still reject a seed
 			// before any adjacency read. A failed scan is not a plan miss.
-			if !usedPropertyIndex {
+			if !usedPropertyIndex && !streamStart {
 				nodes, used, err := e.tryCollectNodesFromStartPropertyScan(ctx, matches.StartNode, whereClause)
 				if err != nil {
 					return nil, err
@@ -566,26 +573,26 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 		}
 		// Still need to apply WHERE clause filter (in case there are other conditions)
 		if whereClause != "" {
-			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 		}
-	} else if matches.TraversalLimit > 0 && !matches.IsChained && len(matches.StartNode.properties) == 0 {
+	} else if streamStart {
 		viewport, _ := TemporalViewportFromContext(ctx)
 		checker, _ := e.getStorage(ctx).(temporalCurrentNodeChecker)
 		var streamed bool
 		var streamErr error
-		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, viewport, checker)
+		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, whereClause, hint.needed.rows, viewport, checker)
 		if streamErr != nil {
 			return nil, streamErr
 		}
 		if !streamed {
-			paths = e.traverseGraph(ctx, matches)
+			paths = e.filterPathsByWhere(ctx, e.traverseGraph(ctx, matches), matches, whereClause, nil, 0)
 		}
 	} else {
 		// Normal traversal from all matching nodes
 		paths = e.traverseGraph(ctx, matches)
 		// Apply WHERE clause filter if present
 		if whereClause != "" {
-			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 		}
 	}
 	// Aggregates are the row pipeline's: its states (pipelineAggregateState)
@@ -610,7 +617,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	}
 
 	// Build result rows (non-aggregation)
-	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.earlyLimit); err != nil {
+	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.needed.of(len(paths))); err != nil {
 		return nil, err
 	}
 
@@ -712,7 +719,7 @@ const (
 	traversalEndSeed
 )
 
-func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide) (*ExecuteResult, bool, error) {
+func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide, pays ...func() (bool, error)) (*ExecuteResult, bool, error) {
 	if limit <= 0 || strings.TrimSpace(orderExpr) == "" {
 		return nil, false, nil
 	}
@@ -737,13 +744,22 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 			return nil, false, nil
 		}
 		var result *ExecuteResult
-		for _, seed := range seedNodes {
+		for at, seed := range seedNodes {
 			if err := ctx.Err(); err != nil {
 				return nil, true, err
 			}
-			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+			if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+				if worth, err := pays[0](); err != nil || !worth {
+					return nil, err != nil, err
+				}
+			}
+			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
+			}
+			if getExpressionFailure(ctx) != nil {
+				return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
 			}
 			if result == nil {
 				result = part
@@ -756,7 +772,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		}
 		if result == nil {
 			// Preserve the existing empty-index behavior and result columns.
-			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
 			}
@@ -816,12 +832,21 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	paths := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes)))
-	for _, endNode := range seedNodes {
+	paths, asked := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes))), askCondition(ctx, whereClause)
+	for at, endNode := range seedNodes {
+		// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+		if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+			if worth, err := pays[0](); err != nil || !worth {
+				return nil, err != nil, err
+			}
+		}
 		reversedPaths := e.traverseFromNode(ctx, endNode, reversed)
+		if getExpressionFailure(ctx) != nil {
+			return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
+		}
 		for _, reversedPath := range reversedPaths {
 			path := reversePathResult(reversedPath)
-			if whereClause != "" && !e.evaluateWhereOnPath(ctx, whereClause, e.buildPathContext(path, matches)) {
+			if whereClause != "" && !asked.answered(e.evaluateWhereOnPath(asked.ctx, whereClause, e.buildPathContext(path, matches))) {
 				continue
 			}
 			paths = append(paths, path)
@@ -898,7 +923,7 @@ func (e *StorageExecutor) traverseFromEndSeeds(ctx context.Context, matches *Tra
 		}
 	}
 	if whereClause != "" {
-		paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+		paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 	}
 	return paths, true
 }
@@ -1061,8 +1086,21 @@ type TraversalSegment struct {
 // A pattern with a quantified path pattern (((x)-->(y))+) is none: only
 // the clause pipeline runs one (quantified_path_pattern.go).
 // Uses a state machine instead of regex to properly handle parentheses in property values
+//
+// A pattern without a property map or a parameter holds no value: the statement
+// reads it once, and every caller gets its own copy to complete.
 func (e *StorageExecutor) parseTraversalPattern(ctx context.Context, pattern string) *TraversalMatch {
-	return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	if strings.ContainsAny(pattern, "{$") {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	}
+	shared := clauseAnalysisFor(ctx, clauseAnalysisTraversal, pattern, func(pattern string) *TraversalMatch {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	})
+	if shared == nil {
+		return nil
+	}
+	match := *shared
+	return &match
 }
 
 // Structural admission uses the same string reader without evaluating values.
@@ -1402,7 +1440,7 @@ func (e *StorageExecutor) traverseGraph(ctx context.Context, match *TraversalMat
 
 	startNodes, seeded, err := e.relationshipTypeSeedNodes(ctx, match)
 	if !seeded && err == nil {
-		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{})
 	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)
@@ -1484,71 +1522,6 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 		}
 	}
 	return nodes, true, nil
-}
-
-func (e *StorageExecutor) traverseGraphWithStreamingStartNodes(
-	ctx context.Context,
-	match *TraversalMatch,
-	viewport TemporalViewport,
-	checker temporalCurrentNodeChecker,
-) ([]PathResult, bool, error) {
-	store := e.getStorage(ctx)
-	labels := nodeScanLabels(ctx, store, match.StartNode.labels)
-	var stream func(func(*storage.Node) error) error
-	if e.queryNodeReader(ctx, store) != nil {
-		stream = func(visit func(*storage.Node) error) error {
-			return streamQueryNodes(ctx, store, labels, visit)
-		}
-	} else if len(labels) > 0 {
-		reader, ok := store.(storage.ProjectedLabelNodeReader)
-		if !ok {
-			return nil, false, nil
-		}
-		stream = func(visit func(*storage.Node) error) error {
-			return reader.StreamNodesByLabelProjected(ctx, labels[0], nil, visit)
-		}
-	} else {
-		reader, ok := storage.ResolveStreamingEngine(store)
-		if !ok {
-			return nil, false, nil
-		}
-		stream = func(visit func(*storage.Node) error) error {
-			return reader.StreamNodes(ctx, visit)
-		}
-	}
-
-	remaining := match.TraversalLimit
-	hideSystemNodes := shouldHideSystemNodes(store)
-	var paths []PathResult
-	err := stream(func(node *storage.Node) error {
-		if node == nil || (hideSystemNodes && isSystemNode(node)) {
-			return nil
-		}
-		if len(labels) > 0 && !mergeNodeHasLabels(node, labels) {
-			return nil
-		}
-		visible, err := nodeVisibleInTemporalViewport(node, viewport, checker)
-		if err != nil {
-			return err
-		}
-		if !visible {
-			return nil
-		}
-
-		limitedMatch := *match
-		limitedMatch.TraversalLimit = remaining
-		found := e.traverseGraphSequential(ctx, &limitedMatch, []*storage.Node{node}, viewport, checker)
-		paths = append(paths, found...)
-		remaining -= len(found)
-		if remaining <= 0 {
-			return storage.ErrIterationStopped
-		}
-		return nil
-	})
-	if err != nil && err != storage.ErrIterationStopped {
-		return nil, true, err
-	}
-	return paths, true, nil
 }
 
 // traverseGraphSequential performs sequential traversal from start nodes
@@ -2447,14 +2420,15 @@ func (e *StorageExecutor) getRelType(ctx context.Context, relID storage.EdgeID) 
 // This evaluates conditions like "i.name = 'value'" against each path's
 // context. extra merges the row's other bindings into the context, so a
 // predicate can also reference seed-row variables beyond the path endpoints
-// (#581: WHERE length(p) > limit.n).
-func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathResult, matches *TraversalMatch, whereClause string, extra map[string]interface{}) []PathResult {
+// (#581: WHERE length(p) > limit.n). With a positive limit it stops once that many
+// paths have passed: what no row needs is not evaluated.
+func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathResult, matches *TraversalMatch, whereClause string, extra map[string]interface{}, limit int) []PathResult {
 	if whereClause == "" {
 		return paths
 	}
 
 	var filtered []PathResult
-	where := prepareRowPredicate(strings.TrimSpace(whereClause))
+	where, asked := prepareRowPredicate(strings.TrimSpace(whereClause)), askCondition(ctx, whereClause)
 	for _, path := range paths {
 		context := e.buildPathContext(path, matches)
 		for name, value := range extra {
@@ -2471,8 +2445,10 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 		}
 		values := e.pathContextValues(ctx, context)
 		bindParameterRow(ctx, values)
-		if where.holds(e, ctx, values) {
-			filtered = append(filtered, path)
+		if asked.answered(where.holds(e, asked.ctx, values)) {
+			if filtered = append(filtered, path); len(filtered) == limit {
+				break
+			}
 		}
 	}
 	return filtered

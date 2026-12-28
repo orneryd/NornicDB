@@ -20,6 +20,54 @@ var functionCacheDeclarations = func() map[string]functionCacheVolatility {
 	return result
 }()
 
+// functionsDrawnPerCall are the catalog's functions with another value at each call.
+var functionsDrawnPerCall = func() map[string]bool {
+	result := make(map[string]bool)
+	for _, spec := range cypherFunctionCatalog {
+		if spec.drawnPerCall {
+			result[lowerASCII(spec.name)] = true
+		}
+	}
+	return result
+}()
+
+// callsInStatement reads the function calls of expression. drawn is true when one of
+// them gives another value each time it is evaluated within a statement, so its value
+// for one row says nothing about the next. unknown is true when one of them is not in
+// the catalog (a plugin's), which may be drawn too.
+func callsInStatement(ctx context.Context, expression string) (drawn, unknown bool) {
+	if !strings.Contains(expression, "(") {
+		return false, false
+	}
+	err := forEachFunctionInvocation(ctx, expression, func(name, normalized string, open int) error {
+		volatility, known := functionCacheDeclarations[normalized]
+		if known && PluginFunctionLookup != nil {
+			_, replaced := PluginFunctionLookup(name)
+			known = !replaced
+		}
+		if !known {
+			unknown = true
+		} else if functionsDrawnPerCall[normalized] {
+			if volatility == functionVolatileWithoutArguments {
+				close := findMatchingCallParen(expression, open)
+				drawn = drawn || close < 0 || strings.TrimSpace(expression[open+1:close]) == ""
+			} else {
+				drawn = true
+			}
+		}
+		return nil
+	})
+	return drawn, unknown || err != nil
+}
+
+// conditionMayChange reports whether condition may have another value when the same row
+// is asked again. It is then asked once: no read that may start over, that keeps its
+// verdict for another row or that asks a part of a row beforehand can have it.
+func conditionMayChange(ctx context.Context, condition string) bool {
+	drawn, unknown := callsInStatement(ctx, condition)
+	return drawn || unknown
+}
+
 // executionDeterminismPolicy is the one compiled semantic admission decision.
 // QueryInfo owns the outer policy; parameter-supplied text uses the same compiler
 // and a bounded text cache. No query syntax is parsed on a policy hit.
@@ -55,9 +103,7 @@ func cachedExecutionPolicy(ctx context.Context, text string) *executionDetermini
 		return policy
 	}
 	policy := compileExecutionPolicy(ctx, text, 0)
-	if ctx.Err() == nil {
-		executionPolicyCache.put(text, policy)
-	}
+	executionPolicyCache.keep(ctx, text, policy)
 	return policy
 }
 

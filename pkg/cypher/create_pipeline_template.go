@@ -61,9 +61,7 @@ func (e *StorageExecutor) pipelineCreateTemplateFor(ctx context.Context, clause 
 		return template
 	}
 	template := e.buildPipelineCreateTemplate(ctx, pipelineClauseBody(clause, "CREATE"))
-	if ctx.Err() == nil {
-		pipelineCreateTemplates.put(clause, template)
-	}
+	pipelineCreateTemplates.keep(ctx, clause, template)
 	return template
 }
 

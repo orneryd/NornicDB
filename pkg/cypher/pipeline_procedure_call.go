@@ -97,8 +97,8 @@ func (e *StorageExecutor) fulltextProcedureTailLimit(ctx context.Context, call s
 		return 0, false
 	}
 	window, ok := e.clauseWindow(ctx, ret, nil)
-	rows, bounded := window.prefix()
-	return rows, ok && bounded && window.limit > 0
+	needed := window.prefix()
+	return needed.rows, ok && needed.known && !needed.none()
 }
 
 // pipelineApplyProcedureCall runs CALL proc(args) YIELD items [WHERE p] for

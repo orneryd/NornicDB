@@ -37,7 +37,7 @@ func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, w
 	var lookupID string
 	var empty, matched bool
 	for _, term := range terms {
-		variable, id, absent, eligible := e.idEqualityLookup(ctx, unwrapOuterParens(strings.TrimSpace(term)), "5")
+		variable, id, absent, eligible := e.idEqualityLookup(ctx, nodeSeekPlanFor(ctx, term, "").wholeIDEquality(ctx), "5")
 		if !eligible {
 			continue
 		}

@@ -394,21 +394,33 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
-	if len(scored) > spec.Limit {
-		scored = scored[:spec.Limit]
+	inOrder := func() {
+		sort.Slice(scored, func(i, j int) bool {
+			return HitBefore(scored[i].score, candidates[scored[i].candidate].id, scored[j].score, candidates[scored[j].candidate].id)
+		})
 	}
-	// The hits' exact scores, kept in descending order (an insertion sort:
-	// the ranking left them in order but for near-ties).
+	inOrder()
+	if len(scored) > spec.Limit {
+		// The exact scores can be equal, or in the other order, where the ranking differs
+		// in the last bits: all that can be among the hits by them are scored. By dot
+		// product and Euclidean distance the ranking has the exact scores.
+		last, end := scored[spec.Limit-1].score, spec.Limit
+		if !prepared.lengthMatters() {
+			last -= 2 * prepared.length * exactScoreSlack(len(queryEmbedding))
+		}
+		for end < len(scored) && scored[end].score >= last {
+			end++
+		}
+		scored = scored[:end]
+	}
 	for i := range scored {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		scored[i].score = prepared.score(candidates[scored[i].candidate].vec)
-		for j := i; j > 0 && scored[j].score > scored[j-1].score; j-- {
-			scored[j], scored[j-1] = scored[j-1], scored[j]
-		}
 	}
+	inOrder()
+	scored = scored[:min(len(scored), spec.Limit)]
 	out := make([]RelationshipVectorQueryHit, 0, len(scored))
 	for _, r := range scored {
 		out = append(out, RelationshipVectorQueryHit{ID: candidates[r.candidate].id, Score: r.score})
@@ -620,7 +632,7 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 		out = append(out, supplement...)
 	}
 	out = collapseScoredNodesByID(out)
-	sort.Slice(out, func(i, j int) bool { return out[i].score > out[j].score })
+	sort.Slice(out, func(i, j int) bool { return HitBefore(out[i].score, out[i].id, out[j].score, out[j].id) })
 	results := make([]indexResult, 0, len(out))
 	for _, result := range out {
 		results = append(results, indexResult{ID: result.id, Score: result.score})

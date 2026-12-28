@@ -6224,7 +6224,7 @@ func requestCoversCandidatePopulation(ctx context.Context, pipeline *VectorSearc
 // exact stage scores the vectors of the nodes the request can return, only
 // those of the requested Types when there are Types (indexedTypeAdmitter),
 // keeps each node's best vector above the minimum similarity, and filters the ranking
-// with postProcess in batches of target until target results pass or it
+// with postProcess in batches of target until target nodes pass or it
 // ends. The approximate search may still have routed through other vectors;
 // this pass scores none of them.
 func (s *Service) completeVectorSearch(
@@ -6324,6 +6324,7 @@ func (s *Service) completeVectorSearch(
 		ranked = append(ranked, indexResult{ID: nodeID, MatchID: result.ID, Score: result.Score})
 	}
 	results := make([]indexResult, 0, target)
+	given := make(map[string]struct{})
 	for start := 0; start < len(ranked) && len(results) < target; start += target {
 		if err := work.check(); err != nil {
 			return nil, stats, err
@@ -6333,7 +6334,13 @@ func (s *Service) completeVectorSearch(
 		if err != nil {
 			return nil, stats, err
 		}
-		results = append(results, admitted...)
+		for _, result := range admitted {
+			// postProcess can add the same nodes to every batch (propertyVectorNodeScores).
+			if _, done := given[result.ID]; !done {
+				given[result.ID] = struct{}{}
+				results = append(results, result)
+			}
+		}
 	}
 	if len(results) > target {
 		results = results[:target]

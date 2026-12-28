@@ -33,6 +33,7 @@ type mutationDerivedRun struct {
 	pendingMemory mutationDomainMemory
 	domainMemory  mutationDomainMemory
 	domains       []*mutationDerivedDomain
+	finishContext context.Context // set by a successful invocation, consumed at outer native End
 }
 
 type mutationDerivedPrefix struct {
@@ -110,7 +111,7 @@ func (e *StorageExecutor) beginMutationDerivedRun(ctx context.Context, clauses [
 
 // clauseContext installs only the observed frame. The parent context is the
 // invocation's stable program context, not the preceding clause's frame.
-func (run *mutationDerivedRun) clauseContext(ctx context.Context, clause pipelineClause) (context.Context, error) {
+func (run *mutationDerivedRun) clauseContext(ctx context.Context, clause pipelineClause, following ...pipelineClause) (context.Context, error) {
 	// context.WithValue owns three interfaces (parent/key/value), and its
 	// interface value owns the immutable frame. Source text is borrowed from
 	// the admitted clause/program retained for this invocation.
@@ -118,7 +119,7 @@ func (run *mutationDerivedRun) clauseContext(ctx context.Context, clause pipelin
 	if err := run.memory.grow(bytes); err != nil {
 		return ctx, err
 	}
-	return run.uses.invocation(ctx, clause)
+	return run.uses.invocation(ctx, clause, following...)
 }
 
 func (run *mutationDerivedRun) consume(ctx context.Context, use mutationReadUse, value any) error {
@@ -642,5 +643,6 @@ func (run *mutationDerivedRun) close() {
 	run.uses.close()
 	run.uses = nil
 	run.program, run.clauses, run.wrapper, run.executor = nil, nil, nil, nil
+	run.finishContext = nil
 	run.memory.close()
 }

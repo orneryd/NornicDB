@@ -31,9 +31,10 @@ func captureMutationDerivedCount(ctx context.Context, kind, body string, values 
 	}
 	var clause pipelineClause
 	found := false
+	at := frame.clauseStart + origin.previous
 	for _, candidate := range run.clauses {
 		start, end := candidate.syntax.Span()
-		if start == frame.clauseStart && end == frame.clauseEnd && candidate.kind == pipelineClauseSet {
+		if start <= at && at < end && frame.containsClause(start, end) && candidate.kind == pipelineClauseSet {
 			clause, found = candidate, true
 			break
 		}
@@ -41,7 +42,6 @@ func captureMutationDerivedCount(ctx context.Context, kind, body string, values 
 	if !found {
 		return nil, nil
 	}
-	at := frame.clauseStart + origin.previous
 	var syntax cypherantlr.SyntaxNode
 	clause.syntax.Walk(func(node cypherantlr.SyntaxNode) func() {
 		start, _ := node.Span()

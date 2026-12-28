@@ -140,6 +140,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if err := admitHistoricalStatement(ctx, cypher); err != nil {
 		return nil, err
 	}
+	// Code that a statement runs (a procedure, a callback) may execute another one with
+	// the context it got: that one shares nothing the first has prepared.
+	ctx = outsideStatementPlans(ctx)
 	member := e.membership(ctx)
 	if member.statement != nil && member.statement.executor.nativeOrigin != nil {
 		var release func()
@@ -741,7 +744,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration, statement.embedders.used()...)
+			e.keepResult(ctx, fabricResultCacheKey, result, cypher, HotPathTrace{}, embeddingGeneration, statement.embedders)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -1133,7 +1136,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// If in explicit transaction, execute within it
 	if e.txContext != nil && e.txContext.active {
 		ctx = withExpressionFailureSlot(ctx)
-		ctx = withStatementClausePlans(ctx, cypher)
+		ctx = withPipelineClausePlans(ctx)
+		defer endPipelineClausePlans(ctx)
 		if streamable {
 			e.armClientStream(stream, delivery, cypher, rewrite)
 			stream.transaction = e.txContext.running
@@ -1181,7 +1185,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 
 	// Auto-commit single query through the implicit-transaction write path.
 	ctx = withExpressionFailureSlot(ctx)
-	ctx = withStatementClausePlans(ctx, cypher)
+	ctx = withPipelineClausePlans(ctx)
+	defer endPipelineClausePlans(ctx)
 	result, err = e.executeImplicitAsync(ctx, cypher, upperQuery)
 	if result != nil && err == nil {
 		if orders := snapshotMapKeyOrders(ctx); len(orders) > 0 {
@@ -1216,12 +1221,22 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
+		e.keepResult(ctx, resultCacheKey, result, cypher, e.LastHotPathTrace(), embeddingGeneration, statement.embedders)
 	}
 
 	e.invalidateCachesForQuery(ctx, info)
 
 	return result, err
+}
+
+// keepResult puts the answer of a statement into the result cache; no route does it by
+// itself. Once ctx is done the statement was stopped: its rows may be a part of the
+// answer, and nobody else gets them (N152-1266).
+func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, embedders *statementEmbedders) {
+	if ctx.Err() != nil {
+		return
+	}
+	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, embedders.used()...)
 }
 
 // armClientStream lets the client's read, the text Execute routes, hand its rows
