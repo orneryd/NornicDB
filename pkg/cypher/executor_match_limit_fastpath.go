@@ -58,6 +58,11 @@ func (e *StorageExecutor) tryFastPathSimpleMatchReturnLimit(ctx context.Context,
 		return nil, false
 	}
 
+	// A page that can be sent while it is read is not collected here.
+	if stream := armedResultStream(ctx); stream != nil && stream.statement == cypher && limitStreams(limit, stream.threshold) {
+		return nil, false
+	}
+
 	rows := make([][]interface{}, 0)
 	if limit == 0 {
 		e.markSimpleMatchLimitFastPathUsed()

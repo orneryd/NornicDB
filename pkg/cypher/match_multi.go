@@ -605,8 +605,20 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	projection []string,
 	keysOnly ...bool,
 ) ([]*storage.Node, error) {
+	return e.collectWindowNodes(ctx, nil, labels, properties, whereVariable, whereClause, limit, projection, keysOnly...)
+}
+
+// collectWindowNodes is collectNodesWithStreamingProjection for nodes that become
+// the answer: those that window, unless nil, leaves out at the beginning are not kept.
+func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, labels []string, properties map[string]interface{}, whereVariable, whereClause string, limit int, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
 	collected := make([]*storage.Node, 0, util.LimitCap(limit))
-	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, &collected, nil, len(keysOnly) > 0 && keysOnly[0]); err != nil {
+	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, func(node *storage.Node) error {
+		if window != nil && window.leaveOut() {
+			return nil
+		}
+		collected = append(collected, node)
+		return nil
+	}, len(keysOnly) > 0 && keysOnly[0]); err != nil {
 		return nil, err
 	}
 	return collected, nil
@@ -622,8 +634,7 @@ const (
 )
 
 // visitNodesWithStreamingProjection is collectNodesWithStreamingProjection
-// appending each node to *collected, or handing it to visit when visit is
-// set, as the scan reads it, in the same order. visit returning
+// handing each node to visit as the scan reads it, in the same order. visit returning
 // storage.ErrIterationStopped ends the scan without error; any other error
 // ends it with that error.
 func (e *StorageExecutor) visitNodesWithStreamingProjection(
@@ -634,7 +645,6 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	whereClause string,
 	limit int,
 	projection []string,
-	collected *[]*storage.Node,
 	visit func(*storage.Node) error,
 	keysOnly bool,
 ) error {
@@ -695,9 +705,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 				return nil
 			}
 		}
-		if visit == nil {
-			*collected = append(*collected, node)
-		} else if err := visit(node); err != nil {
+		if err := visit(node); err != nil {
 			return err
 		}
 		visited++
@@ -711,10 +719,6 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	visitAll := func(nodes []*storage.Node) error {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if visit == nil {
-			*collected = append(*collected, nodes...)
-			return nil
 		}
 		return visitNodeList(nodes, func(node *storage.Node) error {
 			if err := ctx.Err(); err != nil {

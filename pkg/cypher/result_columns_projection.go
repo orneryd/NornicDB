@@ -52,9 +52,15 @@ type returnProjectionPlan struct {
 	starProjections []returnProjection
 	distinct        bool
 	modifiers       string
-	projections     []returnProjection
-	columns         []string
-	hasAggregate    bool
+	// window is the SKIP and LIMIT of modifiers in a plan opened for one run
+	// (openReturnWindow); nil in a cached plan.
+	window      *rowWindow
+	projections []returnProjection
+	columns     []string
+	// hasAggregate is the one answer to whether the clause aggregates: any of
+	// its items contains an aggregate, those after a * included. Its rows are
+	// then groups, and SKIP, LIMIT and ORDER BY apply to them.
+	hasAggregate bool
 	// parameterPassthrough proves the entire cached source is one plain RETURN
 	// of bare parameters. Its admission cannot depend on their runtime types.
 	parameterPassthrough bool
@@ -164,10 +170,18 @@ func tryFlatReturnProjection(ctx context.Context, clause string) *returnProjecti
 	return plan
 }
 
+// windowFollowsProjection is the one answer to whether SKIP and LIMIT apply to
+// what the clause makes of its rows, and not to the rows themselves: it groups
+// them, drops equal ones or sorts them. Such a clause needs all its rows before
+// it can give out the first.
+func (plan *returnProjectionPlan) windowFollowsProjection(ctx context.Context) bool {
+	return plan.hasAggregate || plan.distinct || topLevelKeywordIndex(ctx, plan.modifiers, "ORDER BY") >= 0
+}
+
 // withStarExpanded is the plan of RETURN *, items with the * written out
 // (starProjectionItems, #883).
 func (plan *returnProjectionPlan) withStarExpanded(columns []string) *returnProjectionPlan {
-	expanded := &returnProjectionPlan{valid: plan.valid, distinct: plan.distinct, modifiers: plan.modifiers}
+	expanded := &returnProjectionPlan{valid: plan.valid, distinct: plan.distinct, modifiers: plan.modifiers, window: plan.window, hasAggregate: plan.hasAggregate}
 	named := make(map[string]bool, len(plan.starProjections))
 	for _, projection := range plan.starProjections {
 		named[projection.alias] = true
@@ -186,7 +200,6 @@ func (plan *returnProjectionPlan) withStarExpanded(columns []string) *returnProj
 	for _, projection := range plan.starProjections {
 		expanded.projections = append(expanded.projections, projection)
 		expanded.columns = append(expanded.columns, projection.alias)
-		expanded.hasAggregate = expanded.hasAggregate || projection.isAggr
 	}
 	return expanded
 }
