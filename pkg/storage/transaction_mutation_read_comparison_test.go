@@ -81,6 +81,57 @@ func TestMutationReadPhaseKeepsRecreatedEdgeTombstone(t *testing.T) {
 	}))
 }
 
+func TestMutationReadPhaseKeepsItsOwnNodeCreation(t *testing.T) {
+	ctx := t.Context()
+	tx := beginAdjacencyTransaction(t, newTestEngine(t), false)
+	var charged int64
+	reserve := func(bytes int64) error { charged += bytes; return nil }
+	release := func(bytes int64) { charged -= bytes }
+	capture := func() *MutationReadPhase {
+		phase, err := tx.CaptureMutationReadPhase(ctx, []string{"score"}, nil, reserve, release)
+		require.NoError(t, err)
+		t.Cleanup(phase.Close)
+		return phase
+	}
+	before := capture()
+	phaseBytes := charged
+	const id = "test:staged"
+	_, err := tx.CreateNode(ctx, &Node{ID: id, Properties: map[string]any{"score": int64(0)}})
+	require.NoError(t, err)
+	require.Equal(t, phaseBytes, charged, "a later CREATE must not allocate an absence record in the older phase")
+	created := capture()
+	node, err := tx.GetNode(ctx, id)
+	require.NoError(t, err)
+	node.Properties["score"] = int64(1)
+	require.NoError(t, tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+	require.Equal(t, 1, tx.OperationCount(), "the write still coalesces into its staged CREATE")
+	updated := capture()
+	require.NoError(t, tx.DeleteGraphNode(ctx, id, CascadeEdges))
+	deleted := capture()
+	_, err = tx.CreateNode(ctx, &Node{ID: id, Properties: map[string]any{"score": int64(2)}})
+	require.NoError(t, err)
+	recreated := capture()
+
+	require.NoError(t, tx.WithMutationReadComparison(ctx, nil, nil, func(comparison *MutationReadComparison) error {
+		for _, tc := range []struct {
+			phase *MutationReadPhase
+			score int64
+		}{{before, -1}, {created, 0}, {updated, 1}, {deleted, -1}, {recreated, 2}} {
+			require.NoError(t, comparison.WithPhase(ctx, tc.phase, func(reader *BadgerTransaction) error {
+				node, err := reader.GetNodeProjected(ctx, id, []string{"score"})
+				if tc.score < 0 {
+					require.ErrorIs(t, err, ErrNotFound)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tc.score, node.Properties["score"])
+				}
+				return nil
+			}))
+		}
+		return nil
+	}))
+}
+
 func TestMutationReadComparisonKeepsOneCommittedCut(t *testing.T) {
 	for _, buffered := range []bool{false, true} {
 		name := "physical"

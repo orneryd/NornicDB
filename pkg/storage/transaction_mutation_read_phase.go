@@ -23,6 +23,7 @@ type MutationReadPhase struct {
 	owner          *BadgerTransaction
 	previous, next *MutationReadPhase
 	namespace      string
+	operationCount int // staged operation positions survive coalescing until close
 	nodeProperties []string
 	edgeProperties []string
 	nodes          mutationPhaseChanges[NodeID, *Node]
@@ -82,7 +83,7 @@ func (tx *BadgerTransaction) CaptureMutationReadPhase(ctx context.Context, nodeP
 			return nil, errors.Join(err, tx.abortMutationReadLocked(err))
 		}
 	}
-	phase := &MutationReadPhase{owner: tx, namespace: tx.namespace, bytes: bytes, reserve: reserve, release: release}
+	phase := &MutationReadPhase{owner: tx, namespace: tx.namespace, operationCount: len(tx.operations), bytes: bytes, reserve: reserve, release: release}
 	phase.nodeProperties = cloneMutationPhaseProperties(nodeProperties)
 	phase.edgeProperties = cloneMutationPhaseProperties(edgeProperties)
 	phase.next = tx.mutationReadPhases
@@ -152,16 +153,23 @@ func rememberMutationPhaseChange[K ~string, V any](phase *MutationReadPhase, cha
 func mutationPhaseTombstoneBytes(struct{}, []string) int64 { return 0 }
 func mutationPhaseTombstone(struct{}, []string) struct{}   { return struct{}{} }
 
-func (tx *BadgerTransaction) beforeMutationPhaseNodeChangeLocked(id NodeID, deleting, changingDeferredDelete bool) error {
+func (tx *BadgerTransaction) beforeMutationPhaseNodeChangeLocked(id NodeID, createPosition int, deleting, changingDeferredDelete bool) error {
 	if tx.mutationReadPhases == nil {
 		return nil
 	}
 	_, alreadyDeleted := tx.deletedNodes[id]
+	tombstoneChanged := deleting || alreadyDeleted
 	for phase := tx.mutationReadPhases; phase != nil; phase = phase.next {
-		if err := rememberMutationPhaseChange(phase, &phase.nodes, tx.pendingNodes, id, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode); err != nil {
-			return errors.Join(err, tx.abortMutationReadLocked(err))
+		// A CREATE after capture supplies its own absence proof. Coalesced
+		// SETs keep the same CREATE position.
+		if createPosition < phase.operationCount {
+			if err := rememberMutationPhaseChange(phase, &phase.nodes, tx.pendingNodes, id, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode); err != nil {
+				return errors.Join(err, tx.abortMutationReadLocked(err))
+			}
+		} else if !tombstoneChanged && !changingDeferredDelete {
+			break // older phases cannot see the CREATE either
 		}
-		if deleting || alreadyDeleted {
+		if tombstoneChanged {
 			if err := rememberMutationPhaseChange(phase, &phase.deletedNodes, tx.deletedNodes, id, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone); err != nil {
 				return errors.Join(err, tx.abortMutationReadLocked(err))
 			}
@@ -173,6 +181,17 @@ func (tx *BadgerTransaction) beforeMutationPhaseNodeChangeLocked(id NodeID, dele
 		}
 	}
 	return nil
+}
+
+func (tx *BadgerTransaction) beforeMutationPhaseNodeDeleteLocked(id NodeID, changingDeferredDelete bool) error {
+	if tx.mutationReadPhases == nil {
+		return nil
+	}
+	createPosition := -1
+	if tx.pendingNodes[id] != nil {
+		createPosition = tx.pendingCreateNodeOperationIndexLocked(id)
+	}
+	return tx.beforeMutationPhaseNodeChangeLocked(id, createPosition, true, changingDeferredDelete)
 }
 
 func (tx *BadgerTransaction) beforeMutationPhaseEdgeChangeLocked(id EdgeID, deleting bool) error {
@@ -193,12 +212,14 @@ func (tx *BadgerTransaction) beforeMutationPhaseEdgeChangeLocked(id EdgeID, dele
 	return nil
 }
 
-func mutationPhaseEntries[K ~string, V any](changes mutationPhaseChanges[K, V], current map[K]V) iter.Seq2[K, mutationPhaseChange[V]] {
+func mutationPhaseEntries[K ~string, V any](changes mutationPhaseChanges[K, V], current map[K]V, laterCreates map[K]struct{}) iter.Seq2[K, mutationPhaseChange[V]] {
 	// Every emitted entry exists at this phase. Only entries taken from
 	// changes carry a private, already-projected prior image.
 	return func(yield func(K, mutationPhaseChange[V]) bool) {
 		for id, value := range current {
-			if _, changed := changes[id]; !changed && !yield(id, mutationPhaseChange[V]{value: value}) {
+			_, changed := changes[id]
+			_, createdLater := laterCreates[id]
+			if !changed && !createdLater && !yield(id, mutationPhaseChange[V]{value: value}) {
 				return
 			}
 		}
@@ -212,8 +233,8 @@ func mutationPhaseEntries[K ~string, V any](changes mutationPhaseChanges[K, V], 
 
 // materializeMutationPhaseMap borrows the projected historical entries and
 // projects the unchanged ones before the comparison lets go of the owner lock.
-func materializeMutationPhaseMap[K ~string, V any](ctx context.Context, changes mutationPhaseChanges[K, V], current map[K]V, properties []string, size func(V, []string) int64, project func(V, []string) V, reserve func(int64) error) (map[K]V, error) {
-	entries := mutationPhaseEntries(changes, current)
+func materializeMutationPhaseMap[K ~string, V any](ctx context.Context, changes mutationPhaseChanges[K, V], current map[K]V, laterCreates map[K]struct{}, properties []string, size func(V, []string) int64, project func(V, []string) V, reserve func(int64) error) (map[K]V, error) {
+	entries := mutationPhaseEntries(changes, current, laterCreates)
 	var count int
 	var bytes int64
 	for id, entry := range entries {
@@ -242,25 +263,54 @@ func materializeMutationPhaseMap[K ~string, V any](ctx context.Context, changes 
 	return images, ctx.Err()
 }
 
+func mutationPhaseLaterNodeCreates(ctx context.Context, operations []Operation, reserve func(int64) error) (map[NodeID]struct{}, error) {
+	count := 0
+	for i := range operations {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if operations[i].Type == OpCreateNode {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	if err := reserve(mutationPhaseMapBytes[struct{}](count)); err != nil {
+		return nil, err
+	}
+	creates := make(map[NodeID]struct{}, count)
+	for i := range operations {
+		if operations[i].Type == OpCreateNode {
+			creates[operations[i].NodeID] = struct{}{}
+		}
+	}
+	return creates, ctx.Err()
+}
+
 func (phase *MutationReadPhase) materializeLocked(ctx context.Context, reserve func(int64) error) (images mutationPhaseOverlay, err error) {
 	tx := phase.owner
-	images.nodes, err = materializeMutationPhaseMap(ctx, phase.nodes, tx.pendingNodes, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
+	laterCreates, err := mutationPhaseLaterNodeCreates(ctx, tx.operations[phase.operationCount:], reserve)
 	if err != nil {
 		return
 	}
-	images.edges, err = materializeMutationPhaseMap(ctx, phase.edges, tx.pendingEdges, phase.edgeProperties, mutationPhaseEdgeBytes, mutationPhaseEdge, reserve)
+	images.nodes, err = materializeMutationPhaseMap(ctx, phase.nodes, tx.pendingNodes, laterCreates, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
 	if err != nil {
 		return
 	}
-	images.deletedNodes, err = materializeMutationPhaseMap(ctx, phase.deletedNodes, tx.deletedNodes, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
+	images.edges, err = materializeMutationPhaseMap(ctx, phase.edges, tx.pendingEdges, nil, phase.edgeProperties, mutationPhaseEdgeBytes, mutationPhaseEdge, reserve)
 	if err != nil {
 		return
 	}
-	images.deletedEdges, err = materializeMutationPhaseMap(ctx, phase.deletedEdges, tx.deletedEdges, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
+	images.deletedNodes, err = materializeMutationPhaseMap(ctx, phase.deletedNodes, tx.deletedNodes, nil, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
 	if err != nil {
 		return
 	}
-	images.connected, err = materializeMutationPhaseMap(ctx, phase.connected, tx.connectedDeletes, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
+	images.deletedEdges, err = materializeMutationPhaseMap(ctx, phase.deletedEdges, tx.deletedEdges, nil, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
+	if err != nil {
+		return
+	}
+	images.connected, err = materializeMutationPhaseMap(ctx, phase.connected, tx.connectedDeletes, nil, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
 	return
 }
 

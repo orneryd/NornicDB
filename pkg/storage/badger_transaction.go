@@ -1015,7 +1015,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	}
 
 	// Track for read-your-writes and constraint validation
-	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, false, false); err != nil {
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, len(tx.operations), false, false); err != nil {
 		return "", err
 	}
 	nodeCopy := copyNode(node)
@@ -1218,7 +1218,7 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// relationships stored at it then.
 
 	// Track for read-your-writes
-	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, false, false); err != nil {
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, createOpIdx, false, false); err != nil {
 		return err
 	}
 	chunks := oldNode.ChunkEmbeddings
@@ -1482,7 +1482,7 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 		}
 	}
 
-	if err := tx.beforeMutationPhaseNodeChangeLocked(nodeID, true, mode == RejectConnected); err != nil {
+	if err := tx.beforeMutationPhaseNodeDeleteLocked(nodeID, mode == RejectConnected); err != nil {
 		return err
 	}
 	if mode == RejectConnected {
