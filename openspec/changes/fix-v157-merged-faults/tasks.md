@@ -51,3 +51,12 @@ retry successes do not erase first-attempt failures. Corrections preserve the
 production queue and20% growth policies. No F4 experimental implementation is
 part of either follow-up PR. The original indexed1000-edge cascade latency
 regression remains unresolved. Qualifying CI awaits administrator approval.
+
+## Projection-cache fixture isolation follow-up
+
+- [x] Reproduce repeated cache eviction assertion on an exact C1 conformance binary: count2 first pass, second failure expected1/actual4096.
+- [x] Isolate the serial fixture cache map under its existing mutex and restore the suite map on cleanup; keep all capacity and result-ownership assertions unchanged.
+- [x] Focused thirteen-entrypoint checks passed117 normal and117 race executions (count3, CPU1/2/3), with source/binary hashes unchanged.
+- [ ] Propagate the shared correction to both follow-up PRs and reverify their updated heads.
+
+This correction changes only fixture ownership, not production cache capacity or behavior. The frozen C1 verifier continues unchanged; its results do not qualify the later fixture head. F4 prototype work and the original cascade latency gate remain separate and open.
