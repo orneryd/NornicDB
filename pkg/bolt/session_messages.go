@@ -854,6 +854,11 @@ func (s *Session) handlePull(data []byte) error {
 			break
 		}
 		rows := stream.result.Rows[stream.index:]
+		if s.inTransaction && stream.lazy == nil {
+			// The rows are all here. They go out in parts, because the client is not
+			// idle as long as it takes them, however long that is.
+			rows = rows[:min(lazyResultThreshold, len(rows))]
+		}
 		if remaining > 0 {
 			rows = rows[:min(remaining, len(rows))]
 			remaining -= len(rows)
@@ -863,9 +868,13 @@ func (s *Session) handlePull(data []byte) error {
 				return err
 			}
 			stream.index += len(rows)
+			s.noteClientActive()
 		}
 		if stream.lazy == nil {
-			break
+			if stream.index == len(stream.result.Rows) {
+				break
+			}
+			continue
 		}
 		if remaining != 0 {
 			if err := s.flushDelivery(); err != nil {

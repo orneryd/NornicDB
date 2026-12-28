@@ -408,6 +408,10 @@ type TransactionalExecutor interface {
 // transaction timeout). The lifecycle takes the signal once, as part of BEGIN.
 type transactionTerminationReporter interface {
 	TransactionTermination() *cypher.TransactionTermination
+	// ClientActive restarts the transaction's idle time: its client takes rows of
+	// one of its answers. It is also called while a statement runs, not while the
+	// transaction ends.
+	ClientActive()
 }
 
 // FlushableExecutor extends QueryExecutor with deferred commit support.
@@ -2161,8 +2165,10 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	case MsgRun:
 		err = s.handleRun(data)
 	case MsgPull:
+		s.noteClientActive()
 		err = s.handlePull(data)
 	case MsgDiscard:
+		s.noteClientActive()
 		err = s.handleDiscard(data)
 	case MsgReset:
 		err = s.handleReset(data)

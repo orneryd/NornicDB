@@ -270,6 +270,17 @@ func (l *transactionLifecycle) finishOperation() error {
 	return errTransactionTimedOut
 }
 
+// noteClientActive restarts the idle time of the open transaction, also while one of its
+// statements waits for the client. A transaction that ends is not touched: its rollback
+// starts only once the state says so.
+func (l *transactionLifecycle) noteClientActive() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if reporter, ok := l.executor.(transactionTerminationReporter); ok && l.state == transactionStateActive {
+		reporter.ClientActive()
+	}
+}
+
 // finishRun preserves the RUN-specific call site.
 func (l *transactionLifecycle) finishRun() error {
 	return l.finishOperation()

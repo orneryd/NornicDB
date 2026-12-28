@@ -309,6 +309,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     client takes to read an answer in an explicit transaction, as it already did in
     auto-commit.
   - The query result cache does not keep an answer that streams.
+- **A client that takes rows is not idle (N152-1223).** An explicit transaction was
+  ended by `NORNICDB_TRANSACTION_TIMEOUT` (30 s) while its client was still reading an
+  answer, and the `COMMIT` failed. The time now starts again with every `PULL` and
+  `DISCARD`, however few rows it takes, and with every batch of rows that one `PULL`
+  sends, also for an answer that is complete before the first row goes out, as after
+  `ORDER BY`. A client that stops reading is ended as before.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a

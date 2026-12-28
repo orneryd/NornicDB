@@ -1723,6 +1723,15 @@ func (e *DBQueryExecutor) TransactionTermination() *cypher.TransactionTerminatio
 	return nil
 }
 
+// ClientActive restarts the idle time of the open transaction.
+func (e *DBQueryExecutor) ClientActive() {
+	e.txMu.Lock()
+	defer e.txMu.Unlock()
+	if session, ok := e.txMgr.Get(e.txID); ok {
+		session.Executor.ClientActive()
+	}
+}
+
 func (e *DBQueryExecutor) CommitTransaction(ctx context.Context) error {
 	e.txMu.Lock()
 	txID := e.txID

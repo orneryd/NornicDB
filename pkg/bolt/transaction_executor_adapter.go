@@ -42,6 +42,12 @@ func (a *transactionalBoltQueryExecutorAdapter) TransactionTermination() *cypher
 	return a.executor.TransactionTermination()
 }
 
+// ClientActive restarts the idle time of the open transaction
+// (cypher.StorageExecutor.ClientActive).
+func (a *transactionalBoltQueryExecutorAdapter) ClientActive() {
+	a.executor.ClientActive()
+}
+
 // BeginTransaction preclaims adapter ownership so panic compensation can reach
 // a downstream transaction allocated before the panic.
 func (a *transactionalBoltQueryExecutorAdapter) BeginTransaction(ctx context.Context, _ map[string]any) error {

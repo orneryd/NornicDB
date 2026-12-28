@@ -114,6 +114,15 @@ func (s *Session) rollbackExplicitTransaction(reason transactionTerminalReason) 
 	return err
 }
 
+// noteClientActive tells the open transaction that its client takes or gives up rows:
+// with every PULL and DISCARD, whatever answer it is for, and with every batch of rows
+// that one PULL sends.
+func (s *Session) noteClientActive() {
+	if s.inTransaction {
+		s.txLifecycle.noteClientActive()
+	}
+}
+
 // markTransactionCleanupFailed suppresses teardown Flush and quarantines a raw
 // single-connection executor across subsequent sessions.
 func (s *Session) markTransactionCleanupFailed() {

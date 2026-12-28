@@ -6,10 +6,54 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/stretchr/testify/require"
 )
+
+// Every PULL and DISCARD is activity of the client, however few rows it takes and
+// whether the answer is still made or complete. Once the client stops, the timeout ends
+// the transaction.
+func TestSmallTakesAreNotIdle(t *testing.T) {
+	const timeout = time.Second
+	port := startIdleEndServer(t, timeout)
+	for _, query := range []string{"UNWIND range(1, 2500) AS i RETURN i", "UNWIND range(1, 2500) AS i RETURN i ORDER BY i"} {
+		for _, take := range []string{"PULL 20", "DISCARD 20"} {
+			t.Run(query+", "+take, func(t *testing.T) {
+				t.Parallel()
+				taken := "20 SUCCESS more"
+				if take == "DISCARD 20" {
+					taken = "0 SUCCESS more"
+				}
+				conn := openBoltTestConn(t, port)
+				beginExplicitTransaction(t, conn, nil)
+				require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, query))
+				for range 9 {
+					require.Equal(t, taken, openAnswerSay(t, conn, take))
+					time.Sleep(timeout / 4)
+				}
+				require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, "COMMIT"))
+
+				beginExplicitTransaction(t, conn, nil)
+				require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, query))
+				require.Equal(t, taken, openAnswerSay(t, conn, take))
+				time.Sleep(2 * timeout)
+				require.Contains(t, openAnswerSay(t, conn, "COMMIT"), "TransactionTimedOut")
+			})
+		}
+	}
+	// An older answer counts too, while a newer one is still made.
+	conn := openBoltTestConn(t, port)
+	beginExplicitTransaction(t, conn, nil)
+	require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, "UNWIND range(1, 900) AS i RETURN i"))
+	require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, "UNWIND range(1, 2500) AS i RETURN i"))
+	for range 9 {
+		require.Equal(t, "20 SUCCESS more", openAnswerSay(t, conn, "PULL 20 0"))
+		time.Sleep(timeout / 4)
+	}
+	require.Equal(t, "0 SUCCESS", openAnswerSay(t, conn, "COMMIT"))
+}
 
 // The rows that the client has taken do not count when it asks for another answer: what
 // is left has to fit, whether the answer was still made or complete.

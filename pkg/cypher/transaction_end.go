@@ -233,6 +233,22 @@ func (tx *runningTransaction) carryOutTermination(ctx context.Context, claimed b
 	}
 }
 
+// ClientActive restarts the idle time of the open transaction, whose client takes rows
+// of one of its answers, complete or still made: also when a statement of it waits for
+// the client. While one works, no idle time runs. A timeout that is due stands. It may
+// be called beside a running statement, but not beside the end of the transaction.
+func (e *StorageExecutor) ClientActive() {
+	if e == nil || e.txContext == nil || e.txContext.running == nil || e.txContext.running.end == nil {
+		return
+	}
+	tx := e.txContext.running
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if end := tx.end; end.ending == nil && !tx.terminated.Load() && time.Now().Before(end.idleDeadline) {
+		end.startIdleLocked()
+	}
+}
+
 // awaitClient tells the idle timeout that the owner's running statement waits
 // for the client to take its rows, or goes on. A nil transaction, or one
 // without an idle timeout, has nothing to tell.
