@@ -300,7 +300,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 		// paths, including unnamed connectors and mixed endpoint kinds.
 		// Endpoints themselves are bindings, not traversed relationships.
 		if len(parts) > 1 || where != "" && len(edgeEndpointVariables(body)) == 0 {
-			expanded, handled, err := e.pipelineApplyMatchProduct(ctx, current, parts, "")
+			expanded, handled, err := e.pipelineApplyMatchProduct(ctx, current, matchClauseShapeFor(ctx, "MATCH "+body))
 			if err != nil {
 				return nil, err
 			}

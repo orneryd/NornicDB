@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -14,7 +15,25 @@ import (
 // read other variables. Because WHERE keeps a row only when every conjunct is
 // true, filtering each variable's candidates by own[v] and the combinations
 // by rest gives the rows the whole clause gives.
+//
+// The statement keeps the split: callers only read it.
 func splitWhereByVariable(ctx context.Context, where string, variables []string) (own map[string]string, rest string) {
+	if where == "" {
+		return nil, ""
+	}
+	split := nameAnalysisFor(ctx, clauseAnalysisWhereByVariable, where, strings.Join(slices.Sorted(slices.Values(variables)), "\x00"), func(ctx context.Context) whereByVariable {
+		own, rest := readWhereByVariable(ctx, where, variables)
+		return whereByVariable{own: own, rest: rest}
+	})
+	return split.own, split.rest
+}
+
+type whereByVariable struct {
+	own  map[string]string
+	rest string
+}
+
+func readWhereByVariable(ctx context.Context, where string, variables []string) (own map[string]string, rest string) {
 	known := make(map[string]bool, len(variables))
 	for _, variable := range variables {
 		known[variable] = true

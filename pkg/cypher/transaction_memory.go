@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -235,9 +236,23 @@ func nonNegativeBytes(n int64) int64 {
 // transactionMemoryTracker is a running transaction's estimate: the bytes
 // its running statement holds and the bytes it reserved from its pools.
 type transactionMemoryTracker struct {
-	used          atomic.Int64
-	reserved      atomic.Int64
-	retained      int64 // storage-owned bytes between explicit statements; session-owned
+	// used is what the statement needs, and nothing else changes it: a nested
+	// execution takes it as its mark. held is what the statement could do without
+	// (hold); it lives as long as the prepared parts of an execution, not as long as
+	// a nested execution that took it. The limits and reserved are about both (total).
+	used     atomic.Int64
+	held     atomic.Int64
+	reserved atomic.Int64
+	retained int64 // storage-owned bytes between explicit statements; session-owned
+	// epoch counts the ends of what held counts: what was held before one is gone
+	// with it, and is not given back a second time. holders are what the executions
+	// hold in this one, and crowded is set once it had to go (letHeldGo). Guarded by
+	// mu.
+	epoch   uint64
+	holders []*heldMemory
+	crowded bool
+	// lettingGo makes who else is at the limit wait until the room is there.
+	lettingGo     sync.Mutex
 	limit         int64
 	databaseLimit int64
 	globalLimit   int64
@@ -391,6 +406,7 @@ func (t *transactionMemoryTracker) end() {
 	t.tracked = false
 	reserved := t.reserved.Swap(0)
 	t.used.Store(0)
+	t.nothingHeld()
 	t.retained = 0
 	t.statement = nil
 	t.mu.Unlock()
@@ -419,6 +435,7 @@ func (t *transactionMemoryTracker) settleStaged(staged int64) error {
 	t.mu.Lock()
 	reserved := t.reserved.Swap(staged)
 	t.used.Store(staged)
+	t.nothingHeld()
 	t.retained = staged
 	t.mu.Unlock()
 	if reserved > staged {
@@ -453,29 +470,37 @@ func (t *transactionMemoryTracker) fail(err error) error {
 // reserve covers used bytes with reservations from the database and global
 // pools: a chunk ahead when the pools have room, or exactly what is needed.
 func (t *transactionMemoryTracker) reserve(allocation int64) error {
+	pool, ok, limit, poolUsed := t.reserveUsed()
+	if !ok {
+		t.letHeldGo()
+		pool, ok, limit, poolUsed = t.reserveUsed()
+	}
+	if !ok {
+		return t.fail(memoryLimitExceededError(memoryPoolOutOfMemoryCode, allocation, limit, poolUsed, pool.setting))
+	}
+	return nil
+}
+
+func (t *transactionMemoryTracker) reserveUsed() (failed *memoryPool, ok bool, limit, used int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	need := t.used.Load() - t.reserved.Load()
+	need := t.total() - t.reserved.Load()
 	if need <= 0 {
-		return nil
+		return nil, true, 0, 0
 	}
 	chunk := need
 	if chunk < transactionMemoryReservationChunk {
 		chunk = transactionMemoryReservationChunk
 	}
-	pool, ok, limit, poolUsed := t.reservePools(chunk)
+	failed, ok, limit, used = t.reservePools(chunk)
 	if !ok && chunk > need {
-		pool, ok, limit, poolUsed = t.reservePools(need)
+		failed, ok, limit, used = t.reservePools(need)
 		chunk = need
 	}
-	if !ok {
-		t.mu.Unlock()
-		err := t.fail(memoryLimitExceededError(memoryPoolOutOfMemoryCode, allocation, limit, poolUsed, pool.setting))
-		t.mu.Lock()
-		return err
+	if ok {
+		t.reserved.Add(chunk)
 	}
-	t.reserved.Add(chunk)
-	return nil
+	return failed, ok, limit, used
 }
 
 func (t *transactionMemoryTracker) reservePools(n int64) (failed *memoryPool, ok bool, limit, used int64) {
@@ -507,7 +532,8 @@ func (s *memoryScope) knownLists() *transactionMemoryTracker {
 	return s.tracker
 }
 
-// mark is the scope's use now, for releaseSince.
+// mark is the scope's use now, for releaseSince, without what is held: a set-up may be
+// charged or go at any time, also on another goroutine.
 func (s *memoryScope) mark() int64 {
 	if s == nil {
 		return 0
@@ -515,13 +541,160 @@ func (s *memoryScope) mark() int64 {
 	return s.tracker.used.Load()
 }
 
-// releaseSince gives back what the scope took since mark.
+// releaseSince gives back what the scope took since mark and does not hold.
 func (s *memoryScope) releaseSince(mark int64) {
 	if s == nil {
 		return
 	}
-	if n := s.tracker.used.Load() - mark; n > 0 {
+	if n := s.mark() - mark; n > 0 {
 		s.give(n)
+	}
+}
+
+// total is what the limits look at. What changes one part reads the other afterwards, so
+// of two changes at once the later one sees both.
+func (t *transactionMemoryTracker) total() int64 {
+	return t.used.Load() + t.held.Load()
+}
+
+// roomToHold reports whether n bytes more leave half of limit free; 0 is no limit.
+func roomToHold(limit, used, n int64) bool {
+	return limit <= 0 || n <= limit/2-used
+}
+
+// hold charges n bytes for something holder's execution can do without. It is the one
+// question whether there is room for such a thing: it looks at the limits of the
+// transaction, the database and the server, and says no, taking nothing and failing
+// nobody, where one of them would be more than half used, and once what was held had
+// to go.
+func (t *transactionMemoryTracker) hold(holder *heldMemory, n int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	first := holder.tracker == nil
+	if !first && (holder.tracker != t || holder.epoch != t.epoch) || t.crowded || t.err() != nil || !roomToHold(t.limit, t.total(), n) {
+		return false
+	}
+	t.held.Add(n)
+	total := t.total()
+	need := max(total-t.reserved.Load(), 0)
+	room := roomToHold(t.limit, total, 0) && roomToHold(t.databaseLimit, t.database.pool.used.Load(), need) && roomToHold(t.globalLimit, transactionMemory.global.used.Load(), need)
+	if room && need > 0 {
+		if _, room, _, _ = t.reservePools(need); room {
+			t.reserved.Add(need)
+		}
+	}
+	if !room {
+		t.held.Add(-n)
+		return false
+	}
+	if first {
+		holder.tracker, holder.epoch = t, t.epoch
+		t.holders = append(t.holders, holder)
+	}
+	return true
+}
+
+// letGo gives back n bytes held since epoch, unless what they were part of has ended.
+func (t *transactionMemoryTracker) letGo(epoch uint64, n int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.epoch == epoch {
+		t.held.Add(-n)
+	}
+}
+
+// leave gives back all that holder has, and forgets it: an execution that has ended is
+// not kept by the statement around it.
+func (t *transactionMemoryTracker) leave(holder *heldMemory) {
+	t.letGo(holder.epoch, holder.bytes)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if index := slices.Index(t.holders, holder); index >= 0 {
+		t.holders = slices.Delete(t.holders, index, index+1)
+	}
+}
+
+// letHeldGo ends what the executions of the statement hold, for something it needs that
+// has reached a limit, and until the statement ends nothing is held again. The caller
+// looks at the limit once more. Whoever watches a limit of the statement may call it
+// while the statement runs, also on another goroutine, but holding no lock of a
+// tracker, a heldMemory or a pipelineRuns: a set-up in use goes after its row, on the
+// statement's own goroutine. Afterwards the tracker may serve another statement.
+func (t *transactionMemoryTracker) letHeldGo() {
+	t.lettingGo.Lock()
+	defer t.lettingGo.Unlock()
+	t.mu.Lock()
+	holders := t.holders
+	t.holders, t.crowded = nil, true
+	t.mu.Unlock()
+	for _, holder := range holders {
+		holder.end()
+	}
+}
+
+// nothingHeld begins another epoch: the caller, who has mu, ends all that is held.
+func (t *transactionMemoryTracker) nothingHeld() {
+	t.held.Store(0)
+	t.epoch++
+	t.holders, t.crowded = nil, false
+}
+
+// heldMemory is what one execution's plans hold, and the lists of the things that are
+// charged. It ends with the plans, in whatever way they end, or before that when the
+// statement needs the room. Something in use then is no longer charged, as if it had
+// been set up for the one use, and goes after it.
+type heldMemory struct {
+	mu      sync.Mutex
+	ended   bool
+	tracker *transactionMemoryTracker // of the first charge
+	epoch   uint64
+	bytes   int64
+	lists   []*pipelineRuns
+}
+
+// hold charges scope n bytes for a run of runs, if there is room; nothing is tracked
+// without a limit, and then there is always room.
+func (m *heldMemory) hold(scope *memoryScope, runs *pipelineRuns, n int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended {
+		return false
+	}
+	if scope == nil {
+		return true
+	}
+	if !scope.tracker.hold(m, n) {
+		return false
+	}
+	m.bytes += n
+	if !runs.listed {
+		runs.listed = true
+		m.lists = append(m.lists, runs)
+	}
+	return true
+}
+
+// letGo gives n held bytes back, unless all of them are.
+func (m *heldMemory) letGo(n int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.ended && m.tracker != nil {
+		m.bytes -= n
+		m.tracker.letGo(m.epoch, n)
+	}
+}
+
+func (m *heldMemory) end() {
+	m.mu.Lock()
+	lists := m.lists
+	m.lists, m.ended = nil, true
+	if m.tracker != nil {
+		m.tracker.leave(m)
+	}
+	m.tracker, m.bytes = nil, 0
+	m.mu.Unlock()
+	for _, runs := range lists {
+		runs.close()
 	}
 }
 
@@ -562,21 +735,24 @@ func (s *memoryScope) add(n, allocation int64) error {
 	if err := t.err(); err != nil {
 		return err
 	}
-	var used int64
 	for {
 		previous := t.used.Load()
-		if n <= 0 || previous < 0 || n > math.MaxInt64-previous {
+		if held := t.held.Load(); n <= 0 || previous < 0 || n > math.MaxInt64-previous-held {
 			return t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, previous, transactionMemoryMaxSetting))
 		}
-		used = previous + n
-		if t.used.CompareAndSwap(previous, used) {
+		if t.used.CompareAndSwap(previous, previous+n) {
 			break
 		}
 	}
-	if t.limit > 0 && used > t.limit {
-		return t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, used-n, transactionMemoryMaxSetting))
+	total := t.total()
+	if t.limit > 0 && total > t.limit {
+		t.letHeldGo()
+		total = t.total()
 	}
-	if used > t.reserved.Load() {
+	if t.limit > 0 && total > t.limit {
+		return t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, total-n, transactionMemoryMaxSetting))
+	}
+	if total > t.reserved.Load() {
 		return t.reserve(allocation)
 	}
 	return nil
@@ -670,7 +846,7 @@ func (a *memoryAccount) refill(n int64) error {
 		ahead = memoryAccountChunk
 	}
 	if limit := a.scope.tracker.limit; limit > 0 {
-		if room := limit - a.scope.tracker.used.Load() - need; ahead > room {
+		if room := limit - a.scope.tracker.total() - need; ahead > room {
 			ahead = max(room, 0)
 		}
 	}

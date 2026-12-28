@@ -63,8 +63,38 @@ func deferredExpressionValue(ctx context.Context, evaluate func(context.Context)
 	})
 }
 
+// operandContext is the context of one evaluation of an operand: it keeps the
+// operand's errors apart, and is its parent for everything else.
+type operandContext struct {
+	context.Context
+	failure expressionFailure
+}
+
+func (c *operandContext) Value(key any) any {
+	if _, own := key.(expressionOperandFailureKey); own {
+		return &c.failure
+	}
+	return c.Context.Value(key)
+}
+
+// statementPart is ctx without the operands it is evaluated for: what is the same
+// for every row that reaches the same place of a statement. It is also without the
+// values of the row, which a body replaces with its own.
+func statementPart(ctx context.Context) context.Context {
+	for {
+		switch layer := ctx.(type) {
+		case *operandContext:
+			ctx = layer.Context
+		case *valueBindingsContext:
+			ctx = layer.Context
+		default:
+			return ctx
+		}
+	}
+}
+
 func deferredExpressionResult(ctx context.Context, evaluate func(context.Context) (interface{}, bool, error)) (interface{}, bool, error) {
-	ctx = context.WithValue(ctx, expressionOperandFailureKey{}, &expressionFailure{})
+	ctx = &operandContext{Context: ctx}
 	value, ok, err := evaluate(ctx)
 	if err == nil {
 		err = getExpressionFailure(ctx)

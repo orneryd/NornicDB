@@ -170,7 +170,7 @@ func staticWriteItemTokenError(ctx context.Context, clause pipelineClause, scope
 		if actions := clause.text[set:]; !strings.ContainsAny(actions, ":[=") && !mentionsNonEntity(actions, scope) {
 			return nil // the pattern's labels aren't items
 		}
-		actions := splitMergeClauseActions(ctx, pipelineClauseBody(clause.text, "MERGE"), nil)
+		actions := mergeActionsFor(ctx, clause.text)
 		if err := staticSetItemsTokenError(ctx, mergeActionAssignments(actions.onCreate), scope); err != nil {
 			return err
 		}
