@@ -104,6 +104,8 @@ func (c *retainedPredicateContext) Value(key any) any {
 		rowFallbackExpressionKey, ctxKeyTxStorageType, compositeStatementKey, retrievalExecutorKey,
 		queryprofile.ObserverKey, profileRuntimeFrameKey:
 		return c.Context.Value(key)
+	case listExpressionMemoryKey:
+		return nil // a search runs its filters side by side: each evaluation has lists of its own
 	}
 	return c.compiling.Value(key)
 }

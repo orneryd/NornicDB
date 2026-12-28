@@ -562,10 +562,9 @@ func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeSh
 	}
 	// The candidates and the set that drops duplicates count while the
 	// semi-join runs (#1343).
-	memory := memoryScopeFromContext(ctx)
-	mark := memory.mark()
-	defer memory.releaseSince(mark)
-	if err := memory.grow(int64(len(nodes)) * (entityReferenceBytes + mapEntryBytes + stringHeaderBytes)); err != nil {
+	mark := markMemory(ctx)
+	defer mark.giveBack()
+	if err := mark.memory.grow(int64(len(nodes)) * (entityReferenceBytes + mapEntryBytes + stringHeaderBytes)); err != nil {
 		recordExpressionFailure(ctx, err)
 		return 0, true
 	}

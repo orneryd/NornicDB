@@ -174,7 +174,9 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 					continue
 				}
 				constraint := staged[nodePropertyKey{label: label, property: propName}]
-				if _, err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil {
+				// Nodes that share a value under an accepted definition are all filed as its
+				// holders, as at any other start.
+				if _, err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil && ctx.Value(acceptedDefinitionKey{}) == nil {
 					violation = localizedError(localization.StorageValidationRefreshUniqueFailed(err), err)
 					return violation
 				}
@@ -323,7 +325,7 @@ func validateUniqueConstraintOnCreationWithEngine(ctx context.Context, engine En
 			return err
 		} else if found {
 			message := localization.StorageValidationNodeUniqueDuplicate(string(existingNodeID), string(node.ID), property, value)
-			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, nil)
+			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, &sharedValueError{string(existingNodeID), string(node.ID)})
 		}
 
 	}
@@ -338,6 +340,7 @@ func validateNodeKeyConstraintOnCreationWithEngine(ctx context.Context, engine E
 	}
 
 	seen := make(constraintCreationValues)
+	var duplicate error // of an accepted definition, whose other nodes may still miss a property
 
 	nodes, err := constraintCreationNodes(ctx, engine, c.Label)
 	if err != nil {
@@ -377,12 +380,18 @@ func validateNodeKeyConstraintOnCreationWithEngine(ctx context.Context, engine E
 			if c.Type == ConstraintUnique {
 				message = localization.StorageValidationNodeCompositeKeyExisting(c.Properties, values, existingID)
 			}
-			return newLocalizedConstraintViolation(c.Type, c.Label, c.Properties, message, nil)
+			violation := newLocalizedConstraintViolation(c.Type, c.Label, c.Properties, message, &sharedValueError{existingID, string(node.ID)})
+			if ctx.Value(acceptedDefinitionKey{}) == nil {
+				return violation
+			}
+			if duplicate == nil {
+				duplicate = violation
+			}
 		}
 
 	}
 
-	return nil
+	return duplicate
 }
 
 // validateExistenceConstraintOnCreation checks all existing nodes have the required property.

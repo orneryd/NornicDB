@@ -77,13 +77,18 @@ func readNodeIndex(ctx context.Context, engine storage.Engine, schema *storage.S
 	case read.composite != nil:
 		ids, answered, err = schema.CompositeIndexLookupAvailable(ctx, read.composite, values, read.full)
 	case read.unique:
-		// No second committed node has the value of a registered holder; a
-		// miss is an answer only once all values are registered.
+		// A miss is an answer only once all values are registered. A holder is one only
+		// if it is the only one: a store can hold two nodes with a value that an earlier
+		// version did not see as equal. The index lists them all; while it cannot answer,
+		// the registered holder does.
 		holder, found, _, complete, lookupErr := schema.LookupUniqueConstraintValue(ctx, read.label, read.property, values[0])
-		if found {
+		if err = lookupErr; err == nil && found && !complete {
+			ids, answered, err = schema.PropertyIndexLookupAvailable(ctx, read.label, read.property, values[0])
+		}
+		if found && !answered {
 			ids = []storage.NodeID{holder}
 		}
-		answered, err = found || complete, lookupErr
+		answered = found || complete
 	default:
 		ids, answered, err = schema.PropertyIndexLookupAvailable(ctx, read.label, read.property, values[0])
 	}

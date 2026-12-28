@@ -95,24 +95,19 @@ func attemptedRead[T any](ctx context.Context, read func(context.Context) (T, bo
 // ordered read before the index changed under it, and an answer that the check of the
 // transaction does not accept.
 type readAccount struct {
-	memory  *memoryScope
-	taken   int64
-	lists   *listExpressionMemory // of the expression that the read is a part of, if any
-	listed  int
+	memoryMark
 	profile *profileRuntimeCollector
 	seen    profileRows
 }
 
 func openReadAccount(ctx context.Context) readAccount {
-	account := readAccount{memory: memoryScopeFromContext(ctx), profile: profileRuntimeFromContext(ctx)}
-	account.lists, _ = ctx.Value(listExpressionMemoryKey{}).(*listExpressionMemory)
-	account.taken, account.listed, account.seen = account.memory.mark(), account.lists.mark(), account.profile.rowsUntilNow()
+	account := readAccount{memoryMark: markMemory(ctx), profile: profileRuntimeFromContext(ctx)}
+	account.seen = account.profile.rowsUntilNow()
 	return account
 }
 
 func (a readAccount) giveBack() {
-	a.lists.release(a.listed) // first, or the expression would give the same back again
-	a.memory.releaseSince(a.taken)
+	a.memoryMark.giveBack()
 	a.profile.forgetRowsSince(a.seen)
 }
 

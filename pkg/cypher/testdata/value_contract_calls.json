@@ -918,6 +918,24 @@
     "reason": "Range membership verifies exact Cypher equality after interpreting the probe as an integer candidate. This preserves equality with the materialized list when conversion loses precision or changes the numeric value."
   },
   {
+    "id": "relationship_merge_identity.go:normalizeRelationshipMergeIdentityValue:temporalIdentityParts:1",
+    "file": "relationship_merge_identity.go",
+    "caller": "normalizeRelationshipMergeIdentityValue",
+    "callee": "temporalIdentityParts",
+    "contract": "cypherValueEqualityContract",
+    "line": 0,
+    "reason": "Predicate or lookup equality: equal civil overlap datetimes must match, including nested values and MATCH/CREATE candidates."
+  },
+  {
+    "id": "relationship_merge_temporal_test.go:TestRelationshipMergeEqualityFollowsCypher:cypherEquality:1",
+    "file": "relationship_merge_temporal_test.go",
+    "caller": "TestRelationshipMergeEqualityFollowsCypher",
+    "callee": "cypherEquality",
+    "contract": "three-valued equality adapter",
+    "line": 0,
+    "reason": "Regression or allocation probe exercises this explicitly selected contract."
+  },
+  {
     "id": "row_expression.go:compareCypherOrderedValues:compareTemporalOrdering:1",
     "file": "row_expression.go",
     "caller": "compareCypherOrderedValues",
