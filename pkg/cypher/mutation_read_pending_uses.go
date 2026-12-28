@@ -215,7 +215,7 @@ func (run *mutationDerivedRun) activateRemainingPending(ctx context.Context) err
 			if use.direct || use.derived {
 				continue
 			}
-			if err := run.pending.ActivateDirect(ctx, use.handle); err != nil {
+			if err := run.pending.PreservePendingRead(ctx, use.handle); err != nil {
 				return err
 			}
 			use.direct = true

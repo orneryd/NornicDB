@@ -819,6 +819,24 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
+    "id": "mutation_read_count_facts.go:*mutationDerivedCountRead.compare:cypherValueEquals:1",
+    "file": "mutation_read_count_facts.go",
+    "caller": "*mutationDerivedCountRead.compare",
+    "callee": "cypherValueEquals",
+    "contract": "equality adapter",
+    "line": 0,
+    "reason": "Compares the observed and replayed scalar subquery results under Cypher value equality when the numeric fast path does not apply."
+  },
+  {
+    "id": "mutation_read_facts.go:*mutationDerivedRun.finish:cypherValueEquals:1",
+    "file": "mutation_read_facts.go",
+    "caller": "*mutationDerivedRun.finish",
+    "callee": "cypherValueEquals",
+    "contract": "equality adapter",
+    "line": 0,
+    "reason": "Certifies a selected aggregate result against replay using Cypher value equality after handling paired nulls and the numeric fast path."
+  },
+  {
     "id": "operators.go:*StorageExecutor.evaluateComparisonExpr:cypherEquality:1",
     "file": "operators.go",
     "caller": "*StorageExecutor.evaluateComparisonExpr",

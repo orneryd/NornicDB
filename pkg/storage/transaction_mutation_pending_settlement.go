@@ -20,6 +20,16 @@ func (session *MutationPendingSession) checkedUseLocked(ctx context.Context, han
 // captured decision installs the canonical COMMIT guard and does not return
 // ErrConflict early. Later derived resolution cannot remove this activation.
 func (session *MutationPendingSession) ActivateDirect(ctx context.Context, handle MutationPendingUse) error {
+	return session.activateDirect(ctx, handle, true)
+}
+
+// PreservePendingRead retains the original guard for an uncertified use.
+// A hand-out the canonical row filter already dropped has no guard to retain.
+func (session *MutationPendingSession) PreservePendingRead(ctx context.Context, handle MutationPendingUse) error {
+	return session.activateDirect(ctx, handle, false)
+}
+
+func (session *MutationPendingSession) activateDirect(ctx context.Context, handle MutationPendingUse, restoreDropped bool) error {
 	tx := session.tx
 	if err := session.lock(ctx); err != nil {
 		return err
@@ -35,8 +45,12 @@ func (session *MutationPendingSession) ActivateDirect(ctx context.Context, handl
 	if use.state == mutationPendingDirect {
 		return nil
 	}
-	use.state = mutationPendingDirect
 	observation := handle.binding.observation
+	if !restoreDropped && observation.marker.state == readDropped {
+		use.state = mutationPendingDiscarded
+		return nil
+	}
+	use.state = mutationPendingDirect
 	if !observation.own && !use.settled {
 		// A row may have dropped its legacy handout after producing a scalar.
 		// Its later actual direct consumption restores the native source guard;

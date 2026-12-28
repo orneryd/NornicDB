@@ -94,6 +94,7 @@ const (
 	mutationPendingUnresolved uint8 = iota
 	mutationPendingDirect
 	mutationPendingDerived
+	mutationPendingDiscarded
 )
 
 // MutationPendingUse is one potential compiler site of an admitted binding.
@@ -461,7 +462,8 @@ func (session *MutationPendingSession) unresolvedLocked() error {
 			continue
 		} // unadmitted delivery retains the legacy guard
 		for _, use := range observation.binding.uses {
-			if use.state == mutationPendingUnresolved {
+			if use.state == mutationPendingUnresolved ||
+				use.state == mutationPendingDiscarded && observation.marker.state != readDropped {
 				return fmt.Errorf("unresolved mutation read use: %w", ErrInvalidData)
 			}
 		}
@@ -495,8 +497,9 @@ func (source *MutationPendingSource) DeferPopulation(ctx context.Context) (bool,
 }
 
 // KeepLegacyNoAdvance retires only domain bookkeeping when the canonical
-// native cut has not advanced and every admitted potential site has been made
-// a direct native obligation. false requests normal fresh-cut certification.
+// native cut has not advanced and every admitted potential site is either a
+// direct obligation or belongs to a discarded hand-out. A false result
+// requests normal fresh-cut certification.
 // A later write-authority advance invalidates this decision at native End.
 func (source *MutationPendingSource) KeepLegacyNoAdvance(ctx context.Context) (bool, error) {
 	session := source.session
@@ -518,6 +521,9 @@ func (source *MutationPendingSource) KeepLegacyNoAdvance(ctx context.Context) (b
 			continue
 		}
 		for _, use := range observation.binding.uses {
+			if use.state == mutationPendingDiscarded && observation.marker.state == readDropped {
+				continue
+			}
 			if use.state != mutationPendingDirect {
 				return false, ErrInvalidData
 			}
