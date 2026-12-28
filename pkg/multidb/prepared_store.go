@@ -210,27 +210,53 @@ func (m *DatabaseManager) graphStoreLocked(name string) (storage.Engine, error) 
 	return m.storeForDatabaseInfoLocked(m.databases[name])
 }
 
-// BackgroundGraphStore returns the physical owner of an already-qualified
-// node. An unavailable dedicated database cannot fall back to the shared root.
+// BackgroundGraphStore returns the physical owner of an already-qualified node, for work on
+// it. A stopped database has none (ErrDatabaseOffline), whether its store is its own or the
+// shared one. An unavailable dedicated database cannot fall back to the shared root.
 func (m *DatabaseManager) BackgroundGraphStore(name string) (storage.Engine, error) {
+	return m.physicalGraphStore(name, false)
+}
+
+// OpenGraphStore is BackgroundGraphStore, but also returns the store of a stopped
+// database, which stays open. It is for the upkeep of what is derived from the nodes, not
+// for work on them.
+func (m *DatabaseManager) OpenGraphStore(name string) (storage.Engine, error) {
+	return m.physicalGraphStore(name, true)
+}
+
+// physicalGraphStore tells a database that can't be used now, because it is stopped or its
+// store is not open (ErrDatabaseOffline), from one that is not in the catalog or is being
+// dropped: its nodes are gone (storage.ErrNotFound).
+func (m *DatabaseManager) physicalGraphStore(name string, stopped bool) (storage.Engine, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	info := m.databases[name]
-	if info != nil && info.IsolatedStoreID != "" {
-		if m.pendingDrops[name] || info.Status != "online" {
-			return nil, storage.ErrNotFound
-		}
-		if engine, err := m.storeForDatabaseInfoLocked(info); err == nil {
-			return engine, nil
-		}
+	switch {
+	case info == nil || m.pendingDrops[name]:
 		return nil, storage.ErrNotFound
+	case !stopped && !info.online():
+		return nil, ErrDatabaseOffline
 	}
-	return m.inner, nil
+	return m.storeForDatabaseInfoLocked(info)
 }
+
+// online reports whether the database is started, so that queries and background work may
+// use its nodes.
+func (info *DatabaseInfo) online() bool { return info.Status == "online" }
 
 // ActiveDedicatedGraphStores snapshots online dedicated owners without keeping
 // the catalog locked during storage reads or provider calls.
 func (m *DatabaseManager) ActiveDedicatedGraphStores() []storage.Engine {
+	return m.dedicatedGraphStores(false)
+}
+
+// OpenDedicatedGraphStores also has the stores of stopped databases, which stay open. It
+// is for the upkeep of what is derived from their nodes, not for work on the nodes.
+func (m *DatabaseManager) OpenDedicatedGraphStores() []storage.Engine {
+	return m.dedicatedGraphStores(true)
+}
+
+func (m *DatabaseManager) dedicatedGraphStores(stopped bool) []storage.Engine {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if len(m.isolatedStores) == 0 {
@@ -238,7 +264,7 @@ func (m *DatabaseManager) ActiveDedicatedGraphStores() []storage.Engine {
 	}
 	var names []string
 	for name, info := range m.databases {
-		if info != nil && info.IsolatedStoreID != "" && info.Status == "online" && !m.pendingDrops[name] {
+		if info != nil && info.IsolatedStoreID != "" && (stopped || info.online()) && !m.pendingDrops[name] {
 			names = append(names, name)
 		}
 	}

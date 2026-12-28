@@ -64,6 +64,9 @@
 - id: server.embedding_worker_triggered
   description: Confirmación del inicio del procesamiento de incrustaciones.
   other: Procesador de incrustaciones activado; los nodos se procesarán en segundo plano
+- id: server.embedding_paused
+  description: Respuesta cuando un administrador ha pausado la incrustación automática.
+  other: La incrustación automática está en pausa; los nodos pendientes se incrustarán cuando se reanude
 - id: server.retention_policy_deleted
   description: Confirmación después de eliminar una directiva de retención.
   other: eliminada

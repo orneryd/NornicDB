@@ -27,7 +27,7 @@ func embedDocumentPropertyBatchFallback(
 	for i := range fallbackTexts {
 		result, err := provider.EmbedDocumentPropertyChunks(ctx, fallbackTexts[i], properties[i], maxTokens, overlap)
 		if err != nil {
-			return nil, err
+			return answered(results, err), err
 		}
 		results[i] = result
 	}
