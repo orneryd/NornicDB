@@ -3,11 +3,83 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestMutationReadPhaseChargesOnlyChangedStagedImages(t *testing.T) {
+	ctx := t.Context()
+	tx := beginAdjacencyTransaction(t, newTestEngine(t), false)
+	for i := range 64 {
+		_, err := tx.CreateNode(ctx, &Node{ID: NodeID(fmt.Sprintf("test:node-%d", i)), Labels: []string{"Staged"}})
+		require.NoError(t, err)
+	}
+	var charged int64
+	reserve := func(bytes int64) error { charged += bytes; return nil }
+	release := func(bytes int64) { charged -= bytes }
+	phase, err := tx.CaptureMutationReadPhase(ctx, []string{}, []string{}, reserve, release)
+	require.NoError(t, err)
+	defer phase.Close()
+	require.Less(t, charged, int64(1024), "capture must not copy the 64 unchanged staged nodes")
+
+	node, err := tx.GetNode(ctx, "test:node-0")
+	require.NoError(t, err)
+	node.Labels = []string{"Changed"}
+	require.NoError(t, tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+	require.Less(t, charged, int64(2048), "one replacement retains one historical image")
+
+	require.NoError(t, tx.WithMutationReadComparison(ctx, reserve, release, func(comparison *MutationReadComparison) error {
+		return comparison.WithPhase(ctx, phase, func(reader *BadgerTransaction) error {
+			nodes, err := reader.GetNodesByLabel(ctx, "Staged")
+			require.NoError(t, err)
+			require.Len(t, nodes, 64)
+			return nil
+		})
+	}))
+	phase.Close()
+	require.Zero(t, charged)
+}
+
+func TestMutationReadPhaseKeepsRecreatedEdgeTombstone(t *testing.T) {
+	ctx := t.Context()
+	fixture := newTwoNodeNamespaceTransactionFixture(t)
+	edge := &Edge{ID: "test:replacement", StartNode: "test:a", EndNode: "test:b", Type: "R"}
+	require.NoError(t, fixture.engine.CreateEdge(ctx, edge))
+	tx := fixture.begin(t)
+	before, err := tx.CaptureMutationReadPhase(ctx, []string{}, []string{}, nil, nil)
+	require.NoError(t, err)
+	defer before.Close()
+	require.NoError(t, tx.DeleteEdge(ctx, edge.ID))
+	deleted, err := tx.CaptureMutationReadPhase(ctx, []string{}, []string{}, nil, nil)
+	require.NoError(t, err)
+	defer deleted.Close()
+	edge.Type = "Replacement"
+	require.NoError(t, tx.CreateEdge(ctx, edge))
+	after, err := tx.CaptureMutationReadPhase(ctx, []string{}, []string{}, nil, nil)
+	require.NoError(t, err)
+	defer after.Close()
+	require.NoError(t, tx.WithMutationReadComparison(ctx, nil, nil, func(comparison *MutationReadComparison) error {
+		for _, tc := range []struct {
+			phase *MutationReadPhase
+			kind  string
+		}{{before, "R"}, {deleted, ""}, {after, "Replacement"}} {
+			require.NoError(t, comparison.WithPhase(ctx, tc.phase, func(reader *BadgerTransaction) error {
+				got, err := reader.GetEdge(ctx, edge.ID)
+				if tc.kind == "" {
+					require.ErrorIs(t, err, ErrNotFound)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, tc.kind, got.Type)
+				}
+				return nil
+			}))
+		}
+		return nil
+	}))
+}
 
 func TestMutationReadComparisonKeepsOneCommittedCut(t *testing.T) {
 	for _, buffered := range []bool{false, true} {
@@ -422,11 +494,10 @@ func TestMutationReadPhaseSelectedTypedListBudget(t *testing.T) {
 		}
 		return nil
 	}, func(int64) {})
-	if phase != nil {
-		phase.Close()
-	}
+	require.NoError(t, err, "marking a phase does not copy an unchanged staged image")
+	defer phase.Close()
+	err = tx.DeleteGraphNode(ctx, "test:vector", CascadeEdges)
 	require.ErrorIs(t, err, refused)
-	require.Nil(t, phase)
 	require.GreaterOrEqual(t, requested, int64(1<<20), "selected typed list backing is owned by the phase")
 	require.Error(t, tx.Commit(), "ignoring a refused phase must not publish its earlier create")
 	_, err = engine.GetNode(ctx, "test:vector")

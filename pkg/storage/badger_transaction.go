@@ -1015,6 +1015,9 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	}
 
 	// Track for read-your-writes and constraint validation
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, false, false); err != nil {
+		return "", err
+	}
 	nodeCopy := copyNode(node)
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
@@ -1215,6 +1218,9 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// relationships stored at it then.
 
 	// Track for read-your-writes
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, false, false); err != nil {
+		return err
+	}
 	chunks := oldNode.ChunkEmbeddings
 	if !carriedVectors {
 		chunks = copyChunkVectors(node.ChunkEmbeddings)
@@ -1416,31 +1422,6 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 	return edges, err
 }
 
-// bufferRemoveEdgeBookkeepingBuffered buffers an edge's primary-key and index
-// deletions, marks it deleted, removes it from the pending set, and adjusts the
-// per-type counter, for each relationship a node delete cascades
-// (incidentEdgesLocked): committed, buffered or staged (#741) alike. The
-// delete's operation records the relationship (its DeletedEdgeFacts) for the
-// positional counters, which the commit derives.
-func (tx *BadgerTransaction) bufferRemoveEdgeBookkeepingBuffered(edge *Edge) {
-	tx.bufferDelete(edgeKey(edge.ID))
-	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
-		tx.bufferDelete(outKey)
-	}
-	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
-		tx.bufferDelete(inKey)
-	}
-	if typeKey := tx.engine.edgeTypeIndexKeyStringLookup(edge.Type, edge.ID); typeKey != nil {
-		tx.bufferDelete(typeKey)
-	}
-	tx.bufferDeleteEdgeBetweenIndexes(edge)
-
-	tx.deletedEdges[edge.ID] = struct{}{}
-	tx.removePendingEdgeLocked(edge.ID)
-
-	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, -1)
-}
-
 // DeleteGraphNode stages node deletion using the selected relationship policy.
 // CascadeEdges removes all incident relationships. RejectConnected defers the
 // connectivity check until commit so later clauses may remove relationships.
@@ -1501,6 +1482,9 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 		}
 	}
 
+	if err := tx.beforeMutationPhaseNodeChangeLocked(nodeID, true, mode == RejectConnected); err != nil {
+		return err
+	}
 	if mode == RejectConnected {
 		if tx.connectedDeletes == nil {
 			tx.connectedDeletes = make(map[NodeID]*Node)
@@ -1874,6 +1858,9 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, 1)
 
 	// Track for read-your-writes
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edge.ID, false); err != nil {
+		return err
+	}
 	edgeCopy := copyEdge(edge)
 	delete(tx.deletedEdges, edge.ID)
 	tx.setPendingEdgeLocked(edgeCopy)
@@ -2045,6 +2032,9 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 	}
 
 	// Track for read-your-writes.
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edge.ID, false); err != nil {
+		return err
+	}
 	edgeCopy := copyEdge(edge)
 	tx.setPendingEdgeLocked(edgeCopy)
 	tx.bufferEdgeReplacementCountDeltasLocked(oldEdge, edge)
@@ -2155,6 +2145,9 @@ func (tx *BadgerTransaction) DeleteEdge(ctx context.Context, edgeID EdgeID) erro
 	}
 
 	// Track deletion
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edgeID, true); err != nil {
+		return err
+	}
 	tx.removePendingEdgeLocked(edgeID)
 	tx.deletedEdges[edgeID] = struct{}{}
 

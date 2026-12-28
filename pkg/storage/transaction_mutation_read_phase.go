@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"iter"
 	"strings"
 	"sync"
 	"unsafe"
@@ -22,26 +23,39 @@ type MutationReadPhase struct {
 	owner          *BadgerTransaction
 	previous, next *MutationReadPhase
 	namespace      string
-	nodes          map[NodeID]*Node
-	edges          map[EdgeID]*Edge
-	deletedNodes   map[NodeID]struct{}
-	deletedEdges   map[EdgeID]struct{}
-	connected      map[NodeID]*Node
+	nodeProperties []string
+	edgeProperties []string
+	nodes          mutationPhaseChanges[NodeID, *Node]
+	edges          mutationPhaseChanges[EdgeID, *Edge]
+	deletedNodes   mutationPhaseChanges[NodeID, struct{}]
+	deletedEdges   mutationPhaseChanges[EdgeID, struct{}]
+	connected      mutationPhaseChanges[NodeID, *Node]
 	bytes          int64
+	reserve        func(int64) error
 	release        func(int64)
 }
 
-// CaptureMutationReadPhase captures the transaction's OWN image projections.
+type mutationPhaseOverlay struct {
+	nodes        map[NodeID]*Node
+	edges        map[EdgeID]*Edge
+	deletedNodes map[NodeID]struct{}
+	deletedEdges map[EdgeID]struct{}
+	connected    map[NodeID]*Node
+}
+
+// CaptureMutationReadPhase marks the transaction's current OWN state. Only
+// overwritten entries need private projections before a comparison occurs;
+// entries unchanged since capture still belong to the transaction.
 // Nil properties request the complete property image; an empty non-nil slice
 // requests headers. Embedding vectors are not part of this query projection.
 // Visibility-filtered engines retain complete properties for native visibility
 // policy. Every touched OWN identity keeps its header even when its labels or
 // type do not match a query, so it still shadows the committed candidate.
 //
-// reserve must reserve the reported retained bytes before allocation; release
-// returns them exactly once on Close or native transaction close. Callbacks
-// run under the native mutex and must not call the transaction. For example,
-// a statement-owned metadata lease can supply its grow and give operations.
+// reserve must reserve the phase header and each retained prior image before
+// allocation. A failed reservation aborts the transaction. release returns
+// the retained bytes exactly once on phase or transaction close. Callbacks
+// run under the native mutex and must not call the transaction.
 func (tx *BadgerTransaction) CaptureMutationReadPhase(ctx context.Context, nodeProperties, edgeProperties []string, reserve func(int64) error, release func(int64)) (*MutationReadPhase, error) {
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return nil, err
@@ -54,74 +68,200 @@ func (tx *BadgerTransaction) CaptureMutationReadPhase(ctx context.Context, nodeP
 		nodeProperties, edgeProperties = nil, nil
 	}
 	bytes := int64(unsafe.Sizeof(MutationReadPhase{}))
-	bytes += mutationPhaseMapBytes[*Node](len(tx.pendingNodes)) + mutationPhaseMapBytes[*Edge](len(tx.pendingEdges)) + mutationPhaseMapBytes[struct{}](len(tx.deletedNodes)) + mutationPhaseMapBytes[struct{}](len(tx.deletedEdges)) + mutationPhaseMapBytes[*Node](len(tx.connectedDeletes))
-	for _, node := range tx.pendingNodes {
-		bytes += mutationPhaseNodeBytes(node, nodeProperties)
-	}
-	for _, edge := range tx.pendingEdges {
-		bytes += mutationPhaseEdgeBytes(edge, edgeProperties)
-	}
-	for _, node := range tx.connectedDeletes {
-		bytes += mutationPhaseNodeBytes(node, nodeProperties)
-	}
-	// Tombstone IDs get private backing: later OWN recreation may otherwise
-	// remove the originating map key while this older phase still needs it.
-	for id := range tx.deletedNodes {
-		bytes += int64(len(id))
-	}
-	for id := range tx.deletedEdges {
-		bytes += int64(len(id))
+	for _, properties := range [][]string{nodeProperties, edgeProperties} {
+		bytes += int64(len(properties)) * int64(unsafe.Sizeof(""))
+		for _, name := range properties {
+			bytes += int64(len(name))
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if reserve != nil {
 		if err := reserve(bytes); err != nil {
-			// A refused metadata lease cannot leave a client free to publish
-			// earlier writes after ignoring the observation failure.
-			if cleanup := tx.abortMutationReadLocked(err); cleanup != nil {
-				return nil, errors.Join(err, cleanup)
-			}
-			return nil, err
+			return nil, errors.Join(err, tx.abortMutationReadLocked(err))
 		}
 	}
-	phase := &MutationReadPhase{owner: tx, namespace: tx.namespace, bytes: bytes, release: release}
-	if len(tx.pendingNodes) != 0 {
-		phase.nodes = make(map[NodeID]*Node, len(tx.pendingNodes))
-		for id, node := range tx.pendingNodes {
-			phase.nodes[id] = mutationPhaseNode(node, nodeProperties)
-		}
-	}
-	if len(tx.pendingEdges) != 0 {
-		phase.edges = make(map[EdgeID]*Edge, len(tx.pendingEdges))
-		for id, edge := range tx.pendingEdges {
-			phase.edges[id] = mutationPhaseEdge(edge, edgeProperties)
-		}
-	}
-	if len(tx.deletedNodes) != 0 {
-		phase.deletedNodes = make(map[NodeID]struct{}, len(tx.deletedNodes))
-		for id := range tx.deletedNodes {
-			phase.deletedNodes[NodeID(strings.Clone(string(id)))] = struct{}{}
-		}
-	}
-	if len(tx.deletedEdges) != 0 {
-		phase.deletedEdges = make(map[EdgeID]struct{}, len(tx.deletedEdges))
-		for id := range tx.deletedEdges {
-			phase.deletedEdges[EdgeID(strings.Clone(string(id)))] = struct{}{}
-		}
-	}
-	if len(tx.connectedDeletes) != 0 {
-		phase.connected = make(map[NodeID]*Node, len(tx.connectedDeletes))
-		for id, node := range tx.connectedDeletes {
-			phase.connected[id] = mutationPhaseNode(node, nodeProperties)
-		}
-	}
+	phase := &MutationReadPhase{owner: tx, namespace: tx.namespace, bytes: bytes, reserve: reserve, release: release}
+	phase.nodeProperties = cloneMutationPhaseProperties(nodeProperties)
+	phase.edgeProperties = cloneMutationPhaseProperties(edgeProperties)
 	phase.next = tx.mutationReadPhases
 	if phase.next != nil {
 		phase.next.previous = phase
 	}
 	tx.mutationReadPhases = phase
 	return phase, nil
+}
+
+func cloneMutationPhaseProperties(properties []string) []string {
+	if properties == nil {
+		return nil
+	}
+	names := make([]string, len(properties))
+	for i, name := range properties {
+		names[i] = strings.Clone(name)
+	}
+	return names
+}
+
+func (phase *MutationReadPhase) grow(bytes int64) error {
+	if phase.reserve != nil {
+		if err := phase.reserve(bytes); err != nil {
+			return err
+		}
+	}
+	phase.bytes += bytes
+	return nil
+}
+
+// Each phase records the first image before a change to an identity. An
+// absent entry is significant: it masks OWN state staged after capture,
+// leaving the comparison cut's committed image in place.
+type mutationPhaseChange[V any] struct {
+	value   V
+	present bool
+}
+
+type mutationPhaseChanges[K ~string, V any] map[K]mutationPhaseChange[V]
+
+func rememberMutationPhaseChange[K ~string, V any](phase *MutationReadPhase, changes *mutationPhaseChanges[K, V], current map[K]V, id K, properties []string, size func(V, []string) int64, project func(V, []string) V) error {
+	if _, remembered := (*changes)[id]; remembered {
+		return nil
+	}
+	value, present := current[id]
+	bytes := mutationPhaseMapBytes[mutationPhaseChange[V]](1) + int64(len(id))
+	if *changes != nil {
+		bytes -= 48 // the map header was charged with the first change
+	}
+	if present {
+		bytes += size(value, properties)
+	}
+	if err := phase.grow(bytes); err != nil {
+		return err
+	}
+	if *changes == nil {
+		*changes = make(mutationPhaseChanges[K, V])
+	}
+	if present {
+		value = project(value, properties)
+	}
+	(*changes)[K(strings.Clone(string(id)))] = mutationPhaseChange[V]{value: value, present: present}
+	return nil
+}
+
+func mutationPhaseTombstoneBytes(struct{}, []string) int64 { return 0 }
+func mutationPhaseTombstone(struct{}, []string) struct{}   { return struct{}{} }
+
+func (tx *BadgerTransaction) beforeMutationPhaseNodeChangeLocked(id NodeID, deleting, changingDeferredDelete bool) error {
+	if tx.mutationReadPhases == nil {
+		return nil
+	}
+	_, alreadyDeleted := tx.deletedNodes[id]
+	for phase := tx.mutationReadPhases; phase != nil; phase = phase.next {
+		if err := rememberMutationPhaseChange(phase, &phase.nodes, tx.pendingNodes, id, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode); err != nil {
+			return errors.Join(err, tx.abortMutationReadLocked(err))
+		}
+		if deleting || alreadyDeleted {
+			if err := rememberMutationPhaseChange(phase, &phase.deletedNodes, tx.deletedNodes, id, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone); err != nil {
+				return errors.Join(err, tx.abortMutationReadLocked(err))
+			}
+		}
+		if changingDeferredDelete {
+			if err := rememberMutationPhaseChange(phase, &phase.connected, tx.connectedDeletes, id, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode); err != nil {
+				return errors.Join(err, tx.abortMutationReadLocked(err))
+			}
+		}
+	}
+	return nil
+}
+
+func (tx *BadgerTransaction) beforeMutationPhaseEdgeChangeLocked(id EdgeID, deleting bool) error {
+	if tx.mutationReadPhases == nil {
+		return nil
+	}
+	_, alreadyDeleted := tx.deletedEdges[id]
+	for phase := tx.mutationReadPhases; phase != nil; phase = phase.next {
+		if err := rememberMutationPhaseChange(phase, &phase.edges, tx.pendingEdges, id, phase.edgeProperties, mutationPhaseEdgeBytes, mutationPhaseEdge); err != nil {
+			return errors.Join(err, tx.abortMutationReadLocked(err))
+		}
+		if deleting || alreadyDeleted {
+			if err := rememberMutationPhaseChange(phase, &phase.deletedEdges, tx.deletedEdges, id, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone); err != nil {
+				return errors.Join(err, tx.abortMutationReadLocked(err))
+			}
+		}
+	}
+	return nil
+}
+
+func mutationPhaseEntries[K ~string, V any](changes mutationPhaseChanges[K, V], current map[K]V) iter.Seq2[K, mutationPhaseChange[V]] {
+	// Every emitted entry exists at this phase. Only entries taken from
+	// changes carry a private, already-projected prior image.
+	return func(yield func(K, mutationPhaseChange[V]) bool) {
+		for id, value := range current {
+			if _, changed := changes[id]; !changed && !yield(id, mutationPhaseChange[V]{value: value}) {
+				return
+			}
+		}
+		for id, change := range changes {
+			if change.present && !yield(id, change) {
+				return
+			}
+		}
+	}
+}
+
+// materializeMutationPhaseMap borrows the projected historical entries and
+// projects the unchanged ones before the comparison lets go of the owner lock.
+func materializeMutationPhaseMap[K ~string, V any](ctx context.Context, changes mutationPhaseChanges[K, V], current map[K]V, properties []string, size func(V, []string) int64, project func(V, []string) V, reserve func(int64) error) (map[K]V, error) {
+	entries := mutationPhaseEntries(changes, current)
+	var count int
+	var bytes int64
+	for id, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		count++
+		if !entry.present {
+			bytes += int64(len(id)) + size(entry.value, properties)
+		}
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	if err := reserve(bytes + mutationPhaseMapBytes[V](count)); err != nil {
+		return nil, err
+	}
+	images := make(map[K]V, count)
+	for id, entry := range entries {
+		if entry.present {
+			images[id] = entry.value
+		} else {
+			images[K(strings.Clone(string(id)))] = project(entry.value, properties)
+		}
+	}
+	return images, ctx.Err()
+}
+
+func (phase *MutationReadPhase) materializeLocked(ctx context.Context, reserve func(int64) error) (images mutationPhaseOverlay, err error) {
+	tx := phase.owner
+	images.nodes, err = materializeMutationPhaseMap(ctx, phase.nodes, tx.pendingNodes, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
+	if err != nil {
+		return
+	}
+	images.edges, err = materializeMutationPhaseMap(ctx, phase.edges, tx.pendingEdges, phase.edgeProperties, mutationPhaseEdgeBytes, mutationPhaseEdge, reserve)
+	if err != nil {
+		return
+	}
+	images.deletedNodes, err = materializeMutationPhaseMap(ctx, phase.deletedNodes, tx.deletedNodes, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
+	if err != nil {
+		return
+	}
+	images.deletedEdges, err = materializeMutationPhaseMap(ctx, phase.deletedEdges, tx.deletedEdges, nil, mutationPhaseTombstoneBytes, mutationPhaseTombstone, reserve)
+	if err != nil {
+		return
+	}
+	images.connected, err = materializeMutationPhaseMap(ctx, phase.connected, tx.connectedDeletes, phase.nodeProperties, mutationPhaseNodeBytes, mutationPhaseNode, reserve)
+	return
 }
 
 // Close releases the phase's projected state. It is safe to call repeatedly,
@@ -159,11 +299,12 @@ func (phase *MutationReadPhase) releaseLocked() {
 	phase.previous, phase.next = nil, nil
 	phase.nodes, phase.edges, phase.connected = nil, nil, nil
 	phase.deletedNodes, phase.deletedEdges = nil, nil
+	phase.nodeProperties, phase.edgeProperties = nil, nil
 	phase.namespace = ""
 	if phase.release != nil {
 		phase.release(phase.bytes)
 	}
-	phase.release, phase.bytes = nil, 0
+	phase.reserve, phase.release, phase.bytes = nil, nil, 0
 }
 
 func (tx *BadgerTransaction) closeMutationReadPhasesLocked() {

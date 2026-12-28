@@ -170,6 +170,17 @@ func (comparison *MutationReadComparison) WithPhase(ctx context.Context, phase *
 		owner.mu.Unlock()
 		return ErrInvalidData
 	}
+	var phaseBytes int64
+	reservePhase := func(bytes int64) error {
+		if comparison.reserve != nil {
+			if err := comparison.reserve(bytes); err != nil {
+				return err
+			}
+		}
+		phaseBytes += bytes
+		return nil
+	}
+	images, phaseErr := phase.materializeLocked(ctx, reservePhase)
 	owner.mu.Unlock()
 	defer func() {
 		if err != nil {
@@ -184,6 +195,14 @@ func (comparison *MutationReadComparison) WithPhase(ctx context.Context, phase *
 		owner.mu.Unlock()
 	}()
 	defer phase.mu.Unlock()
+	defer func() {
+		if comparison.release != nil && phaseBytes != 0 {
+			comparison.release(phaseBytes)
+		}
+	}()
+	if phaseErr != nil {
+		return phaseErr
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -205,7 +224,7 @@ func (comparison *MutationReadComparison) WithPhase(ctx context.Context, phase *
 			}
 		}
 	}
-	bytes := mutationPhaseMapBytes[*Node](nodes+len(phase.nodes)) + mutationPhaseMapBytes[*Edge](edges+len(phase.edges)) + mutationPhaseMapBytes[struct{}](deletedNodes+len(phase.deletedNodes)) + mutationPhaseMapBytes[struct{}](deletedEdges+len(phase.deletedEdges))
+	bytes := mutationPhaseMapBytes[*Node](nodes+len(images.nodes)) + mutationPhaseMapBytes[*Edge](edges+len(images.edges)) + mutationPhaseMapBytes[struct{}](deletedNodes+len(images.deletedNodes)) + mutationPhaseMapBytes[struct{}](deletedEdges+len(images.deletedEdges))
 	bytes += int64(nodes)*(int64(unsafe.Sizeof(Node{}))+int64(unsafe.Sizeof(nodeRuntime{}))) + int64(edges)*int64(unsafe.Sizeof(Edge{}))
 	if comparison.reserve != nil {
 		if err := comparison.reserve(bytes); err != nil {
@@ -224,22 +243,22 @@ func (comparison *MutationReadComparison) WithPhase(ctx context.Context, phase *
 	}
 	reader.clearSnapshotCachesLocked()
 	reader.pendingIndex, reader.pendingAdjacency, reader.pendingBetween = nil, nil, nil
-	if capacity := nodes + len(phase.nodes); capacity != 0 {
+	if capacity := nodes + len(images.nodes); capacity != 0 {
 		reader.pendingNodes = make(map[NodeID]*Node, capacity)
 	} else {
 		reader.pendingNodes = nil
 	}
-	if capacity := edges + len(phase.edges); capacity != 0 {
+	if capacity := edges + len(images.edges); capacity != 0 {
 		reader.pendingEdges = make(map[EdgeID]*Edge, capacity)
 	} else {
 		reader.pendingEdges = nil
 	}
-	if capacity := deletedNodes + len(phase.deletedNodes); capacity != 0 {
+	if capacity := deletedNodes + len(images.deletedNodes); capacity != 0 {
 		reader.deletedNodes = make(map[NodeID]struct{}, capacity)
 	} else {
 		reader.deletedNodes = nil
 	}
-	if capacity := deletedEdges + len(phase.deletedEdges); capacity != 0 {
+	if capacity := deletedEdges + len(images.deletedEdges); capacity != 0 {
 		reader.deletedEdges = make(map[EdgeID]struct{}, capacity)
 	} else {
 		reader.deletedEdges = nil
@@ -267,23 +286,23 @@ func (comparison *MutationReadComparison) WithPhase(ctx context.Context, phase *
 			}
 		}
 	}
-	for id, node := range phase.nodes {
+	for id, node := range images.nodes {
 		reader.pendingNodes[id] = node
 		delete(reader.deletedNodes, id)
 	}
-	for id, edge := range phase.edges {
+	for id, edge := range images.edges {
 		reader.pendingEdges[id] = edge
 		delete(reader.deletedEdges, id)
 	}
-	for id := range phase.deletedNodes {
+	for id := range images.deletedNodes {
 		reader.deletedNodes[id] = struct{}{}
 		delete(reader.pendingNodes, id)
 	}
-	for id := range phase.deletedEdges {
+	for id := range images.deletedEdges {
 		reader.deletedEdges[id] = struct{}{}
 		delete(reader.pendingEdges, id)
 	}
-	reader.connectedDeletes = phase.connected
+	reader.connectedDeletes = images.connected
 	reader.mu.Unlock()
 	var indexBytes int64
 	defer func() {
