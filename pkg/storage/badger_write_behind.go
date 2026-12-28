@@ -295,7 +295,7 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			return tx.abortCommitLocked(err)
 		}
 	}
-	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(completionContext, c.ops)
+	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(completionContext, c.ops, false)
 	if err != nil {
 		return tx.abortCommitLocked(err)
 	}

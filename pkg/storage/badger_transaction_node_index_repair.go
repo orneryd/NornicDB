@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // ReconcileNodeIndexCandidates answers an equality lookup of an index for this
@@ -149,18 +151,43 @@ func (tx *BadgerTransaction) unpublishedNodeKeysLocked(ctx context.Context, inde
 	if keys := commits.indexes[index]; keys != nil {
 		return keys, nil
 	}
+	keys, err := buildUnpublishedNodeKeys(ctx, tx.namespace, commits.keys, index, tx.getNodeFromBadgerSnapshotProjectedLocked, nil)
+	if err != nil {
+		return nil, err
+	}
+	if commits.indexes == nil {
+		commits.indexes = make(map[*CompositeIndex]*unpublishedNodeKeys)
+	}
+	commits.indexes[index] = keys
+	return keys, nil
+}
+
+// buildUnpublishedNodeKeys is the common publication-gap repair. read must use
+// the same physical cut used to capture commits; no query callback is accepted.
+func buildUnpublishedNodeKeys(ctx context.Context, namespace string, commitKeys map[uint64][]any, index *CompositeIndex, read func(NodeID, []string) (*Node, error), reserve func(int64) error) (*unpublishedNodeKeys, error) {
+	if reserve != nil {
+		count := 0
+		for _, keys := range commitKeys {
+			count += len(keys)
+		}
+		// Current equality admission is arity one. Reserve map slots and
+		// one posting per possible key before any repair state allocation.
+		if err := reserve(128 + int64(count)*128); err != nil {
+			return nil, err
+		}
+	}
 	keys := &unpublishedNodeKeys{nodes: make(map[NodeID]struct{}), listed: make(map[nodeIndexLevelKey][]NodeID)}
-	for _, commit := range commits.keys {
+	for _, commit := range commitKeys {
 		for _, key := range commit {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			fact, ok := key.(AffectedFact)
-			if !ok || fact.NodeID == "" || fact.Label != index.Label || keys.has(fact.NodeID) || namespaceForNodeID(fact.NodeID) != tx.namespace {
+			if !ok || fact.NodeID == "" || fact.Label != index.Label || keys.has(fact.NodeID) || namespaceForNodeID(fact.NodeID) != namespace {
 				continue
 			}
 			keys.nodes[fact.NodeID] = struct{}{}
-			node, err := tx.getNodeFromBadgerSnapshotProjectedLocked(fact.NodeID, index.Properties)
+			node, err := read(fact.NodeID, index.Properties)
 			if errors.Is(err, ErrNotFound) || err == nil && !hasLabel(node.Labels, index.Label) {
 				continue // deleted, or without the label
 			}
@@ -173,16 +200,17 @@ func (tx *BadgerTransaction) unpublishedNodeKeysLocked(ctx context.Context, inde
 			}
 			for level := range max(1, prepared.prefixCount) {
 				if key, listed := prepared.levelKey(level); listed {
+					if reserve != nil {
+						if err := reserve(util.EstimateCacheValueBytes(key)); err != nil {
+							return nil, err
+						}
+					}
 					at := nodeIndexLevelKey{level: level, key: key}
 					keys.listed[at] = append(keys.listed[at], fact.NodeID)
 				}
 			}
 		}
 	}
-	if commits.indexes == nil {
-		commits.indexes = make(map[*CompositeIndex]*unpublishedNodeKeys)
-	}
-	commits.indexes[index] = keys
 	return keys, nil
 }
 

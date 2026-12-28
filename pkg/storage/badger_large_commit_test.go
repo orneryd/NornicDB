@@ -118,13 +118,22 @@ func TestLargeCommit_DeleteBeyondOneBatch(t *testing.T) {
 	_, err = tx.CreateNode(t.Context(), &Node{ID: "test:hub", Labels: []string{"Hub"}})
 	require.NoError(t, err)
 	for i := 0; i < n; i++ {
-		require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: EdgeID(fmt.Sprintf("test:hub-e-%d", i)), StartNode: "test:hub", EndNode: largeCommitNodeID(i), Type: "HAS"}))
+		require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: EdgeID(fmt.Sprintf("test:hub-e-%d", i)), StartNode: "test:hub", EndNode: largeCommitNodeID(i), Type: "HAS", Properties: map[string]any{"k": int64(i)}}))
 	}
 	require.NoError(t, tx.Commit())
 
+	require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(t.Context(), "test", "HAS", []string{"k"}))
+	index := engine.relationshipUniqueIndexes.entries[relationshipUniqueIndexKey{"test", "HAS", relationshipPropertyKey([]string{"k"})}]
+	require.NotNil(t, index)
+	for i := range n {
+		ids, err := index.index.LookupFull(t.Context(), int64(i))
+		require.NoError(t, err)
+		require.Equal(t, []NodeID{NodeID(fmt.Sprintf("test:hub-e-%d", i))}, ids, "precondition: every raw posting exists before deletion")
+	}
 	batches := countBatches(t)
 	tx, err = engine.BeginTransaction(t.Context(), OrdinaryBegin)
 	require.NoError(t, err)
+	require.NoError(t, tx.SetNamespace("test"))
 	require.NoError(t, tx.DeleteGraphNode(t.Context(), "test:hub", CascadeEdges))
 	for i := 0; i < n; i++ {
 		require.NoError(t, tx.DeleteGraphNode(t.Context(), largeCommitNodeID(i), CascadeEdges))
@@ -141,6 +150,11 @@ func TestLargeCommit_DeleteBeyondOneBatch(t *testing.T) {
 	edges, err := engine.EdgeCount(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, edges)
+	for i := range n {
+		ids, err := index.index.LookupFull(t.Context(), int64(i))
+		require.NoError(t, err)
+		require.Empty(t, ids, "large cascade must retire each raw posting")
+	}
 }
 
 // Readers see none of a large commit until all of it is written, and they

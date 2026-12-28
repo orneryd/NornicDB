@@ -192,7 +192,15 @@ func (b *BadgerEngine) materializeMVCCCommit(ctx context.Context, request mvccCo
 					edge, fresh := createdEdgeBodies[edgeID]
 					var err error
 					if !fresh {
-						edge, err = b.loadEdgeForAdjacencyTombstoneInTxn(txn, edgeID)
+						// Only the shared physical frame can carry an early
+						// fully validated primary. A new history obligation
+						// still requires the canonical full body below.
+						if !retainsHistory && !staged && b.writeBehind == nil {
+							edge = states.cascadeIndexBefore.validatedPrimary(edgeID)
+						}
+						if edge == nil {
+							edge, err = b.loadEdgeForAdjacencyTombstoneInTxn(txn, edgeID)
+						}
 					}
 					if err == nil {
 						err = b.writeEdgeAdjacencyDeltaInTxn(txn, edge, nil, version)
@@ -339,7 +347,7 @@ type commitStates struct {
 	nodes map[NodeID]commitEntityState[*Node]
 	edges map[EdgeID]commitEntityState[*Edge]
 	// cascadeIndexBefore is a commit-local equality projection, never a history body.
-	cascadeIndexBefore map[EdgeID]*Edge
+	cascadeIndexBefore *cascadeIndexProjection
 	// version is the physical version the frame was committed at, set when
 	// the frame is published.
 	version uint64

@@ -68,14 +68,14 @@ func TestCascadeIndexProjectionSelectionBoundaries(t *testing.T) {
 							op.DeletedEdgeFacts = append(op.DeletedEdgeFacts, fact)
 						}
 					}
-					images, release, err := tx.prepareCascadeIndexProjection(ctx, []Operation{op})
+					images, release, err := tx.prepareCascadeIndexProjection(ctx, []Operation{op}, false)
 					require.NoError(t, err)
 					defer release()
-					require.NotNil(t, images["test:e"])
-					require.Equal(t, "T", images["test:e"].Type)
-					require.Equal(t, map[string]any{"k": int64(7)}, images["test:e"].Properties)
-					require.Nil(t, images["test:absent"])
-					require.Nil(t, images["test:v"])
+					require.NotNil(t, images.indexImage("test:e"))
+					require.Equal(t, "T", images.indexImage("test:e").Type)
+					require.Equal(t, map[string]any{"k": int64(7)}, images.indexImage("test:e").Properties)
+					require.Nil(t, images.indexImage("test:absent"))
+					require.Nil(t, images.indexImage("test:v"))
 				})
 			}
 			require.NoError(t, tx.Commit())

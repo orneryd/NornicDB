@@ -437,7 +437,7 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	for key, build := range set.builds {
 		for id, pair := range states.edges {
 			if pair.before == nil {
-				pair.before = states.cascadeIndexBefore[id]
+				pair.before = states.cascadeIndexBefore.indexImage(id)
 			}
 			if !relationshipIndexStateTouched(key, id, pair) {
 				continue
@@ -458,7 +458,7 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	for _, idx := range set.entries {
 		for id, pair := range states.edges {
 			if pair.before == nil {
-				pair.before = states.cascadeIndexBefore[id]
+				pair.before = states.cascadeIndexBefore.indexImage(id)
 			}
 			if !relationshipIndexStateTouched(idx.key, id, pair) {
 				continue

@@ -504,7 +504,10 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err != nil {
 		return tx.abortCommitLocked(fmt.Errorf("preparing commit publication frame: %w", err))
 	}
-	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(ctx, operations)
+	// Separate physical folds and acknowledged overlays keep their existing
+	// projected read. The materializer rechecks history before using proof.
+	validatePrimary := tx.engine.writeBehind == nil && len(tx.cancelledEdgeWrites) == 0 && !tx.engine.mustArchiveForHistory()
+	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(ctx, operations, validatePrimary)
 	if err != nil {
 		return tx.abortCommitLocked(err)
 	}

@@ -32,6 +32,19 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 			properties = append(properties, key)
 		}
 	}
+	var equality []storage.MutationNodePopulationEquality
+	var equalityMemory mutationDomainMemory
+	// Reuse the already-resolved admission value; do not evaluate key syntax
+	// again. Protected images retain the canonical general policy path.
+	if !protected && len(pattern.labels) == 1 && len(required) == 1 {
+		for property, value := range required {
+			if text, ok := value.(string); ok {
+				equalityMemory.memory.scope = memoryScopeFromContext(ctx)
+				defer equalityMemory.close()
+				equality = []storage.MutationNodePopulationEquality{{Property: property, Value: text, Reserve: equalityMemory.grow, Release: equalityMemory.give}}
+			}
+		}
+	}
 	hideSystem := shouldHideSystemNodes(store)
 	return wrapper.tx.ValidateMutationNodePopulation(ctx, pattern.labels, properties, func(node *storage.Node) bool {
 		if !mergeNodeHasLabels(node, pattern.labels) || (hideSystem && isSystemNode(node)) {
@@ -41,7 +54,7 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 			node = auth.ProjectMutationPopulationNode(store, wrapper.toUserNode(node))
 		}
 		return node != nil && e.nodeMatchesProps(node, required)
-	})
+	}, equality...)
 }
 
 // validateEdgeCandidatePopulation compares input membership for an adjacency
