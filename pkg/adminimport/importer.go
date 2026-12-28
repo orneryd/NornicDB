@@ -485,6 +485,9 @@ func nodeFromRecord(record csvRecord, filePath string, cols []columnSpec, idCols
 	var lookupKey string
 	if len(idCols) > 0 {
 		id = storage.NodeID(strings.Join(idValues, "|"))
+		if storage.IsReservedNodeID(id) {
+			return nil, "", csvErr(filePath, line, idCols[0]+1, storage.ErrInvalidID)
+		}
 		lookupKey = importIDKey(idSpaces, idValues)
 	} else {
 		id = storage.NodeID(fmt.Sprintf("_anon_%d", anonymousSeq))
@@ -614,6 +617,11 @@ func idValuesFromRecord(record csvRecord, cols []columnSpec, indexes []int, opts
 		value, err := canonicalID(record[idx].Text, opts.IDType)
 		if err != nil {
 			return nil, nil, idx, err
+		}
+		// Older exports wrote relationship slots as missing nodes. Do
+		// not silently discard the links under --skip-bad-relationships.
+		if (cols[idx].Kind == kindStartID || cols[idx].Kind == kindEndID) && storage.IsReservedNodeID(storage.NodeID(value)) {
+			return nil, nil, idx, unsupported(localization.AdminCSVRelationshipEndpoint())
 		}
 		values = append(values, value)
 		spaces = append(spaces, cols[idx].IDSpace)

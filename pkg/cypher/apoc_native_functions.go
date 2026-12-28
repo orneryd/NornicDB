@@ -176,11 +176,16 @@ func (e *StorageExecutor) nativeAPOCAdjacency(ctx context.Context, name string, 
 			if !matches(edge, pair.direction) {
 				continue
 			}
+			other := edge.EndNode
+			if pair.direction == "in" {
+				other = edge.StartNode
+			}
+			// The graph identity view wraps even unqualified reserved IDs.
+			// Inspect the local endpoint kind but compare full identities.
+			if _, relationship := storage.ParseEdgeEndpointID(storage.NodeID(storage.EntityIdentityFromKey(string(other)).LocalID)); relationship {
+				continue
+			}
 			if connected {
-				other := edge.EndNode
-				if pair.direction == "in" {
-					other = edge.StartNode
-				}
 				if other == storage.NodeID(target.IdentityKey()) {
 					return true, nil
 				}

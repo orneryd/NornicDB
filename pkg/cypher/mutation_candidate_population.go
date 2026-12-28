@@ -2,7 +2,6 @@ package cypher
 
 import (
 	"context"
-	"errors"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -73,10 +72,10 @@ func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, 
 	endpointAdmitted := func(node *storage.Node) bool {
 		return visibleEndpoint(node) && (!protected || auth.ProjectMutationPopulationNode(store, wrapper.toUserNode(node)) != nil)
 	}
-	return wrapper.tx.ValidateMutationEdgePopulation(ctx, adjacent, types, endpointProperties, endpointAdmitted, func(edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (bool, error) {
+	return wrapper.tx.ValidateMutationEdgePopulationAt(ctx, adjacent, types, endpointProperties, endpointAdmitted, func(edge *storage.Edge, read storage.MutationEndpointReader) (bool, error) {
 		userEdge := wrapper.toUserEdge(edge)
 		readEndpoint := func(id storage.NodeID) (*storage.Node, error) {
-			node, err := readNode(wrapper.prefixNodeID(id))
+			node, err := read.Node(wrapper.prefixNodeID(id))
 			if err != nil {
 				return nil, err
 			}
@@ -85,18 +84,25 @@ func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, 
 			}
 			return wrapper.toUserNode(node), nil
 		}
+		readRelationship := func(id storage.EdgeID) (*storage.Edge, error) {
+			rel, err := read.Edge(wrapper.prefixEdgeID(id))
+			return wrapper.toUserEdge(rel), err
+		}
 		if protected {
-			projected, err := auth.ProjectMutationPopulationEdge(ctx, store, userEdge, readEndpoint)
+			projected, err := auth.ProjectMutationPopulationEdgeAt(ctx, store, userEdge, storage.MutationEndpointReader{Node: readEndpoint, Edge: readRelationship})
 			return err == nil && projected != nil && (matches == nil || matches(projected)), err
 		}
 		if matches != nil && !matches(userEdge) {
 			return false, nil
 		}
 		for _, endpoint := range [...]storage.NodeID{userEdge.StartNode, userEdge.EndNode} {
-			if _, err := readEndpoint(endpoint); err != nil {
-				if errors.Is(err, storage.ErrNotFound) {
-					return false, nil
-				}
+			var err error
+			if id, rel := storage.ParseEdgeEndpointID(endpoint); rel {
+				_, err = readRelationship(id)
+			} else {
+				_, err = readEndpoint(endpoint)
+			}
+			if err != nil {
 				return false, err
 			}
 		}

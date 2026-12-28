@@ -307,7 +307,7 @@ func subqueryBraceBodyStartsLikeClause(query string, braceIndex int) bool {
 	if index >= len(query) {
 		return false
 	}
-	if query[index] == '(' {
+	if startsPattern(query[index:]) {
 		return true
 	}
 	start := index

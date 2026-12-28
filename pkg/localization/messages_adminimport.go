@@ -3,6 +3,7 @@ package localization
 import "strconv"
 
 const (
+	MessageAdminCSVRelationshipEndpoint        MessageID = "adminimport.csv_relationship_endpoint"
 	MessageAdminImportOpenCSVFailed            MessageID = "adminimport.open_csv_failed"
 	MessageAdminImportDatabaseNameRequired     MessageID = "adminimport.database_name_required"
 	MessageAdminImportNodeSourceRequired       MessageID = "adminimport.node_source_required"
@@ -184,4 +185,9 @@ func AdminImportScanDirectoryFailed() Message {
 }
 func AdminImportReadHeaderFailed() Message {
 	return Message{ID: MessageAdminImportReadHeaderFailed, Fallback: "failed to read CSV header"}
+}
+
+// AdminCSVRelationshipEndpoint explains why Neo4j CSV cannot carry links.
+func AdminCSVRelationshipEndpoint() Message {
+	return Message{ID: MessageAdminCSVRelationshipEndpoint, Fallback: "Neo4j CSV requires node endpoints. Use native backup and restore for relationship links."}
 }

@@ -596,12 +596,13 @@ patternElem
 // around it may be left out (((a)-->(b))+, (a)((x)-->(y)){1,3}(b)).
 patternElemStart
     : nodePattern
-    | quantifiedPath nodePattern?
+    | relationshipEndpoint patternElemPart
+    | quantifiedPath (nodePattern | relationshipEndpoint)?
     ;
 
 patternElemPart
     : patternElemChain
-    | quantifiedPath nodePattern?
+    | quantifiedPath (nodePattern | relationshipEndpoint)?
     ;
 
 quantifiedPath
@@ -609,7 +610,7 @@ quantifiedPath
     ;
 
 patternElemChain
-    : relationshipPattern relationshipQuantifier? nodePattern
+    : relationshipPattern relationshipQuantifier? (nodePattern | relationshipEndpoint)
     ;
 
 relationshipQuantifier
@@ -705,7 +706,7 @@ patternComprehension
     ;
 
 relationshipsChainPattern
-    : nodePattern patternElemChain+
+    : (nodePattern | relationshipEndpoint) patternElemChain+
     ;
 
 listComprehension
@@ -1029,4 +1030,10 @@ useGraphPrefix
 // then read with one token, in a USE clause and in every function call.
 useReferencePrefix
     : useClause (~(DOT | LPAREN) .*)? EOF
+    ;
+
+// Brackets denote a relationship endpoint only in a connected pattern.
+// The connector itself still uses relationshipPattern and relationDetail.
+relationshipEndpoint
+    : LBRACK symbol RBRACK
     ;

@@ -643,18 +643,19 @@ func (r *labelExpressionRewriter) patternElements(start, end int, mode labelPatt
 				return nil
 			}
 			inner := skipASCIISpaces(q, i+1, close)
-			if inner < close && q[inner] == '(' && mode == labelPatternMatch && quantifiedGroupAt(q, close, end) {
+			nested := inner < close && startsPattern(q[inner:close])
+			if nested && mode == labelPatternMatch && quantifiedGroupAt(q, close, end) {
 				// A quantified group's predicates are its own WHERE's.
 				if err := r.quantifiedGroup(i, close); err != nil {
 					return err
 				}
-			} else if inner < close && q[inner] == '(' || i > start && cyphertext.NamePartAt(q, i-1) {
+			} else if nested || i > start && cyphertext.NamePartAt(q, i-1) {
 				// A parenthesised path, a quantified group in a write
 				// pattern, or shortestPath(…): its elements are pattern
 				// elements, up to a parenthesised path's own WHERE (which
 				// pathPrefixes moves to the clause's).
 				stop := close
-				if inner < close && q[inner] == '(' {
+				if nested {
 					if where := topLevelKeywordIndex(r.ctx, q[i+1:close], "WHERE"); where >= 0 {
 						stop = i + 1 + where
 					}
@@ -1262,6 +1263,13 @@ func (r *labelExpressionRewriter) expression(start, end int) error {
 			if close < 0 {
 				return nil
 			}
+			if chainEnd, chain := relationshipChainEnd(q, i, end); chain {
+				if err := r.patternPredicate(i, chainEnd, -1, -1); err != nil {
+					return err
+				}
+				i = chainEnd - 1
+				continue
+			}
 			if handled, err := r.comprehension(i, close); err != nil {
 				return err
 			} else if !handled {
@@ -1704,7 +1712,7 @@ func (r *labelExpressionRewriter) comprehension(open, close int) (bool, error) {
 	if startsPathAssignment(q, i, close) {
 		i = skipASCIISpaces(q, strings.IndexByte(q[i:close], '=')+i+1, close)
 	}
-	if i >= close || q[i] != '(' {
+	if i >= close || q[i] != '(' && q[i] != '[' {
 		return false, nil
 	}
 	chainEnd, ok := relationshipChainEnd(r.query, i, close)
@@ -1761,7 +1769,7 @@ func (r *labelExpressionRewriter) projectionBar(start, end int) int {
 // expression: the label-expression rewriter, the free-variable scan and the
 // pattern placement check use it.
 func relationshipChainEnd(q string, open, end int) (int, bool) {
-	close := cyphertext.FindMatchingDelimiter(q[:end], open, '(', ')', cyphertext.OpeningDelimiter)
+	close := patternEndpointEnd(q[:end], open)
 	if close < 0 {
 		return 0, false
 	}
@@ -1771,37 +1779,11 @@ func relationshipChainEnd(q string, open, end int) (int, bool) {
 	}
 	chainEnd, relationships := close+1, 0
 	for {
-		i := skipASCIISpaces(q, chainEnd, end)
-		if i < end && q[i] == '<' {
-			i++
-		}
-		if i >= end || q[i] != '-' {
+		i := connectorTarget(q[:end], chainEnd)
+		if i < 0 {
 			break
 		}
-		i++
-		if i < end && q[i] == '[' {
-			bracket := cyphertext.FindMatchingDelimiter(q[:end], i, '[', ']', cyphertext.OpeningDelimiter)
-			if bracket < 0 {
-				break
-			}
-			i = bracket + 1
-			if i >= end || q[i] != '-' {
-				break
-			}
-			i++
-		} else if i >= end || q[i] != '-' {
-			break // a minus sign
-		} else {
-			i++
-		}
-		if i < end && q[i] == '>' {
-			i++
-		}
-		i = skipASCIISpaces(q, i, end)
-		if i >= end || q[i] != '(' {
-			break
-		}
-		node := cyphertext.FindMatchingDelimiter(q[:end], i, '(', ')', cyphertext.OpeningDelimiter)
+		node := patternEndpointEnd(q[:end], i)
 		if node < 0 {
 			break
 		}
@@ -1823,7 +1805,7 @@ func startsPathAssignment(q string, i, end int) bool {
 		return false
 	}
 	paren := skipASCIISpaces(q, eq+1, end)
-	return paren < end && q[paren] == '('
+	return paren < end && (q[paren] == '(' || q[paren] == '[')
 }
 
 // clauseKeywordStart returns where the clause keyword that ends at

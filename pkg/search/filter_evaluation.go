@@ -54,10 +54,23 @@ func (opts *SearchOptions) where(ctx context.Context, node *storage.Node) (bool,
 	return admitted, nil
 }
 
-// relationshipWhere is RelationshipWhere for edge under ctx, the one place a
-// relationship filter is asked: its error is a filter evaluation error.
-func (opts *SearchOptions) relationshipWhere(ctx context.Context, edge *storage.Edge, start, end *storage.Node) (bool, error) {
-	admitted, err := opts.RelationshipWhere(ctx, edge, start, end)
+func (opts *SearchOptions) hasRelationshipWhere() bool {
+	return opts.RelationshipWhere != nil || opts.RelationshipEndpointWhere != nil
+}
+
+// Both filters see the same admitted images. Keep the node-only Go callback
+// compatible without turning a relationship into a surrogate node.
+func (opts *SearchOptions) relationshipWhere(ctx context.Context, edge *storage.Edge, start, end any) (bool, error) {
+	admitted := true
+	var err error
+	if opts.RelationshipWhere != nil {
+		a, _ := start.(*storage.Node)
+		b, _ := end.(*storage.Node)
+		admitted, err = opts.RelationshipWhere(ctx, edge, a, b)
+	}
+	if err == nil && admitted && opts.RelationshipEndpointWhere != nil {
+		admitted, err = opts.RelationshipEndpointWhere(ctx, edge, start, end)
+	}
 	if err != nil {
 		return false, filterEvaluationFailed(err)
 	}

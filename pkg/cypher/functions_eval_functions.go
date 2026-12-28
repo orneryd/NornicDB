@@ -194,11 +194,9 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	// the pattern matches, as EXISTS { pattern } (#907)
 	if matchFuncStartAndSuffix(expr, "exists") {
 		inner := extractFuncArgs(expr, "exists")
-		if trimmed := strings.TrimSpace(inner); strings.HasPrefix(trimmed, "(") {
-			if chainEnd, chain := relationshipChainEnd(trimmed, 0, len(trimmed)); chain && chainEnd == len(trimmed) {
-				value, _ := e.evaluateRowSubqueryValue(ctx, "EXISTS", trimmed, entityRow(ctx, nodes, rels))
-				return value
-			}
+		if isRelationshipPatternOperand(inner) {
+			value, _ := e.evaluateRowSubqueryValue(ctx, "EXISTS", inner, entityRow(ctx, nodes, rels))
+			return value
 		}
 		// Check for property access
 		if dotIdx := strings.Index(inner, "."); dotIdx > 0 {

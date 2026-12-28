@@ -441,6 +441,40 @@ func (h *historicalReadEngine) historicalNodeAtInTxn(ctx context.Context, txn *b
 // the same incarnation and retained-history rules as a node read, and then
 // requires both endpoints to be nodes this read lists at the cutoff.
 func (h *historicalReadEngine) historicalEdgeAtInTxn(ctx context.Context, txn *badger.Txn, id EdgeID) (*Edge, error) {
+	root, err := h.historicalEdgeBodyInTxn(ctx, txn, id)
+	if err != nil {
+		return nil, err
+	}
+	// Resolve nested endpoints at this same cutoff and snapshot. Reused
+	// relationships need one body read each, even on cyclic input.
+	var seen map[EdgeID]bool
+	work := []*Edge{root}
+	for len(work) > 0 {
+		edge := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, endpoint := range [...]NodeID{edge.StartNode, edge.EndNode} {
+			if rel, ok := physicalEndpointEdge(endpoint); ok {
+				if rel == id || seen[rel] {
+					continue
+				}
+				other, err := h.historicalEdgeBodyInTxn(ctx, txn, rel)
+				if err != nil {
+					return nil, err
+				}
+				if seen == nil {
+					seen = make(map[EdgeID]bool)
+				}
+				seen[rel] = true
+				work = append(work, other)
+			} else if _, err := h.historicalNodeAtInTxn(ctx, txn, endpoint, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return copyEdge(root), nil
+}
+
+func (h *historicalReadEngine) historicalEdgeBodyInTxn(ctx context.Context, txn *badger.Txn, id EdgeID) (*Edge, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -456,7 +490,7 @@ func (h *historicalReadEngine) historicalEdgeAtInTxn(ctx context.Context, txn *b
 			if edge == nil || h.engine.filterEntityByDecay(visibleRead, edge, DecayScoringTime()) {
 				return nil, ErrNotFound
 			}
-			return h.historicalEdgeWithEndpointsInTxn(ctx, txn, edge)
+			return edge, nil
 		}
 	}
 	if err != nil || head.Tombstoned {
@@ -492,33 +526,7 @@ func (h *historicalReadEngine) historicalEdgeAtInTxn(ctx context.Context, txn *b
 	default:
 		return nil, err
 	}
-	return h.historicalEdgeWithEndpointsInTxn(ctx, txn, edge)
-}
-
-func (h *historicalReadEngine) historicalEdgeWithEndpointsInTxn(ctx context.Context, txn *badger.Txn, edge *Edge) (*Edge, error) {
-	for _, endpoint := range [2]NodeID{edge.StartNode, edge.EndNode} {
-		eligible, err := h.historicalNodeEligibleInTxn(ctx, txn, endpoint)
-		if err != nil {
-			return nil, err
-		}
-		if !eligible {
-			return nil, ErrNotFound
-		}
-	}
-	return copyEdge(edge), nil
-}
-
-// historicalNodeEligibleInTxn reports whether id is a node this historical read
-// lists at the cutoff: present in its current live incarnation, retained, and
-// visible under the store's current suppression and decay policy.
-func (h *historicalReadEngine) historicalNodeEligibleInTxn(ctx context.Context, txn *badger.Txn, id NodeID) (bool, error) {
-	if _, err := h.historicalNodeAtInTxn(ctx, txn, id, nil); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return edge, nil
 }
 
 // streamNodesInTxn visits every node of the scoped population this read lists

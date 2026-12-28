@@ -131,6 +131,7 @@ func edgeReverseShard(num uint64) int {
 }
 
 type idDictionary struct {
+	relationshipEndpoints sync.Map
 	// nodeForward / nodeReverse and edgeForward / edgeReverse are sharded
 	// into nodes[] / edges[]: each shard has its own RWMutex, so
 	// concurrent creates of distinct entities no longer serialize on one
@@ -885,6 +886,7 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 				// Populate the sharded maps directly: loadFromBadger runs at
 				// engine open before the dictionary is reachable by readers.
 				d.nodes[nodeForwardShard(id)].forward[id] = num
+				d.noteEdgeEndpoint(id)
 				d.nodes[nodeReverseShard(num)].reverse[num] = id
 				if num > maxNodeNum {
 					maxNodeNum = num
@@ -1141,6 +1143,7 @@ func removeIDPair[ID ~string](shards *[nodeDictShards]idDictShard[ID], forwardSh
 func resolveOrAllocateNumericIDInTxn[ID NodeID | EdgeID](d *idDictionary, txn kvWriter, id ID) (uint64, error) {
 	switch value := any(id).(type) {
 	case NodeID:
+		d.noteEdgeEndpoint(value)
 		sh := &d.nodes[nodeForwardShard(value)]
 		if num, ok, err := resolveExistingIDInTxn(d, txn, sh, value, freelistKindNode); ok || err != nil {
 			return num, err
@@ -1460,6 +1463,7 @@ func encodeNumID(num uint64) []byte {
 // locks, so nothing reads a dictionary that is being built. Staged
 // per-transaction counters are dropped with the store they belonged to.
 func (d *idDictionary) replaceWith(fresh *idDictionary) {
+	fresh.relationshipEndpoints.Range(func(k, v any) bool { d.relationshipEndpoints.Store(k, v); return true })
 	for i := range d.nodes {
 		sh := &d.nodes[i]
 		sh.mu.Lock()

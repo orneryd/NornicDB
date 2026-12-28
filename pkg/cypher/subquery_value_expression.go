@@ -328,7 +328,7 @@ func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body strin
 		body = grouped
 	}
 	query := strings.TrimSpace(body)
-	patternOnly := strings.HasPrefix(query, "(")
+	patternOnly := startsPattern(query)
 	if patternOnly {
 		query = "MATCH " + query
 	}
@@ -642,7 +642,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			where = strings.TrimSpace(pattern[index+len("WHERE"):])
 			pattern = strings.TrimSpace(pattern[:index])
 		}
-		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) ||
+		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) || len(edgeEndpointVariables(pattern)) > 0 ||
 			extractPathAssignmentVariable(pattern) != "" ||
 			indexASCIIFold(text, "shortestpath") >= 0 || indexASCIIFold(text, repeatableElementsFunction) >= 0 {
 			return boundChainReadPlan{}
@@ -1097,7 +1097,19 @@ func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Nod
 		recordExpressionFailure(ctx, err)
 		return 0
 	}
-	return int64(len(edges))
+	// This fast path stands in for (node)-->() or (node)<--(). An
+	// adjacency terminating at a relationship cannot bind the empty ().
+	var count int64
+	for _, edge := range edges {
+		other := edge.EndNode
+		if !shape.outgoing {
+			other = edge.StartNode
+		}
+		if _, relationship := storage.ParseEdgeEndpointID(other); !relationship {
+			count++
+		}
+	}
+	return count
 }
 
 // collectProjectionOrigin preserves the established diagnostics of a declared

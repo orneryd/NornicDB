@@ -112,6 +112,9 @@ func splitOptionalMatchClauses(ctx context.Context, section string) []optionalMa
 // relationships ("[:TYPE]", "[*1..2]") contribute nothing. A backtick-quoted
 // variable (`r r`) is returned as written.
 func extractRelationshipVariables(matchClause string) []string {
+	return append(extractDeclaredRelationshipVariables(matchClause), edgeEndpointVariables(matchClause)...)
+}
+func extractDeclaredRelationshipVariables(matchClause string) []string {
 	var vars []string
 	for i, end := readRelationshipBracket(matchClause, 0, requireClosedRelationship); i >= 0; i, end = readRelationshipBracket(matchClause, end+1, requireClosedRelationship) {
 		j := i + 1

@@ -128,7 +128,9 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 	}
 	for _, fragment := range splitTopLevelComma(pattern) {
 		_, body := parseCreatePathAssignment(strings.TrimSpace(fragment))
-		if !strings.HasPrefix(body, "(") || !strings.HasSuffix(strings.TrimSpace(body), ")") {
+		// A bracketed source must be a relationship variable followed by
+		// a connector. A standalone [r] cannot create a relationship.
+		if !startsPattern(body) || body[len(body)-1] != ')' && body[len(body)-1] != ']' {
 			return nil, newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "Invalid CREATE pattern")
 		}
 	}
@@ -248,7 +250,11 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 			if remainder != "" && (strings.HasPrefix(remainder, "-[") || strings.HasPrefix(remainder, "<-[")) {
 				// Build the next pattern: (targetContent) + remainder
 				chainedSourceNode = targetNode
-				currentPattern = "(" + targetContent + ")" + remainder
+				if strings.HasPrefix(targetContent, "[") {
+					currentPattern = targetContent + remainder
+				} else {
+					currentPattern = "(" + targetContent + ")" + remainder
+				}
 			} else {
 				currentPattern = ""
 			}
@@ -384,9 +390,19 @@ func (e *StorageExecutor) planCreateNode(ctx context.Context, pattern string, no
 // planCreateNode.
 func (e *StorageExecutor) planCreateEndpoint(ctx context.Context, content string, nodes map[string]*storage.Node, edges map[string]*storage.Edge, plan *createPlan) (*storage.Node, error) {
 	content = strings.TrimSpace(content)
+	if variable, ok := edgeEndpointName(content); ok {
+		rel := edges[variable]
+		if rel == nil {
+			return nil, edgeEndpointTypeError(variable)
+		}
+		return relationshipDescriptor(rel), nil
+	}
 	variable := content
 	if end := strings.IndexAny(content, ":{ "); end >= 0 {
 		variable = strings.TrimSpace(content[:end])
+	}
+	if rel := edges[variable]; variable != "" && rel != nil {
+		return nil, boundPatternNodeValueError(variable, rel)
 	}
 	if node := nodes[variable]; variable != "" && node != nil {
 		return node, nil
@@ -562,6 +578,21 @@ func (e *StorageExecutor) scanCreatePatterns(pattern string) []string {
 			}
 		}
 
+		// A bracket endpoint can finish a fragment without a closing
+		// parenthesis. Consume bracket contents as one unit, including lists.
+		if c == '[' && depth == 0 && braceDepth == 0 {
+			if end := findMatchingBracket(pattern, i); end >= 0 {
+				current.WriteString(pattern[i : end+1])
+				i = end
+				next := queryGapEnd(pattern, end+1)
+				if next == len(pattern) || pattern[next] == ',' {
+					patterns = append(patterns, current.String())
+					current.Reset()
+					inRelationship = false
+				}
+				continue
+			}
+		}
 		// Normal parsing outside string literals
 		if cyphertext.IsWhitespaceAt(pattern, i) {
 			if depth > 0 || inRelationship {

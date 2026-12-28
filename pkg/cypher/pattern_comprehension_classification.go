@@ -41,6 +41,12 @@ func classifyPatternComprehensions(query string) (pattern, singleton bool) {
 			continue
 		}
 		switch c {
+		case '[':
+			if previous >= 0 && query[previous] == '[' {
+				if _, end := edgeEndpointAt(query, index); end > index && connectorTarget(query, end+1) >= 0 {
+					pattern = true
+				}
+			}
 		case '(':
 			candidate := previous >= 0 && query[previous] == '['
 			if candidate && previous > 0 {

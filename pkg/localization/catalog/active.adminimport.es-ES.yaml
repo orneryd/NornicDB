@@ -109,3 +109,6 @@
 - id: adminimport.export_list_type_unsupported
   description: Rechazo de exportación de una lista cuyos elementos no comparten ningún tipo CSV de Neo4j. Property es un valor literal entre comillas.
   other: "los elementos de la lista de la propiedad {{.Property}} no comparten ningún tipo CSV de Neo4j: una columna de lista declara un tipo de elemento para todos los elementos, por lo que los elementos de la lista deben ser de un solo tipo, donde un entero se une a un flotante como el mismo número ampliado; exporte una lista de un solo tipo de elemento, u otro formato de exportación"
+- id: adminimport.csv_relationship_endpoint
+  description: Unsupported relationship endpoint in Neo4j CSV.
+  other: "El formato CSV de Neo4j requiere nodos en ambos extremos. Para enlazar relaciones, utilice la copia de seguridad y la restauración nativas."

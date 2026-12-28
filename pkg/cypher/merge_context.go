@@ -527,8 +527,8 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 		// Both endpoints are bound by earlier clauses: a pattern with an endpoint
 		// the row doesn't bind is a whole-path MERGE (pipelineMergePath), which
 		// matches every existing path or creates the whole pattern (#509, #640).
-		startNode := nodeContext[parsedPattern.startVariable]
-		endNode := nodeContext[parsedPattern.endVariable]
+		startNode := parsedPattern.startNode
+		endNode := parsedPattern.endNode
 		if startNode == nil {
 			return nil, localizedError(localization.CypherMergeStartVariableNotBound(parsedPattern.startVariable, getKeys(nodeContext)), nil)
 		}
