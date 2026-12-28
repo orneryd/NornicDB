@@ -201,12 +201,9 @@ func (s *Service) ensureVectorFileStore() error {
 	vi.mu.RUnlock()
 	s.mu.Lock()
 	s.replaceVectorFileStoreLocked(store)
-	if labels, types, named, properties, chunks, complete := store.NodeQueryMetadataWithTypes(); complete {
-		s.nodeLabels, s.nodeTypes = labels, types
-		s.documentKinds.reset()
-		s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-		s.rebuildNodeMembersLocked()
-		clear(s.nodeChunkSpans)
+	s.takeSavedNodesLocked(store)
+	if store.checkpointLoaded { // the files of a build that is equal to the database
+		s.leftOut.completedLocked(nil)
 	}
 	vi.mu.Lock()
 	vi.vectors, vi.rawVectors = make(map[string][]float32), make(map[string][]float32)

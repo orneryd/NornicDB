@@ -267,7 +267,7 @@ func (s *Service) startTextContinuation(
 			if ownedOptions.Graph || ownedOptions.Relationships {
 				if rs := s.relationshipSearch(); rs != nil {
 					rs.mu.RLock()
-					population += len(rs.entries)
+					population += rs.populationLocked()
 					rs.mu.RUnlock()
 				}
 				population = max(1, population)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -181,12 +182,12 @@ func requireRollOverJournal(t *testing.T, dir string, cfg *WALConfig, acks *roll
 	require.NoError(t, reopened.Close())
 }
 
-// TestWALRollOverJournalAssertionRejectsAnOverstatedRange shows that two
-// checks of rollOverJournalRangeErrors can fail: a segment's stated range
-// against its records, and the resume number. "range": a segment named and
-// listed 1..100 that holds only record 1 must be reported for its range.
-// "resume": a correct one-segment journal whose reopened WAL reports a number
-// other than its last record's must be reported for the resumed number.
+// TestWALRollOverJournalAssertionRejectsAnOverstatedRange shows that a wrong
+// range and a wrong resume number are noticed. "range": opening a journal
+// refuses a segment named and listed 1..100 that holds only record 1, so
+// rollOverJournalRangeErrors never gets to see one. "resume": a correct
+// one-segment journal whose reopened WAL reports a number other than its last
+// record's must be reported for the resumed number.
 func TestWALRollOverJournalAssertionRejectsAnOverstatedRange(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	cfg := DefaultWALConfig()
@@ -206,13 +207,9 @@ func TestWALRollOverJournalAssertionRejectsAnOverstatedRange(t *testing.T) {
 		return dir
 	}
 	t.Run("range", func(t *testing.T) {
-		dir := sealOne(t, 100)
-		reopened, err := NewWAL(dir, cfg)
-		require.NoError(t, err)
-		defer func() { _ = reopened.Close() }()
-		problems, _ := rollOverJournalRangeErrors(t, dir, reopened)
-		require.Len(t, problems, 1, "%v", problems)
-		require.Contains(t, problems[0], "states 1..100 but holds records 1..1")
+		_, err := NewWAL(sealOne(t, 100), cfg)
+		require.ErrorIs(t, err, ErrWALCorrupted)
+		require.ErrorContains(t, err, "goes up to record 100, but nothing can be read after record 1")
 	})
 	t.Run("resume", func(t *testing.T) {
 		dir := sealOne(t, 1)
@@ -232,12 +229,13 @@ func TestWALRollOverJournalAssertionRejectsAnOverstatedRange(t *testing.T) {
 // ordinary appenders, the path client transaction markers, the embedding
 // worker and replication use; three BatchWriter committers; two write-behind
 // buffered-commit appenders) beside checkpoints and the retention seal a
-// snapshot performs. It requires that no append, checkpoint or snapshot call
-// fails, that at least one checkpoint and one snapshot call complete while an
-// appender is running from the call's start to its return (with retention, a
-// snapshot call seals the active segment when the segment holds records), that
-// the journal has more than four sealed segments, and that it passes
-// requireRollOverJournal.
+// snapshot performs. It requires that no append or checkpoint fails, that a
+// snapshot call only gives up when the appenders are faster than its reading
+// (errWALOutrun; the next call tries again), that at least one checkpoint and one
+// snapshot call complete while an appender is running from the call's start to its
+// return (with retention, a snapshot call seals the active segment when the segment
+// holds records), that the journal has more than four sealed segments, and that it
+// passes requireRollOverJournal.
 func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	dictionary := newTestEngine(t).propKeyDict
@@ -275,13 +273,26 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 				// falls, so a positive count after a call means an appender ran
 				// from the call's start to its return.
 				var running atomic.Int64
+				// Only checkpoints and snapshot calls that complete while an
+				// appender runs from their start to their return are counted.
+				// A snapshot call does not hold the appenders up, so they go on,
+				// ever more slowly, until one of each has completed.
+				var checkpointsDuring, snapshotsDuring atomic.Int64
+				start := time.Now()
+				goOn := func(i int) bool {
+					if i < tc.iterations {
+						return true
+					}
+					time.Sleep(time.Duration(i-tc.iterations+1) * 5 * time.Millisecond)
+					return time.Since(start) < 2*time.Minute && (checkpointsDuring.Load() == 0 || snapshotsDuring.Load() == 0)
+				}
 				for g := 0; g < appenders; g++ {
 					writers.Add(1)
 					running.Add(1)
 					go func(g int) {
 						defer writers.Done()
 						defer running.Add(-1)
-						for i := 0; i < tc.iterations; i++ {
+						for i := 0; goOn(i); i++ {
 							id := fmt.Sprintf("w%d-%d", g, i)
 							switch g % 3 {
 							case 0: // ordinary append
@@ -328,9 +339,7 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 				}
 
 				stop := make(chan struct{})
-				// Only checkpoints and snapshot calls that complete while an
-				// appender runs from their start to their return are counted.
-				var checkpointsDuring, snapshotsDuring atomic.Int64
+				outrun := 0 // by the goroutine of the snapshot calls until background.Wait
 				var background sync.WaitGroup
 				background.Add(2)
 				go func() { // checkpoints, as snapshots and compaction write them
@@ -364,7 +373,12 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 							return
 						case <-ticker.C:
 							before := running.Load() > 0
-							if err := wal.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate); err != nil {
+							err := wal.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
+							if errors.Is(err, errWALOutrun) {
+								outrun++ // the appenders were faster than the reading: the next call tries again
+								continue
+							}
+							if err != nil {
 								acks.fail("snapshot call: %v", err)
 								return
 							}
@@ -379,7 +393,7 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 				close(stop)
 				background.Wait()
 				require.Empty(t, acks.errors, "no journal write may fail because of a roll-over")
-				t.Logf("checkpoints %d and snapshot calls %d completed with an appender running from their start to their return", checkpointsDuring.Load(), snapshotsDuring.Load())
+				t.Logf("checkpoints %d and snapshot calls %d completed with an appender running from their start to their return; snapshot calls that gave up: %d", checkpointsDuring.Load(), snapshotsDuring.Load(), outrun)
 				require.Positive(t, checkpointsDuring.Load(), "a checkpoint must complete while an appender runs")
 				require.Positive(t, snapshotsDuring.Load(), "a snapshot call must complete while an appender runs")
 				require.NoError(t, wal.Close())

@@ -710,7 +710,7 @@ func TestRelationshipLoaderLeavesLiveUpdatesInPlace(t *testing.T) {
 	}
 	rs.mu.Lock()
 	text, _ := rs.fulltext.GetDocument(string(updated.ID))
-	_, removedPresent := rs.entries[string(removed.ID)]
+	_, removedPresent := rs.fulltext.GetDocument(string(removed.ID))
 	rs.mu.Unlock()
 	require.Contains(t, text, "newrelterm", "the loader's older copy replaced a live update")
 	require.False(t, removedPresent, "the loader resurrected a relationship removed while it ran")

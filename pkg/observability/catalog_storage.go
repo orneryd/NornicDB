@@ -39,9 +39,9 @@
 // OpDuration.Bind("get") is hoisted out of the request loop. CompactionDuration
 // is bound at compaction-event hook attachment.
 //
-// RISK-6 wal_lag_bytes semantics: pending bytes in the root NornicDB
-// journal, excluding snapshot-covered retired segments and Badger's
-// preallocated value-log capacity. A read error retains the last sample.
+// RISK-6 wal_lag_bytes semantics: size of the root NornicDB journal files that
+// no recovery snapshot has retired, excluding covered files that retention keeps
+// and Badger's preallocated value-log capacity.
 //
 // D-08 forward-compat: NewStorageMetrics(reg, tenantLabelsEnabled, probe)
 // decides whether the `database` label is included in IndexRebuildTotal
@@ -323,9 +323,9 @@ func NewStorageMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, probe
 		Namespace: "nornicdb",
 		Subsystem: "storage",
 		Name:      "wal_lag_bytes",
-		Help: "Pending bytes in the root NornicDB write-ahead journal, " +
-			"excluding snapshot-covered segments and Badger value-log capacity. " +
-			"The previous sample is retained if the manifest cannot be read.",
+		Help: "Bytes of the root NornicDB write-ahead journal that no recovery snapshot has retired yet. " +
+			"The next snapshot is due when it reaches half the size of the last one. " +
+			"Excludes covered files that retention keeps and Badger value-log capacity.",
 	})
 	reg.MustRegister(bag.WALLagBytes)
 

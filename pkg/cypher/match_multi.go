@@ -809,39 +809,40 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 
 	// Compatibility path for stores that expose label IDs but not label-node
 	// streaming. This still avoids a full graph scan for bounded simple reads.
+	// The IDs are candidates (storage.LabelNodeIDLookupEngine): each node is read and
+	// goes through collect, as a streamed one does, so LIMIT counts those that match
+	// when they are read. More IDs are asked for when some give none. A write between
+	// two lists can move an ID, so those read are known by ID, not by place.
 	if limit > 0 && len(labels) == 1 && len(properties) == 0 && strings.TrimSpace(whereClause) == "" {
-		ids, err := storage.NodeIDsByLabel(ctx, store, labels[0], limit)
-		if err != nil {
-			return err
-		}
-		scanCounter.Add(int64(len(ids)), int64(len(ids)))
-		filtered := make([]*storage.Node, 0, util.SafePreallocCap(len(ids)))
-		for _, id := range ids {
-			node, getErr := e.getQueryNode(ctx, store, id)
-			if getErr != nil {
-				return getErr
+		read := make(map[storage.NodeID]struct{})
+		for asked := limit; ; asked = util.SaturatingAdd(asked, asked) {
+			ids, err := storage.NodeIDsByLabel(ctx, store, labels[0], asked)
+			if err != nil {
+				return err
 			}
-			if node == nil {
-				continue
-			}
-			if hideSystemNodes && isSystemNode(node) {
-				continue
-			}
-			if hasViewport && canCheckViewport {
-				visible, err := checker.IsCurrentTemporalNode(node, viewport.AsOf)
+			for _, id := range ids {
+				if _, known := read[id]; known {
+					continue
+				}
+				read[id] = struct{}{}
+				node, err := e.getQueryNode(ctx, store, id)
+				if errors.Is(err, storage.ErrNotFound) {
+					continue
+				}
 				if err != nil {
 					return err
 				}
-				if !visible {
-					continue
+				if err := collect(node); err != nil {
+					if err == storage.ErrIterationStopped {
+						return nil
+					}
+					return err
 				}
 			}
-			filtered = append(filtered, node)
-			if len(filtered) >= limit {
-				break
+			if len(ids) < asked {
+				return ctx.Err()
 			}
 		}
-		return visitAll(filtered)
 	}
 
 	var nodes []*storage.Node

@@ -395,9 +395,9 @@ func TestEncryptedWALRotationAndRetention(t *testing.T) {
 	})
 }
 
-// Snapshot truncation rewrites the active journal; the replacement holds only
+// Snapshot truncation deletes the covered journal file; what stays holds only
 // the retained records, each one an encrypted frame.
-func TestEncryptedWALSnapshotTruncationRewritesEncryptedFrames(t *testing.T) {
+func TestEncryptedWALSnapshotTruncationKeepsEncryptedFrames(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	dir := t.TempDir()
 	key := encryptedWALTestKey(7)
@@ -405,11 +405,18 @@ func TestEncryptedWALSnapshotTruncationRewritesEncryptedFrames(t *testing.T) {
 	wal, err := NewWAL(dir, cfg)
 	require.NoError(t, err)
 	var seqs []uint64
-	for _, marker := range []string{"wal-encryption-cut-one", "wal-encryption-cut-two", "wal-encryption-keep-three", "wal-encryption-keep-four"} {
+	for i, marker := range []string{"wal-encryption-cut-one", "wal-encryption-cut-two", "wal-encryption-keep-three", "wal-encryption-keep-four"} {
+		if i == 2 {
+			_, err := wal.cutForSnapshot()
+			require.NoError(t, err)
+		}
 		seqs = append(seqs, appendEncryptedTestEntry(t, wal, marker))
 	}
 	require.NoError(t, wal.ManageSnapshot(t.Context(), seqs[1], WALSnapshotTruncate))
 	require.NoError(t, wal.Close())
+	sealed, err := filepath.Glob(filepath.Join(walSegmentsDir(dir), "seg-*.wal"))
+	require.NoError(t, err)
+	require.Empty(t, sealed)
 
 	cipher, err := newWALFrameCipher(key)
 	require.NoError(t, err)
@@ -474,7 +481,7 @@ func TestEncryptedWALPropertyEpochControlsStayEncrypted(t *testing.T) {
 	wal, err = NewWAL(dir, encryptedWALTestConfig(dir, key))
 	require.NoError(t, err)
 	wal.mu.Lock()
-	sealErr := wal.sealPropertyEpochsLocked()
+	sealErr := wal.sealPropertyEpochsLocked(nil)
 	wal.mu.Unlock()
 	require.NoError(t, sealErr)
 	require.NoFileExists(t, walPropertyEpochUnsealedPath(dir))

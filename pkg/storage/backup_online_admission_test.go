@@ -123,8 +123,7 @@ func TestOnlineBackupAllowsAcceptedWriteAndLaterRead(t *testing.T) {
 	require.NoError(t, err, "the concurrent commit is visible before the backup resumes")
 
 	// With the stream still paused, the physical read lease prevents Restore
-	// from replacing the store. Use the native route to exercise that lease
-	// independently of the WAL wrapper's shared backup gate.
+	// from replacing the store. The WAL wrapper adds no gate of its own.
 	previousTimeout := restoreReadDrainTimeout
 	restoreReadDrainTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { restoreReadDrainTimeout = previousTimeout })

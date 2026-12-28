@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 )
@@ -46,6 +45,9 @@ func (w *WALEngine) writerRecoveryNeeded(ctx context.Context) (bool, error) {
 // boundary. Bytes that never reached the file are unacknowledged and are
 // discarded with the failed writer rather than guessed into the journal.
 func (w *WAL) settleWriterForRecoveryReadLocked() error {
+	if err := w.readyActiveLocked(); err != nil {
+		return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", err)
+	}
 	if w.writerPoisoned {
 		if err := w.recoverPoisonedWriterLocked(); err != nil {
 			return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", err)
@@ -136,25 +138,22 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
 		w.sequence.Store(lastGoodSeq)
 	}
 
+	if err := w.probeRecoveredWriterLocked(rw, target, boundary); err != nil {
+		w.writerPoisoned = true
+		return err
+	}
+	if err := w.loadActiveFile(); err != nil {
+		w.writerPoisoned = true
+		return fmt.Errorf("wal: writer recovery read: %w", err)
+	}
 	// The writer's buffered bytes are the failed flush's bytes. The verified
 	// file boundary owns everything this WAL can prove reached the journal;
 	// bytes still buffered were never accepted by the file and must not be
 	// presented to recovery as journal records.
 	w.setWriterLocked(target)
-	w.segmentFirstSeq = 0
-	w.segmentEntries = 0
-	w.segmentBytes = 0
-	w.segmentCreatedAt = time.Time{}
-	w.loadActiveSegmentState()
 	// A discarded buffer may have held a pending property epoch control. The
 	// next buffered append writes its current epoch frame again.
 	w.propertyEpochKnown = false
-
-	if err := w.probeRecoveredWriterLocked(rw, target, boundary); err != nil {
-		w.writerPoisoned = true
-		return err
-	}
-	w.writerPoisoned = false
 	w.propertyEpochError = nil
 	return nil
 }

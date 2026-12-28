@@ -112,7 +112,7 @@ func TestStorageRecoveryHelpers_HeuristicsAndArtifacts(t *testing.T) {
 		require.False(t, looksLikeCorruption(fmt.Errorf("permission denied")))
 	})
 
-	t.Run("latestSnapshotPath picks newest snapshot", func(t *testing.T) {
+	t.Run("only published snapshot files count", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "snapshot-dir.json"), 0755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "not-a-snapshot.json"), []byte("{}"), 0644))
@@ -124,37 +124,32 @@ func TestStorageRecoveryHelpers_HeuristicsAndArtifacts(t *testing.T) {
 
 		past := time.Now().Add(-2 * time.Hour)
 		require.NoError(t, os.Chtimes(old, past, past))
-		got, err := latestSnapshotPath(dir)
+		files, err := storage.RecoverySnapshotFiles(dir)
 		require.NoError(t, err)
-		require.Equal(t, newer, got)
-
-		empty := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(empty, "ignored.txt"), []byte("{}"), 0644))
-		_, err = latestSnapshotPath(empty)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "no snapshots found")
+		require.Len(t, files, 2)
+		require.Equal(t, []string{newer, old}, []string{files[0].Path, files[1].Path})
 	})
 
 	t.Run("hasRecoverableArtifacts from snapshots and wal files", func(t *testing.T) {
 		base := t.TempDir()
-		require.False(t, hasRecoverableArtifacts(base))
+		require.False(t, hasRecoverableArtifacts(t.Context(), base, nil))
 
 		snapDir := filepath.Join(base, "snapshots")
 		require.NoError(t, os.MkdirAll(snapDir, 0755))
 		require.NoError(t, os.WriteFile(filepath.Join(snapDir, "snapshot-1.json"), []byte("{}"), 0644))
-		require.True(t, hasRecoverableArtifacts(base))
+		require.True(t, hasRecoverableArtifacts(t.Context(), base, nil))
 
 		base2 := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(base2, "wal"), 0755))
 		require.NoError(t, os.WriteFile(filepath.Join(base2, "wal", "wal.log"), []byte("x"), 0644))
-		require.True(t, hasRecoverableArtifacts(base2))
+		require.True(t, hasRecoverableArtifacts(t.Context(), base2, nil))
 
 		base3 := t.TempDir()
 		segDir := filepath.Join(base3, "wal", "segments")
 		require.NoError(t, os.MkdirAll(segDir, 0755))
 		require.NoError(t, os.Mkdir(filepath.Join(segDir, "seg-dir-1.wal"), 0755))
 		require.NoError(t, os.WriteFile(filepath.Join(segDir, "seg-1-2.wal"), []byte("x"), 0644))
-		require.True(t, hasRecoverableArtifacts(base3))
+		require.True(t, hasRecoverableArtifacts(t.Context(), base3, nil))
 	})
 }
 
@@ -169,7 +164,7 @@ func TestRecoverableArtifactsRequirePostRestoreSnapshot(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dataDir, "wal"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "wal", "wal.log"), []byte("old wal"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "native-restore.marker"), []byte("restored"), 0o600))
-	require.False(t, hasRecoverableArtifacts(dataDir))
+	require.False(t, hasRecoverableArtifacts(t.Context(), dataDir, nil))
 	recovered, backupDir, err := recoverBadgerFromSnapshotAndWAL(t.Context(), dataDir, storage.BadgerOptions{DataDir: dataDir})
 	require.ErrorContains(t, err, "refusing stale WAL recovery")
 	require.Nil(t, recovered)
@@ -180,31 +175,36 @@ func TestRecoverableArtifactsRequirePostRestoreSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(newSnapshot, []byte("{}"), 0o600))
 	future := time.Now().Add(time.Second)
 	require.NoError(t, os.Chtimes(newSnapshot, future, future))
-	require.True(t, hasRecoverableArtifacts(dataDir))
+	require.True(t, hasRecoverableArtifacts(t.Context(), dataDir, nil))
 }
 
-func TestNativeRestoreWALFloor(t *testing.T) {
+func TestReadNativeRestore(t *testing.T) {
 	dataDir := t.TempDir()
 	marker := filepath.Join(dataDir, nativeRestoreMarker)
-	floor, err := nativeRestoreWALFloor(dataDir)
+	restore, err := readNativeRestore(dataDir)
 	require.NoError(t, err)
-	require.Zero(t, floor)
+	require.Nil(t, restore, "never restored")
 
 	require.NoError(t, os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600))
-	floor, err = nativeRestoreWALFloor(dataDir)
+	info, err := os.Stat(marker)
 	require.NoError(t, err)
-	require.Zero(t, floor)
+	restore, err = readNativeRestore(dataDir)
+	require.NoError(t, err)
+	require.Equal(t, &storage.NativeRestore{At: info.ModTime()}, restore, "an old marker has only its time")
 
-	data, err := json.Marshal(nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: 42})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(marker, data, 0o600))
-	floor, err = nativeRestoreWALFloor(dataDir)
-	require.NoError(t, err)
-	require.Equal(t, uint64(42), floor)
+	for _, sequence := range []uint64{0, 42} {
+		data, err := json.Marshal(nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: sequence})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(marker, data, 0o600))
+		restore, err = readNativeRestore(dataDir)
+		require.NoError(t, err)
+		require.Equal(t, &storage.NativeRestore{Through: sequence}, restore)
+	}
 
 	require.NoError(t, os.WriteFile(marker, []byte(`{"restored_at":"2026-11-24T00:00:00Z"}`), 0o600))
-	_, err = nativeRestoreWALFloor(dataDir)
+	restore, err = readNativeRestore(dataDir)
 	require.ErrorContains(t, err, "no WAL sequence")
+	require.NotNil(t, restore, "a damaged marker still says that the store was replaced")
 }
 
 func TestRecoverBadgerFromSnapshotAndWAL_HandlesEmptyRecoveryInputs(t *testing.T) {

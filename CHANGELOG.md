@@ -32,6 +32,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db.nornic.embedding.enabled=false` now also holds back the relationships of the
   database and the retries of its failed nodes. Until now only its other nodes were
   held back. All of them are embedded when the setting is on again (#1021).
+- **A recovery snapshot is written when enough has changed, not every five minutes (N152-1216).**
+  A snapshot is a copy of the whole store. Until now one changed property was enough for the
+  next one, so a busy store was copied again and again. A store now gets its next snapshot when
+  the journal since the last one has reached half of that snapshot's size (at least 8 MiB) or
+  holds as many COMMITs as the store has entities (at least 10,000, at most 1,000,000), or when
+  the last one is 24 hours old. After a crash it gets one at the first check.
+  `NORNICDB_WAL_SNAPSHOT_INTERVAL` stays the time between two
+  checks: a short interval alone no longer leads to a snapshot after every change. The journal is
+  longer than before in return, so plan its disk space, and a start reads it.
+  See [when a snapshot is written](docs/operations/wal-compaction.md#when-a-snapshot-is-written).
+- **Go source compatibility:** `storage.RecoverBufferedCommitsAtOpenAfter` and
+  `(*storage.WAL).RecordNativeRestoreBoundary` have changed. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157)
+  before upgrading embedded applications that call them.
+- The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
+  stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
+  it: the old one warns about large stores that are written to and in order.
+- A native restore is refused, before it replaces anything, if a write to the journal has failed
+  and the journal cannot be repaired yet, for example because the disk is still full. Free the
+  disk and restore again.
 
 ### Added
 
@@ -183,9 +202,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   logged, and it is tried again after growing breaks.
 - Labels that are excluded for the whole server were embedded in a database after its
   `db.nornic.embedding.enabled` had been switched off and on again.
+- **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
+  a recovery snapshot every record of the journal was read under the lock that each COMMIT needs.
+  With a long journal, or one of many small records, all writes stood still for seconds. Now only
+  what has come in meanwhile is read under that lock, as a rule at most 1 MiB, and the journal is
+  rewritten only where asynchronous writes have left an open list of property names in a file that
+  retention keeps. It is never more than 32 MiB: if the journal grows as fast as it can be read,
+  the log says so and the next check tries again.
+- **Writes go on while an online backup runs, also when the automatic compaction checks the store
+  (N152-1057).** The backup held a share of the lock that every COMMIT needs, from its beginning to
+  its end. Each check of the compaction waits until nobody has a share, and while it waits no new
+  write gets one: with a large store no write was carried out for minutes. The backup takes no
+  share any more. A program that restores through the storage package itself while a backup runs
+  is now refused after 30 seconds instead of waiting; the server waits as before.
+- A start checks a journal of many small records faster: it reads them in blocks instead of four
+  file operations for each record, twice.
+- A roll-over of the journal that fails before its new file is listed, for example on a full
+  disk, no longer leaves the journal closed until a restart.
+- **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
+  journal was shortened after a snapshot and one of its records could not be read, everything
+  behind that record was dropped without an error. Now nothing is removed, and the log names the
+  file and the record. The next check writes a snapshot that covers the damaged file and frees
+  the journal. A start and a rebuild could also go on without the records behind such a damage in
+  a finished journal file, without records that were cut off at its end, or without one that is
+  missing in the middle. They now refuse it and name the file. The list of the journal files has
+  the number of records for this; a file that an older version has listed has none, and there a
+  record missing in the middle still goes unnoticed.
+- `storage.RecoverFromWAL` and `storage.RecoverWithTransactions`, two rebuilds for programs, now
+  refuse as the rebuild of the server does if the snapshot is missing or older than the part of
+  the journal that has been removed. They used to return an incomplete store without an error.
+- A damaged record in a journal file that a snapshot covers and only journal retention keeps no
+  longer stops a start or a rebuild: both read only the beginning of its first record, for the
+  format.
+- A changed byte in the header of a recovery snapshot could make a rebuild leave out journal
+  records without an error (N152-1281). New snapshots repeat the number of their last record at
+  the end, and a rebuild that finds the newest snapshot damaged takes the next good one. A
+  snapshot from an older version keeps the fault until the next one replaces it.
+- The list of the journal files (`wal/segments/manifest.json`) has a checksum, because a start now
+  reads only the journal behind the last snapshot and goes by this list. See
+  [when something fails](docs/operations/wal-compaction.md#when-something-fails). v1.5.6 can still
+  open the store: it ignores the checksum and writes the list without it.
+- The snapshot that a damaged store would be rebuilt from is never pruned, also if it is older
+  than `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE` (N152-1258). `storage.PruneOldSnapshotFiles`
+  chooses it by its number, not by the date of the file. A store without such a snapshot, for
+  example after a native restore, gets one at the next check (N152-1259).
+- If the journal cannot be shortened after a snapshot, the next check repeats only that step,
+  after it has read the snapshot to its end and synced it. It used to write another copy of the
+  whole store each time, without a limit on their number (N152-1259).
+- **The search service keeps nothing for nodes and relationships that no search
+  can find (N152-1171).** It kept the labels and a record of sizes for every node
+  and a record of sizes for every relationship of a database, also for those
+  without a text and without a vector: 248 bytes for each such node and 121 for
+  each such relationship in our measurements. Labels are now kept only for nodes
+  in the word index or with a vector, and equal lists of labels are kept once.
+  Sizes are kept only while one of the limits `db.nornic.memory.index.*.max` is
+  set, or for vectors in memory, whose bytes the search status shows. Of a node that
+  a limit refused or that could not be read, only the ID is noted. The answers of the
+  server and what a limit refuses are as before. The first start with index files of an earlier
+  version takes over what is needed of them. Before you go back to an earlier
+  version, remove the saved index files if some clients have limited rights: until
+  that version has indexed afresh, the number of reads in their profile can tell
+  whether a hidden node has an indexed text or a vector.
+- **The reads of a limited client no longer show that a hidden vector exists
+  (N152-1171).** When one of the limits `db.nornic.memory.index.*.max` had refused
+  the vectors of a node, an exact vector search of a client that may not read the
+  whole graph no longer read that node. The number of reads in its profile then fell,
+  also for a vector the client may not see. The store alone now decides which nodes
+  such a search reads. Its hits and scores are the same. (A program that uses the
+  search package by itself can find a new node before the search was told of it.)
+- **The error of a search names no node that the client may not see (N152-1171).**
+  When a search could not read a node, the message for a client with fine-grained
+  rights had its ID, also of a hidden node. It now says only that a hit could not be
+  read.
+- An exact vector search of a client that may read the vector of a version under a
+  temporal constraint, but not its period, no longer finds a version that is not
+  valid while its write still waits for the search index (N152-1171).
+- A search build that failed and is tried again no longer counts vectors of nodes
+  deleted meanwhile against the index memory limits (N152-1171).
+- `MATCH (n:L) RETURN n LIMIT k` counts the nodes that match when they are read. Over a
+  store that lists the IDs of a label but does not stream its nodes, a hidden node ended
+  the statement with "not found", and a node that had just lost the label took the place
+  of another. The server's own stores stream them (N152-1171).
 
 ### Performance
 
+- With vectors in files, the search service no longer keeps a second copy of its
+  tables of labels and vector names in memory (N152-1168): about 476 bytes for each
+  vector with one name in our measurement. A save makes one copy to write from, no longer two. A database with
+  relationships and without a vector had such a copy too.
 - Need less memory for imports, flushes and compactions. A table that is being
   written keeps its finished blocks. Before, every uncompressed block stayed until
   the file was complete, synced and opened, with Snappy and Zstd also a worst-case

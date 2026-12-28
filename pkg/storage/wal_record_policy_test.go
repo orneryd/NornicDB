@@ -316,11 +316,10 @@ func TestStandardRuntimeKeepsStoredLargeRecords(t *testing.T) {
 		require.Equal(t, [][]byte{spanned, []byte("standard-after")}, spannedTestPayloads(t, commits))
 	}
 
-	// A snapshot sequence just before the spanned record: the rewrite keeps the
-	// record in the same number of parts.
+	// A snapshot sequence just before the spanned record: the file that holds
+	// the record stays as it is.
 	require.NoError(t, w.ManageSnapshot(t.Context(), spannedSeq-1, WALSnapshotTruncate))
 	require.NoError(t, w.Sync())
-	require.Equal(t, parts, policyTestParts(t, walActivePath(walDir), spannedSeq), "the rewritten file has the same number of parts")
 	requireStored()
 	crashClose(t, b, w)
 

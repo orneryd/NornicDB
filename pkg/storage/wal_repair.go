@@ -83,7 +83,7 @@ func repairWALTailWithReader(walPath string, logger WALLogger, frameReader walFr
 	}
 	defer rw.Close()
 
-	truncateOffset, lastGoodSeq, reason, ok, err := scanAtomicWALForRepairWithReader(rw, fi.Size(), frameReader)
+	truncateOffset, lastGoodSeq, reason, ok, err := scanAtomicWALForRepairWithReader(&walBlockReader{file: rw, block: make([]byte, 256<<10)}, fi.Size(), frameReader)
 	if err != nil {
 		return false, nil, err
 	}
@@ -98,7 +98,7 @@ func scanAtomicWALForRepair(file *os.File, fileSize int64) (truncateOffset int64
 	return scanAtomicWALForRepairWithReader(file, fileSize, walFrameReader{})
 }
 
-func scanAtomicWALForRepairWithReader(file *os.File, fileSize int64, frameReader walFrameReader) (truncateOffset int64, lastGoodSeq uint64, reason string, ok bool, err error) {
+func scanAtomicWALForRepairWithReader(file io.ReaderAt, fileSize int64, frameReader walFrameReader) (truncateOffset int64, lastGoodSeq uint64, reason string, ok bool, err error) {
 	// Repair consumes each frame before advancing. The spanned assembler
 	// copies each piece and only the last good sequence leaves this scan.
 	frameReader = frameReader.borrowing()

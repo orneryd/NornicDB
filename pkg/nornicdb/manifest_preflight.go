@@ -53,7 +53,7 @@ func checkRecoveryPrimary(ctx context.Context, dir string, key []byte, published
 		if listErr != nil && !errors.Is(listErr, os.ErrNotExist) {
 			return listErr
 		}
-		if published || !hasPostRestoreSnapshot(dir) {
+		if published || restoredWithoutSnapshot(ctx, dir, key) {
 			return damagedManifest(dir, err)
 		}
 		for _, entry := range entries {
@@ -71,7 +71,7 @@ func checkRecoveryPrimary(ctx context.Context, dir string, key []byte, published
 				return damagedManifest(dir, err)
 			}
 		}
-		if hasRecoverableArtifacts(dir) {
+		if hasRecoverableArtifacts(ctx, dir, key) {
 			if failure := checkInitialJournal(ctx, filepath.Join(dir, "wal"), key); failure != nil {
 				return damagedManifest(dir, failure)
 			}
