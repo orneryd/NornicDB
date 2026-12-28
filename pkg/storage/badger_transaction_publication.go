@@ -288,7 +288,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err != nil {
 		return tx.abortCommitLocked(err)
 	}
-	bufferedCommit := tx.engine.writeBehindEnabled() && tx.commitMode == CommitModeImplicit && tx.schemaRuntime == nil &&
+	bufferedCommit := tx.engine.writeBehindEnabled() && tx.engine.writeBehind.bypass.Load() == 0 && tx.commitMode == CommitModeImplicit && tx.schemaRuntime == nil &&
 		!tx.knowledgeSchemaDirty && len(temporalTargets) == 0 &&
 		(tx.namespace == "" || captureMode == ChangeCaptureOff)
 

@@ -32,53 +32,39 @@ const nativeBackupV2FooterSize = 8 + 8 + sha512.Size384
 // The backup file is a self-contained, portable copy of the database.
 func (b *BadgerEngine) Backup(path string) error {
 	ctx := context.Background()
-	return b.withBackupSnapshot(ctx, func(db *managedBadgerDB) error {
-		f, err := security.CreateRootedFile(path, 0o600)
-		if err != nil {
-			return localizedError(localization.StorageClientBackupFileCreateFailed(path, err), err)
-		}
-		defer f.Close()
-		if err := writeBadgerBackup(ctx, db, f, b.projected); err != nil {
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			return localizedError(localization.StorageClientBackupSyncFailed(err), err)
-		}
-		return nil
-	})
+	views, err := takeBackupMoment(ctx, b)
+	if err != nil {
+		return err
+	}
+	defer views.release()
+	f, err := security.CreateRootedFile(path, 0o600)
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFileCreateFailed(path, err), err)
+	}
+	defer f.Close()
+	if err := views[0].writeTo(ctx, f); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return localizedError(localization.StorageClientBackupSyncFailed(err), err)
+	}
+	return nil
 }
 
 // BackupTo emits the same native snapshot as Backup to a caller-owned stream.
 func (b *BadgerEngine) BackupTo(ctx context.Context, dst io.Writer) error {
-	return b.withBackupSnapshot(ctx, func(db *managedBadgerDB) error {
-		return writeBadgerBackup(ctx, db, dst, b.projected)
-	})
-}
-
-func (b *BadgerEngine) withBackupSnapshot(ctx context.Context, write func(*managedBadgerDB) error) error {
-	// Flush acknowledged buffered writes before selecting the snapshot.
-	if err := b.FlushWriteBehind(ctx); err != nil {
-		return localizedError(localization.StorageClientBackupFailed(err), err)
-	}
-	// Admit the backup as engine work so Close keeps the handle alive until
-	// the output finishes. Badger pins the read timestamp while streaming;
-	// Restore already drains these reads before replacing storage.
-	db, err := b.beginHelperTxn()
+	views, err := takeBackupMoment(ctx, b)
 	if err != nil {
-		return localizedError(localization.StorageClientStorageClosed(), err)
-	}
-	defer b.work.Leave()
-	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	return write(db)
+	defer views.release()
+	return views[0].writeTo(ctx, dst)
 }
 
-func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, projected bool) error {
+func writeBadgerBackup(ctx context.Context, view *backupView, dst io.Writer) error {
 	// Buffer small framing writes; large native frames pass through bufio.
 	buf := bufio.NewWriterSize(dst, 64*1024)
-	if projected {
+	if view.engine.projected {
 		if _, err := buf.WriteString(projectedNativeBackupPrefix); err != nil {
 			return localizedError(localization.StorageClientBackupFailed(err), err)
 		}
@@ -87,7 +73,7 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha512.New384()}
-	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
+	if _, err := view.db.backupAt(view.readTs, backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	if err := ctx.Err(); err != nil {

@@ -119,8 +119,12 @@ var fieldClasses = map[string]fieldRow{
 	// Both cursors are request-local framing state, not published entity state.
 	"pkg/storage.nativeBackupPayloadWriter.size": {class: "native backup payload framing byte count"},
 	"pkg/storage.stagedNativeBackup.payloadSize": {class: "native restore payload frame boundary"},
-	"pkg/storage.valueEncoder.walCompressed":     {class: "caller-owned WAL compression scratch"},
-	"pkg/storage.walBufferedAppend.sequence":     {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
+	// The published cut that a backup reads, and how many backups are taking
+	// theirs: until then a commit goes past the write-behind buffer.
+	"pkg/storage.backupView.readTs":          {class: "publication-order", owners: []string{"pkg/storage.backupViews.register"}, readers: []string{"pkg/storage.writeBadgerBackup"}},
+	"pkg/storage.WriteBehindBuffer.bypass":   {class: "publication-order", owners: []string{"pkg/storage.takeBackupMoment"}, readers: []string{"pkg/storage.BadgerTransaction.PublishCommit"}},
+	"pkg/storage.valueEncoder.walCompressed": {class: "caller-owned WAL compression scratch"},
+	"pkg/storage.walBufferedAppend.sequence": {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The
 	// WAL manifest's segment size is refreshed from the converted file before
 	// the manifest is published; none of these is entity or quota state.
