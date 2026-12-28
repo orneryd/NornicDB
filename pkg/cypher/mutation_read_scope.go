@@ -405,8 +405,7 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 			end()
 		}
 		for name, value := range row {
-			switch value.(type) {
-			case nil, string, bool, int64, int, float64:
+			if mutationReadLiteral(value) {
 				continue
 			}
 			through := names[name]

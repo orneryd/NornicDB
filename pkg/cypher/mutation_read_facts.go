@@ -289,12 +289,8 @@ func (run *mutationDerivedRun) start(ctx context.Context, index int, rows []pipe
 			if !needed(name) {
 				continue
 			}
-			switch value.(type) {
-			case nil, bool, string, int, int64, float64:
-			default:
-				if run.inputOrigin(ctx, name, value, first, last) == nil {
-					return nil
-				}
+			if !mutationReadLiteral(value) && run.inputOrigin(ctx, name, value, first, last) == nil {
+				return nil
 			}
 		}
 	}
@@ -396,9 +392,7 @@ func (run *mutationDerivedRun) produced(ctx context.Context, index int, rows []p
 	plan := run.program.projections[run.clauses[index].syntax.ID()]
 	for _, projection := range plan.projections {
 		value := rows[0][projection.alias]
-		switch value.(type) {
-		case nil, bool, int, int64, float64:
-		default:
+		if !mutationDerivedScalarValue(value) {
 			continue
 		}
 		var binding statementBindingID

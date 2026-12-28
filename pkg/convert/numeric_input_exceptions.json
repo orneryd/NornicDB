@@ -183,13 +183,17 @@
     "reason": "Compiler/index specialization handles a fixed native fast shape and falls back to the generic owner for other representations.",
     "sha256": "aa381cb1a0cecbe7c9a4229bd6eccd711868a796704ddfcd8d7da4558fbd0c2c"
   },
+  "pkg/cypher/mutation_read_continuations.go:mutationDerivedScalarValue": {
+    "reason": "Nonconsumer: admits only fixed-size immutable derived results whose representations can be retained without a body lease; it does not read, convert, or normalize a numeric input.",
+    "sha256": "ab02acf2ff6665d5194f3598fdee0031930d7b542e7a5d173ab9b9beb50e382a"
+  },
+  "pkg/cypher/mutation_read_program_memory.go:mutationReadProgramNode": {
+    "reason": "Nonconsumer: sizes and owns the compiler's already-built literal nodes. The switch accounts for their storage representation without converting or evaluating any value.",
+    "sha256": "390eadc84bd2635b96de7549046b64ac74c3ef185817a2a078b31ec4c42b7518"
+  },
   "pkg/cypher/mutation_read_scope.go:eachHeldImage": {
     "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
     "sha256": "05d8fb95b531942bbae1fcdbde76a04daf8df3e5bc64f15225aeca0af3f71258"
-  },
-  "pkg/cypher/mutation_read_scope.go:matchedRowScope": {
-    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
-    "sha256": "7019647d13d7844da686b7bcb27d3633226a662fae445ddca92619efaeadd99e"
   },
   "pkg/cypher/node_helpers.go:materializedValue": {
     "reason": "Materialized-result access recording traverses graph carriers, maps and lists with cycle detection; numeric leaves are not converted. TestMaterializedAccessRecordedOnCacheHits, TestMaterializedPathAccessAcrossTransactions, TestMaterializedValueShapes and TestCachedResultCyclesKeepCallerOwnership cover retained identity and ownership.",

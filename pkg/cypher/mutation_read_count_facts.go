@@ -76,12 +76,8 @@ func captureMutationDerivedCount(ctx context.Context, kind, body string, values 
 		if !needed(name) {
 			continue
 		}
-		switch value.(type) {
-		case nil, bool, int, int64, float64, string:
-		default:
-			if run.inputOrigin(ctx, name, value, first, last) == nil {
-				return nil, nil
-			}
+		if !mutationReadLiteral(value) && run.inputOrigin(ctx, name, value, first, last) == nil {
+			return nil, nil
 		}
 		bytes += stringHeaderBytes + valueSlotBytes + mapEntryBytes
 		if run.inputOrigin(ctx, name, value, first, last) == nil {

@@ -124,12 +124,11 @@ func mutationDerivedScalarValue(value any) bool {
 	return false
 }
 
-func mutationDerivedLiteral(value any) bool {
-	switch value.(type) {
-	case nil, bool, int, int64, float64, string:
-		return true
-	}
-	return false
+// mutationReadLiteral identifies look-through-free inputs to mutation reads.
+// Strings may be borrowed as inputs, but are not unleased derived results.
+func mutationReadLiteral(value any) bool {
+	_, text := value.(string)
+	return text || mutationDerivedScalarValue(value)
 }
 
 // continuationInputs admits only actual external compiler uses. A scalar
@@ -166,7 +165,7 @@ func (run *mutationDerivedRun) continuationInputs(ctx context.Context, row pipel
 				return selected, true, true
 			}
 		}
-		return value, true, mutationDerivedLiteral(value)
+		return value, true, mutationReadLiteral(value)
 	}
 	bytes, count, derived := int64(mapHeaderBytes), 0, false
 	for name, value := range row {
