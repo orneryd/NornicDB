@@ -99,6 +99,9 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		s.continuationMu.Lock()
 		store.logSlot = s.scopedLoggerLocked()
 		s.continuationMu.Unlock()
+		store.background = func(work func(context.Context)) bool {
+			return s.RunBackgroundTask(func() { work(s.lifecycleCtx) })
+		}
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {

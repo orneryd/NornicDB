@@ -348,10 +348,11 @@ func TestExactFileSearchEndsOnCancellationAndReadErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	visited := 0
-	_, err := svc.vectorFileStore.sweepRows(ctx, func(vfsCandidateOffset, []float32) {
+	_, err := svc.vectorFileStore.sweepRows(ctx, 5, svc.vectorFileStore.liveRows(), func(vfsCandidateOffset, []float32, rowCode) bool {
 		if visited++; visited == 100 {
 			cancel()
 		}
+		return true
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Less(t, visited, 100+2*searchBatchSize)
@@ -604,9 +605,9 @@ func (l listedNodes) GetNode(_ context.Context, id storage.NodeID) (*storage.Nod
 	return nil, storage.ErrNotFound
 }
 
-func (l *listedVectors) sweep(_ context.Context, visit func(int, []float32, float32)) error {
+func (l *listedVectors) sweep(_ context.Context, _ int, visit func(int, []float32, rowCode, float32) bool) error {
 	for i, vec := range l.vecs {
-		visit(i, vector.Normalize(vec), rowLength(vec))
+		visit(i, vector.Normalize(vec), nil, rowLength(vec))
 	}
 	return nil
 }
@@ -618,7 +619,7 @@ func (l *listedVectors) keys(keys []vectorEntryID, places []exactBound[int]) ([]
 	return keys, nil
 }
 
-func (l *listedVectors) score(_ context.Context, places []int, score func(int, []float32)) error {
+func (l *listedVectors) score(_ context.Context, places []int, _ bool, score func(int, []float32), _ func(int, []float32, float32)) error {
 	for i, place := range places {
 		if place%7 >= l.byNode {
 			score(i, l.vecs[place])
@@ -659,8 +660,8 @@ func TestExactFileSearchIsRepeatedAfterACompaction(t *testing.T) {
 	}
 }
 
-// A vector that is replaced while the file is read is not found by its old row,
-// and is by its new one.
+// A search goes over the rows that were in use when it began: a vector that is replaced
+// meanwhile is found by its old row, and not by its new one.
 func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 	store, err := NewVectorFileStore(filepath.Join(t.TempDir(), "vectors"), 2)
 	require.NoError(t, err)
@@ -670,7 +671,8 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 	}
 	replaced := make(chan error, 1)
 	seen := map[int64][]float32{}
-	layout, err := store.sweepRows(t.Context(), func(row vfsCandidateOffset, vec []float32) {
+	rows := store.liveRows()
+	_, err = store.sweepRows(t.Context(), 0, rows, func(row vfsCandidateOffset, vec []float32, _ rowCode) bool {
 		if len(seen) == 0 {
 			go func() { replaced <- store.Add("0", []float32{0, 1}) }()
 			for store.mu.TryRLock() { // until the writer waits for this block
@@ -679,11 +681,17 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 			}
 		}
 		seen[row.ordinal] = slices.Clone(vec)
+		return false
 	})
 	require.NoError(t, err)
 	require.NoError(t, <-replaced)
-	require.Len(t, seen, 3*exactBlock+1)
-	require.Equal(t, []float32{0, 1}, seen[3*exactBlock])
+	require.Len(t, seen, 3*exactBlock)
+	require.Equal(t, []float32{1, 0}, seen[0])
 	require.True(t, store.rowDead[0])
-	require.NoError(t, store.visitUnitRows(t.Context(), layout, []uint32{0, 1}, func(i int, _ []float32) { require.Equal(t, 1, i) }))
+	visited := 0
+	require.NoError(t, store.visitPlaces(t.Context(), rows, []uint32{0, 1}, func(float32) bool { return true }, false, func(_ int, vec []float32, _ float32) {
+		visited++
+		require.Equal(t, []float32{1, 0}, vec)
+	}))
+	require.Equal(t, 2, visited)
 }

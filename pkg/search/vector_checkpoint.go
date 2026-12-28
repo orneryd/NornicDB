@@ -379,6 +379,7 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
 	}
 	v.layout++
+	_ = v.dropRowCodesLocked()
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
 	v.nodeMetadataPersisted, v.nodeTypesPersisted = meta.NodeMetadataPersisted, meta.NodeTypesPersisted
 	v.generation = meta.Generation
