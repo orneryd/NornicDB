@@ -37,6 +37,15 @@ func (p *blockedSpanProcessor) Shutdown(context.Context) error {
 	return nil
 }
 
+func waitBSPTestSignal(t *testing.T, signal <-chan struct{}, timeout time.Duration, message string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(timeout):
+		t.Fatal(message)
+	}
+}
+
 func TestBSPSelfMetricsCountsQueuedAndDroppedSpans(t *testing.T) {
 	inner := &blockedSpanProcessor{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	queueDepth := prometheus.NewGauge(prometheus.GaugeOpts{Name: "bsp_queue_depth_regression"})
@@ -54,16 +63,8 @@ func TestBSPSelfMetricsCountsQueuedAndDroppedSpans(t *testing.T) {
 		metrics.OnEnd(nil)
 		close(firstReturned)
 	}()
-	select {
-	case <-firstReturned:
-	case <-time.After(time.Second):
-		t.Fatal("OnEnd blocked on a stalled exporter")
-	}
-	select {
-	case <-inner.entered:
-	case <-time.After(time.Second):
-		t.Fatal("queued span did not reach the processor")
-	}
+	waitBSPTestSignal(t, firstReturned, time.Second, "OnEnd blocked on a stalled exporter")
+	waitBSPTestSignal(t, inner.entered, time.Second, "queued span did not reach the processor")
 	metrics.OnEnd(nil)
 	metrics.OnEnd(nil)
 	metrics.OnEnd(nil)
@@ -175,16 +176,8 @@ func TestBSPQueueDropCountMatchesUnexportedSpans(t *testing.T) {
 	tracer := provider.Tracer("bsp-metrics-regression")
 	_, first := tracer.Start(context.Background(), "first")
 	first.End()
-	select {
-	case <-exporter.started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("batch export did not start")
-	}
-	select {
-	case <-gate.entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("outer admission worker did not reach the SDK handoff gate")
-	}
+	waitBSPTestSignal(t, exporter.started, 2*time.Second, "batch export did not start")
+	waitBSPTestSignal(t, gate.entered, 2*time.Second, "outer admission worker did not reach the SDK handoff gate")
 	// The exporter barrier alone leaves the outer worker free to dequeue into
 	// the SDK queue. Hold that worker too, so capacity and loss are exact.
 	const total = 32
