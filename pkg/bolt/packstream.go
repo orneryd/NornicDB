@@ -523,11 +523,8 @@ func encodePackStreamValue(v any) []byte {
 			return []byte{0xC0}
 		}
 		return encodeStorageNode(val)
-	case *storage.Edge:
-		if val == nil {
-			return []byte{0xC0}
-		}
-		return encodeStorageEdge(val)
+	case storage.Edge, *storage.Edge:
+		return encodePackStreamValueInto(nil, val)
 	default:
 		if encoded, ok := convert.AppendBoltNumber(nil, v); ok {
 			return encoded
@@ -739,10 +736,6 @@ func encodeStorageNodeIntoWithUTC(dst []byte, node *storage.Node, useUTCDateTime
 		dst = encodePackStreamValueIntoWithUTC(dst, v, useUTCDateTimeStructs)
 	}
 	return dst
-}
-
-func encodeStorageEdgeInto(dst []byte, edge *storage.Edge) []byte {
-	return (&packStreamEncoder{utc: true}).appendEdge(dst, edge)
 }
 
 func (enc *packStreamEncoder) appendEdge(dst []byte, edge *storage.Edge) []byte {
@@ -1323,10 +1316,6 @@ func encodeStorageNode(node *storage.Node) []byte {
 	buf = append(buf, encodePackStreamMap(props)...)
 
 	return buf
-}
-
-func encodeStorageEdge(edge *storage.Edge) []byte {
-	return encodeStorageEdgeInto(nil, edge)
 }
 
 // encodePackStreamInt encodes an integer using the smallest PackStream representation.

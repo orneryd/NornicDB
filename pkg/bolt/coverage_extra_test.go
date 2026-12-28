@@ -305,7 +305,10 @@ func TestBoltCoverage_PackStreamPathAndWrapperHelpers(t *testing.T) {
 		nodeMap := map[string]any{"_nodeId": "node-a", "labels": []string{"Person"}, "name": "Alice"}
 		assert.Equal(t, encodeNode("node-a", []string{"Person"}, nodeMap), encodeNodeInto(nil, "node-a", []string{"Person"}, nodeMap))
 		assert.Equal(t, encodeStorageNode(nodeA), encodeStorageNodeInto(nil, nodeA))
-		assert.Equal(t, encodeStorageEdge(edge), encodeStorageEdgeInto(nil, edge))
+		wire := encodePackStreamValue(edge)
+		require.Equal(t, []byte{0xB5, 0x52}, wire[:2])
+		require.Equal(t, wire, encodePackStreamValue(*edge))
+		require.Equal(t, wire, encodePackStreamValueInto(nil, edge))
 
 		rel := &unboundRelationship{id: edge.ID, relType: edge.Type, properties: edge.Properties}
 		data := encodeUnboundRelationshipInto(nil, rel)
@@ -643,7 +646,7 @@ func TestBoltCoverage_PackStreamValueAndDecodeBranches(t *testing.T) {
 		assert.Equal(t, []byte{0xB3, 0x4E}, data[:2])
 
 		edge := &storage.Edge{ID: "e1", StartNode: "n1", EndNode: "n2", Type: "KNOWS", Properties: map[string]any{}}
-		data = encodeStorageEdgeInto(nil, edge)
+		data = encodePackStreamValueInto(nil, edge)
 		assert.Equal(t, []byte{0xB5, 0x52}, data[:2])
 	})
 
