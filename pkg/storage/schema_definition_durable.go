@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -167,7 +168,16 @@ func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, sche
 func validateSchemaDefinitionForEngine(ctx context.Context, engine Engine, schema *SchemaManager) error {
 	for _, constraint := range schema.GetAllConstraints() {
 		if err := ValidateConstraintOnCreationForEngine(ctx, engine, constraint); err != nil {
-			return err
+			// Under a definition that the store had accepted, two entities may share a
+			// value (restoreSnapshotSchema). Nothing else lets it pass.
+			var shared *sharedValueError
+			if ctx.Value(acceptedDefinitionKey{}) == nil || !errors.As(err, &shared) {
+				return err
+			}
+			if native := resolveStoredRead(engine, "", nil).native; native != nil {
+				native.log.Warn("two stored entities share a value under a constraint; the constraint applies to new writes",
+					"constraint", constraint.Name, "type", constraint.Type, "label", constraint.Label, "properties", constraint.Properties, "first", shared.first, "other", shared.other)
+			}
 		}
 	}
 	for _, typeConstraint := range schema.GetAllPropertyTypeConstraints() {
