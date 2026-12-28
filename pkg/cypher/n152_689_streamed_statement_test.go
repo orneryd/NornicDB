@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -212,5 +213,201 @@ func TestStreamedStatementAtAMemoryLimit(t *testing.T) {
 			}
 			require.Positive(t, completed)
 		})
+	}
+}
+
+// A window of parameters or expressions over them is worked out for each statement: a kept
+// body answers as one that is set up for the row, also for no row and past the last one.
+func TestKeptBodyWithAWindowOfParameters(t *testing.T) {
+	e := preparationFixture(t, 20)
+	for _, window := range []string{"SKIP $skip LIMIT $limit", "SKIP $skip + 0 LIMIT toInteger($limit)"} {
+		body := "MATCH (f:Stock) WHERE f.n < i RETURN f.n AS n " + window
+		for _, page := range [][2]int64{{0, 0}, {1, 2}, {30, 2}, {0, 7}} {
+			params := map[string]interface{}{"skip": page[0], "limit": page[1]}
+			ctx := withParams(keptRunStatement(t), params)
+			for _, i := range []int64{2, 0, 11, 1, 5, 2} {
+				want := []interface{}{}
+				for n := page[0]; n < min(i, page[0]+page[1]); n++ {
+					want = append(want, n)
+				}
+				require.Equal(t, want, bodyValue(t, e, ctx, body, map[string]interface{}{"i": i}), "%s %v, i = %d", window, page, i)
+			}
+			endPipelineClausePlans(ctx)
+		}
+	}
+}
+
+// LIMIT 0 in a streamed statement: the clause gives no row and asks for none, wherever it
+// stands, and in a body it gives each row the answer of no rows.
+func TestStreamedStatementWithLimitZero(t *testing.T) {
+	resetTransactionMemory(t)
+	ConfigureTransactionMemory(0, TransactionMemoryLimits{TransactionMax: 1 << 30})
+	e := withoutCache(preparationFixture(t, 10).storage)
+	most := int64(-1) // no call
+	count := "COUNT { MATCH (f:Stock {n: " + notesHeld(t, &most) + "(i) % 10}) RETURN f }"
+	for _, tc := range []struct {
+		statement string
+		rows      int
+		value     interface{}
+	}{
+		{"UNWIND range(0, 1999) AS i RETURN " + count + " AS v LIMIT 0", 0, nil},
+		{"MATCH (s:Stock) UNWIND range(0, 1999) AS i RETURN " + count + " AS v SKIP 3 LIMIT 0", 0, nil},
+		{"UNWIND range(0, 1999) AS i WITH i LIMIT 0 RETURN " + count + " AS v", 0, nil},
+		{"UNWIND range(0, 1999) AS i RETURN COLLECT { MATCH (f:Stock) UNWIND [f.n, i] AS x RETURN x LIMIT 0 } AS v", 2000, []interface{}{}},
+		{"UNWIND range(0, 1999) AS i RETURN COUNT { MATCH (f:Stock) WITH f, i LIMIT 0 RETURN f.n + i } AS v", 2000, int64(0)},
+	} {
+		run := executeStreamed(t.Context(), e, tc.statement, 10)
+		rows := [][]interface{}{}
+		if run.stream.streamed() {
+			require.Equal(t, []string{"v"}, run.stream.Columns(), tc.statement)
+			rows, _ = run.stream.Next(-1)
+		}
+		<-run.stream.Done()
+		require.NoError(t, run.err, tc.statement)
+		require.Equal(t, tc.rows > 0, run.stream.streamed(), tc.statement)
+		if !run.stream.streamed() {
+			require.Equal(t, []string{"v"}, run.result.Columns, tc.statement)
+			rows = run.result.Rows
+		}
+		require.Len(t, rows, tc.rows, tc.statement)
+		for _, row := range rows {
+			require.Equal(t, []interface{}{tc.value}, row, tc.statement)
+		}
+		requirePoolsEmpty(t, "preparation")
+	}
+	require.Equal(t, int64(-1), most, "a row outside the window ran its body")
+}
+
+// A function that is declared anew while the statement waits for its client serves the
+// rows that are made afterwards, and those that went out stay as they were.
+func TestFunctionReplacedWhileTheStatementWaits(t *testing.T) {
+	const name = "testing.paused"
+	builtInCypherFunctions[name] = struct{}{}
+	t.Cleanup(func() { delete(builtInCypherFunctions, name) })
+	const later = 10000
+	register := func(add int64, image cypherfn.InputImage) {
+		cypherfn.Register(name, func(_ context.Context, call cypherfn.Context, args []string) (interface{}, error) {
+			value, err := call.Eval(args[0])
+			if number, ok := value.(int64); ok {
+				value = number + add
+			}
+			return value, err
+		}, cypherfn.CanonicalReads, image)
+	}
+	e := withoutCache(preparationFixture(t, 10).storage)
+	for _, statement := range []string{
+		"UNWIND range(0, 1999) AS i RETURN head(COLLECT { MATCH (f:Stock {n: 1}) RETURN testing.paused(i) }) AS v",
+		"UNWIND range(0, 1999) AS i CALL (i) { MATCH (f:Stock {n: 1}) UNWIND [testing.paused(i)] AS x RETURN x AS v } RETURN v",
+	} {
+		register(0, cypherfn.ArgumentInputImage)
+		run := executeStreamed(t.Context(), e, statement, 10)
+		require.NoError(t, run.errIfDone(), statement)
+		require.True(t, run.stream.streamed(), statement)
+		rows, done := run.stream.NextBatch(5)
+		require.False(t, done, statement)
+		register(later, cypherfn.FullInputImage)
+		rest, _ := run.stream.Next(-1)
+		<-run.stream.Done()
+		require.NoError(t, run.err, statement)
+		early := len(rows)
+		rows = append(append([][]interface{}{}, rows...), rest...)
+		require.Len(t, rows, 2000, statement)
+		replaced := false
+		for index, row := range rows {
+			value := row[0].(int64)
+			replaced = replaced || value >= later
+			want := int64(index)
+			if replaced {
+				want += later
+			}
+			require.Equal(t, want, value, statement)
+			require.False(t, replaced && index < early, statement)
+		}
+		t.Logf("replaced: %v: %s", replaced, statement)
+	}
+}
+
+// A volatile SKIP is asked once for each run of its clause: once for each row that runs the
+// body, and once for the statement, with a stream and without one.
+func TestVolatileWindowOfABodyIsAskedOncePerRow(t *testing.T) {
+	const name = "testing.drawn"
+	builtInCypherFunctions[name] = struct{}{}
+	t.Cleanup(func() { delete(builtInCypherFunctions, name) })
+	asked := int64(0)
+	cypherfn.Register(name, func(context.Context, cypherfn.Context, []string) (interface{}, error) {
+		asked++
+		return asked % 3, nil
+	}, cypherfn.CanonicalReads, cypherfn.ArgumentInputImage)
+	e := withoutCache(preparationFixture(t, 10).storage)
+	const window = " SKIP testing.drawn(1) + toInteger(rand() * 0) "
+	for _, body := range []string{
+		"MATCH (f:Stock) WHERE f.n < i + 9 RETURN f.n AS n" + window + "LIMIT 1",
+		"MATCH (f:Stock) WHERE f.n < i + 9 UNWIND [f.n] AS x RETURN x" + window + "LIMIT 1",
+		"MATCH (f:Stock) WHERE f.n < i + 9 WITH f.n AS n" + window + "LIMIT 1 RETURN n",
+		"MATCH (f:Stock) WHERE f.n < i + 9 WITH f.n AS n ORDER BY n" + window + "LIMIT 1 RETURN n",
+	} {
+		statement := "UNWIND range(1, 40) AS i RETURN head(COLLECT { " + body + " }) AS v"
+		want := make([][]interface{}, 0, 40)
+		for row := int64(1); row <= 40; row++ {
+			want = append(want, []interface{}{row % 3})
+		}
+		asked = 0
+		result, err := e.Execute(t.Context(), statement, nil)
+		require.NoError(t, err, statement)
+		require.Equal(t, int64(40), asked, statement)
+		require.Equal(t, want, result.Rows, statement)
+		asked = 0
+		run := executeStreamed(t.Context(), e, statement, 10)
+		require.True(t, run.stream.streamed(), statement)
+		rows, _ := run.stream.Next(-1)
+		<-run.stream.Done()
+		require.NoError(t, run.err, statement)
+		require.Equal(t, int64(40), asked, statement)
+		require.Equal(t, want, rows, statement)
+	}
+	asked = 0
+	run := executeStreamed(t.Context(), e, "UNWIND range(0, 99) AS i RETURN COUNT { MATCH (f:Stock) WHERE f.n < i RETURN f } AS v"+window, 10)
+	require.True(t, run.stream.streamed())
+	rows, _ := run.stream.Next(-1)
+	<-run.stream.Done()
+	require.NoError(t, run.err)
+	require.Equal(t, int64(1), asked)
+	require.Len(t, rows, 99)
+	require.Equal(t, []interface{}{int64(1)}, rows[0])
+}
+
+// A statement with a stream that is stopped at any check, also before its first row, says
+// so, and with the result cache on whoever asks next gets the whole answer.
+func TestStoppedStreamedStatementIsNotAnsweredFromTheCache(t *testing.T) {
+	e := preparationFixture(t, 12)
+	for _, threshold := range []int{1000, 5} { // the rows stay with the result, or go out
+		before, finished := 0, false
+		for at := 1; !finished; at++ {
+			require.Less(t, at, 20000)
+			statement := fmt.Sprintf("MATCH (s:Stock) RETURN s.n AS n, COUNT { MATCH (f:Stock {id: s.id}) WHERE f.n < %d RETURN f } AS c", 1000*threshold+at)
+			ctx, cancel := newCancelAtErrContext(at)
+			run := executeStreamed(ctx, e, statement, threshold)
+			rows := [][]interface{}{}
+			if run.stream.streamed() {
+				rows, _ = run.stream.Next(-1)
+			}
+			<-run.stream.Done()
+			cancel()
+			if finished = run.err == nil; !finished {
+				require.ErrorIs(t, run.err, context.Canceled, "check %d", at)
+				if len(rows) == 0 {
+					before++
+				}
+			}
+			result, err := e.Execute(t.Context(), statement, nil)
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 12, "check %d", at)
+			for _, row := range result.Rows {
+				require.Equal(t, int64(1), row[1], "check %d", at)
+			}
+			require.LessOrEqual(t, len(rows), 12)
+			require.Equal(t, result.Rows[:len(rows)], append([][]interface{}{}, rows...), "check %d", at)
+		}
+		require.Positive(t, before, "stopped before the first row")
 	}
 }

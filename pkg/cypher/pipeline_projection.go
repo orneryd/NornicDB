@@ -916,7 +916,8 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		return result, err == nil
 	}
 	projs, hasAggregate := plan.projections, plan.hasAggregate
-	result := &ExecuteResult{Columns: append([]string(nil), plan.columns...)}
+	// A result without rows has an empty list of them, also where no group is made.
+	result := &ExecuteResult{Columns: append([]string(nil), plan.columns...), Rows: [][]interface{}{}}
 
 	if hasAggregate {
 		var groups []*pipelineAggregateGroup

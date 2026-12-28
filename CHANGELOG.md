@@ -324,8 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1,000 stream as well.
   - With a memory limit (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`), an answer that is
     being sent in an explicit transaction is no longer checked, as in auto-commit
-    before. A complete answer is checked as before, and so is the rest of an open
-    answer that the next statement of its transaction makes the server keep.
+    before for more than 1,000 rows. In auto-commit this now also holds for up to
+    1,000 rows that are together larger than 4 MiB. A complete answer is checked as
+    before, and so is the rest of an open answer that the next statement of its
+    transaction makes the server keep.
   - `PULL` and `DISCARD` ask for no memory of their own. When the limit was used up,
     a client could lose a finished answer at its next `PULL`. In an explicit
     transaction the rows a client has taken no longer count.
@@ -353,6 +355,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
+  A result without rows is an empty list, also that of an aggregate that has no group.
 
 ### Performance
 
