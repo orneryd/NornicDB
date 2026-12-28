@@ -209,6 +209,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rewritten only where asynchronous writes have left an open list of property names in a file that
   retention keeps. It is never more than 32 MiB: if the journal grows as fast as it can be read,
   the log says so and the next check tries again.
+- **Writes go on while an online backup runs, also when the automatic compaction checks the store
+  (N152-1057).** The backup held a share of the lock that every COMMIT needs, from its beginning to
+  its end. Each check of the compaction waits until nobody has a share, and while it waits no new
+  write gets one: with a large store no write was carried out for minutes. The backup takes no
+  share any more. A program that restores through the storage package itself while a backup runs
+  is now refused after 30 seconds instead of waiting; the server waits as before.
 - A start checks a journal of many small records faster: it reads them in blocks instead of four
   file operations for each record, twice.
 - A roll-over of the journal that fails before its new file is listed, for example on a full
