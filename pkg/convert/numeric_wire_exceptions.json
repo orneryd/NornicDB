@@ -424,8 +424,8 @@
     "sha256": "c2801df6bb8d7555db3a478ba04fbed9e21533723a223cee7b08e247ddb80fc6"
   },
   "pkg/storage/wal_segments.go:accessWALManifest": {
-    "reason": "Typed WAL segment manifest read and write (one release owner, accessWALManifest, replacing loadWALManifest/writeWALManifest); segment metadata, not WAL entity data or graph properties. Reviewed by the L6 / #1665 lane (Claude Opus 5.5).",
-    "sha256": "6a4d08bc40000ec8d8db58b9644d108eb425317f4db5c3bd389239dfb3274f00"
+    "reason": "Typed WAL segment manifest read and write (one release owner, accessWALManifest, replacing loadWALManifest/writeWALManifest); segment metadata, not WAL entity data or graph properties. Reviewed by the L6 / #1665 lane (Claude Opus 5.5). N152-1216: the document ends with a checksum line and each segment has its number of records; both are typed metadata as well.",
+    "sha256": "d5f8d613c9eaf226f1dd98bd546dd20a45ebb4ef1055833e1dee8e73198b7b3b"
   },
   "pkg/voyage/client.go:Client.postJSON": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",

@@ -3,7 +3,6 @@ package storage
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -127,9 +126,9 @@ func TestTruncateAfterSnapshotKeepsSegmentSpanningSnapshot(t *testing.T) {
 	}
 }
 
-func TestTruncateAfterSnapshotKeepsSegmentsAcrossReplacementFailures(t *testing.T) {
-	for _, afterRename := range []bool{false, true} {
-		t.Run(fmt.Sprintf("after_rename=%t", afterRename), func(t *testing.T) {
+func TestTruncateAfterSnapshotKeepsSegmentsAcrossFailures(t *testing.T) {
+	for _, step := range []walStep{walStepRetire, walStepDelete} {
+		t.Run(string(step), func(t *testing.T) {
 			t.Cleanup(config.WithWALEnabled())
 			dir := t.TempDir()
 			cfg := DefaultWALConfig()
@@ -144,28 +143,33 @@ func TestTruncateAfterSnapshotKeepsSegmentsAcrossReplacementFailures(t *testing.
 			manifest, err := accessWALManifest(dir, walReadManifest, nil)
 			require.NoError(t, err)
 			require.Len(t, manifest.Segments, 2)
+			covered := filepath.Join(walSegmentsDir(dir), manifest.Segments[0].Path)
 			uncovered := filepath.Join(walSegmentsDir(dir), manifest.Segments[1].Path)
-			failure := errors.New("injected replacement failure")
-			wal.truncateReplace = func(from, to string) error {
-				if afterRename {
-					require.NoError(t, os.Rename(from, to))
+			failure := errors.New("injected failure")
+			wal.atStep = func(reached walStep) error {
+				if reached == step {
+					return failure
 				}
-				return failure
+				return nil
 			}
-			err = wal.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate)
-			require.ErrorIs(t, err, failure)
+			require.ErrorIs(t, wal.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate), failure)
+			require.FileExists(t, covered)
 			require.FileExists(t, uncovered)
 			entries, err := ReadWALEntriesAfter(t.Context(), dir, 1, WALReadDirectory)
 			require.NoError(t, err)
 			require.Len(t, entries, 2)
 			require.Equal(t, []uint64{2, 3}, []uint64{entries[0].Sequence, entries[1].Sequence})
+
+			wal.atStep = nil
+			require.NoError(t, wal.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate))
+			require.NoFileExists(t, covered, "the next retirement removes what the failed one has left")
 		})
 	}
 }
 
 // The streamed preflight counts records it does not keep: statistics must still
 // include the newer entries of a segment retained only because its range
-// metadata understates its contents, plus the active entries the rewrite keeps.
+// metadata understates its contents, plus the entries of the active file.
 func TestTruncateAfterSnapshotCountsRetainedEntriesOfStreamedSegments(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	dir := t.TempDir()

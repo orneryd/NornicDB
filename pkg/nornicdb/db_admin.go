@@ -1494,7 +1494,10 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 				// accepted after this point must remain eligible for crash replay.
 				var restoreWALFloor uint64
 				if db.wal != nil {
-					restoreWALFloor = db.wal.Sequence()
+					var err error
+					if restoreWALFloor, err = db.wal.NativeRestoreBoundary(); err != nil {
+						return fmt.Errorf("find the end of the journal before a native restore: %w", err)
+					}
 				}
 				if err := restorable.Restore(path); err != nil {
 					if errors.Is(err, storage.ErrNotImplemented) {
@@ -1522,7 +1525,7 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 						return fmt.Errorf("record native restore recovery boundary: %w", err)
 					}
 					if db.wal != nil {
-						db.wal.RecordNativeRestoreBoundary(restoreWALFloor)
+						db.wal.RecordNativeRestore(storage.NativeRestore{Through: restoreWALFloor})
 					}
 				}
 				if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {

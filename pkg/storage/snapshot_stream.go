@@ -292,6 +292,9 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 			if footer.Nodes != metadata.NodeCount || footer.Edges != metadata.EdgeCount {
 				return metadata, fmt.Errorf("streaming snapshot footer count mismatch")
 			}
+			if footer.Sequence != nil && *footer.Sequence != metadata.Sequence {
+				return metadata, fmt.Errorf("streaming snapshot header has sequence %d, its footer %d", metadata.Sequence, *footer.Sequence)
+			}
 			if _, err := buffered.Peek(1); err != io.EOF {
 				if err != nil {
 					return metadata, err
