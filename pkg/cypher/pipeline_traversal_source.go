@@ -16,7 +16,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 		return nil, false, nil
 	}
 	// Keep the existing bounded/top-k physical operators for LIMIT and ORDER.
-	if hint.readTail == nil || hint.orderExpr != "" || hint.earlyLimit >= 0 {
+	if hint.readTail == nil || hint.orderExpr != "" || hint.needed.known {
 		return nil, false, nil
 	}
 	if !clause.relationship {

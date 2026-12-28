@@ -544,7 +544,11 @@ func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeSh
 		properties[key] = normalizePropValue(value)
 	}
 	pattern := nodePatternInfo{variable: shape.variable, labels: shape.labels, properties: properties}
-	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, pattern, "", pipelineMatchPhysicalHint{})
+	hint := pipelineMatchPhysicalHint{}
+	if first && paths == nil && shape.where == "" {
+		hint.needed = atMost(1) // one node answers it
+	}
+	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, pattern, "", hint)
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return 0, true

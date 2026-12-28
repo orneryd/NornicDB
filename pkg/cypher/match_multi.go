@@ -588,7 +588,7 @@ func isNumericLiteral(s string) bool {
 //   - properties: Optional property filters
 //   - whereVariable: The variable whereClause filters
 //   - whereClause: Optional residual predicate, evaluated per node
-//   - limit: Maximum number of nodes to collect (-1 for unlimited)
+//   - needed: how many nodes are asked for
 //   - projection: The user properties the label scan reads (nil: whole nodes)
 //
 // The label scan reads only the projection's user properties; nil reads whole
@@ -601,18 +601,18 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	properties map[string]interface{},
 	whereVariable string,
 	whereClause string,
-	limit int,
+	needed rowBound,
 	projection []string,
 	keysOnly ...bool,
 ) ([]*storage.Node, error) {
-	return e.collectWindowNodes(ctx, nil, labels, properties, whereVariable, whereClause, limit, projection, keysOnly...)
+	return e.collectWindowNodes(ctx, nil, labels, properties, whereVariable, whereClause, needed, projection, keysOnly...)
 }
 
 // collectWindowNodes is collectNodesWithStreamingProjection for nodes that become
 // the answer: those that window, unless nil, leaves out at the beginning are not kept.
-func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, labels []string, properties map[string]interface{}, whereVariable, whereClause string, limit int, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
-	collected := make([]*storage.Node, 0, util.LimitCap(limit))
-	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, func(node *storage.Node) error {
+func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, labels []string, properties map[string]interface{}, whereVariable, whereClause string, needed rowBound, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
+	collected := make([]*storage.Node, 0, util.LimitCap(needed.rows))
+	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, needed, projection, func(node *storage.Node) error {
 		if window != nil && window.leaveOut() {
 			return nil
 		}
@@ -643,11 +643,14 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	properties map[string]interface{},
 	whereVariable string,
 	whereClause string,
-	limit int,
+	needed rowBound,
 	projection []string,
 	visit func(*storage.Node) error,
 	keysOnly bool,
 ) error {
+	if needed.none() {
+		return nil
+	}
 	store := e.getStorage(ctx)
 	// Every label scan below reads labels[0], the pattern label with the
 	// fewest nodes, and checks the others on each node (nodeScanLabels).
@@ -709,7 +712,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 			return err
 		}
 		visited++
-		if limit > 0 && visited >= limit {
+		if needed.metBy(visited) {
 			return storage.ErrIterationStopped
 		}
 		return nil
@@ -817,9 +820,9 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// goes through collect, as a streamed one does, so LIMIT counts those that match
 	// when they are read. More IDs are asked for when some give none. A write between
 	// two lists can move an ID, so those read are known by ID, not by place.
-	if limit > 0 && len(labels) == 1 && len(properties) == 0 && strings.TrimSpace(whereClause) == "" {
+	if needed.known && len(labels) == 1 && len(properties) == 0 && strings.TrimSpace(whereClause) == "" {
 		read := make(map[storage.NodeID]struct{})
-		for asked := limit; ; asked = util.SaturatingAdd(asked, asked) {
+		for asked := needed.rows; ; asked = util.SaturatingAdd(asked, asked) {
 			ids, err := storage.NodeIDsByLabel(ctx, store, labels[0], asked)
 			if err != nil {
 				return err
@@ -917,9 +920,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	if strings.TrimSpace(whereClause) != "" {
 		nodes = e.filterNodes(ctx, nodes, whereVariable, whereClause)
 	}
-	if limit > 0 && len(nodes) > limit {
-		nodes = nodes[:limit]
-	}
+	nodes = nodes[:needed.of(len(nodes))]
 
 	return visitAll(nodes)
 }
@@ -954,7 +955,7 @@ func scanProjectionWithRequired(projection, required []string) []string {
 // scanRequiredProperties returns the property values every node a node scan
 // may match must have: the pattern's properties and the WHERE's top-level
 // equalities between variable.property and a constant (parameter, literal or
-// bound value; parseSimpleIndexedEquality). It serves a labelled and a
+// bound value; requiredStoredValue). It serves a labelled and a
 // label-less scan alike: the label is only an engine hint, so both forms carry
 // the same required values. Over-approximating the WHERE is safe because the
 // caller still evaluates it on every node the scan returns.
@@ -968,7 +969,7 @@ func (e *StorageExecutor) scanRequiredProperties(ctx context.Context, properties
 		required[key] = value
 	}
 	for _, conjunct := range splitTopLevelAndConjuncts(ctx, clause) {
-		property, value, ok := e.parseSimpleIndexedEquality(ctx, variable, unwrapOuterParens(strings.TrimSpace(conjunct)))
+		property, value, ok := e.requiredStoredValue(ctx, variable, strings.TrimSpace(conjunct))
 		if !ok {
 			continue
 		}

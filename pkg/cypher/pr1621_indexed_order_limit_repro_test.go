@@ -15,7 +15,7 @@ import (
 // relationship property filter and ORDER BY ... LIMIT 1 returns no rows
 // (autocommit and explicit transaction); the unindexed variants pass, as does
 // the UNWIND [null] relationship-map case. SUSPECTED: the indexed seed path
-// applies the LIMIT (hint.earlyLimit / orderExpr handling in
+// applies the LIMIT (hint.needed / orderExpr handling in
 // pkg/cypher/pipeline_executor.go and pipeline_traversal_source.go) before the
 // relationship-property filter rejects candidates. Fix must apply the full
 // pattern before ORDER/SKIP/LIMIT. Also see TestTraversalLimitPlacement.

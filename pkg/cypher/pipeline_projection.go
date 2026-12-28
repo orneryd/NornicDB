@@ -60,7 +60,13 @@ func readWithClausePlan(ctx context.Context, clause pipelineClause) *withClauseP
 // A nil source means the rows are already materialized, so the row source is
 // derived from them; a caller with a replayable source passes it explicitly.
 func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipelineRow, clause pipelineClause, source pipelineRowSource, rowsValidated bool) ([]pipelineRow, bool) {
-	return e.pipelineApplyOpenedWith(ctx, rows, clause, source, rowsValidated, false)
+	windowed := false
+	if source == nil {
+		if rows, windowed = e.openWithWindow(ctx, clause, rows); !windowed && getExpressionFailure(ctx) != nil {
+			return nil, false
+		}
+	}
+	return e.pipelineApplyOpenedWith(ctx, rows, clause, source, rowsValidated, windowed)
 }
 
 // openWithWindow is openReturnWindow for a WITH over collected rows: without
@@ -71,14 +77,18 @@ func (e *StorageExecutor) openWithWindow(ctx context.Context, clause pipelineCla
 		return rows, false
 	}
 	plan := pipelineClauseProjection(ctx, clause)
-	if plan == nil || !plan.valid || plan.windowFollowsProjection(ctx) {
+	if plan == nil || !plan.valid {
 		return rows, false
+	}
+	follows := plan.windowFollowsProjection(ctx)
+	if follows && !stableWindow(ctx, clause.text) {
+		return rows, false // the clause draws it once, behind its projection
 	}
 	window, ok := e.clauseWindow(ctx, clause.text, rows)
-	if !ok {
+	if !ok || follows && !plan.asksForNothing(ctx, window) {
 		return rows, false
 	}
-	return sliceRows(rows, window.skip, window.limit), true
+	return sliceRows(rows, window.skip, window.limit), !follows
 }
 
 // pipelineApplyOpenedWith is pipelineApplyWith for rows that openWithWindow has
@@ -106,6 +116,9 @@ func (e *StorageExecutor) pipelineApplyOpenedWith(ctx context.Context, rows []pi
 		if window, ok = e.clauseWindow(ctx, plan.text, rows); !ok {
 			return nil, false
 		}
+	}
+	if window.limit == 0 && len(orderTerms) == 0 {
+		return []pipelineRow{}, true // no row, not even that of an aggregate over none
 	}
 	withSkip, withLimit := window.skip, window.limit
 	postWithWhere := plan.where
@@ -923,6 +936,8 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		var groups []*pipelineAggregateGroup
 		if len(preparedGroups) > 0 {
 			groups = preparedGroups[0]
+		} else if modifiers != "" && plan.asksForNothing(ctx, window) {
+			groups = nil // no row, not even that of an aggregate over none
 		} else {
 			var ok bool
 			groups, ok = e.pipelineAggregateGroups(ctx, source, projs, rowsValidated)

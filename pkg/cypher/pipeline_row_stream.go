@@ -300,7 +300,7 @@ func (e *StorageExecutor) pipelineNodeProductSource(ctx context.Context, rows []
 	if !shape.product {
 		return nil, false, nil
 	}
-	return e.pipelineNodeMatchSourceWithHint(ctx, pipelineRowsSource(rows), shape, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	return e.pipelineNodeMatchSourceWithHint(ctx, pipelineRowsSource(rows), shape, pipelineMatchPhysicalHint{})
 }
 
 type pipelineNodeMatchSourcePlan struct {
@@ -371,6 +371,9 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	if shape.edgeEndpoints {
 		return nil, false, nil
 	}
+	if hint.needed.none() {
+		return pipelineRowsSource([]pipelineRow{}), true, nil
+	}
 	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, shape, hint); supported || err != nil {
 		return source, supported, err
 	}
@@ -379,7 +382,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 		return nil, false, nil
 	}
 	if plan.hasRepeatedVariables {
-		hint.limit, hint.earlyLimit = -1, -1
+		hint.needed, hint.orderRows = rowBound{}, rowBound{}
 	}
 	templates := plan.templates
 	if hint.streamScan && len(templates) == 1 {

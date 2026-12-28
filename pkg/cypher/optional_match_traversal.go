@@ -341,7 +341,7 @@ func extendTraversalRow(row traversalOptRow, nodeVar string, node *storage.Node,
 //     relationship variables): applyGeneralOptionalClause, the Apply +
 //     Optional contract. No valid shape is rejected.
 func (e *StorageExecutor) applyTraversalOptionalClause(ctx context.Context, rows []traversalOptRow, clause optionalMatchClause) ([]traversalOptRow, error) {
-	return e.applyGeneralOptionalClause(ctx, rows, clause)
+	return e.applyGeneralOptionalClause(ctx, rows, clause, rowBound{})
 }
 
 // isSimpleTraversalIdentifier reports whether s is a bare Cypher identifier

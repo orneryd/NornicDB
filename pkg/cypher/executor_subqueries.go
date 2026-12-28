@@ -1472,10 +1472,48 @@ func (e *StorageExecutor) clauseWindow(ctx context.Context, clause string, rows 
 	return window, ok
 }
 
-// prefix is how many rows a read has to give for the window, with ok false
-// without a LIMIT or when the number does not fit.
-func (w rowWindow) prefix() (rows int, ok bool) {
-	return util.SafeIntAdd(w.skip, w.limit)
+// prefix is how many rows the window needs, counted from the first one: the skipped ones
+// too, and none for a LIMIT of 0. Without a LIMIT it is not known.
+func (w rowWindow) prefix() rowBound {
+	if w.limit == 0 {
+		return atMost(0)
+	}
+	if rows, fits := util.SafeIntAdd(w.skip, w.limit); fits && w.limit > 0 {
+		return atMost(rows)
+	}
+	return rowBound{}
+}
+
+// rowBound is how many rows are asked for at most, for a read that ends when it has them.
+// The zero value means that it is not known: every row may be needed. A known bound of 0
+// asks for none.
+type rowBound struct {
+	known bool
+	rows  int
+}
+
+func atMost(rows int) rowBound { return rowBound{known: true, rows: rows} }
+
+// none reports that no row is asked for, so that nothing has to be read.
+func (b rowBound) none() bool { return b.known && b.rows <= 0 }
+
+// metBy reports that rows are enough.
+func (b rowBound) metBy(rows int) bool { return b.known && rows >= b.rows }
+
+// window is the window that gives the rows asked for and ends the source behind them.
+func (b rowBound) window() rowWindow {
+	if b.known {
+		return rowWindow{limit: max(0, b.rows)}
+	}
+	return rowWindow{limit: -1}
+}
+
+// of is how many of rows are asked for.
+func (b rowBound) of(rows int) int {
+	if b.known && b.rows < rows {
+		return max(0, b.rows)
+	}
+	return rows
 }
 
 // source is input with only the window's rows. It stops input after the last.
@@ -1516,7 +1554,8 @@ func (e *StorageExecutor) openReturnWindow(ctx context.Context, plan *returnProj
 		window, _ := e.clauseWindow(ctx, plan.modifiers, nil)
 		opened.window = &window
 	}
-	if !ordered && plan.windowFollowsProjection(ctx) {
+	follows := !ordered && plan.windowFollowsProjection(ctx)
+	if follows && !plan.asksForNothing(ctx, *opened.window) {
 		return &opened, rows, source
 	}
 	if rows != nil {
@@ -1525,7 +1564,9 @@ func (e *StorageExecutor) openReturnWindow(ctx context.Context, plan *returnProj
 	if source != nil {
 		source = opened.window.source(source)
 	}
-	opened.modifiers = ""
+	if !follows {
+		opened.modifiers = ""
+	}
 	return &opened, rows, source
 }
 

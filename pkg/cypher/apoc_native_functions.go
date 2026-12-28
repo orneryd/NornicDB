@@ -26,7 +26,7 @@ func nativeAPOCFunctionCatalog() []cypherFunctionSpec {
 		if function.Volatile {
 			volatility = functionVolatile
 		}
-		catalog = append(catalog, cypherFunctionSpec{cacheVolatility: volatility, name: function.Name, category: function.Category, signature: function.Signature, description: function.Description, argumentDescriptions: function.ArgumentDescriptions, arguments: arguments, listed: true, userDefined: true})
+		catalog = append(catalog, cypherFunctionSpec{cacheVolatility: volatility, drawnPerCall: function.Volatile, name: function.Name, category: function.Category, signature: function.Signature, description: function.Description, argumentDescriptions: function.ArgumentDescriptions, arguments: arguments, listed: true, userDefined: true})
 	}
 	return catalog
 }

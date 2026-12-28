@@ -29,7 +29,7 @@ func TestC71OrderedWithWindowPreservesRows(t *testing.T) {
 			{"descending", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n ORDER BY n.rank DESC LIMIT 3 RETURN n.rank", [][]interface{}{{int64(20)}, {int64(19)}, {int64(18)}}, true},
 			{"alias", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n.rank AS r ORDER BY r LIMIT 3 RETURN r", [][]interface{}{{int64(1)}, {int64(2)}, {int64(3)}}, false},
 			{"renamed node", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n AS m ORDER BY m.rank LIMIT 3 RETURN m.rank", [][]interface{}{{int64(1)}, {int64(2)}, {int64(3)}}, false},
-			{"skip", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n ORDER BY n.rank SKIP 2 LIMIT 3 RETURN n.rank", [][]interface{}{{int64(3)}, {int64(4)}, {int64(5)}}, false},
+			{"skip", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n ORDER BY n.rank SKIP 2 LIMIT 3 RETURN n.rank", [][]interface{}{{int64(3)}, {int64(4)}, {int64(5)}}, true},
 			{"multiple projections", "MATCH (n:C71Base:C71Indexed) WHERE n.rank > 0 WITH n, n.rank AS r ORDER BY n.rank LIMIT 3 RETURN r", [][]interface{}{{int64(1)}, {int64(2)}, {int64(3)}}, false},
 			{"descending without bound", "MATCH (n:C71Base:C71Indexed) WITH n ORDER BY n.rank DESC LIMIT 3 RETURN n.rank", [][]interface{}{{int64(20)}, {int64(19)}, {int64(18)}}, false},
 		} {

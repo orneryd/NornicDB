@@ -131,6 +131,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these values. Such a node is now found whoever made it, also after a restart,
   where a second one was created. A `MERGE` of a new value of these kinds gets
   slower with the size of the label.
+- **A condition that calculates with a property finds its nodes.** `n.q % 3 = 0`,
+  `n.q + 1 = 5`, `n.at.year = 2026` and `n.l[0] = 1` were read as a property of that
+  whole name, which no node has. Without a label such a statement found nothing, and
+  with a label nothing as soon as it had a `LIMIT`.
+- **Names that differ only by upper and lower case are two names for an index too
+  (N152-1300).** `WITH {q: 3} AS N MATCH (n:F) WHERE N.q = 3 RETURN count(n)` read
+  only the `n` whose own `q` is 3, and `WHERE n.Q IS NOT NULL … ORDER BY n.q` left out
+  the nodes without `q`.
+- **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
+  (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
+  nodes by their own `q` and then sorted those by the new value.
 - A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
   Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
   and ended the server, for a user with read access too; from 2^62 on they broke
@@ -372,13 +383,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
   until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
   The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
-  still collects its matches first.
+  still collects its matches first, and the scan of a label that at least half of the
+  nodes carry still holds up to 128 MiB of them.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
   A result without rows is an empty list, also that of an aggregate that has no group.
+- **`SKIP` and `LIMIT` hold for a count that is answered without its rows.**
+  `MATCH ()-[r:R]->() RETURN count(r) LIMIT 0` and `MATCH (n:L) RETURN count(*) SKIP 1`
+  returned the count instead of no row, also inside `COUNT { }`.
+- **`LIMIT` no longer costs rows when the condition uses the path or a random number
+  (N152-1277).** `MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n LIMIT 5`
+  read five nodes and tested them afterwards, so it could return none.
+  `WHERE rand() < 0.5 … LIMIT 5` tested each node twice and returned too few. Both
+  hold for `ORDER BY` an indexed property as well.
 
 ### Performance
 
@@ -390,6 +410,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written keeps its finished blocks. Before, every uncompressed block stayed until
   the file was complete, synced and opened, with Snappy and Zstd also a worst-case
   output buffer for each of them (N152-1213, N152-1200, N152-1201, N152-1212).
+- **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
+  `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
+  with the value written out it stopped after five.
+- `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
+  every path.
+- `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the
+  `MATCH` before it read the whole label.
+- `LIMIT` ends the read behind an index too (N152-1145). A condition that an index
+  answers read the node of every match before it kept the first five, which could
+  make a statement slower with an index than without one.
+- `ORDER BY` an indexed property with `SKIP` reads the rows up to the end of the page
+  from the index (N152-1056). Every page after the first read and sorted the label.
+- `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
+  few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
+  order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.
+- `LIMIT` ends the read of a relationship pattern with a condition (N152-1295).
+  `MATCH (n:L)-[:R]->(m) WHERE n.q > 0 RETURN m LIMIT 5` followed every relationship
+  of the label. It reads the start nodes as it needs them and counts only paths that
+  have passed the whole `WHERE`.
+- A clause with `LIMIT 0` works nothing out, also with `DISTINCT` and `count()`, and the
+  read directly before it is not begun, unless the clause sorts.
+  `RETURN count(10 / 0) LIMIT 0` and `UNWIND [10 / 0] AS x RETURN x LIMIT 0` failed with
+  a division by zero.
 
 ## [1.5.6]
 

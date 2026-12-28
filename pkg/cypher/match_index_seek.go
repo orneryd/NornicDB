@@ -865,7 +865,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimit(
 	limit int,
 	mode indexOrderMode,
 ) ([]*storage.Node, bool, error) {
-	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false)
+	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false, false)
 }
 
 func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(
@@ -876,6 +876,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 	limit int,
 	mode indexOrderMode,
 	distinctPrimary bool,
+	skips bool,
 ) ([]*storage.Node, bool, error) {
 	wrapper, transactional := nativeTransactionView(e.storage)
 	if transactional && wrapper.owner != nil {
@@ -884,7 +885,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 			return nil, false, err
 		}
 	}
-	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary)
+	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary, skips)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return nodes, used, err
 	}
@@ -903,6 +904,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	limit int,
 	mode indexOrderMode,
 	distinctPrimary bool,
+	skips bool,
 ) ([]*storage.Node, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -913,6 +915,15 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, whereClause, orderExpr, mode, distinctPrimary)
 	if err != nil || !ok {
 		return nil, false, err
+	}
+	if skips {
+		// Such a page is read further into the order: compare before the first entry.
+		if pays, err := e.orderedReadPays(ctx, nodePattern, whereClause, limit); err != nil || !pays {
+			return nil, false, err
+		}
+		if seek, err := e.rangeSeekProperty(ctx, nodePattern, whereClause); err != nil || seek != "" && seek != read.specs[0].propName {
+			return nil, false, err
+		}
 	}
 	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, read.specs, read.label, limit, read.bounds, distinctPrimary)
 	if mode == indexOrderExplicitNotNull {
@@ -985,12 +996,9 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 	indexProperty := spec.propName
 	switch mode {
 	case indexOrderExplicitNotNull:
-		if !strings.EqualFold(strings.TrimSpace(spec.propName), strings.TrimSpace(whereProp)) {
+		if spec.propName != whereProp {
 			return orderedIndexRead{}, false, nil
 		}
-		// The admission match is case-insensitive, but the index lookup keeps
-		// the property spelling the WHERE used.
-		indexProperty = whereProp
 	default:
 		// A WHERE that bounds the first sort property (n.t > $last, the keyset
 		// form n.t > $t OR (n.t = $t AND n.id > $id)) starts the index scan at
@@ -1077,7 +1085,7 @@ func (e *StorageExecutor) indexCandidateLabels(ctx context.Context, schema *stor
 				}
 			}
 		}
-		if !strings.EqualFold(strings.TrimSpace(prop), property) {
+		if prop != property {
 			continue
 		}
 		labels[label] = struct{}{}
@@ -1331,7 +1339,7 @@ func (e *StorageExecutor) parseSimpleIndexedIsNotNull(ctx context.Context, varia
 		}
 		part = unwrapOuterParens(part)
 		if p, ok := parseSimpleSingleIndexedIsNotNull(variable, part); ok {
-			if targetProp != "" && !strings.EqualFold(targetProp, p) {
+			if targetProp != "" && targetProp != p {
 				return "", false
 			}
 			targetProp = p
@@ -1529,20 +1537,24 @@ func compareLiteralValues(left, right interface{}, op string) (bool, bool) {
 	}
 }
 
+// parseVariableProperty returns the property that expr reads directly from variable.
 func parseVariableProperty(expr, variable string) (string, bool) {
 	dot := strings.IndexByte(expr, '.')
 	if dot <= 0 || dot >= len(expr)-1 {
 		return "", false
 	}
 	lhs := strings.TrimSpace(expr[:dot])
-	if !strings.EqualFold(lhs, strings.TrimSpace(variable)) {
+	if lhs != strings.TrimSpace(variable) {
 		return "", false
 	}
-	prop := normalizePropertyKey(strings.TrimSpace(expr[dot+1:]))
-	if prop == "" {
+	// n.q % 3, n.at.year and n.l[0] read a property and are none.
+	prop := strings.TrimSpace(expr[dot+1:])
+	if isBacktickQuotedName(prop) {
+		prop = normalizePropertyKey(prop)
+	} else if !cyphertext.IsIdentifier(prop) {
 		return "", false
 	}
-	return prop, true
+	return prop, prop != ""
 }
 
 func topLevelEqualsIndex(clause string) int {
@@ -1749,6 +1761,9 @@ func mirroredComparison(operator string) string {
 // candidate set reads the preparation alone, and one that drops the plan reads
 // no candidate node at all (NOR-414).
 func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodes []*storage.Node, whereApplied bool, used bool, err error) {
+	if hint.needed.none() {
+		return []*storage.Node{}, true, true, nil
+	}
 	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
 		return nil, false, false, err
 	}
@@ -1760,6 +1775,16 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	// residual predicates and declines whole entities, writes and viewports.
 	if projection, safe, _ := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint); safe {
 		plan.projection = projection
+	}
+	if hint.needed.known && plan.candidateCount() > hint.needed.rows {
+		plan.limit = hint.needed
+		holds := func(*storage.Node) bool { return true }
+		if whereClause != "" {
+			holds = e.compileNodeWhereFilter(ctx, nodePattern.variable, whereClause)
+		}
+		plan.admits = func(node *storage.Node) bool {
+			return e.pipelineNodeMatchesPattern(ctx, node, nodePattern) && holds(node)
+		}
 	}
 	return e.readNodeIndexCandidatePlan(ctx, plan)
 }

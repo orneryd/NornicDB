@@ -18,8 +18,7 @@ func (e *StorageExecutor) pipelineApplyInitialTraversalMatch(ctx context.Context
 		// A relationship can expand one seed into several rows before RETURN
 		// DISTINCT removes them. Capping those rows at the final LIMIT can
 		// exclude a later seed with a different projected value.
-		hint.limit = -1
-		hint.earlyLimit = -1
+		hint.needed, hint.orderRows = rowBound{}, rowBound{}
 		hint.orderExpr = ""
 		hint.distinctPrimary = false
 	}
@@ -105,16 +104,28 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 		if physicalWhere != whereClause || pipelinePatternJoinsOuterBinding(row, variables) {
 			// This row cannot use the pushed-down work, but it still reads the
 			// invocation's statistics.
-			rowHint = pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, statistics: hint.statistics}
+			rowHint = pipelineMatchPhysicalHint{statistics: hint.statistics}
 		}
 		var result *ExecuteResult
 		var handled bool
 		var err error
-		if rowHint.limit > 0 && rowHint.orderExpr != "" {
-			result, handled, err = e.tryExecuteTraversalSeedOrderLimit(rowCtx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalStartSeed)
-			if err == nil && !handled {
-				result, handled, err = e.tryExecuteTraversalSeedOrderLimit(rowCtx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.limit, traversalEndSeed)
-			}
+		ordered := rowHint.servesOrder(rowCtx, physicalWhere)
+		pays := func() (bool, error) {
+			return e.orderedTraversalPays(rowCtx, materializedPattern, physicalWhere, rowHint)
+		}
+		if ordered && rowHint.skip > 0 {
+			// The skipped rows lengthen the walk: compare before its first start node.
+			ordered, err = pays()
+			pays = nil
+		}
+		if err == nil && ordered {
+			result, handled, err = attemptedRead(rowCtx, func(ctx context.Context) (*ExecuteResult, bool, error) {
+				walked, done, err := e.tryExecuteTraversalSeedOrderLimit(ctx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.orderRows.rows, traversalStartSeed, pays)
+				if err != nil || done {
+					return walked, done, err
+				}
+				return e.tryExecuteTraversalSeedOrderLimit(ctx, materializedPattern, physicalWhere, returnItems, pathVariable, rowHint.orderExpr, rowHint.orderRows.rows, traversalEndSeed, pays)
+			})
 		}
 		if err != nil {
 			return nil, true, err
@@ -133,8 +144,8 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 				// equality with no candidates, makes this row match nothing.
 				continue
 			}
-			if len(rows) == 1 && whereClause == "" && len(startSeedNodes) == 1 && len(endSeedNodes) == 1 && hint.earlyLimit >= 0 && e.boundTraversalLimitSafe(rowCtx, materializedPattern, row, variables) {
-				rowHint.earlyLimit = hint.earlyLimit
+			if len(rows) == 1 && whereClause == "" && len(startSeedNodes) == 1 && len(endSeedNodes) == 1 && hint.needed.known && e.boundTraversalLimitSafe(rowCtx, materializedPattern, row, variables) {
+				rowHint.needed = hint.needed
 				rowHint.readTail = hint.readTail
 			}
 			var pinnedRelationship *storage.Edge
@@ -386,15 +397,15 @@ func (e *StorageExecutor) boundTraversalLimitSafe(ctx context.Context, pattern s
 // apart from the values of SKIP and LIMIT.
 type matchHintPlan struct {
 	hint pipelineMatchPhysicalHint // without a limit
-	// bounded names the clause text whose LIMIT may bound the MATCH, projection
-	// whether that clause is a WITH.
-	bounded    string
-	projection bool
-	ordered    bool
+	// bounded names the clause text whose LIMIT may bound the MATCH.
+	bounded string
+	// rowForRow means that every row of the MATCH gives one row to that window: nothing
+	// orders, groups, filters or drops them before it.
+	rowForRow bool
+	ordered   bool
 	// orderExpr is the order an ordered read may serve, "" when the clause
-	// orders by anything else. distinct drops rows after the MATCH.
+	// orders by anything else.
 	orderExpr       string
-	distinct        bool
 	distinctPrimary bool
 }
 
@@ -405,24 +416,18 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		return hint
 	}
 	window, ok := e.clauseWindow(ctx, plan.bounded, nil)
-	end, bounded := window.prefix()
-	if !ok || !bounded || plan.projection && window.limit == 0 {
+	needed := window.prefix()
+	if !ok || !needed.known {
 		return hint
 	}
-	skip, limit := window.skip, window.limit
-	if plan.ordered {
-		// No unordered early cap may precede the sort.
-		if skip == 0 && plan.orderExpr != "" {
-			hint.limit, hint.orderExpr, hint.distinctPrimary = limit, plan.orderExpr, plan.distinctPrimary
-		}
-		return hint
-	}
-	if plan.distinct {
-		return hint
-	}
-	hint.limit, hint.earlyLimit = limit, end
-	if plan.projection {
-		hint.limit = end
+	switch {
+	case plan.rowForRow || needed.none() && !plan.ordered:
+		// With LIMIT 0 no row is asked for, also where the clause groups or compares them.
+		hint.needed, hint.skip = needed, window.skip
+	case plan.orderExpr != "":
+		// The ordered window holds the skipped rows too. No bound without an order may
+		// precede the sort.
+		hint.orderRows, hint.orderExpr, hint.distinctPrimary, hint.skip = needed, plan.orderExpr, plan.distinctPrimary, window.skip
 	}
 	return hint
 }
@@ -443,13 +448,18 @@ func paginationIsFixed(expression string) bool {
 }
 
 func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pipelineClause) *matchHintPlan {
-	plan := &matchHintPlan{hint: pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: pipelineReadOnlyTail(remaining)}}
+	plan := &matchHintPlan{hint: pipelineMatchPhysicalHint{readTail: pipelineReadOnlyTail(remaining)}}
 	if len(remaining) > 0 && remaining[0].kind == pipelineClauseWith {
 		clause := remaining[0]
-		if topLevelKeywordIndex(ctx, clause.text, "WHERE") >= 0 {
+		if where := topLevelKeywordIndex(ctx, clause.text, "WHERE"); where >= 0 {
+			// It tests the rows that SKIP and LIMIT have let through.
+			clause.text = clause.text[:where]
+		}
+		if !containsFold(clause.text, "LIMIT") || !stableWindow(ctx, clause.text) {
 			return plan
 		}
 		orderIndex := topLevelKeywordIndex(ctx, clause.text, "ORDER BY")
+		plan.bounded, plan.ordered = clause.text, orderIndex >= 0
 		admission := clause
 		if orderIndex >= 0 {
 			// Only the hint inspects the projection without its ordered window.
@@ -460,13 +470,13 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 		// Its SKIP / LIMIT window is the projection's, read with its values, so
 		// the row plan is read without declining on it.
 		projection, local := compilePipelineRowWith(ctx, admission, true)
-		if !local || !containsFold(clause.text, "LIMIT") || !stablePagination(ctx, clause.text) {
+		if !local {
 			return plan
 		}
-		plan.bounded, plan.projection, plan.ordered = clause.text, true, orderIndex >= 0
+		plan.rowForRow = !plan.ordered
 		// This narrow pushdown preserves the one projected node's order.
-		// An alias, expression, multiple projections or SKIP stays on the
-		// general WITH path.
+		// An alias, expression or multiple projections stay on the general
+		// WITH path.
 		if !plan.ordered || projection.star || len(projection.projections) != 1 {
 			return plan
 		}
@@ -486,6 +496,14 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 	terminalReturn := remaining[0].text
 	body := strings.TrimSpace(terminalReturn[len("RETURN"):])
 	body, distinct := cutDistinct(body)
+	if !containsFold(body, "LIMIT") || !stableWindow(ctx, terminalReturn) {
+		return plan
+	}
+	// The keyword readers need RETURN in front of the projection item: without
+	// it a keyword-named variable before ORDER BY, SKIP or LIMIT is read as a
+	// keyword and the modifier after it as its name.
+	orderIndex := topLevelKeywordIndex(ctx, terminalReturn, "ORDER BY")
+	plan.bounded, plan.ordered = terminalReturn, orderIndex >= 0
 	returnItems := e.parseReturnItems(ctx, body)
 	if distinct && len(returnItems) != 1 {
 		return plan
@@ -495,15 +513,8 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 			return plan
 		}
 	}
-	if !containsFold(body, "LIMIT") || !stablePagination(ctx, body) {
-		return plan
-	}
-	// The keyword readers need RETURN in front of the projection item: without
-	// it a keyword-named variable before ORDER BY, SKIP or LIMIT is read as a
-	// keyword and the modifier after it as its name.
-	plan.bounded, plan.distinct = terminalReturn, distinct
-	orderIndex := topLevelKeywordIndex(ctx, terminalReturn, "ORDER BY")
-	if plan.ordered = orderIndex >= 0; !plan.ordered {
+	if !plan.ordered {
+		plan.rowForRow = !distinct
 		return plan
 	}
 	orderExpr := strings.TrimSpace(clauseTextUntil(ctx, terminalReturn, orderIndex+len("ORDER BY"), "SKIP", "LIMIT"))
@@ -523,38 +534,4 @@ func (e *StorageExecutor) readMatchHintPlan(ctx context.Context, remaining []pip
 	}
 	plan.orderExpr = orderExpr
 	return plan
-}
-
-// directNodeOrderForReturnAlias lets a plain property projection use the same
-// ordered storage read as ORDER BY n.property. Computed aliases stay on the
-// general projection sorter because their values are not stored in the index.
-func directNodeOrderForReturnAlias(ctx context.Context, orderExpr string, items []returnItem) string {
-	terms := parseOrderByClause(ctx, orderExpr)
-	if len(terms) != 1 {
-		return orderExpr
-	}
-	term := terms[0]
-	if _, _, direct := splitPostfixPropertyAccess(term.column); direct {
-		return orderExpr
-	}
-	var matched string
-	for _, item := range items {
-		if item.alias != term.column {
-			continue
-		}
-		if matched != "" {
-			return orderExpr // an ambiguous projection alias has no safe storage order
-		}
-		if _, _, direct := splitPostfixPropertyAccess(item.expr); !direct {
-			return orderExpr
-		}
-		matched = item.expr
-	}
-	if matched == "" {
-		return orderExpr
-	}
-	if term.descending {
-		return matched + " DESC"
-	}
-	return matched
 }
