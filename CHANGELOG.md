@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pair in the log instead of ending, and refuses new writes of that value.
 - Two transactions that write the same date, time or duration at the same moment no longer
   both go through under a constraint on relationships (N152-1342).
+- `MERGE` finds a relationship by a date, a local time or a local datetime instead of
+  creating one more each time, and tells the same clock time with another offset apart
+  (N152-1336).
 - Temporal and duration uniqueness use the same value identity during constraint
   creation, writes and reopen. Async UNIQUE publication prepares pending holders
   before exposing the rule, preventing a duplicate that would make reopen fail.
