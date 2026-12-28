@@ -169,6 +169,17 @@ func temporalNodeState(node *Node, c Constraint) (interface{}, time.Time, time.T
 	return keyValue, interval.start, interval.end, interval.hasEnd, true
 }
 
+// TemporalWindow returns the time in which node is the valid version of its key under
+// temporal constraint c. ok is false when c says nothing of this node, which then is
+// current at any time (IsCurrentTemporalNode).
+func TemporalWindow(node *Node, c Constraint) (start, end time.Time, hasEnd, ok bool) {
+	if node == nil || c.Type != ConstraintTemporal || c.EffectiveEntityType() != ConstraintEntityNode || !hasLabel(node.Labels, c.Label) {
+		return time.Time{}, time.Time{}, false, false
+	}
+	_, start, end, hasEnd, ok = temporalNodeState(node, c)
+	return start, end, hasEnd, ok
+}
+
 // temporalKeyValuesEqual compares two grouping key values of constraint c.
 func temporalKeyValuesEqual(c Constraint, a, b interface{}) bool {
 	spec, ok := splitTemporalKeySpec(c.Properties)

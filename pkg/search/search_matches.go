@@ -265,14 +265,9 @@ func chunkSpansFromMeta(node *storage.Node, meta map[string]any, opts *embedding
 // from the embedding metadata it carries; a node indexed without it (a
 // write that didn't load the embedding) is read on demand instead.
 func (s *Service) rememberChunkSpansLocked(nodeID string, node *storage.Node) {
-	if nodeID == "" {
-		return
+	if len(node.EmbedMeta) != 0 {
+		s.nodeChunkSpans[nodeID] = chunkSpansFromMeta(node, node.EmbedMeta, s.embedTextOptions)
 	}
-	if len(node.EmbedMeta) == 0 {
-		delete(s.nodeChunkSpans, nodeID)
-		return
-	}
-	s.nodeChunkSpans[nodeID] = chunkSpansFromMeta(node, node.EmbedMeta, s.embedTextOptions)
 }
 
 // readChunkSpans reads a hit's chunk places from its stored embedding
@@ -292,7 +287,7 @@ func (s *Service) readChunkSpans(ctx context.Context, node *storage.Node) ([]emb
 	}
 	// nodeChunkSpans is written under indexMu, as index writes do.
 	s.indexMu.Lock()
-	if _, known := s.nodeChunkSpans[string(node.ID)]; !known && s.IndexRevision() == revision {
+	if _, known := s.nodeChunkSpans[string(node.ID)]; !known && s.IndexRevision() == revision && s.nodeIndexedLocked(string(node.ID)) {
 		s.nodeChunkSpans[string(node.ID)] = spans
 	}
 	s.indexMu.Unlock()

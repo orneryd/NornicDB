@@ -85,7 +85,7 @@ func TestSearchableTextPolicies(t *testing.T) {
 // Re-indexing a node keeps its fulltext document when the text hasn't
 // changed, also when its vectors change, and replaces it when the text does.
 func TestIndexNodeKeepsUnchangedFulltextDocument(t *testing.T) {
-	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, nil)
+	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, &ServiceOptions{MetadataMemoryMaxBytes: 1 << 20}) // a limit keeps the sizes
 	counting := &countingBM25Index{bm25Index: svc.fulltext()}
 	svc.setFulltext(counting)
 	node := func(id int64, embedding []float32) *storage.Node {

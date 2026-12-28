@@ -229,14 +229,18 @@ func (v *VectorFileStore) hasNodeMetadataLocked() bool {
 func (v *VectorFileStore) recordsItsVectors() bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
+	if v.tables == nil {
+		return false // it is asked of a store that was just loaded
+	}
+	nodeLabels, nodeNamedVectors, nodePropertyVectors, nodeChunkVectors := v.tables.Labels, v.tables.Named, v.tables.Properties, v.tables.Chunks
 	recorded := 0
-	for _, keys := range v.nodeNamedVectors {
+	for _, keys := range nodeNamedVectors {
 		recorded += len(keys)
 	}
-	for _, keys := range v.nodePropertyVectors {
+	for _, keys := range nodePropertyVectors {
 		recorded += len(keys)
 	}
-	for _, keys := range v.nodeChunkVectors {
+	for _, keys := range nodeChunkVectors {
 		recorded += len(keys)
 	}
 	if !v.hasNodeMetadataLocked() || recorded != len(v.idToOrdinal) {
@@ -244,16 +248,16 @@ func (v *VectorFileStore) recordsItsVectors() bool {
 	}
 	for key := range v.idToOrdinal {
 		entry, ok := decodeVectorEntryKey(key)
-		if _, known := v.nodeLabels[entry.NodeID]; !ok || !known {
+		if _, known := nodeLabels[entry.NodeID]; !ok || !known {
 			return false
 		}
 		switch entry.Kind {
 		case vectorEntryNamed:
-			ok = v.nodeNamedVectors[entry.NodeID][entry.Name] == key
+			ok = nodeNamedVectors[entry.NodeID][entry.Name] == key
 		case vectorEntryProperty:
-			ok = v.nodePropertyVectors[entry.NodeID][entry.Name] == key
+			ok = nodePropertyVectors[entry.NodeID][entry.Name] == key
 		default:
-			keys := v.nodeChunkVectors[entry.NodeID]
+			keys := nodeChunkVectors[entry.NodeID]
 			ok = entry.Chunk < len(keys) && keys[entry.Chunk] == key || slices.Contains(keys, key)
 		}
 		if !ok {
@@ -423,19 +427,8 @@ func (s *Service) resetIncompletePopulation() {
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 	s.mu.Lock()
-	s.closeVectorFileStoreLocked()
-	if s.vectorIndex != nil {
-		s.vectorIndex.Clear()
-	}
-	clear(s.nodeLabels)
-	clear(s.nodeTypes)
-	s.documentKinds.reset()
-	clear(s.nodeNamedVector)
-	clear(s.nodePropVector)
-	clear(s.nodeChunkVectors)
-	clear(s.nodeChunkSpans)
-	s.mu.Unlock()
-	s.fulltext().Clear()
+	defer s.mu.Unlock()
+	s.emptyIndexesLocked(true)
 }
 
 // preparePopulationArtifacts runs after saved-source admission and before any

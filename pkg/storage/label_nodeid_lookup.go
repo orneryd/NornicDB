@@ -7,6 +7,10 @@ import (
 // LabelNodeIDLookupEngine is an optional interface for engines that can return
 // node IDs for a label without decoding full nodes.
 //
+// The IDs are candidates: no body is read, so a node that is hidden from the caller
+// (suppressed, faded, or not visible with its rights) can be among them. Whoever uses an
+// ID as a node reads it, and leaves it out when it is not found.
+//
 // Labels match exactly: names are case-sensitive, as in Neo4j (#862).
 // The visit function should return true to continue iteration, false to stop.
 type LabelNodeIDLookupEngine interface {
@@ -14,7 +18,8 @@ type LabelNodeIDLookupEngine interface {
 }
 
 // FirstNodeIDByLabel returns the first node ID for a label without decoding nodes
-// when possible. Returns ErrNotFound if no node matches.
+// when possible. Returns ErrNotFound if no node matches. The ID is a candidate
+// (LabelNodeIDLookupEngine).
 func FirstNodeIDByLabel(ctx context.Context, engine Engine, label string) (NodeID, error) {
 	if engine == nil {
 		return "", ErrInvalidData
@@ -78,6 +83,20 @@ func NodeIDsByLabel(ctx context.Context, engine Engine, label string, limit int)
 		}
 	}
 	return ids, nil
+}
+
+// NodeIDs returns the ID of every stored node. They are candidates
+// (LabelNodeIDLookupEngine), so a record that cannot be decoded is among them.
+func NodeIDs(ctx context.Context, engine Engine) ([]NodeID, error) {
+	if engine == nil {
+		return nil, ErrInvalidData
+	}
+	ids := make([]NodeID, 0, 64)
+	err := engine.StreamNodesWithOptions(ctx, StreamNodesOptions{IDsOnly: true}, func(node *Node) error {
+		ids = append(ids, node.ID)
+		return nil
+	})
+	return ids, err
 }
 
 // FirstNodeResult selects the first already filtered node from a label lookup.
