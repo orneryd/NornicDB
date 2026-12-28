@@ -76,3 +76,10 @@ The test pack is isolated outside these PRs; no F4 correction is claimed.
 Current scalar/cascade follow-up runtime is unchanged by this status update.
 Quiet cascade qualification remains incomplete after two external-load stops.
 Active worktrees/evidence remain necessary; completion cleanup is deferred.
+
+## Integrated release verification follow-up
+
+- [x] Reproduce the endpoint non-egress inventory drift on integrated release source (`941387a68`, base `3ee4020ce`; three built-in test attempts).
+- [x] Review `endpointSegment` and its graph traversal callback; refresh only its exact expression classification.
+- [x] Verify the corrected inventory with all observability package tests and the race detector: each 272 passed, zero failed, one intentional golden-regeneration skip.
+- [ ] Re-run combined release verification after propagating the shared inventory fix; prior canceled runs do not qualify the release.
