@@ -1118,20 +1118,7 @@ func (n *NamespacedEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Skip internal nodes
-		skip := false
-		for _, label := range node.Labels {
-			if len(label) > 0 && label[0] == '_' {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
-
-		// Check if node needs embedding
-		if (len(node.ChunkEmbeddings) == 0 || len(node.ChunkEmbeddings[0]) == 0) && NodeNeedsEmbedding(node) {
+		if n.embedsNode(node) {
 			// Found one! Add it to the pending index if not already there
 			if mgr, ok := n.inner.(interface{ AddToPendingEmbeddings(NodeID) }); ok {
 				prefixedID := n.PrefixNodeID(node.ID)
@@ -1144,28 +1131,45 @@ func (n *NamespacedEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node,
 	return nil, nil
 }
 
-// RefreshPendingEmbeddingsIndex refreshes the pending embeddings index across
-// the underlying engine and includes staged nodes in this namespace.
-func (n *NamespacedEngine) RefreshPendingEmbeddingsIndex() int {
-	underlyingAdded := 0
-	if underlyingMgr, ok := n.inner.(interface {
-		RefreshPendingEmbeddingsIndex() int
+// embedsNode asks the store below for its rule (BadgerEngine.AdmitsEmbedding). A store
+// without one embeds each node that needs it.
+func (n *NamespacedEngine) embedsNode(node *Node) bool {
+	if store, ok := UnwrapEngine(n.inner).(interface {
+		AdmitsEmbedding(string, *Node) EmbeddingAdmission
 	}); ok {
-		underlyingAdded = underlyingMgr.RefreshPendingEmbeddingsIndex()
-		inner := n.inner
-		if wal, wrapped := inner.(*WALEngine); wrapped {
-			inner = wal.engine
-		}
-		if _, complete := inner.(*BadgerEngine); complete {
-			return underlyingAdded
-		}
+		return store.AdmitsEmbedding(n.namespace, node) == EmbeddingAdmitted
+	}
+	return NodeNeedsEmbedding(node)
+}
+
+// RefreshPendingEmbeddingsIndex is RefreshPendingEmbeddings without a caller's context. A
+// failure is logged.
+func (n *NamespacedEngine) RefreshPendingEmbeddingsIndex() int {
+	added, err := n.RefreshPendingEmbeddings(context.Background())
+	if err != nil {
+		n.namespaceLog().Warn("refresh of the pending embeddings index failed", "subsystem", "embeddings_index", slog.Any("error", err))
+	}
+	return added
+}
+
+// RefreshPendingEmbeddings refreshes the pending embeddings index across the
+// underlying engine and includes staged nodes in this namespace.
+func (n *NamespacedEngine) RefreshPendingEmbeddings(ctx context.Context) (int, error) {
+	inner := ConcreteEngine(n.inner)
+	if wal, wrapped := inner.(*WALEngine); wrapped {
+		inner = wal.engine
+	}
+	if store, complete := inner.(*BadgerEngine); complete {
+		return store.RefreshPendingEmbeddings(ctx)
+	}
+	underlyingAdded := 0
+	if indexed, ok := n.inner.(interface{ RefreshPendingEmbeddingsIndex() int }); ok {
+		underlyingAdded = indexed.RefreshPendingEmbeddingsIndex()
 	}
 
-	// Get all nodes in this namespace. Refreshing the pending index has no
-	// caller context, so it runs on context.Background at that boundary.
-	nodes, err := n.AllNodes(context.Background())
+	nodes, err := n.AllNodes(ctx)
 	if err != nil {
-		return underlyingAdded
+		return underlyingAdded, err
 	}
 
 	added := 0
@@ -1177,30 +1181,17 @@ func (n *NamespacedEngine) RefreshPendingEmbeddingsIndex() int {
 		MarkNodeEmbedded(NodeID)
 	})
 	if !ok {
-		return underlyingAdded
+		return underlyingAdded, nil
 	}
 
 	// Check each node in our namespace
 	for _, node := range nodes {
-		// Skip internal nodes
-		skip := false
-		for _, label := range node.Labels {
-			if len(label) > 0 && label[0] == '_' {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
-
-		// Check if node needs embedding
-		if (len(node.ChunkEmbeddings) == 0 || len(node.ChunkEmbeddings[0]) == 0) && NodeNeedsEmbedding(node) {
+		if n.embedsNode(node) {
 			// Add to pending index (with namespace prefix)
 			prefixedID := n.PrefixNodeID(node.ID)
 			mgr.AddToPendingEmbeddings(prefixedID)
 			added++
-		} else if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
+		} else if node.HasChunkEmbeddings() {
 			// Node has embedding - remove from pending index if present
 			prefixedID := n.PrefixNodeID(node.ID)
 			mgr.MarkNodeEmbedded(prefixedID)
@@ -1224,7 +1215,7 @@ func (n *NamespacedEngine) RefreshPendingEmbeddingsIndex() int {
 		)
 	}
 
-	return underlyingAdded + added
+	return underlyingAdded + added, nil
 }
 
 // MarkNodeEmbedded marks a node as embedded (removes from pending index).

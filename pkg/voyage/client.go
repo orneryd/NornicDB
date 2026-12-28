@@ -447,7 +447,10 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	resp, err := c.httpClient.Do(req)
+	resp, err := providerbatch.Do(ctx, c.httpClient, req)
+	if errors.Is(err, providerbatch.ErrNotSent) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("send voyage request: %w", observability.RedactError(err, credentials...))
 	}

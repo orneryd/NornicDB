@@ -117,7 +117,8 @@ func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) b
 		"/gdpr/export", "/gdpr/delete", "/gdpr/{database}/export", "/gdpr/{database}/delete", "/nornicdb/decay",
 		"/db/", "/db/{database}/query/v2", "/db/{database}/query/v2/tx",
 		"/db/{database}/query/v2/tx/{transaction}", "/db/{database}/query/v2/tx/{transaction}/commit", "/nornicdb/embed/trigger", "/nornicdb/embed/clear", "/nornicdb/embed/stats",
-		"/nornicdb/embed/failures", "/nornicdb/embed/retry-failures", "/admin/databases/",
+		"/nornicdb/embed/failures", "/nornicdb/embed/retry-failures",
+		"/nornicdb/embed/pause", "/nornicdb/embed/resume", "/nornicdb/embed/status", "/admin/databases/",
 		"/nornicdb/search", "/nornicdb/similar", "/nornicdb/search/rebuild",
 		"/nornicdb/graph/{database}/neighborhood", "/nornicdb/graph/{database}/expand",
 		"/nornicdb/graph/{database}/path", "/nornicdb/graph/{database}/temporal", "/nornicdb/graph/{database}/diff":

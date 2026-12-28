@@ -1082,6 +1082,9 @@ paths:
                         type: integer
                       parked:
                         type: integer
+                      paused:
+                        type: boolean
+                        description: An administrator has paused automatic embedding.
         "503":
           description: The pending count could not be read within the request budget; retry the request.
 
@@ -1106,6 +1109,60 @@ paths:
                   message:
                     type: string
                     example: "All embeddings cleared"
+
+  /nornicdb/embed/pause:
+    post:
+      tags:
+        - Embeddings
+      summary: Pause automatic embedding
+      description: Pauses automatic embedding in all databases of this server, also for later starts (administrators only). Nodes in work are finished; the others stay pending. Repeating the call changes nothing.
+      operationId: pauseEmbedding
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The state in effect
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingStatus"
+
+  /nornicdb/embed/resume:
+    post:
+      tags:
+        - Embeddings
+      summary: Resume automatic embedding
+      description: Resumes automatic embedding in all databases of this server (administrators only). The pending nodes are embedded. Repeating the call changes nothing.
+      operationId: resumeEmbedding
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The state in effect
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingStatus"
+
+  /nornicdb/embed/status:
+    get:
+      tags:
+        - Embeddings
+      summary: Whether automatic embedding is paused
+      description: Reports whether automatic embedding is paused and how many nodes wait for it (administrators only)
+      operationId: getEmbeddingStatus
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      responses:
+        "200":
+          description: The state in effect
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingStatus"
 
   /nornicdb/embed/failures:
     get:
@@ -1531,6 +1588,17 @@ components:
       description: Basic authentication (Neo4j compatible)
 
   schemas:
+    EmbeddingStatus:
+      type: object
+      required: [paused, pending]
+      properties:
+        paused:
+          type: boolean
+          description: An administrator has paused automatic embedding.
+        pending:
+          type: integer
+          minimum: 0
+          description: The number of nodes that wait to be embedded, those in work included.
     RevocationReceipt:
       type: object
       required: [id, scope, revoked_at]

@@ -24,5 +24,7 @@ func (m *DatabaseManager) ReloadAfterRestore(ctx context.Context) error {
 	if len(candidate.databases) == 0 {
 		return fmt.Errorf("load restored catalog: %w", storage.ErrInvalidData)
 	}
-	return m.publishCatalog(candidate)
+	announce, err := m.publishCatalog(candidate)
+	announce()
+	return err
 }

@@ -20,6 +20,30 @@ type storedRecordScan struct {
 	unit      string       // progress log attribute (nodes, edges)
 }
 
+// chunkBudget bounds one transaction of a maintenance pass that runs beside writes: size
+// is the budget of this attempt, limit the one a new chunk starts with.
+type chunkBudget struct{ limit, size int }
+
+func newChunkBudget(limit int) chunkBudget { return chunkBudget{limit: limit, size: limit} }
+
+// retry reports whether a chunk that failed with err, and so wrote nothing, is read
+// again with half the budget. After a conflict that holds for this chunk only, so it
+// finishes ahead of further writes. A chunk that outgrew Badger's transaction limit
+// lowers the budget of the later ones too; one record that does not fit can't be split.
+func (c *chunkBudget) retry(err error) bool {
+	conflict := errors.Is(err, badger.ErrConflict)
+	if !conflict && (!errors.Is(err, badger.ErrTxnTooBig) || c.size <= 1) {
+		return false
+	}
+	c.size = max(1, c.size/2)
+	if !conflict {
+		c.limit = c.size
+	}
+	return true
+}
+
+func (c *chunkBudget) next() { c.size = c.limit }
+
 // forEachStoredRecordInChunks visits every key under scan.prefix for an index
 // rebuild. It runs read-write transactions that commit once visit has made
 // about scan.batchSize writes, and resumes from the next key, so a rebuild's
@@ -45,10 +69,7 @@ func (b *BadgerEngine) forEachStoredRecordInChunks(ctx context.Context, scan sto
 		prefix = []byte{scan.prefix}
 	}
 	processed := 0
-	// limit is the write budget learned for one chunk; batchSize is this
-	// attempt's budget, which a conflict lowers for its own retry only.
-	limit := scan.batchSize
-	batchSize := limit
+	budget := newChunkBudget(scan.batchSize)
 	var cursor []byte
 	for {
 		if err := ctx.Err(); err != nil {
@@ -66,7 +87,7 @@ func (b *BadgerEngine) forEachStoredRecordInChunks(ctx context.Context, scan sto
 				start = prefix
 			}
 			writes := 0
-			for it.Seek(start); it.ValidForPrefix(prefix) && writes < batchSize; it.Next() {
+			for it.Seek(start); it.ValidForPrefix(prefix) && writes < budget.size; it.Next() {
 				item := it.Item()
 				key := item.KeyCopy(nil)
 				if err := item.Value(func(value []byte) error {
@@ -86,19 +107,13 @@ func (b *BadgerEngine) forEachStoredRecordInChunks(ctx context.Context, scan sto
 			maintenancePause(pauseIndexBackfillChunk)
 			return nil
 		})
-		if errors.Is(err, badger.ErrConflict) {
-			batchSize = max(1, batchSize/2)
-			continue
-		}
-		if errors.Is(err, badger.ErrTxnTooBig) && batchSize > 1 {
-			batchSize = max(1, batchSize/2)
-			limit = batchSize
-			continue
-		}
 		if err != nil {
+			if budget.retry(err) {
+				continue
+			}
 			return processed, err
 		}
-		batchSize = limit
+		budget.next()
 		if scan.log != nil && scan.logEvery > 0 && (processed+counted)/scan.logEvery > processed/scan.logEvery {
 			scan.log.Info(scan.message, scan.unit, processed+counted)
 		}

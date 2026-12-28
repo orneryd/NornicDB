@@ -88,6 +88,11 @@ var Statements = []string{
 	"CALL apoc.periodic.iterate('UNWIND [1, 2] AS i RETURN i', 'CREATE (:AuditIterated {v: i})', {batchSize: 1})",
 	"CALL apoc.periodic.iterate('UNWIND [] AS i RETURN i', 'CREATE (:AuditIterated {v: i})', {batchSize: 1})",
 
+	"CALL apoc.embedding.status()",
+	"CALL apoc.embedding.pause()",
+	"CALL apoc.embedding.pause()",
+	"CALL apoc.embedding.resume()",
+
 	"CREATE PROCEDURE audit.writes() MODE WRITE AS CREATE (:AuditStored) RETURN 1 AS n",
 	"CREATE PROCEDURE audit.reads() MODE READ AS MATCH (n:AuditStored) RETURN count(n) AS n",
 	"CREATE PROCEDURE audit.indirect() MODE READ AS CALL apoc.cypher.run('CREATE (:AuditIndirect) RETURN 1 AS n', {}) YIELD value RETURN value.n AS n",
@@ -209,6 +214,8 @@ var NothingToDo = [][]string{
 	{"GRANT EXECUTE PROCEDURE db.labels ON DBMS TO nooprole", "GRANT EXECUTE PROCEDURE db.labels ON DBMS TO nooprole"},
 	{"REVOKE EXECUTE PROCEDURE db.labels ON DBMS FROM nooprole", "REVOKE EXECUTE PROCEDURE db.labels ON DBMS FROM nooprole"},
 	{"TERMINATE TRANSACTIONS 'neo4j-transaction-1'"},
+	{"CALL apoc.embedding.pause()", "CALL apoc.embedding.pause()"},
+	{"CALL apoc.embedding.resume()", "CALL apoc.embedding.resume()"},
 	{"MATCH (n:NoOpNever) DETACH DELETE n"},
 	{"CREATE (:NoOpNode {id: 1})", "MERGE (:NoOpNode {id: 1})"},
 }
