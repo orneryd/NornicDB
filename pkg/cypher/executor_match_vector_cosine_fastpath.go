@@ -840,13 +840,16 @@ func (h *vectorNodeScoreHeap) Pop() any {
 }
 
 func vectorNodeScoreBetter(left, right vectorNodeScore, orderDesc bool) bool {
-	if left.score == right.score {
-		return string(left.node.ID) < string(right.node.ID)
+	return vectorScoreBetter(left.score, string(left.node.ID), right.score, string(right.node.ID), orderDesc)
+}
+
+// vectorScoreBetter is the order of the hits of every vector search (search.HitBefore), or
+// with the lower score first; equal scores come in the order of their IDs in both.
+func vectorScoreBetter(score float64, id string, otherScore float64, otherID string, orderDesc bool) bool {
+	if !orderDesc {
+		score, otherScore = -score, -otherScore
 	}
-	if orderDesc {
-		return left.score > right.score
-	}
-	return left.score < right.score
+	return search.HitBefore(score, id, otherScore, otherID)
 }
 
 type vectorEdgeScore struct {
@@ -1146,15 +1149,7 @@ func (e *StorageExecutor) fetchCosineNodeScoresExact(ctx context.Context, label 
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score == out[j].score {
-			return string(out[i].node.ID) < string(out[j].node.ID)
-		}
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
-	})
+	sort.Slice(out, func(i, j int) bool { return vectorNodeScoreBetter(out[i], out[j], orderDesc) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -1188,15 +1183,7 @@ func (e *StorageExecutor) fetchCosineNodeScoresExactFiltered(ctx context.Context
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score == out[j].score {
-			return string(out[i].node.ID) < string(out[j].node.ID)
-		}
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
-	})
+	sort.Slice(out, func(i, j int) bool { return vectorNodeScoreBetter(out[i], out[j], orderDesc) })
 	return out, true
 }
 
@@ -1320,10 +1307,7 @@ func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, ind
 		out = append(out, vectorEdgeScore{edge: edge, score: score})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
+		return vectorScoreBetter(out[i].score, string(out[i].edge.ID), out[j].score, string(out[j].edge.ID), orderDesc)
 	})
 	if len(out) > limit {
 		out = out[:limit]

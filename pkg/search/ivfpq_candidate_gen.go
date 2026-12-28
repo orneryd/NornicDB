@@ -2,7 +2,7 @@ package search
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -180,12 +180,7 @@ func (g *IVFPQCandidateGen) searchCandidatesWithEvidence(ctx context.Context, qu
 	for _, candidate := range merged {
 		out = append(out, candidate)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Score == out[j].Score {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Score > out[j].Score
-	})
+	slices.SortFunc(out, compareVectors)
 	if len(out) > k {
 		out = out[:k]
 		routed = false

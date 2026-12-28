@@ -500,9 +500,8 @@ func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx cont
 		return nil, err
 	}
 
-	// Sort by score descending
 	sort.Slice(scoredEdges, func(i, j int) bool {
-		return scoredEdges[i].score > scoredEdges[j].score
+		return search.HitBefore(scoredEdges[i].score, string(scoredEdges[i].edge.ID), scoredEdges[j].score, string(scoredEdges[j].edge.ID))
 	})
 
 	// Limit to k results
