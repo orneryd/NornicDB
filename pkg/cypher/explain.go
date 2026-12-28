@@ -516,7 +516,7 @@ func (e *StorageExecutor) explainPlansNodeIndexSeek(ctx context.Context, pattern
 		return true, nil
 	}
 	var seeks nodeIndexSeekSet
-	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, whereClause, &seeks); err != nil {
+	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, nodeSeekPlanFor(ctx, whereClause, pattern.variable), &seeks); err != nil {
 		return false, err
 	}
 	return seeks.n > 0, nil

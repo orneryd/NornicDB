@@ -124,7 +124,7 @@ func TestUnwindMatchWhereBuildsRowsOnlyForMatches(t *testing.T) {
 	_, err := exec.Execute(ctx, "CREATE (:P {k: 'a', v: 1}), (:P {k: 'b', v: 2})", nil)
 	require.NoError(t, err)
 	matched, handled, err := exec.pipelineApplyInitialNodeMatch(ctx,
-		[]pipelineRow{{"id": "b"}, {"id": "missing"}}, "MATCH p = (n:P) WHERE n.k = id AND p IS NOT NULL", pipelineMatchPhysicalHint{})
+		[]pipelineRow{{"id": "b"}, {"id": "missing"}}, matchClauseShapeFor(ctx, "MATCH p = (n:P) WHERE n.k = id AND p IS NOT NULL"), pipelineMatchPhysicalHint{})
 	require.NoError(t, err)
 	require.True(t, handled)
 	require.Len(t, matched, 1)

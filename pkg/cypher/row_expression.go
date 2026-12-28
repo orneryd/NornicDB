@@ -1445,8 +1445,8 @@ func (e *StorageExecutor) evaluateRowPredicateMode(ctx context.Context, expressi
 		// A canceled scan reads only part of the expression, so its program is
 		// not published: the entry must come from a completed read. A PROFILE
 		// compilation belongs only to its collector, never the shared cache.
-		if ctx.Err() == nil && !profiling {
-			rowPredicatePrograms.put(expression, program)
+		if !profiling {
+			rowPredicatePrograms.keep(ctx, expression, program)
 		}
 		return program.holds(e, ctx, values)
 	}
@@ -1498,9 +1498,7 @@ func rowPredicateNeedsStatementContext(ctx context.Context, expression string) b
 	needs := needsRowStatementContext(ctx, expression)
 	// A canceled scan reads only part of the predicate, so its verdict is not
 	// published: the entry must come from a completed read.
-	if ctx.Err() == nil {
-		rowPredicateStatementContextNeeds.put(expression, needs)
-	}
+	rowPredicateStatementContextNeeds.keep(ctx, expression, needs)
 	return needs
 }
 

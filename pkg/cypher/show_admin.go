@@ -888,7 +888,7 @@ func (e *StorageExecutor) executeShowTransactions(ctx context.Context, cypher st
 				// The statement's estimate while a memory limit is
 				// configured (#1343); unknown (null) otherwise.
 				if tracker := tx.memory.Load(); tracker != nil {
-					row[i] = tracker.used.Load()
+					row[i] = tracker.total()
 				}
 			}
 		}

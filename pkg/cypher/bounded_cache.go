@@ -1,6 +1,7 @@
 package cypher
 
 import (
+	"context"
 	"hash/maphash"
 	"sync"
 )
@@ -79,6 +80,14 @@ func (c *boundedCache[K, V]) put(key K, value V) {
 	}
 	sh.m[key] = value
 	sh.mu.Unlock()
+}
+
+// keep caches what was read for key under ctx. A reading that a cancellation stopped
+// may be one of half the text: it is its statement's alone, and never the process's.
+func (c *boundedCache[K, V]) keep(ctx context.Context, key K, value V) {
+	if ctx.Err() == nil {
+		c.put(key, value)
+	}
 }
 
 // statementTextKey distinguishes immutable preparation outcomes by exact text

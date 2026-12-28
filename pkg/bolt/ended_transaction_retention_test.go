@@ -8,6 +8,7 @@ import (
 	"time"
 	"weak"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -57,8 +58,7 @@ func TestSessionForgetsItsEndedTransaction(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := storage.NewMemoryEngine()
-			t.Cleanup(func() { _ = engine.Close() })
+			engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 			store := storage.NewNamespacedEngine(engine, "nornic")
 			adapter := &transactionalBoltQueryExecutorAdapter{boltQueryExecutorAdapter: boltQueryExecutorAdapter{executor: cypher.NewStorageExecutor(store)}}
 			session := newTestSession(&mockConn{}, adapter)

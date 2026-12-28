@@ -9,6 +9,7 @@ import (
 
 	"github.com/orneryd/nornicdb/apoc/registry"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 )
 
 var pluginContextType = reflect.TypeOf((*context.Context)(nil)).Elem()
@@ -47,6 +48,7 @@ func invokeTypedPlugin(ctx context.Context, handler *PluginFunctionHandler, args
 	}
 	var prefix []reflect.Value
 	if offset == 1 {
+		cypherfn.HandOut(ctx)
 		prefix = []reflect.Value{reflect.ValueOf(ctx)}
 	}
 	opaque := handler.ReadObservation() == registry.OpaqueReads

@@ -178,10 +178,8 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 			}
 		}
 	}
-	if ids, used, err := e.resolveIDEqualityCompoundCandidates(ctx, nodePattern, whereClause, params); err != nil || used {
-		if err != nil {
-			return nodeIndexCandidatePlan{}, false, err
-		}
+	prepared := nodeSeekPlanFor(ctx, whereClause, nodePattern.variable)
+	if ids, used := e.resolveIDEqualityCompoundCandidates(ctx, nodePattern, prepared, params); used {
 		seed.route, seed.ids = nodeCandidateIDEquality, ids
 		return seed, true, nil
 	}
@@ -191,7 +189,7 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	// every node against the whole list: CALL { … } IN TRANSACTIONS batches,
 	// which select their rows by id(n) IN $ids, were quadratic in the batch
 	// size (#703).
-	if ids, used, err := e.resolveIDInCandidates(ctx, nodePattern, whereClause, params); err != nil || used {
+	if ids, used, err := e.resolveIDInCandidates(ctx, nodePattern, prepared.ids(ctx).in, params); err != nil || used {
 		if err != nil {
 			return nodeIndexCandidatePlan{}, false, err
 		}
@@ -200,16 +198,14 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	}
 	// An id IN list among AND conditions seeks the same way; the caller
 	// still evaluates the whole WHERE on the nodes it selects.
-	if findTopLevelKeyword(whereClause, " AND ") > 0 {
-		for _, conjunct := range splitTopLevelAndConjuncts(ctx, whereClause) {
-			ids, used, err := e.resolveIDInCandidates(ctx, nodePattern, conjunct, params)
-			if err != nil {
-				return nodeIndexCandidatePlan{}, false, err
-			}
-			if used {
-				seed.route, seed.ids, seed.whereApplied = nodeCandidateIDIn, ids, false
-				return seed, true, nil
-			}
+	for _, term := range prepared.ids(ctx).inConjuncts {
+		ids, used, err := e.resolveIDInCandidates(ctx, nodePattern, term, params)
+		if err != nil {
+			return nodeIndexCandidatePlan{}, false, err
+		}
+		if used {
+			seed.route, seed.ids, seed.whereApplied = nodeCandidateIDIn, ids, false
+			return seed, true, nil
 		}
 	}
 	// The point seeks (equality, IN and OR from the WHERE, and the pattern's
@@ -219,15 +215,13 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	// only because its plan was tried first. Range and IS NOT NULL seeks
 	// remain the fallbacks they were.
 	var seeks nodeIndexSeekSet
-	if seek, planned, err := e.planPropertyIndexInOrParam(ctx, nodePattern, whereClause, params); err != nil {
+	if seek, planned, err := e.planPropertyIndexInOrParam(ctx, nodePattern, prepared, params); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
 	} else if planned {
 		seeks.add(seek)
 	}
-	// An indexed OR can prune candidates when the entire OR is mandatory.
-	// The shared splitter keeps top-level OR and XOR expressions intact.
-	for _, conjunct := range splitTopLevelAndConjuncts(ctx, unwrapOuterParens(strings.TrimSpace(whereClause))) {
-		seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, unwrapOuterParens(strings.TrimSpace(conjunct)))
+	for _, sides := range prepared.points(ctx).equalityOr {
+		seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, sides)
 		if err != nil {
 			return nodeIndexCandidatePlan{}, false, err
 		}
@@ -235,10 +229,10 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 			seeks.add(seek)
 		}
 	}
-	if err := e.addPropertyIndexInCompoundSeeks(ctx, nodePattern, whereClause, params, &seeks); err != nil {
+	if err := e.addPropertyIndexInCompoundSeeks(ctx, nodePattern, prepared, params, &seeks); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
 	}
-	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, nodePattern, whereClause, &seeks); err != nil {
+	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, nodePattern, prepared, &seeks); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
 	}
 	if seek, planned, err := e.planPatternPropertySeek(ctx, nodePattern, e.getStorage(ctx)); err != nil {
@@ -253,12 +247,12 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if used {
 		return plan, true, nil
 	}
-	ids, used, err := e.resolvePropertyIndexRangeCandidates(ctx, nodePattern, whereClause, params)
+	ids, used, err := e.resolvePropertyIndexRangeCandidates(ctx, nodePattern, prepared, params)
 	if err != nil {
 		return nodeIndexCandidatePlan{}, false, err
 	}
 	if !used {
-		ids, used, err = e.resolvePropertyIndexNotNullCandidates(ctx, nodePattern, whereClause)
+		ids, used, err = e.resolvePropertyIndexNotNullCandidates(ctx, nodePattern, prepared)
 		if err != nil || !used {
 			return nodeIndexCandidatePlan{}, false, err
 		}
@@ -282,24 +276,22 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// Both identity routes — an id()/elementId() equality and its IN
 		// list — hydrate through the one identity admission, and a route that
 		// already answered the whole WHERE answers with no residual.
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIdentity,
 			labels:     plan.pattern.labels,
 			properties: plan.pattern.properties,
 			projection: plan.projection,
-		})
+		}, nil)
 		if err != nil {
 			return nil, false, false, err
 		}
 		return nodes, plan.whereApplied, true, nil
 	case nodeCandidateIndexedProperty:
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadIndexedProperty,
 			labels:     plan.pattern.labels,
 			projection: plan.projection,
-		})
+		}, nil)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -307,22 +299,18 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// The inline seek reads through the engine it was planned with, and
 		// admits the pattern's labels as it read them: every candidate carries
 		// every pattern label.
-		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadInline,
-			seek:       &plan.seek,
 			projection: plan.projection,
-		})
+		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
 		}
 	case nodeCandidateSeek:
-		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:        plan.ids.ids(),
+		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
 			policy:     nodeCandidateReadSeek,
-			seek:       &plan.seek,
 			projection: plan.projection,
-		})
+		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -377,10 +365,9 @@ const (
 	nodeCandidateReadInline
 )
 
-// nodeCandidateRead is one route's request to hydrate the candidates it listed:
-// the IDs it listed in order, and the admission applied to each node they name.
+// nodeCandidateRead is one route's request to hydrate the candidates it listed: the
+// admission applied to each node they name, and what is read of it.
 type nodeCandidateRead struct {
-	ids        []storage.NodeID
 	policy     nodeCandidateReadPolicy
 	projection []string
 
@@ -389,11 +376,6 @@ type nodeCandidateRead struct {
 	// the properties the identity route admits both.
 	labels     []string
 	properties map[string]interface{}
-
-	// seek is the point or inline seek the IDs were listed through: the
-	// admission of a WHERE point seek, and the pattern labels the inline route
-	// keeps.
-	seek *nodeIndexSeek
 }
 
 // readNodeCandidates hydrates one route's listed candidates: it reads each ID's
@@ -406,8 +388,12 @@ type nodeCandidateRead struct {
 // is the caller's error; returning a successful subset would hide corruption.
 // The output slice is the read's own, and non-nil when it admits no node; ids
 // is borrowed for the length of the read.
-func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, req nodeCandidateRead) ([]*storage.Node, error) {
-	ids := req.ids
+//
+// ids and seek stand beside req, so that a plan holds them in place. seek is the
+// point or inline seek the IDs were listed through, nil for the other
+// routes: the admission of a WHERE point seek, and the pattern labels the inline
+// route keeps.
+func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, ids []storage.NodeID, req nodeCandidateRead, seek *nodeIndexSeek) ([]*storage.Node, error) {
 	if req.policy == nodeCandidateReadSeek && len(ids) == 0 {
 		// No posting entry is the seek's own empty answer, and it reports it
 		// without a read.
@@ -437,7 +423,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		case nodeCandidateReadSeek:
-			if !req.seek.admits(node) {
+			if !seek.admits(node) {
 				continue
 			}
 		case nodeCandidateReadIndexedProperty:
@@ -445,7 +431,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				continue
 			}
 		case nodeCandidateReadInline:
-			if len(req.seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, req.seek.patternLabels) {
+			if len(seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, seek.patternLabels) {
 				continue
 			}
 		}
@@ -602,14 +588,14 @@ func (e *StorageExecutor) resolveNodeIndexSeekCandidates(ctx context.Context, se
 // pattern labels' index on the WHERE's bounded property lists. Only the bounds
 // narrow the seed; the caller still evaluates the whole WHERE on every
 // candidate (#820).
-func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, params map[string]interface{}) (nodeIDResults, bool, error) {
+func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan, params map[string]interface{}) (nodeIDResults, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIDResults{}, false, err
 	}
 	if len(nodePattern.labels) == 0 {
 		return nodeIDResults{}, false, nil
 	}
-	property, bounds, ok := parseIndexedRangeBounds(ctx, nodePattern.variable, whereClause, params)
+	property, bounds, ok := indexedRangeBounds(plan.ranges(ctx), params)
 	if !ok {
 		return nodeIDResults{}, false, nil
 	}
@@ -624,15 +610,15 @@ func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Contex
 
 // resolvePropertyIndexNotNullCandidates prepares the IS NOT NULL seek: the node
 // IDs the pattern labels' index on the WHERE's property lists.
-func (e *StorageExecutor) resolvePropertyIndexNotNullCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string) (nodeIDResults, bool, error) {
+func (e *StorageExecutor) resolvePropertyIndexNotNullCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan) (nodeIDResults, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIDResults{}, false, err
 	}
 	if len(nodePattern.labels) == 0 {
 		return nodeIDResults{}, false, nil
 	}
-	property, ok := e.parseSimpleIndexedIsNotNull(ctx, nodePattern.variable, whereClause)
-	if !ok {
+	property := plan.notNull(ctx, e)
+	if property == "" {
 		return nodeIDResults{}, false, nil
 	}
 	schema := orderedPropertyIndexSchema(e.storage)

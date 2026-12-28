@@ -21,91 +21,50 @@ import (
 // the value with the literal parser looked up a function call as its own
 // text and returned no rows (#844).
 func (e *StorageExecutor) indexSeekConstant(ctx context.Context, expr string) (value interface{}, ok bool) {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
+	return e.seekOperandValue(ctx, readSeekOperand(ctx, expr))
+}
+
+// seekOperandValue is indexSeekConstant for an operand already read.
+func (e *StorageExecutor) seekOperandValue(ctx context.Context, operand seekOperand) (value interface{}, ok bool) {
+	if operand.text == "" {
 		return nil, false
 	}
-	for _, variable := range expressionFreeVariables(ctx, expr) {
+	for _, variable := range operand.variables {
 		if _, bound := e.boundValue(ctx, variable); !bound {
 			return nil, false
 		}
 	}
-	value, ok = e.evaluateRowExpressionWithContext(ctx, expr, e.fabricRecordBindings)
+	value, ok = e.evaluateRowExpressionWithContext(ctx, operand.text, e.fabricRecordBindings)
 	if !ok {
 		return nil, false
 	}
 	return normalizePropValue(value), true
 }
 
-// idEqualityLookup reads a WHERE that is one id(<variable>) = <value> or
-// elementId(<variable>) = <value> comparison, in either operand order: the variable, and the storage
+// idEqualityLookup evaluates an id(<variable>) = <value> or
+// elementId(<variable>) = <value> comparison: the variable, and the storage
 // ID the value names (an element ID's payload; elementKind is "4" for nodes,
 // "5" for relationships). empty is true when the value is null, not a string
-// or blank, which matches nothing; ok is false for any other WHERE.
-func (e *StorageExecutor) idEqualityLookup(ctx context.Context, whereClause, elementKind string) (variable, lookupID string, empty, ok bool) {
-	clause := strings.TrimSpace(whereClause)
-	if clause == "" {
+// or blank, which matches nothing; ok is false when the term is nil or cannot
+// seek.
+func (e *StorageExecutor) idEqualityLookup(ctx context.Context, term *idSeekTerm, elementKind string) (variable, lookupID string, empty, ok bool) {
+	if term == nil {
 		return "", "", false, false
 	}
-
-	upper := upperASCII(clause)
-	if strings.Contains(upper, " AND ") || strings.Contains(upper, " OR ") || strings.Contains(upper, " IN ") {
-		return "", "", false, false
-	}
-
-	eqIdx := strings.Index(clause, "=")
-	if eqIdx <= 0 {
-		return "", "", false, false
-	}
-	// Ignore >=, <=, !=, <>
-	if prev := clause[eqIdx-1]; prev == '!' || prev == '<' || prev == '>' {
-		return "", "", false, false
-	}
-	if eqIdx+1 < len(clause) && clause[eqIdx+1] == '=' {
-		return "", "", false, false
-	}
-
-	left := strings.TrimSpace(clause[:eqIdx])
-	right := strings.TrimSpace(clause[eqIdx+1:])
-	if left == "" || right == "" {
-		return "", "", false, false
-	}
-	left, right = orientIDEqualityOperands(left, right)
-
-	kind := ""
-	lowerLeft := lowerASCII(left)
-	switch {
-	case strings.HasPrefix(lowerLeft, "id(") && strings.HasSuffix(left, ")"):
-		kind = "id"
-		variable = strings.TrimSpace(left[3 : len(left)-1])
-	case strings.HasPrefix(lowerLeft, "elementid(") && strings.HasSuffix(left, ")"):
-		kind = "elementId"
-		variable = strings.TrimSpace(left[10 : len(left)-1])
-	default:
-		return "", "", false, false
-	}
-	if variable == "" {
-		return "", "", false, false
-	}
-
-	rawVal, constant := e.indexSeekConstant(ctx, right)
+	rawVal, constant := e.seekOperandValue(ctx, term.operand)
 	if !constant {
 		return "", "", false, false
 	}
 	idValue, isString := rawVal.(string)
 	if !isString || strings.TrimSpace(idValue) == "" {
-		return variable, "", true, true
+		return term.variable, "", true, true
 	}
-	lookupID = strings.TrimSpace(idValue)
 	// Equality and IN consume the same qualified reference as graph readers.
-	lookupID, found, applicable := e.entitySeekLookup(lookupID, elementKind, kind)
+	lookupID, found, applicable := e.entitySeekLookup(strings.TrimSpace(idValue), elementKind, term.kind)
 	if !applicable {
 		return "", "", false, false
 	}
-	if !found {
-		return variable, "", true, true
-	}
-	return variable, lookupID, false, true
+	return term.variable, lookupID, !found, true
 }
 
 // orientIDEqualityOperands keeps both equality orders on the same ID seek
@@ -139,114 +98,32 @@ func (e *StorageExecutor) entitySeekLookup(value, kind, function string) (string
 	return id, found, true
 }
 
-// resolveIDEqualityCandidates resolves the WHERE that is one
-// id(<variable>) = <value> or elementId(<variable>) = <value> comparison to the
-// node ID the value names. The pattern labels and inline properties the listed
-// node must still carry are admitted when the plan is read. The one ID stays in
-// the result's own array, so an ordinary id lookup lists it without allocating.
-func (e *StorageExecutor) resolveIDEqualityCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string) (nodeIDResults, bool, error) {
-	varName, lookupID, empty, ok := e.idEqualityLookup(ctx, whereClause, "4")
-	if !ok || varName != nodePattern.variable {
-		return nodeIDResults{}, false, nil
+// resolveIDEqualityCandidates resolves one id(<variable>) = <value> or
+// elementId(<variable>) = <value> comparison to the node ID the value names.
+// The pattern labels and inline properties the listed node must still carry
+// are admitted when the plan is read. The one ID stays in the result's own
+// array, so an ordinary id lookup lists it without allocating. A parameter
+// that is missing names no node.
+func (e *StorageExecutor) resolveIDEqualityCandidates(ctx context.Context, nodePattern nodePatternInfo, term *idSeekTerm, params map[string]interface{}) (nodeIDResults, bool) {
+	variable, lookupID, empty, ok := e.idEqualityLookup(ctx, term, "4")
+	if !ok || variable != nodePattern.variable {
+		if term == nil || term.parameter == "" || term.variable != nodePattern.variable || params == nil {
+			return nodeIDResults{}, false
+		}
+		value, _ := params[term.parameter].(string)
+		if value = strings.TrimSpace(value); value == "" {
+			return nodeIDResults{}, true
+		}
+		var found, applicable bool
+		if lookupID, found, applicable = e.entitySeekLookup(value, "4", term.kind); !applicable {
+			return nodeIDResults{}, false
+		}
+		empty = !found
 	}
 	if empty {
-		return nodeIDResults{}, true, nil
+		return nodeIDResults{}, true
 	}
-	return singleIDResult(storage.NodeID(lookupID)), true, nil
-}
-
-// resolveIDEqualityParamCandidates resolves the WHERE that is one
-// id(<variable>) = <param> or elementId(<variable>) = <param> comparison to the
-// node ID the parameter names. It complements resolveIDEqualityCandidates,
-// which only handles literal values on the RHS. The parameter-aware variant is
-// what app workloads use: they always pass IDs as parameters (e.g.
-// attach/read-by-id paths).
-func (e *StorageExecutor) resolveIDEqualityParamCandidates(
-	ctx context.Context,
-	nodePattern nodePatternInfo,
-	whereClause string,
-	params map[string]interface{},
-) (nodeIDResults, bool, error) {
-	if params == nil || strings.TrimSpace(whereClause) == "" {
-		return nodeIDResults{}, false, nil
-	}
-	clause := strings.TrimSpace(whereClause)
-
-	upper := upperASCII(clause)
-	if strings.Contains(upper, " AND ") || strings.Contains(upper, " OR ") || strings.Contains(upper, " IN ") {
-		return nodeIDResults{}, false, nil
-	}
-
-	eqIdx := strings.Index(clause, "=")
-	if eqIdx <= 0 {
-		return nodeIDResults{}, false, nil
-	}
-	if eqIdx > 0 {
-		prev := clause[eqIdx-1]
-		if prev == '!' || prev == '<' || prev == '>' {
-			return nodeIDResults{}, false, nil
-		}
-	}
-	if eqIdx+1 < len(clause) {
-		next := clause[eqIdx+1]
-		if next == '=' {
-			return nodeIDResults{}, false, nil
-		}
-	}
-
-	left := strings.TrimSpace(clause[:eqIdx])
-	right := strings.TrimSpace(clause[eqIdx+1:])
-	if left == "" || right == "" {
-		return nodeIDResults{}, false, nil
-	}
-	left, right = orientIDEqualityOperands(left, right)
-
-	// RHS must be a parameter reference ($paramName).
-	if !strings.HasPrefix(right, "$") {
-		return nodeIDResults{}, false, nil
-	}
-	paramName := strings.TrimSpace(right[1:])
-	if paramName == "" {
-		return nodeIDResults{}, false, nil
-	}
-
-	kind := ""
-	varName := ""
-	lowerLeft := lowerASCII(left)
-	switch {
-	case strings.HasPrefix(lowerLeft, "id(") && strings.HasSuffix(left, ")"):
-		kind = "id"
-		varName = strings.TrimSpace(left[3 : len(left)-1])
-	case strings.HasPrefix(lowerLeft, "elementid(") && strings.HasSuffix(left, ")"):
-		kind = "elementId"
-		varName = strings.TrimSpace(left[10 : len(left)-1])
-	default:
-		return nodeIDResults{}, false, nil
-	}
-
-	if varName == "" || varName != nodePattern.variable {
-		return nodeIDResults{}, false, nil
-	}
-
-	raw, ok := params[paramName]
-	if !ok {
-		return nodeIDResults{}, true, nil
-	}
-	idValue, ok := raw.(string)
-	if !ok || strings.TrimSpace(idValue) == "" {
-		return nodeIDResults{}, true, nil
-	}
-	idValue = strings.TrimSpace(idValue)
-
-	lookupID, found, applicable := e.entitySeekLookup(idValue, "4", kind)
-	if !applicable {
-		return nodeIDResults{}, false, nil
-	}
-	if !found {
-		return nodeIDResults{}, true, nil
-	}
-
-	return singleIDResult(storage.NodeID(lookupID)), true, nil
+	return singleIDResult(storage.NodeID(lookupID)), true
 }
 
 // resolveIDEqualityCompoundCandidates resolves the ID/elementId direct seeks
@@ -261,82 +138,38 @@ func (e *StorageExecutor) resolveIDEqualityParamCandidates(
 //   - (id(n) = ... OR n.id = ... ) where every OR branch is an ID-equality form
 //
 // For OR predicates, it only engages when all disjuncts are recognized
-// ID-equality predicates; otherwise it returns (nil, false, nil) to avoid unsafe
-// pruning.
+// ID-equality predicates; otherwise used is false, to avoid unsafe pruning.
 func (e *StorageExecutor) resolveIDEqualityCompoundCandidates(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	plan *nodeSeekPlan,
 	params map[string]interface{},
-) (nodeIDResults, bool, error) {
-	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
-		return nodeIDResults{}, false, nil
+) (nodeIDResults, bool) {
+	forms := plan.ids(ctx)
+	for _, term := range forms.equalities {
+		if ids, used := e.resolveIDEqualityCandidates(ctx, nodePattern, term, params); used {
+			return ids, true
+		}
 	}
-
-	// 1) Simple clause (literal or param).
-	if ids, used, err := e.resolveIDEqualityCandidates(ctx, nodePattern, clause); used || err != nil {
-		return ids, used, err
+	if len(forms.alternatives) == 0 {
+		return nodeIDResults{}, false
 	}
-	if ids, used, err := e.resolveIDEqualityParamCandidates(ctx, nodePattern, clause, params); used || err != nil {
-		return ids, used, err
-	}
-
-	// 2) Conjunction: any recognized id-conjunct is safe to use as a pruning seek.
-	if findTopLevelKeyword(clause, " AND ") > 0 {
-		for _, raw := range splitTopLevelAndConjuncts(ctx, clause) {
-			term := unwrapOuterParens(strings.TrimSpace(raw))
-			if term == "" {
+	merged := newIDResults(len(forms.alternatives))
+	seen := make(map[storage.NodeID]struct{}, len(forms.alternatives))
+	for _, term := range forms.alternatives {
+		ids, used := e.resolveIDEqualityCandidates(ctx, nodePattern, term, params)
+		if !used {
+			return nodeIDResults{}, false
+		}
+		for _, id := range ids.ids() {
+			if _, ok := seen[id]; ok {
 				continue
 			}
-			if ids, used, err := e.resolveIDEqualityCandidates(ctx, nodePattern, term); used || err != nil {
-				return ids, used, err
-			}
-			if ids, used, err := e.resolveIDEqualityParamCandidates(ctx, nodePattern, term, params); used || err != nil {
-				return ids, used, err
-			}
+			seen[id] = struct{}{}
+			merged.add(id)
 		}
 	}
-
-	// 3) Disjunction: only safe when every branch is recognized as an ID seek.
-	orTerms := splitTopLevelOrTerms(clause)
-	if len(orTerms) > 1 {
-		merged := newIDResults(len(orTerms))
-		seen := make(map[storage.NodeID]struct{}, len(orTerms))
-		for _, raw := range orTerms {
-			term := unwrapOuterParens(strings.TrimSpace(raw))
-			if term == "" {
-				return nodeIDResults{}, false, nil
-			}
-
-			ids, used, err := e.resolveIDEqualityCandidates(ctx, nodePattern, term)
-			if err != nil {
-				return nodeIDResults{}, true, err
-			}
-			if !used {
-				ids, used, err = e.resolveIDEqualityParamCandidates(ctx, nodePattern, term, params)
-				if err != nil {
-					return nodeIDResults{}, true, err
-				}
-			}
-			if !used {
-				// At least one OR branch is not a recognized ID-equality predicate.
-				// Bail out to preserve semantics.
-				return nodeIDResults{}, false, nil
-			}
-
-			for _, id := range ids.ids() {
-				if _, ok := seen[id]; ok {
-					continue
-				}
-				seen[id] = struct{}{}
-				merged.add(id)
-			}
-		}
-		return merged, true, nil
-	}
-
-	return nodeIDResults{}, false, nil
+	return merged, forms.complete
 }
 
 // indexSeekPostings is a set of arity-1 index postings a WHERE seek reads:
@@ -592,11 +425,11 @@ func smallestLabelPosting(ctx context.Context, store storage.Engine, schema *sto
 // anyOf names the labels a pattern without labels must carry one of (a WHERE
 // label disjunction, #858; nil when there is none): see seekCandidateLabels.
 // planned is false when the predicate is not eligible for an index read.
-func (e *StorageExecutor) planPropertyIndexEquality(ctx context.Context, nodePattern nodePatternInfo, whereClause string, anyOf []string) (nodeIndexSeek, bool, error) {
+func (e *StorageExecutor) planPropertyIndexEquality(ctx context.Context, nodePattern nodePatternInfo, term *equalitySeekTerm, anyOf []string) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
-	property, value, ok := e.parseSimpleIndexedEquality(ctx, nodePattern.variable, whereClause)
+	property, value, ok := e.equalitySeekValue(ctx, term)
 	if !ok {
 		return nodeIndexSeek{}, false, nil
 	}
@@ -625,28 +458,24 @@ func (e *StorageExecutor) planPropertyIndexEquality(ctx context.Context, nodePat
 	return seek, true, nil
 }
 
-// planPropertyIndexInParam plans the seek of a simple IN-list predicate:
+// planPropertyIndexIn plans the seek of a simple IN-list predicate:
 //
 //	<var>.<prop> IN $param
+//	<var>.<prop> IN ['a', 'b', ...]
 //
 // where $param is a list value from params; batched correlated APPLY lookups in
 // Fabric read their nodes through that seek. anyOf names the labels a pattern
 // without labels must carry one of (see seekCandidateLabels). planned is false
 // when the predicate is not eligible.
-func (e *StorageExecutor) planPropertyIndexInParam(ctx context.Context,
-	nodePattern nodePatternInfo,
-	whereClause string,
-	params map[string]interface{},
-	anyOf []string,
-) (nodeIndexSeek, bool, error) {
+func (e *StorageExecutor) planPropertyIndexIn(ctx context.Context, nodePattern nodePatternInfo, term *inSeekTerm, params map[string]interface{}, anyOf []string) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
-	property, listValues, ok := e.parseSimpleIndexedInParam(ctx, nodePattern.variable, whereClause, params)
+	listValues, ok := e.inSeekValues(ctx, term, params)
 	if !ok {
 		return nodeIndexSeek{}, false, nil
 	}
-	return e.planPropertyIndexInList(ctx, nodePattern, property, listValues, anyOf)
+	return e.planPropertyIndexInList(ctx, nodePattern, term.property, listValues, anyOf)
 }
 
 // planPropertyIndexInList plans the seek of <var>.<property> IN listValues;
@@ -674,24 +503,6 @@ func (e *StorageExecutor) planPropertyIndexInList(ctx context.Context, nodePatte
 	return seek, true, nil
 }
 
-// planPropertyIndexInLiteral plans the seek of a simple IN-list predicate with
-// a literal list:
-//
-//	<var>.<prop> IN ['a', 'b', ...]
-//
-// anyOf names the labels a pattern without labels must carry one of (see
-// seekCandidateLabels). planned is false when the predicate is not eligible.
-func (e *StorageExecutor) planPropertyIndexInLiteral(ctx context.Context, nodePattern nodePatternInfo, whereClause string, anyOf []string) (nodeIndexSeek, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nodeIndexSeek{}, false, err
-	}
-	property, listValues, ok := e.parseSimpleIndexedInLiteral(ctx, nodePattern.variable, whereClause)
-	if !ok {
-		return nodeIndexSeek{}, false, nil
-	}
-	return e.planPropertyIndexInList(ctx, nodePattern, property, listValues, anyOf)
-}
-
 // addPropertyIndexInCompoundSeeks adds to seeks the indexed IN-list seeks that
 // narrow a start-node predicate: the whole clause's when it is a simple IN
 // list, otherwise one per indexed IN-list conjunct, including when the IN-list
@@ -713,23 +524,16 @@ func (e *StorageExecutor) planPropertyIndexInLiteral(ctx context.Context, nodePa
 func (e *StorageExecutor) addPropertyIndexInCompoundSeeks(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	plan *nodeSeekPlan,
 	params map[string]interface{},
 	seeks *nodeIndexSeekSet,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
-		return nil
-	}
-
+	forms := plan.points(ctx)
 	// 1) Simple clause (param or literal list).
-	seek, planned, err := e.planPropertyIndexInParam(ctx, nodePattern, clause, params, nil)
-	if err == nil && !planned {
-		seek, planned, err = e.planPropertyIndexInLiteral(ctx, nodePattern, clause, nil)
-	}
+	seek, planned, err := e.planPropertyIndexIn(ctx, nodePattern, forms.in, params, nil)
 	if err != nil {
 		return err
 	}
@@ -743,25 +547,14 @@ func (e *StorageExecutor) addPropertyIndexInCompoundSeeks(
 	// pruning seek (see over-fetch-only argument in the doc comment above).
 	// A label disjunction among the conjuncts names the labels a match must
 	// carry, for a pattern without labels (#858).
-	if findTopLevelKeyword(clause, " AND ") > 0 {
-		conjuncts := splitTopLevelAndConjuncts(ctx, clause)
-		anyOf := whereLabelDisjunctionConjunct(nodePattern.variable, conjuncts)
-		for _, raw := range conjuncts {
-			term := unwrapOuterParens(strings.TrimSpace(raw))
-			if term == "" {
-				continue
-			}
-			seek, planned, err := e.planPropertyIndexInParam(ctx, nodePattern, term, params, anyOf)
-			if err == nil && !planned {
-				seek, planned, err = e.planPropertyIndexInLiteral(ctx, nodePattern, term, anyOf)
-			}
-			if err != nil {
-				return err
-			}
-			if planned {
-				seek.inList = true
-				seeks.add(seek)
-			}
+	for _, term := range forms.inConjuncts {
+		seek, planned, err := e.planPropertyIndexIn(ctx, nodePattern, term, params, forms.labelAlternatives)
+		if err != nil {
+			return err
+		}
+		if planned {
+			seek.inList = true
+			seeks.add(seek)
 		}
 	}
 	return nil
@@ -785,19 +578,15 @@ func (e *StorageExecutor) addPropertyIndexInCompoundSeeks(
 func (e *StorageExecutor) addPropertyIndexEqualityCompoundSeeks(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	plan *nodeSeekPlan,
 	seeks *nodeIndexSeekSet,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
-		return nil
-	}
-
+	forms := plan.points(ctx)
 	// 1) Simple clause (a lone equality, no conjunction).
-	if seek, planned, err := e.planPropertyIndexEquality(ctx, nodePattern, clause, nil); err != nil || planned {
+	if seek, planned, err := e.planPropertyIndexEquality(ctx, nodePattern, forms.equality, nil); err != nil || planned {
 		if planned {
 			seeks.add(seek)
 		}
@@ -809,21 +598,13 @@ func (e *StorageExecutor) addPropertyIndexEqualityCompoundSeeks(
 	// comment above). A label disjunction among the conjuncts
 	// (n.id = $id AND (n:A OR n:B)) names the labels a match must carry, for
 	// a pattern without labels (#858).
-	if findTopLevelKeyword(clause, " AND ") > 0 {
-		conjuncts := splitTopLevelAndConjuncts(ctx, clause)
-		anyOf := whereLabelDisjunctionConjunct(nodePattern.variable, conjuncts)
-		for _, raw := range conjuncts {
-			term := unwrapOuterParens(strings.TrimSpace(raw))
-			if term == "" {
-				continue
-			}
-			seek, planned, err := e.planPropertyIndexEquality(ctx, nodePattern, term, anyOf)
-			if err != nil {
-				return err
-			}
-			if planned {
-				seeks.add(seek)
-			}
+	for _, term := range forms.equalityConjuncts {
+		seek, planned, err := e.planPropertyIndexEquality(ctx, nodePattern, term, forms.labelAlternatives)
+		if err != nil {
+			return err
+		}
+		if planned {
+			seeks.add(seek)
 		}
 	}
 	return nil
@@ -839,31 +620,22 @@ func (e *StorageExecutor) addPropertyIndexEqualityCompoundSeeks(
 // is not eligible.
 func (e *StorageExecutor) planPropertyIndexInOrParam(ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	plan *nodeSeekPlan,
 	params map[string]interface{},
 ) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
-	clause := strings.TrimSpace(whereClause)
-	if clause == "" || params == nil {
+	sides := plan.points(ctx).inOr
+	if sides[0] == nil || sides[0].parameter == "" || sides[1].parameter == "" {
 		return nodeIndexSeek{}, false, nil
 	}
-	orIdx := findTopLevelKeyword(clause, " OR ")
-	if orIdx <= 0 {
-		return nodeIndexSeek{}, false, nil
-	}
-	left := strings.TrimSpace(clause[:orIdx])
-	right := strings.TrimSpace(clause[orIdx+4:])
-	if left == "" || right == "" {
-		return nodeIndexSeek{}, false, nil
-	}
-
-	lprop, lvals, lok := e.parseSimpleIndexedInParam(ctx, nodePattern.variable, left, params)
-	rprop, rvals, rok := e.parseSimpleIndexedInParam(ctx, nodePattern.variable, right, params)
+	lvals, lok := e.inSeekValues(ctx, sides[0], params)
+	rvals, rok := e.inSeekValues(ctx, sides[1], params)
 	if !lok || !rok {
 		return nodeIndexSeek{}, false, nil
 	}
+	lprop, rprop := sides[0].property, sides[1].property
 
 	// Merge values (keep deterministic and duplicate-free).
 	merged := make([]interface{}, 0, util.SafePreallocSum(len(lvals), len(rvals)))
@@ -929,28 +701,13 @@ func (e *StorageExecutor) orIndexSeek(ctx context.Context, schema *storage.Schem
 func (e *StorageExecutor) planPropertyIndexOrEquality(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	sides [2]*equalitySeekTerm,
 ) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
-	clause := strings.TrimSpace(whereClause)
-	if clause == "" {
-		return nodeIndexSeek{}, false, nil
-	}
-	orIdx := findTopLevelKeyword(clause, " OR ")
-	if orIdx <= 0 {
-		return nodeIndexSeek{}, false, nil
-	}
-	left := strings.TrimSpace(clause[:orIdx])
-	right := strings.TrimSpace(clause[orIdx+4:])
-	if left == "" || right == "" {
-		return nodeIndexSeek{}, false, nil
-	}
-
-	// Try to parse each branch as a simple indexed equality predicate.
-	lprop, lval, lok := e.parseSimpleIndexedEquality(ctx, nodePattern.variable, left)
-	rprop, rval, rok := e.parseSimpleIndexedEquality(ctx, nodePattern.variable, right)
+	lprop, lval, lok := e.equalitySeekValue(ctx, sides[0])
+	rprop, rval, rok := e.equalitySeekValue(ctx, sides[1])
 	if !lok || !rok {
 		return nodeIndexSeek{}, false, nil
 	}
@@ -996,58 +753,25 @@ func (e *StorageExecutor) planPropertyIndexOrEquality(
 func (e *StorageExecutor) resolveIDInCandidates(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
-	whereClause string,
+	term *idSeekTerm,
 	params map[string]interface{},
 ) (nodeIDResults, bool, error) {
-	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
+	if term == nil || term.variable != nodePattern.variable {
 		return nodeIDResults{}, false, nil
 	}
-	upper := upperASCII(clause)
-	inIdx := strings.Index(upper, " IN ")
-	if inIdx <= 0 {
-		return nodeIDResults{}, false, nil
-	}
-	// Keep this strict/simple to avoid semantic drift for complex predicates.
-	if strings.Contains(upper, " AND ") || strings.Contains(upper, " OR ") {
-		return nodeIDResults{}, false, nil
-	}
-
-	left := strings.TrimSpace(clause[:inIdx])
-	right := strings.TrimSpace(clause[inIdx+4:])
-	if left == "" || right == "" {
-		return nodeIDResults{}, false, nil
-	}
-
-	kind := ""
-	varName := ""
-	lowerLeft := lowerASCII(left)
-	switch {
-	case strings.HasPrefix(lowerLeft, "id(") && strings.HasSuffix(left, ")"):
-		kind = "id"
-		varName = strings.TrimSpace(left[3 : len(left)-1])
-	case strings.HasPrefix(lowerLeft, "elementid(") && strings.HasSuffix(left, ")"):
-		kind = "elementId"
-		varName = strings.TrimSpace(left[10 : len(left)-1])
-	default:
-		return nodeIDResults{}, false, nil
-	}
-	if varName == "" || varName != nodePattern.variable {
-		return nodeIDResults{}, false, nil
-	}
-
+	kind := term.kind
 	var list []interface{}
-	if paramName := strings.TrimPrefix(right, "$"); paramName != right && cyphertext.IsIdentifier(paramName) {
+	if term.parameter != "" {
 		if params == nil {
 			return nodeIDResults{}, false, nil
 		}
-		raw, ok := params[paramName]
+		raw, ok := params[term.parameter]
 		if !ok {
 			return nodeIDResults{}, true, nil
 		}
 		list = toAnySlice(raw)
 	} else {
-		value, constant := e.indexSeekConstant(ctx, right)
+		value, constant := e.seekOperandValue(ctx, term.operand)
 		if !constant {
 			return nodeIDResults{}, false, nil
 		}
@@ -1238,17 +962,17 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 ) (orderedIndexRead, bool, error) {
 	// The explicit IS NOT NULL form reads the WHERE property before the ORDER
 	// BY because it accepts the seek only when the two name the same property.
+	plan := nodeSeekPlanFor(ctx, whereClause, nodePattern.variable)
 	var whereProp string
 	if mode == indexOrderExplicitNotNull {
-		parsed, ok := e.parseSimpleIndexedIsNotNull(ctx, nodePattern.variable, whereClause)
-		if !ok {
+		if whereProp = plan.notNull(ctx, e); whereProp == "" {
 			return orderedIndexRead{}, false, nil
 		}
-		whereProp = parsed
 	}
 
-	orderSpecs, ok := e.parseNodeOrderSpecs(ctx, orderExpr, nodePattern.variable)
-	if !ok {
+	order := plan.order(ctx, e, orderExpr)
+	orderSpecs := order.specs
+	if !order.direct {
 		return orderedIndexRead{}, false, nil
 	}
 	if distinctPrimary && len(orderSpecs) != 1 {
@@ -1271,8 +995,8 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 		// A WHERE that bounds the first sort property (n.t > $last, the keyset
 		// form n.t > $t OR (n.t = $t AND n.id > $id)) starts the index scan at
 		// the bound, and rules out rows where it is null (#939).
-		bounds = impliedPropertyBounds(ctx, nodePattern.variable, spec.propName, whereClause, getParamsFromContext(ctx))
-		primaryNonNull = bounds.HasLower || bounds.HasUpper || e.indexedOrderRequiresNonNull(ctx, nodePattern.variable, spec.propName, whereClause)
+		bounds = order.bounds.propertyBounds(getParamsFromContext(ctx))
+		primaryNonNull = bounds.HasLower || bounds.HasUpper || order.nonNull
 		if spec.descending && !primaryNonNull {
 			return orderedIndexRead{}, false, nil
 		}
@@ -1490,85 +1214,40 @@ func singleEqualityOperands(clause string) (string, string, bool) {
 	return left, right, true
 }
 
+// parseSimpleIndexedEquality reads and evaluates a WHERE that is one equality
+// on a property of variable, for the callers that name a single term.
 func (e *StorageExecutor) parseSimpleIndexedEquality(ctx context.Context, variable, whereClause string) (property string, value interface{}, ok bool) {
-	clause := unwrapOuterParens(whereClause)
-	if clause == "" {
-		return "", nil, false
-	}
+	return e.equalitySeekValue(ctx, nodeSeekPlanFor(ctx, whereClause, variable).wholeEquality(ctx))
+}
 
-	// Only simple predicates are index-eligible: a = 1 XOR true is not an
-	// equality with (1 XOR true).
-	if hasTopLevelLogicalOperator(clause) {
+// equalitySeekValue evaluates the value a prepared equality compares its
+// property with. A property wrapped in coalesce is admitted only when its
+// fallback cannot itself satisfy the equality. The original WHERE predicate
+// remains the residual filter after the index read. Row-dependent fallback
+// expressions cannot use this shortcut because a missing property may match.
+func (e *StorageExecutor) equalitySeekValue(ctx context.Context, term *equalitySeekTerm) (property string, value interface{}, ok bool) {
+	if term == nil {
 		return "", nil, false
 	}
-	for _, kw := range []string{"NOT", " IN ", " IS ", "<>", "!=", ">=", "<=", ">", "<"} {
-		if topLevelKeywordIndex(ctx, clause, kw) >= 0 {
-			return "", nil, false
+	if term.property != "" {
+		value, ok = e.seekOperandValue(ctx, term.operand)
+		return term.property, value, ok
+	}
+	for _, coalesced := range term.coalesced {
+		fallback, stable := e.seekStableScalar(ctx, coalesced.fallback)
+		if !stable {
+			continue
 		}
-	}
-
-	left, right, equal := singleEqualityOperands(clause)
-	if !equal {
-		return "", nil, false
-	}
-
-	prop, isLeftVarProp := parseVariableProperty(left, variable)
-	if isLeftVarProp {
-		value, constant := e.indexSeekConstant(ctx, right)
-		return prop, value, constant
-	}
-	prop, isRightVarProp := parseVariableProperty(right, variable)
-	if isRightVarProp {
-		value, constant := e.indexSeekConstant(ctx, left)
-		return prop, value, constant
-	}
-	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, left, right); ok {
-		return prop, value, true
-	}
-	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, right, left); ok {
-		return prop, value, true
+		target, stable := e.seekStableScalar(ctx, coalesced.target)
+		if stable && target != nil && !compareCypherPredicateValues(fallback, target, "=") {
+			return coalesced.property, target, true
+		}
 	}
 	return "", nil, false
 }
 
-// parseIndexedCoalesceEquality admits a wrapped property only when its
-// fallback cannot itself satisfy the equality. The original WHERE predicate
-// remains the residual filter after the index read. Row-dependent fallback
-// expressions cannot use this shortcut because a missing property may match.
-func (e *StorageExecutor) parseIndexedCoalesceEquality(ctx context.Context, variable, wrapped, targetExpr string) (string, interface{}, bool) {
-	var call functionCallFacts
-	if !inspectFunctionCall(unwrapOuterParens(wrapped), namedFunctionCall, "coalesce", &call) {
-		return "", nil, false
-	}
-	parts := splitTopLevelComma(call.inner)
-	if len(parts) != 2 {
-		return "", nil, false
-	}
-	property, ok := parseVariableProperty(parts[0], variable)
-	if !ok {
-		return "", nil, false
-	}
-	fallback, stable := e.indexSeekStableScalar(ctx, parts[1])
-	if !stable {
-		return "", nil, false
-	}
-	target, stable := e.indexSeekStableScalar(ctx, targetExpr)
-	if !stable || target == nil || compareCypherPredicateValues(fallback, target, "=") {
-		return "", nil, false
-	}
-	return property, target, true
-}
-
-// indexSeekStableScalar deliberately excludes functions and row bindings:
-// evaluating one of those once while planning cannot prove an equality's
-// fallback is distinct throughout the read. Parameters are bound per call.
-func (e *StorageExecutor) indexSeekStableScalar(ctx context.Context, expr string) (interface{}, bool) {
-	expr = strings.TrimSpace(expr)
-	if _, literal := parseLiteralValue(expr); !literal &&
-		!(strings.HasPrefix(expr, "$") && cyphertext.IsIdentifier(expr[1:])) {
-		return nil, false
-	}
-	value, ok := e.indexSeekConstant(ctx, expr)
+func (e *StorageExecutor) seekStableScalar(ctx context.Context, operand seekOperand) (interface{}, bool) {
+	value, ok := e.seekOperandValue(ctx, operand)
 	if !ok {
 		return nil, false
 	}
@@ -1582,105 +1261,37 @@ func (e *StorageExecutor) indexSeekStableScalar(ctx context.Context, expr string
 	return nil, false
 }
 
+// parseSimpleIndexedInParam reads and evaluates a WHERE that is one
+// <variable>.<property> IN $<parameter>.
 func (e *StorageExecutor) parseSimpleIndexedInParam(ctx context.Context, variable, whereClause string, params map[string]interface{}) (property string, values []interface{}, ok bool) {
-	clause := strings.TrimSpace(whereClause)
-	for strings.HasPrefix(clause, "(") && strings.HasSuffix(clause, ")") && len(clause) >= 2 {
-		inner := strings.TrimSpace(clause[1 : len(clause)-1])
-		if inner == clause {
-			break
-		}
-		clause = inner
-	}
-	if clause == "" {
+	term := nodeSeekPlanFor(ctx, whereClause, variable).wholeIn(ctx)
+	if term == nil || term.parameter == "" {
 		return "", nil, false
 	}
-	// Keep this optimization deterministic and safe: only simple standalone IN predicates.
-	if containsFold(clause, " AND ") || containsFold(clause, " OR ") {
-		return "", nil, false
-	}
-	inIdx := keywordIndexFrom(ctx, clause, "IN", 0, defaultKeywordScanOpts())
-	if inIdx <= 0 || inIdx >= len(clause)-2 {
-		return "", nil, false
-	}
-	left := strings.TrimSpace(clause[:inIdx])
-	right := strings.TrimSpace(clause[inIdx+2:])
-	if !strings.HasPrefix(right, "$") {
-		return "", nil, false
-	}
-	paramName := strings.TrimSpace(strings.TrimPrefix(right, "$"))
-	if paramName == "" || params == nil {
-		return "", nil, false
-	}
-	parsedProp, ok := parseVariableProperty(left, variable)
-	if !ok {
-		return "", nil, false
-	}
-	raw, exists := params[paramName]
-	if !exists || raw == nil {
-		return "", nil, false
-	}
-	list := coerceInterfaceList(raw)
-	if len(list) == 0 {
-		// x IN [] holds for no node: the property's index answers it with
-		// none, as the literal form does.
-		return parsedProp, []interface{}{}, true
-	}
-	out := make([]interface{}, 0, len(list))
-	seen := make(map[string]struct{}, len(list))
-	for _, v := range list {
-		if v == nil {
-			continue
-		}
-		k := fmt.Sprintf("%T:%v", v, v)
-		if _, dup := seen[k]; dup {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, v)
-	}
-	return parsedProp, out, true
+	values, ok = e.inSeekValues(ctx, term, params)
+	return term.property, values, ok
 }
 
-func (e *StorageExecutor) parseSimpleIndexedInLiteral(ctx context.Context, variable, whereClause string) (property string, values []interface{}, ok bool) {
-	clause := strings.TrimSpace(whereClause)
-	for strings.HasPrefix(clause, "(") && strings.HasSuffix(clause, ")") && len(clause) >= 2 {
-		inner := strings.TrimSpace(clause[1 : len(clause)-1])
-		if inner == clause {
-			break
+// inSeekValues are the values a prepared IN list seeks, each once and without
+// null; ok is false when the term is nil, its parameter is missing or null, or
+// its list is no constant.
+func (e *StorageExecutor) inSeekValues(ctx context.Context, term *inSeekTerm, params map[string]interface{}) ([]interface{}, bool) {
+	if term == nil {
+		return nil, false
+	}
+	var raw interface{}
+	if term.parameter != "" {
+		if raw = params[term.parameter]; raw == nil {
+			return nil, false
 		}
-		clause = inner
+	} else {
+		var constant bool
+		if raw, constant = e.seekOperandValue(ctx, term.list); !constant {
+			return nil, false
+		}
 	}
-	if clause == "" {
-		return "", nil, false
-	}
-	// Keep this optimization deterministic and safe: only simple standalone IN predicates.
-	if containsFold(clause, " AND ") || containsFold(clause, " OR ") {
-		return "", nil, false
-	}
-	inIdx := keywordIndexFrom(ctx, clause, "IN", 0, defaultKeywordScanOpts())
-	if inIdx <= 0 || inIdx >= len(clause)-2 {
-		return "", nil, false
-	}
-	left := strings.TrimSpace(clause[:inIdx])
-	right := strings.TrimSpace(clause[inIdx+2:])
-	if left == "" || right == "" {
-		return "", nil, false
-	}
-	parsedProp, ok := parseVariableProperty(left, variable)
-	if !ok {
-		return "", nil, false
-	}
-	if !isListLiteral(right) {
-		return "", nil, false
-	}
-	rawList, constant := e.indexSeekConstant(ctx, right)
-	if !constant {
-		return "", nil, false
-	}
-	list := coerceInterfaceList(rawList)
-	if len(list) == 0 {
-		return parsedProp, []interface{}{}, true
-	}
+	list := coerceInterfaceList(raw)
+	// x IN [] holds for no node: the property's index answers it with none.
 	out := make([]interface{}, 0, len(list))
 	seen := make(map[string]struct{}, len(list))
 	for _, v := range list {
@@ -1694,7 +1305,7 @@ func (e *StorageExecutor) parseSimpleIndexedInLiteral(ctx context.Context, varia
 		seen[k] = struct{}{}
 		out = append(out, v)
 	}
-	return parsedProp, out, true
+	return out, true
 }
 
 // coerceInterfaceList returns a parameter list's elements as Cypher values
@@ -2073,34 +1684,13 @@ found:
 	return fmt.Sprintf("(%s <> %s AND %s IS NOT NULL)", varProp, rhs, varProp)
 }
 
-// parseIndexedRangeBounds finds, among the top-level AND conjuncts of a
-// WHERE, comparisons of variable.property with a literal or parameter, and
-// returns the bounds they place on the first such property.
-func parseIndexedRangeBounds(ctx context.Context, variable, whereClause string, params map[string]interface{}) (property string, bounds storage.PropertyIndexBounds, ok bool) {
-	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
-		return "", bounds, false
-	}
-	for _, raw := range splitTopLevelAndConjuncts(ctx, clause) {
-		operands, operators, isChain := splitComparisonChain(unwrapOuterParens(strings.TrimSpace(raw)))
-		if !isChain {
-			continue
-		}
-		for index, operator := range operators {
-			left, right := strings.TrimSpace(operands[index]), strings.TrimSpace(operands[index+1])
-			if leftProperty, isProperty := parseVariableProperty(left, variable); isProperty {
-				if value, resolved := rangeBoundValue(right, params); resolved && (property == "" || property == leftProperty) {
-					property = leftProperty
-					addIndexedRangeBound(&bounds, operator, value)
-				}
-				continue
-			}
-			if rightProperty, isProperty := parseVariableProperty(right, variable); isProperty {
-				if value, resolved := rangeBoundValue(left, params); resolved && (property == "" || property == rightProperty) {
-					property = rightProperty
-					addIndexedRangeBound(&bounds, mirroredComparison(operator), value)
-				}
-			}
+// indexedRangeBounds are the bounds the comparisons of a WHERE place on the
+// first property they compare with a literal or parameter.
+func indexedRangeBounds(terms []rangeSeekTerm, params map[string]interface{}) (property string, bounds storage.PropertyIndexBounds, ok bool) {
+	for _, term := range terms {
+		if value, resolved := term.operand.value(params); resolved && (property == "" || property == term.property) {
+			property = term.property
+			addIndexedRangeBound(&bounds, term.operator, value)
 		}
 	}
 	return property, bounds, property != "" && (bounds.HasLower || bounds.HasUpper)
@@ -2110,34 +1700,7 @@ func parseIndexedRangeBounds(ctx context.Context, variable, whereClause string, 
 // comparison. coalesce is admitted only when its selected argument is a
 // literal or parameter; row-dependent expressions stay on the residual path.
 func rangeBoundValue(operand string, params map[string]interface{}) (interface{}, bool) {
-	var call functionCallFacts
-	if inspectFunctionCall(operand, namedFunctionCall, "coalesce", &call) {
-		parts := splitTopLevelComma(call.inner)
-		if len(parts) != 2 {
-			return nil, false
-		}
-		first, known := rangeBoundLiteralOrParam(strings.TrimSpace(parts[0]), params)
-		if !known {
-			return nil, false
-		}
-		if first != nil {
-			return first, true
-		}
-		return rangeBoundLiteralOrParam(strings.TrimSpace(parts[1]), params)
-	}
-	return rangeBoundLiteralOrParam(operand, params)
-}
-
-func rangeBoundLiteralOrParam(operand string, params map[string]interface{}) (interface{}, bool) {
-	if strings.HasPrefix(operand, "$") {
-		value, exists := params[strings.TrimPrefix(operand, "$")]
-		return value, exists
-	}
-	value, ok := parseLiteralValue(operand)
-	if !ok {
-		return nil, false
-	}
-	return value, true
+	return readRangeOperand(operand).value(params)
 }
 
 // addIndexedRangeBound records "property operator value". A second bound on

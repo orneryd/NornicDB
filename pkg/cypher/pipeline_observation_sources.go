@@ -54,11 +54,35 @@ func (e *StorageExecutor) pipelineAdmitMatchedRows(ctx context.Context, rows []p
 }
 
 func pipelineMatchPattern(ctx context.Context, clause, keyword string) string {
-	body := pipelineClauseBody(clause, keyword)
-	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
-		body = strings.TrimSpace(body[:where])
-	}
-	return body
+	return matchTextsFor(ctx, clause, keyword).pattern
+}
+
+// matchTexts are the texts of a MATCH or OPTIONAL MATCH clause as written: its
+// pattern, the pattern's parts, and its WHERE.
+type matchTexts struct {
+	pattern, where string
+	parts          []matchTextPart
+}
+
+type matchTextPart struct {
+	text         string
+	relationship bool
+}
+
+// matchTextsFor returns the statement's reading of clause.
+func matchTextsFor(ctx context.Context, clause, keyword string) *matchTexts {
+	return clauseAnalysisFor(ctx, clauseAnalysisMatchTexts, clause, func(clause string) *matchTexts {
+		texts := &matchTexts{pattern: pipelineClauseBody(clause, keyword)}
+		if where := topLevelKeywordIndex(ctx, texts.pattern, "WHERE"); where >= 0 {
+			texts.where = strings.TrimSpace(texts.pattern[where+len("WHERE"):])
+			texts.pattern = strings.TrimSpace(texts.pattern[:where])
+		}
+		for _, part := range splitTopLevelComma(texts.pattern) {
+			part = strings.TrimSpace(part)
+			texts.parts = append(texts.parts, matchTextPart{text: part, relationship: containsRelationshipPattern(part)})
+		}
+		return texts
+	})
 }
 
 // pipelineNamedMatch is a MATCH or OPTIONAL MATCH clause as a statement that

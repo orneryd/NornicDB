@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -12,7 +13,7 @@ import (
 // nodes of a label in one transaction, whole nodes and a projection.
 func BenchmarkLabelScanInTransaction(b *testing.B) {
 	for _, nodes := range []int{10, 1000, 10_000, 200_000} {
-		engine := NewMemoryEngine()
+		engine := fixtureowner.Track(b, NewMemoryEngine(), ErrStorageClosed)
 		for start := 0; start < nodes; start += 1000 {
 			var batch []*Node
 			for i := start; i < min(start+1000, nodes); i++ {

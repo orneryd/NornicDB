@@ -55,9 +55,7 @@ func cachedExecutionPolicy(ctx context.Context, text string) *executionDetermini
 		return policy
 	}
 	policy := compileExecutionPolicy(ctx, text, 0)
-	if ctx.Err() == nil {
-		executionPolicyCache.put(text, policy)
-	}
+	executionPolicyCache.keep(ctx, text, policy)
 	return policy
 }
 

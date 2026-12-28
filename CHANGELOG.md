@@ -283,12 +283,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store that lists the IDs of a label but does not stream its nodes, a hidden node ended
   the statement with "not found", and a node that had just lost the label took the place
   of another. The server's own stores stream them (N152-1171).
-- **A transaction no longer keeps every node of a label it has read (N152-704).** An
+- A statement that is cancelled or runs into its timeout answers with that, and
+  with nothing else (N152-1266). Before, a traversal that was stopped before it
+  had found a row ended the statement as if there were none: its caller got the
+  error, but the empty answer went into the result cache, and everyone who sent
+  the same text within the next five minutes got it. A text read half way could
+  be called invalid, or be kept that way for the whole process.
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement (N152-689). Until now each row split the body into its clauses, bound
+  its names and chose how to run it anew. A statement keeps up to 1,024 texts;
+  beyond that, a text is read for each use, as before.
+- Prepare the body of `CALL { }`, also of one inside another, and an
+  `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
+  instead of once for each row (N15-21).
+- Let the rows of a statement that only reads share the set-up of a subquery's body
+  or a `CALL { }` (N152-689, N15-21): its executor, its context and the operator of
+  each `MATCH` serve one row after the other, up to four free set-ups of a body. A row only puts its values in, and they
+  are taken out again when it ends. A statement that writes and one under `PROFILE`
+  set the body up for each row, as before; so does a body in which a procedure ran,
+  or a function of a plugin that gets the context, because such code may keep it.
+  Where a memory limit is half used, nothing is kept, and what is kept goes when
+  the statement needs the room. Still worked out for each row are the conditions a
+  row has met before it is written, the items of a `SET` and the values in a
+  pattern's property map.
+- **A transaction no longer keeps every node of a label it has read.** An
   explicit transaction kept all whole nodes of each label it scanned until it ended,
   so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
   gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
   of a larger label in the same transaction reads the same snapshot again.
-- **A large Bolt answer goes out while it is made (N152-414, N152-704).** Until now
+- **A large Bolt answer goes out while it is made (N152-414).** Until now
   the server built the whole answer first in an explicit transaction, and when a
   client asked for all rows at once.
   - Rows are sent in batches, in both kinds of transaction and for every fetch size. A
@@ -296,8 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1,000 stream as well.
   - With a memory limit (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`), an answer that is
     being sent in an explicit transaction is no longer checked, as in auto-commit
-    before. A complete answer is checked as before, and so is the rest of an open
-    answer that the next statement of its transaction makes the server keep.
+    before for more than 1,000 rows. In auto-commit this now also holds for up to
+    1,000 rows that are together larger than 4 MiB. A complete answer is checked as
+    before, and so is the rest of an open answer that the next statement of its
+    transaction makes the server keep.
   - `PULL` and `DISCARD` ask for no memory of their own. When the limit was used up,
     a client could lose a finished answer at its next `PULL`. In an explicit
     transaction the rows a client has taken no longer count.
@@ -318,12 +348,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`UNWIND` and `SKIP` no longer hold every match of a `MATCH` (N152-1221,
   N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
   until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
-  The nodes now go on one by one while the scan reads them.
+  The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
+  still collects its matches first.
 - **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
   sorts, aggregates or has `DISTINCT`.
   `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
   division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
   such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
+  A result without rows is an empty list, also that of an aggregate that has no group.
 
 ### Performance
 
