@@ -1,11 +1,34 @@
 package cypher
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// The rows that SKIP leaves out are not kept by the read that ends with its window.
+func TestSkippedNodesAreNotKept(t *testing.T) {
+	exec, _ := newStreamTestExecutor(t, 80)
+	window := rowWindow{skip: 75, limit: 5}
+	nodes, err := exec.collectWindowNodes(t.Context(), &window, []string{"Item"}, nil, "n", "", 80, nil)
+	require.NoError(t, err)
+	require.Len(t, nodes, 5)
+	require.Equal(t, rowWindow{limit: 5}, window)
+	for query, rows := range map[string]int{
+		"MATCH (n:Item) RETURN n.k AS k SKIP 75 LIMIT 5":   5,
+		"MATCH (n:Item) RETURN n.k AS k SKIP 78 LIMIT 5":   2,
+		"MATCH (n:Item) RETURN n.k AS k SKIP 90 LIMIT 5":   0,
+		"MATCH (n:Item) RETURN n SKIP 75 LIMIT 5":          5,
+		"MATCH (n:Item) RETURN n.k + 0 AS k SKIP 75":       5,
+		"MATCH (n:Item) RETURN n.k AS k SKIP 5 LIMIT 1001": 75,
+	} {
+		result, err := exec.Execute(t.Context(), query, nil)
+		require.NoError(t, err, query)
+		require.Len(t, result.Rows, rows, query)
+	}
+}
 
 // RETURN * has the columns of the statement also when no row is left, or none was there.
 func TestStarColumnsWithoutRows(t *testing.T) {
@@ -43,6 +66,40 @@ func TestStarColumnsWithoutRows(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, [][]interface{}{{int64(1)}}, made.Rows, query+window)
 			}
+		}
+	}
+}
+
+// The rows of an UNWIND after a MATCH, as Neo4j 5.26 returns them, in and outside an
+// explicit transaction.
+func TestMatchThenUnwindRows(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		want  string
+		made  int64
+	}{
+		{"MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j UNWIND [j, j + 1] AS k RETURN n.k, j, k SKIP 3 LIMIT 7", "[[0 1 2] [1 1 1] [1 1 2] [1 2 2] [1 2 3] [2 2 2] [2 2 3]]", 0},
+		{"MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j WITH j ORDER BY j DESC SKIP 1 LIMIT 4 WHERE j > 4 RETURN j", "[[5] [5]]", 0},
+		{"MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j RETURN j, count(*) AS c ORDER BY j", "[[0 1] [1 2] [2 2] [3 2] [4 2] [5 2] [6 1]]", 0},
+		{"MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j RETURN 1 / (j - 0) AS v SKIP 1 LIMIT 4", "[[1] [1] [0] [0]]", 0},
+		{"MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j CREATE (:Made {k: j}) RETURN j SKIP 2 LIMIT 3", "[[1] [2] [2]]", 12},
+		{"MATCH (n:Item) UNWIND [n.k] AS j SET n.x = j RETURN n.k AS k ORDER BY k", "[[0] [1] [2] [3] [4] [5]]", 0},
+		{"MATCH (n:Item) UNWIND [n.k] AS j WITH j LIMIT 0 RETURN j", "[]", 0},
+		{"MATCH (n:Item) UNWIND [] AS j RETURN count(*) AS c", "[[0]]", 0},
+		{"PROFILE MATCH (n:Item) UNWIND [n.k, n.k + 1] AS j RETURN j, count(*) AS c ORDER BY j", "[[0 1] [1 2] [2 2] [3 2] [4 2] [5 2] [6 1]]", 0},
+	} {
+		for _, explicit := range []bool{false, true} {
+			exec, _ := newStreamTestExecutor(t, 6)
+			if explicit {
+				_, err := exec.Execute(t.Context(), "BEGIN", nil)
+				require.NoError(t, err)
+			}
+			result, err := exec.Execute(t.Context(), tc.query, nil)
+			require.NoError(t, err, tc.query)
+			require.Equal(t, tc.want, fmt.Sprint(result.Rows), tc.query)
+			made, err := exec.Execute(t.Context(), "MATCH (n:Made) RETURN count(*) AS c", nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.made, made.Rows[0][0], tc.query)
 		}
 	}
 }

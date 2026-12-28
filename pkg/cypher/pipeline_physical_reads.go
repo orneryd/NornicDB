@@ -159,15 +159,15 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// have applied one here.
 	var projection *profileRuntimeRecord
 	ctx, projection = profileRuntimeInvocation(ctx, "NodeProjection", clauses[1].text, 0)
+	window := rowWindow{skip: hint.earlyLimit - hint.limit, limit: hint.limit}
+	hint.window = &window
 	candidates, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
-	// The read bound includes the skipped prefix. This fused projection
-	// returns directly, so apply the window here before projecting.
-	start := min(len(candidates), hint.earlyLimit-hint.limit)
-	end := min(len(candidates), hint.earlyLimit)
-	candidates = candidates[start:end]
+	// The read bound includes the rows that SKIP leaves out. This fused projection
+	// returns directly, so what the read has left of the window is applied here.
+	candidates = sliceRows(candidates, window.skip, window.limit)
 	result := e.projectVisiblePipelineNodeRead(candidates, items, nodePattern.variable)
 	projection.invocationRows(len(result.Rows))
 	return pipelineDispatchOutcome{state: pipelineDispatchHandledObserved, result: result}

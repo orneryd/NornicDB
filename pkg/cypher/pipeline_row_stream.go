@@ -228,7 +228,7 @@ func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Cont
 }
 
 func (e *StorageExecutor) pipelineApplyUnwindPrefix(ctx context.Context, rows []pipelineRow, clauses []pipelineClause) ([]pipelineRow, int, bool) {
-	source, consumed, ok := e.pipelineUnwindSource(ctx, rows, clauses, nil)
+	source, consumed, ok := e.pipelineUnwindSource(ctx, pipelineRowsSource(rows), clauses, nil)
 	if !ok {
 		return nil, 0, false
 	}
@@ -748,7 +748,7 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 // where the statement prepared its leading UNWIND; it is read once for the
 // input row it belongs to and released. Without one, every input row
 // evaluates the expression itself, as before.
-func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipelineRow, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
+func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, inputSource pipelineRowSource, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
 	iteration, ok := iterationClauseFor(clauses[0])
 	if err := ctx.Err(); err != nil {
 		recordExpressionFailure(ctx, err)
@@ -772,7 +772,8 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		plans = append(plans, plan)
 	}
 	source := pipelineRowSource(func(yield func(pipelineRow) bool) bool {
-		for _, input := range rows {
+		valid := true
+		completed := inputSource(func(input pipelineRow) bool {
 			// Prepared values are the same expression's evaluation, so they
 			// stream as they came; claiming them releases the reference.
 			var values rowListCursor
@@ -790,6 +791,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 					restoreRowExpressionOrigin(input, saved)
 				}
 				if !evaluated {
+					valid = false
 					return false
 				}
 			}
@@ -800,15 +802,17 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for value, ok := values.next(); ok; value, ok = values.next() {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
+					valid = false
 					return false
 				}
 				child[alias] = value
 				if !yield(child) {
-					return true
+					return false
 				}
 			}
-		}
-		return true
+			return true
+		})
+		return completed && valid
 	})
 	for _, plan := range plans {
 		source = e.pipelineWithRowSource(ctx, source, plan)

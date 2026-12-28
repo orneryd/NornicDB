@@ -106,6 +106,9 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
+	// window is set by a read whose nodes become the answer: the nodes that its SKIP
+	// leaves out are not kept, and are taken off the window (collectWindowNodes).
+	window *rowWindow
 	// Retain only the clauses after this MATCH. A later, proven mutation of
 	// its binding may admit a peer-created target; opaque effects cannot.
 	writeTail []pipelineClause
@@ -134,8 +137,9 @@ type pipelineMatchPhysicalHint struct {
 	// those clauses use (pipelineLabelScanProjection).
 	readTail []pipelineClause
 	// streamScan lets the MATCH hand its candidates on as the scan reads
-	// them: the statement only reads and streams its result to the client,
-	// and the MATCH runs once (#939).
+	// them: the clauses only read, the MATCH runs once, and the statement
+	// streams its result to the client (#939) or the next clause takes the
+	// rows one by one (pipelineScanFeeds).
 	streamScan bool
 	// orderedFirstTail identifies a read tail whose first ORDER BY is
 	// consumed by the bounded grouped first-value operator.
@@ -409,6 +413,21 @@ func pipelineTailDemand(ctx context.Context, variable string, readTail []pipelin
 
 	sort.Strings(properties)
 	return slices.Compact(properties), true
+}
+
+// pipelineScanFeeds reports whether next, the clause after a MATCH of clauses
+// that only read, takes its rows one by one and keeps none or few of them: an
+// UNWIND, or a RETURN that skips rows. A list of all matches would then be the
+// only thing that holds them.
+func pipelineScanFeeds(ctx context.Context, next pipelineClause, hint pipelineMatchPhysicalHint) bool {
+	if hint.readTail == nil || hint.lookupPage != nil {
+		return false
+	}
+	if next.kind != pipelineClauseReturn {
+		return next.kind == pipelineClauseUnwind
+	}
+	plan := pipelineClauseProjection(ctx, next)
+	return plan != nil && plan.valid && pipelinePaginationExpression(ctx, plan.modifiers, "SKIP") != "" && !plan.windowFollowsProjection(ctx)
 }
 
 // pipelineRow carries bindings across clauses. Values may be *storage.Node,
@@ -1053,7 +1072,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			returnPlan, rows, source = e.openReturnWindow(ctx, returnPlan, stream.windowOf(&clauses[idx]), pageReturn, rows, source)
 		}
 		if source != nil && clause.kind != pipelineClauseMatch && clause.kind != pipelineClauseWith &&
-			clause.kind != pipelineClauseLet && clause.kind != pipelineClauseFilter &&
+			clause.kind != pipelineClauseUnwind && clause.kind != pipelineClauseLet && clause.kind != pipelineClauseFilter &&
 			!(clause.kind == pipelineClauseCreate && independentCreate) &&
 			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseGroupsSource(ctx, clause) || stream.forClause(&clauses[idx]) != nil)) {
 			var completed bool
@@ -1118,7 +1137,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
 				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
 			}
-			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && stream.streamsScan(clauses)
+			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && (stream.streamsScan(clauses) ||
+				idx+1 < len(clauses) && pipelineScanFeeds(ctx, clauses[idx+1], hint) && len(pipelineImports(ctx)) == 0 && pipelinePageOnlyParameters(rows[0]))
 			input := source
 			if input == nil {
 				input = pipelineRowsSource(rows)
@@ -1388,7 +1408,11 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				prepared = preparedUnwind
 			}
 			preparedUnwind = nil
-			unwound, consumed, ok := e.pipelineUnwindSource(ctx, rows, clauses[idx:], prepared)
+			input := source
+			if source = nil; input == nil {
+				input = pipelineRowsSource(rows)
+			}
+			unwound, consumed, ok := e.pipelineUnwindSource(ctx, input, clauses[idx:], prepared)
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
@@ -1401,7 +1425,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				scope = next
 			}
 			idx += consumed
-			if idx+1 < len(clauses) && (pipelineClauseGroupsSource(ctx, clauses[idx+1]) || stream.forClause(&clauses[idx+1]) != nil) {
+			if idx+1 < len(clauses) && (clauses[idx+1].kind == pipelineClauseUnwind || pipelineClauseGroupsSource(ctx, clauses[idx+1]) || stream.forClause(&clauses[idx+1]) != nil) {
 				source = profileRuntimeClauseOutputSource(ctx, collector, unwound)
 				rows = nil
 				continue
@@ -2156,7 +2180,7 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 		return nodes, whereApplied, err
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
+	nodes, err = e.collectWindowNodes(ctx, hint.window, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
@@ -2179,7 +2203,7 @@ func (e *StorageExecutor) visitPipelineInitialNodeCandidates(ctx context.Context
 		return visitNodeList(nodes, visit)
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, "", hint)
-	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, nil, visit, keysOnly)
+	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, visit, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
