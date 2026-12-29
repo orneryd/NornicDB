@@ -673,16 +673,26 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 
 	acquireCounts()
 
-	var notificationOps []Operation
+	if notification != nil {
+		total := 0
+		for _, c := range commits {
+			total += len(c.ops)
+		}
+		// AddCommit owns the live images. Let delivery detach the shape a
+		// listener actually requests, as in synchronous transaction commits.
+		notification.privateImages = !recovered
+		notification.ops = make([]committedEvent, 0, total)
+	}
 	for _, c := range commits {
 		var err error
 		cw.publishKeys, err = appendOperationPublicationKeys(accepted, cw.publishKeys, constraints[c.namespace], c.ops)
 		if err != nil {
 			return abort(err)
 		}
-		notificationOps = append(notificationOps, c.ops...)
+		if notification != nil {
+			notification.ops = appendPublicationOperations(notification.ops, c.ops, notification.privateImages)
+		}
 	}
-	capturePublicationOperations(notification, notificationOps)
 	cw.publish = func(images *commitCacheImages) {
 		// All frames land at one physical boundary. Publish its endpoints,
 		// never historical intermediate operations or acknowledged frames.

@@ -223,7 +223,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	releaseCommitLocks := func() {}
 	if tx.namespace != "" && (len(tx.pendingNodes) != 0 || len(tx.pendingEdges) != 0) {
 		schemaForValues := tx.engine.GetSchemaForNamespace(tx.namespace)
-		states, err := newCommitStates(ctx, tx.operations)
+		states, err := collectCommitStates(ctx, false, tx.operations)
 		if err != nil {
 			return tx.abortCommitLocked(err)
 		}

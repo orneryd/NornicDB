@@ -138,3 +138,48 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
 	require.Zero(t, remaining)
 	require.Equal(t, 1, notified)
 }
+
+// The generation stays readable by snapshots that pinned it before replay.
+// Writable listener payloads must never alias that generation's images.
+func TestReplayListenersCannotMutateBufferedImages(t *testing.T) {
+	b := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	var noticed []EdgeID
+	b.OnEdgeCreated(func(edge *Edge) {
+		edge.Properties["value"].([]any)[0] = "listener"
+		edge.ID = "test:changed"
+	})
+	require.NoError(t, b.SubscribeEvents(EventHandlers{
+		EdgeWritten: func(id EdgeID) { noticed = append(noticed, id) },
+	}))
+	b.OnNodeCreated(func(node *Node) {
+		node.Properties["value"].([]any)[0] = "listener"
+	})
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, tx.SetNamespace("test"))
+	require.NoError(t, tx.SetImplicit(true))
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		_, err := tx.CreateNode(t.Context(), &Node{ID: id, Properties: map[string]any{"value": []any{"stored", int64(1)}}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: "test:r", StartNode: "test:a", EndNode: "test:b", Type: "R",
+		Properties: map[string]any{"value": []any{"stored", int64(1)}}}))
+	require.NoError(t, tx.Commit())
+	require.True(t, tx.AcknowledgedBuffered())
+	_, err = b.writeBehind.rotate(t.Context())
+	require.NoError(t, err)
+
+	b.writeBehind.mu.RLock()
+	generation := b.writeBehind.draining[0]
+	b.writeBehind.mu.RUnlock()
+	b.writeBehind.drainOne(true, nil)
+	require.NoError(t, b.writeBehind.LastErr())
+	require.True(t, generation.IsApplied())
+	require.Equal(t, []EdgeID{"test:r"}, noticed)
+	require.Equal(t, "stored", generation.nodes["test:a"].Properties["value"].([]any)[0])
+	require.Equal(t, "stored", generation.edges["test:r"].Properties["value"].([]any)[0])
+	stored, err := b.GetStoredEdge(t.Context(), "test:r")
+	require.NoError(t, err)
+	require.Equal(t, "stored", stored.Properties["value"].([]any)[0])
+}
