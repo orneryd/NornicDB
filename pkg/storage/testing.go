@@ -116,3 +116,24 @@ func PublishedChangesHeldForTesting(engine Engine) (readers, bytes int) {
 	}
 	return readers, bytes
 }
+
+// LosePublishedChangesForTesting publishes a commit that does not say what it changed,
+// like one that is too large for every record of changes. It has no storage event.
+func LosePublishedChangesForTesting(engine Engine) error {
+	view, proven := resolveEventView(engine)
+	if !proven {
+		return ErrReadSnapshotUnsupported
+	}
+	db, err := view.publisher.beginHelperTxn()
+	if err != nil {
+		return err
+	}
+	defer view.publisher.work.Leave()
+	version, err := db.oracle.assign()
+	if err != nil {
+		return err
+	}
+	view.publisher.nodePresences.report(db.oracle, version, cacheWriteScope{})
+	db.oracle.finish(version)
+	return nil
+}

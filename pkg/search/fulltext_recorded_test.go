@@ -269,6 +269,14 @@ func TestFulltextRecordedEqualsAWholeReadBesideWriters(t *testing.T) {
 	}
 }
 
+// withoutFollowing leaves what is written to the next question.
+func withoutFollowing(svc *Service) {
+	owner := svc.documentOwner()
+	owner.changes.Lock()
+	owner.follow = func(*fulltextDocumentProjection) bool { return false }
+	owner.changes.Unlock()
+}
+
 // heldCommit publishes a commit of work and keeps it from ending: its writes are
 // visible, and its notifications are not delivered, until release is called.
 func heldCommit(t *testing.T, base *storage.MemoryEngine, work func(tx *storage.BadgerTransaction)) (release func()) {
@@ -407,6 +415,7 @@ func TestFulltextRecordedPreparationOutlivesTheClient(t *testing.T) {
 func TestFulltextRecordedGivenUpRefreshLosesNothing(t *testing.T) {
 	_, store, svc := recordedFixture(t)
 	recordedNodes(t, store, 3000)
+	withoutFollowing(svc)
 	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 	_, err := checkedRead(t.Context(), svc, store, index, false)
 	require.NoError(t, err)
@@ -712,6 +721,7 @@ func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
 func TestFulltextRecordedBurstsLargerThanTheCorpus(t *testing.T) {
 	_, store, svc := recordedFixture(t)
 	recordedNodes(t, store, 50)
+	withoutFollowing(svc)
 	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 	burst := func(name string, count int) {
 		nodes := make([]*storage.Node, count)
@@ -872,4 +882,155 @@ func TestFulltextRecordedNeedsNoQuietMoment(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	require.Greater(t, commits.Load(), int64(100))
+}
+
+// A write that leaves the indexed text alone leaves the corpus and what is derived
+// from it alone.
+func TestFulltextRecordedUnchangedTextLeavesTheCorpusAlone(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	var kept struct {
+		literals    *fulltextLiteralIndex
+		document    *FulltextDocument
+		frequencies int
+	}
+	ask := func() (view *fulltextDocumentView) {
+		require.NoError(t, svc.ReadFulltextDocuments(t.Context(), store, index.scope(true), index.build, func(ctx context.Context, d FulltextDocuments) error {
+			view = d.view
+			kept.frequencies = len(view.frequencies)
+			_, err := d.BodyDocumentFrequencies(ctx, []string{"text-7"})
+			return err
+		}))
+		return view
+	}
+	set := func(property string, value any) {
+		node, err := store.GetNode(t.Context(), "n00007")
+		require.NoError(t, err)
+		node.Properties[property] = value
+		require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: node}))
+	}
+	view := ask()
+	kept.literals, kept.document = view.literals, view.documents["n00007"]
+	require.NotNil(t, kept.literals)
+	set("unindexed", int64(8))
+	require.Same(t, view, ask())
+	require.Same(t, kept.literals, view.literals)
+	require.Same(t, kept.document, view.documents["n00007"])
+	require.Equal(t, 1, kept.frequencies, "the counted words are still those of the corpus")
+	set("text", "text-other")
+	ask()
+	require.NotSame(t, kept.document, view.documents["n00007"])
+	require.Zero(t, kept.frequencies)
+}
+
+// Nobody asks for a long time while more is written than the record of changes
+// would hold: the service follows by itself, and the next question finds little left.
+func TestFulltextRecordedServiceFollowsWithoutAQuestion(t *testing.T) {
+	base, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	_, err := checkedRead(t.Context(), svc, store, index, false)
+	require.NoError(t, err)
+	owner := svc.documentOwner()
+	idle := func() bool {
+		owner.changes.Lock()
+		defer owner.changes.Unlock()
+		projection := owner.registrations[index.name].projection
+		return !projection.behindLocked() && !projection.following && projection.preparing == nil
+	}
+	waiting := func() int {
+		owner.changes.Lock()
+		defer owner.changes.Unlock()
+		pending, covered := owner.registrations[index.name].projection.record.Pending()
+		require.True(t, covered)
+		return pending
+	}
+	const batch, batches = 1500, 10
+	for round := range batches {
+		nodes := make([]*storage.Node, batch)
+		for i := range nodes {
+			nodes[i] = &storage.Node{ID: storage.NodeID(fmt.Sprintf("late-%02d-%04d", round, i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": "late"}}
+		}
+		require.NoError(t, store.BulkCreateNodes(t.Context(), nodes))
+		require.Eventually(t, idle, 20*time.Second, 5*time.Millisecond, "the service follows what was written")
+	}
+	require.LessOrEqual(t, waiting(), fulltextFollowFrom, "what is left to the question")
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 200+batch*batches)
+	// Documents that go concern the corpus by what they were: nodes that lose the
+	// label, and nodes that are deleted.
+	for _, gone := range []func(tx *storage.BadgerTransaction, id storage.NodeID) error{
+		func(tx *storage.BadgerTransaction, id storage.NodeID) error {
+			return tx.UpdateGraphNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: id, Labels: []string{"Other"}, Properties: map[string]any{"text": "late"}}})
+		},
+		func(tx *storage.BadgerTransaction, id storage.NodeID) error {
+			return tx.DeleteGraphNode(t.Context(), id, storage.CascadeEdges)
+		},
+	} {
+		tx, err := base.BeginTransaction(t.Context(), storage.OrdinaryBegin)
+		require.NoError(t, err)
+		for id := range got {
+			if strings.HasPrefix(id, "late-") {
+				require.NoError(t, gone(tx, storage.NodeID("main:"+id)))
+				if delete(got, id); len(got)%3000 == 200 {
+					break
+				}
+			}
+		}
+		require.NoError(t, tx.Commit())
+		require.Eventually(t, func() bool { return waiting() == 0 && idle() }, 20*time.Second, 5*time.Millisecond, "the service follows what went")
+	}
+	left, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Equal(t, got, left)
+	require.EqualValues(t, 1, generationOf(svc, index.name), "nothing was prepared again")
+}
+
+// A record of changes that lost its beginning is not one without changes. The service
+// prepares the corpus anew without a question, without another write and without an
+// event, and so it does when the database was emptied.
+func TestFulltextRecordedLostCorpusComesBackByItself(t *testing.T) {
+	for _, reason := range []string{"a commit too large for the record", "emptied"} {
+		t.Run(reason, func(t *testing.T) {
+			_, store, svc := recordedFixture(t)
+			recordedNodes(t, store, 200)
+			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			_, err := checkedRead(t.Context(), svc, store, index, false)
+			require.NoError(t, err)
+			for generation := uint64(2); generation < 5; generation++ {
+				if reason == "emptied" {
+					svc.documentOwner().observeReset()
+				} else {
+					require.NoError(t, storage.LosePublishedChangesForTesting(store))
+				}
+				require.Eventually(t, func() bool { return generationOf(svc, index.name) == generation }, 10*time.Second, time.Millisecond)
+			}
+			// One that is lost while the service catches up with it is noticed too.
+			lose := sync.OnceFunc(func() {
+				if err := storage.LosePublishedChangesForTesting(store); err != nil {
+					t.Error(err)
+				}
+			})
+			index.onBuild.Store(&lose)
+			nodes := make([]*storage.Node, 2*fulltextFollowFrom)
+			for i := range nodes {
+				nodes[i] = &storage.Node{ID: storage.NodeID(fmt.Sprint("late", i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": "late"}}
+			}
+			require.NoError(t, store.BulkCreateNodes(t.Context(), nodes))
+			require.Eventually(t, func() bool { return generationOf(svc, index.name) == 5 }, 20*time.Second, time.Millisecond)
+			index.onBuild.Store(nil)
+			index.built.Store(0)
+			got, err := checkedRead(t.Context(), svc, store, index, true)
+			require.NoError(t, err)
+			require.Len(t, got, 200+2*fulltextFollowFrom)
+			require.Zero(t, index.built.Load(), "the question finds the corpus")
+			// What is not declared any more is not prepared anew.
+			index.drop()
+			require.NoError(t, storage.LosePublishedChangesForTesting(store))
+			nothingHeld(t, store)
+			require.Zero(t, index.built.Load())
+		})
+	}
 }

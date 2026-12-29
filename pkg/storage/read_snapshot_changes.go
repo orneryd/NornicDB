@@ -45,6 +45,7 @@ type PublishedEntityChanges struct {
 	through uint64
 	held    bool // the reader reads a whole copy at through
 	closed  bool
+	lost    func() // OnLost
 }
 
 // A committed namespace, entity kind and set of labels (types) stores a changed
@@ -215,6 +216,50 @@ func (c *PublishedEntityChanges) Between(from, at PublishedEntityCut) ([]NodeID,
 	return nodes, edges, true
 }
 
+// OnLost has run called, once and on a goroutine of its own, when this record does not
+// reach back to the reader's cut any more. That is not the same as a record without
+// changes, and no storage event tells of it: the commit can be one of another database.
+func (c *PublishedEntityChanges) OnLost(run func()) {
+	registry := &c.publisher.nodePresences
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if !c.closed {
+		c.lost = run
+		c.tellLost()
+	}
+}
+
+// tellLost is called with the publisher's nodePresences mutex held.
+func (c *PublishedEntityChanges) tellLost() {
+	if run := c.lost; run != nil && c.through < c.log.floor {
+		c.lost = nil
+		go run()
+	}
+}
+
+// Pending is how many entities changed since this reader's cut, if a reading now would
+// find anything newer than that cut. An entity is listed with its newest change alone,
+// which may wait behind a commit that is still being written while an earlier one can
+// be read; so it counts whichever of them that is. It is not covered when the record
+// does not reach back to that cut any more.
+func (c *PublishedEntityChanges) Pending() (pending int, covered bool) {
+	registry := &c.publisher.nodePresences
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if c.closed || c.through < c.log.floor {
+		return 0, false
+	}
+	if c.log.oracle.published.Load() <= c.through {
+		return 0, true
+	}
+	for _, version := range c.log.changed {
+		if version > c.through {
+			pending++
+		}
+	}
+	return pending, true
+}
+
 // Advance discards facts represented by the projection's completed read.
 // A change newer than this cut remains visible to the next read.
 func (c *PublishedEntityChanges) Advance(cut PublishedEntityCut) {
@@ -256,7 +301,7 @@ func (c *PublishedEntityChanges) Close() {
 	if c.closed {
 		return
 	}
-	c.closed = true
+	c.closed, c.lost = true, nil
 	c.log.readers = slices.DeleteFunc(c.log.readers, func(ref weak.Pointer[PublishedEntityChanges]) bool {
 		reader := ref.Value()
 		return reader == nil || reader == c
@@ -472,7 +517,7 @@ func (c *publishedEntityLog) pruneThrough(through uint64) {
 	if through <= c.floor {
 		return
 	}
-	c.floor = through
+	c.raiseFloor(through)
 	if c.newest <= through {
 		if len(c.changed) > 256 {
 			c.changed = nil
@@ -548,9 +593,19 @@ func (c *publishedEntityLog) pruneReaders() {
 func (c *publishedEntityLog) invalidate(version uint64) {
 	// Reports can arrive out of version order. Losing a later fact
 	// invalidates any earlier cut that would rely on it.
-	c.floor = max(c.floor, version, c.newest)
+	c.raiseFloor(max(c.floor, version, c.newest))
 	c.empty()
 }
 
 // empty frees every change that is held.
 func (c *publishedEntityLog) empty() { c.changed, c.bytes = nil, 0 }
+
+// raiseFloor gives up what changed until floor. A reader from before it is told.
+func (c *publishedEntityLog) raiseFloor(floor uint64) {
+	c.floor = floor
+	for _, ref := range c.readers {
+		if reader := ref.Value(); reader != nil {
+			reader.tellLost()
+		}
+	}
+}

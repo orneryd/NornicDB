@@ -38,6 +38,7 @@ func (s *Service) documentOwner() *fulltextDocumentOwner {
 		o := newFulltextDocumentOwner()
 		o.closed = s.lifecycleCtx.Done()
 		o.reportTransition = s.reportFulltextTransition
+		o.follow = func(projection *fulltextDocumentProjection) bool { return s.followFulltextCorpus(o, projection) }
 		o.cache = memory.RegisterRetainedCache(s.memoryPolicy, o.releaseDocuments)
 		s.fulltextDocuments = o
 	}

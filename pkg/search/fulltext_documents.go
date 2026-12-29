@@ -34,6 +34,13 @@ type FulltextDocument struct {
 	RetainedBytes int64
 }
 
+// same reports whether d and other are the same document to every reader. The field
+// view must be there to compare a Value by.
+func (d *FulltextDocument) same(other *FulltextDocument) bool {
+	return d.Text == other.Text && d.Tokens == other.Tokens && maps.Equal(d.MatchFields, other.MatchFields) &&
+		(d.MatchFields != nil || d.Value == nil && other.Value == nil)
+}
+
 // FulltextDocumentBuilder adapts a stored node or relationship to a dialect's
 // document. Exactly one argument is non-nil. A nil result excludes the entity.
 type FulltextDocumentBuilder func(*storage.Node, *storage.Edge) *FulltextDocument
@@ -296,10 +303,11 @@ func (v *fulltextDocumentView) replace(ctx context.Context, id string, doc *Full
 
 type fulltextDocumentProjection struct {
 	// A projection lease is cancellable and never serializes another index's
-	// population. Only its holder accesses view and history.
+	// population. Only its holder accesses view, history and corpus.
 	lease   chan struct{}
 	view    *fulltextDocumentView
 	history *storage.PublishedEntityChanges
+	corpus  fulltextCorpusScope
 	// registration is the index it is the copy of.
 	registration *fulltextRegistration
 
@@ -307,8 +315,14 @@ type fulltextDocumentProjection struct {
 	// of the published changes (readRecordedFulltextDocuments).
 	generation uint64 // counts the installed copies
 	preparing  *fulltextPreparation
-	// record is history, for the owner to close it (detachLocked).
+	// record is history, for the owner to ask how many changes wait. From
+	// fulltextFollowFrom on the service follows them itself (following), so that
+	// no question finds the work of an hour.
 	record *storage.PublishedEntityChanges
+	// again says that the copy was lost while the service followed it.
+	following, again bool
+	// stopFollowing ends the round under way when the copy is taken out.
+	stopFollowing context.CancelFunc
 }
 
 type fulltextDocumentOwner struct {
@@ -316,6 +330,7 @@ type fulltextDocumentOwner struct {
 	// service's independently owned mutable vector-serving state.
 	closed           <-chan struct{}
 	reportTransition func(FulltextRetentionStatus, bool)
+	follow           func(*fulltextDocumentProjection) bool
 	transitions      []fulltextRetentionTransition
 	reporting        bool
 	cache            *memory.RetainedCache
@@ -356,15 +371,56 @@ func (o *fulltextDocumentOwner) subscribe(engine storage.Engine) {
 	})
 }
 
-// observe counts a storage change of either kind.
+// observe counts a storage change of either kind. Now and then it looks at how many
+// changes wait for each index, by the record that knows which of them concern it.
 func (o *fulltextDocumentOwner) observe() {
 	o.changes.Lock()
+	defer o.changes.Unlock()
 	o.events++
+	if o.events%fulltextFollowLook != 0 {
+		return
+	}
+	for _, r := range o.registrations {
+		if projection := r.projection; projection != nil && !projection.following && projection.preparing == nil && projection.behindLocked() {
+			o.followLocked(projection, false)
+		}
+	}
+}
+
+// behindLocked reports whether the service has to bring the copy up to date by itself:
+// much has changed, or the record does not reach back to it any more, however little
+// that is.
+func (p *fulltextDocumentProjection) behindLocked() bool {
+	if p.record == nil {
+		return false
+	}
+	pending, covered := p.record.Pending()
+	return !covered || pending >= fulltextFollowFrom
+}
+
+// followLocked has the service follow a copy that is there, unless it is at it. When the
+// copy is lost while the service is, it looks once more, because nothing else tells it.
+func (o *fulltextDocumentOwner) followLocked(projection *fulltextDocumentProjection, lost bool) {
+	switch {
+	case projection.generation == 0 || projection.preparing != nil:
+	case projection.following:
+		projection.again = projection.again || lost
+	default:
+		projection.following = o.follow(projection)
+	}
+}
+
+// recordLost is told that no record reaches back to the copy any more.
+func (o *fulltextDocumentOwner) recordLost(projection *fulltextDocumentProjection) {
+	o.changes.Lock()
+	if o.holdsLocked(projection) {
+		o.followLocked(projection, true)
+	}
 	o.changes.Unlock()
 }
 
 // observeReset invalidates every view, and what is being prepared: the namespace lost
-// its entities.
+// its entities. The service prepares anew the copies that were there.
 func (o *fulltextDocumentOwner) observeReset() {
 	o.changes.Lock()
 	o.events++
@@ -372,6 +428,7 @@ func (o *fulltextDocumentOwner) observeReset() {
 	for _, r := range o.registrations {
 		if r.projection != nil {
 			r.projection.cancelPreparation()
+			o.followLocked(r.projection, true)
 		}
 	}
 	o.changes.Unlock()
@@ -605,15 +662,23 @@ func (v *fulltextDocumentView) populate(ctx context.Context, acquisition *fullte
 }
 
 func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDocumentChange) error {
-	if len(changes) > 0 {
-		v.orderDirty = true
-		v.order = nil
-	}
 	err := untilCancelled(ctx, slices.All(changes), func(_ int, change fulltextDocumentChange) error {
 		var doc *FulltextDocument
 		if fulltextImageExists(change.node, change.edge) {
 			doc = v.build(change.node, change.edge)
 		}
+		// Most writes leave the indexed text alone. The document stays then, and
+		// with it everything that is derived from the corpus.
+		previous := v.documents[change.id]
+		if doc == nil && previous == nil {
+			return nil
+		}
+		if doc != nil && previous != nil && previous.same(doc) {
+			v.captureImage(previous, change.id, change.node, change.edge)
+			return nil
+		}
+		v.orderDirty = true
+		v.order = nil
 		if err := v.replace(ctx, change.id, doc); err != nil {
 			return err
 		}

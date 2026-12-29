@@ -112,7 +112,7 @@ func (o *fulltextDocumentOwner) endLocked(r *fulltextRegistration) {
 }
 
 // detachLocked takes the copy of r out and ends its work, in one step: a preparation is
-// cancelled wherever it waits or reads, and the
+// cancelled wherever it waits or reads, a round of following ends where it is, and the
 // record of changes is closed. A question that holds the lease ends with the documents
 // it has.
 func (o *fulltextDocumentOwner) detachLocked(r *fulltextRegistration) {
@@ -122,6 +122,9 @@ func (o *fulltextDocumentOwner) detachLocked(r *fulltextRegistration) {
 	}
 	r.projection = nil
 	projection.cancelPreparation()
+	if projection.stopFollowing != nil {
+		projection.stopFollowing()
+	}
 	if projection.record != nil {
 		projection.record.Close()
 		projection.record = nil

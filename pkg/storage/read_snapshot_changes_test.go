@@ -567,6 +567,65 @@ func TestPublishedEntityChangesManySmallReports(t *testing.T) {
 	require.Equal(t, publishedEntityBytes("x")+publishedEntityCommitBytes, reports.bytes)
 }
 
+// Nodes that changed in a published commit wait for the reader also when a later commit
+// that changes them again has reported and is not published yet, and once the reader
+// has taken the first over, nothing waits until the later one is.
+func TestPublishedEntityChangesPendingBehindALaterCommit(t *testing.T) {
+	engine := createTestBadgerEngine(t)
+	ns := NewNamespacedEngine(engine, "docs")
+	ctx := t.Context()
+	const count = 20
+	write := func(round int64) error {
+		tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+		if err != nil {
+			return err
+		}
+		for i := range count {
+			if err := tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: &Node{ID: NodeID(fmt.Sprintf("docs:n%02d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"n": round}}}); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	nodes := make([]*Node, count)
+	for i := range nodes {
+		nodes[i] = &Node{ID: NodeID(fmt.Sprintf("n%02d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"n": int64(0)}}
+	}
+	require.NoError(t, ns.BulkCreateNodes(ctx, nodes))
+	changes, err := NewPublishedEntityChanges(ns, false, "Doc")
+	require.NoError(t, err)
+	pending := func() int {
+		pending, covered := changes.Pending()
+		require.True(t, covered)
+		return pending
+	}
+	require.Zero(t, pending())
+	from := changes.Cut()
+	require.NoError(t, write(1))
+	release, err := HoldPublicationForTesting(ns)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	later := make(chan error, 1)
+	go func() { later <- write(2) }()
+	registry := &engine.nodePresences
+	require.Eventually(t, func() bool {
+		registry.mu.Lock()
+		defer registry.mu.Unlock()
+		return len(registry.unpublished.commits) == 1
+	}, 10*time.Second, time.Millisecond, "the later commit has reported and waits")
+	require.Equal(t, count, pending(), "the first commit can be read")
+	changed, _, complete := changes.Between(from, changes.Cut())
+	require.True(t, complete)
+	require.Len(t, changed, count)
+	changes.Advance(changes.Cut())
+	require.Zero(t, pending(), "the first is taken over, the later one cannot be read")
+	release()
+	require.NoError(t, <-later)
+	require.Equal(t, count, pending())
+	changes.Advance(changes.Cut())
+	require.Zero(t, pending())
+}
+
 // Finding the records by label gives each what it would take if it looked at every
 // entity itself: for several databases, one within another, for both kinds, with several
 // labels or none, and for commits that do not name the labels or anything.

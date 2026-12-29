@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -32,6 +33,15 @@ const (
 	// of a new corpus: what is left then is the next read's ordinary work.
 	fulltextPreparationRounds = 8
 	fulltextPreparationClose  = 256
+	// fulltextFollowFrom is how many changes the service leaves to the next
+	// question. They take it some tens of milliseconds.
+	fulltextFollowFrom = 1024
+	// fulltextFollowLook is after how many storage events it looks.
+	fulltextFollowLook = 64
+	// fulltextFollowPause is the least pause between two rounds of following an
+	// index; the pause is as long as the round before it. Each index is followed by
+	// itself, so several of them can be at work at a time.
+	fulltextFollowPause = 250 * time.Millisecond
 )
 
 var (
@@ -305,13 +315,14 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 		if projection.record != nil {
 			projection.record.Close()
 		}
-		projection.record = history
+		projection.record, projection.preparing = history, nil
+		history.OnLost(func() { o.recordLost(projection) })
 	}
 	o.changes.Unlock()
 	if !installed {
 		return errFulltextRetired
 	}
-	projection.view, projection.history = view, history
+	projection.view, projection.history, projection.corpus = view, history, scope
 	o.admitDocuments(projection, view)
 	return nil
 }
@@ -357,6 +368,81 @@ func (v *fulltextDocumentView) follow(ctx context.Context, engine storage.Engine
 	v.publication = snapshot.PublishedCut()
 	history.Advance(v.publication)
 	return len(nodes) + len(edges), nil
+}
+
+// followFulltextCorpus brings projection's corpus up to date in rounds, without a
+// question, until few changes are left. It reports whether the service took it on, and is
+// called with the owner's changes held.
+func (s *Service) followFulltextCorpus(o *fulltextDocumentOwner, projection *fulltextDocumentProjection) bool {
+	ctx, stop := context.WithCancel(s.lifecycleCtx)
+	accepted := s.RunBackgroundTask(func() {
+		defer stop()
+		for {
+			start := time.Now()
+			followed := s.followOnce(ctx, o, projection)
+			o.changes.Lock()
+			held, again := o.holdsLocked(projection), projection.again
+			projection.again = false
+			if held && again {
+				o.changes.Unlock()
+				continue
+			}
+			if !followed || !held || !projection.behindLocked() {
+				projection.following = false
+				o.changes.Unlock()
+				return
+			}
+			o.changes.Unlock()
+			select {
+			case <-time.After(max(fulltextFollowPause, time.Since(start))):
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	if !accepted {
+		stop()
+		return false
+	}
+	projection.stopFollowing = stop
+	return true
+}
+
+// followOnce is one round. A corpus whose changes the record does not hold any more, or
+// from before the namespace was emptied, is prepared anew at once. A failed read leaves the corpus at its cut, for the next
+// round or question.
+func (s *Service) followOnce(ctx context.Context, o *fulltextDocumentOwner, projection *fulltextDocumentProjection) bool {
+	select {
+	case projection.lease <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	o.changes.Lock()
+	held, namespaceReset, generation := o.holdsLocked(projection), o.namespaceReset, projection.generation
+	o.changes.Unlock()
+	view, scope := projection.view, projection.corpus
+	if view == nil || !held {
+		<-projection.lease
+		return false
+	}
+	if namespaceReset > view.events {
+		projection.view, projection.history = nil, nil
+		<-projection.lease
+		s.prepareFulltextCorpus(o, projection, generation, scope)
+		return false
+	}
+	_, err := view.follow(ctx, s.engine, projection.history, scope)
+	if err == nil {
+		o.admitDocuments(projection, view)
+	}
+	if err == errFulltextRecordPassed {
+		s.passed(o, projection)
+	}
+	<-projection.lease
+	if err == errFulltextRecordPassed {
+		s.prepareFulltextCorpus(o, projection, generation, scope)
+	}
+	return err == nil
 }
 
 func (s *Service) reportFulltextRecordPassed(name string, documents int) {
