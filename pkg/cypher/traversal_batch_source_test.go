@@ -302,3 +302,21 @@ func TestReturnOrdersByProjectedAliasesWithSkipAndLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestSmallProjectedOrderWindowPreservesEarlierTies(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"), QueryCachePolicy{MaxEntries: 0})
+		for _, query := range []string{
+			"UNWIND range(0,255) AS i RETURN i, CASE WHEN i % 9 = 0 THEN null ELSE i % 13 END AS rating ORDER BY rating DESC",
+			"UNWIND range(0,255) AS i RETURN i, i % 13 AS rating, count(*) AS n ORDER BY rating DESC, n ASC",
+		} {
+			full, err := exec.Execute(ctx, query, nil)
+			require.NoError(t, err)
+			require.Len(t, full.Rows, 256)
+			cut, err := exec.Execute(ctx, query+" SKIP 3 LIMIT 17", nil)
+			require.NoError(t, err)
+			require.Equal(t, full.Rows[3:20], cut.Rows)
+		}
+	})
+}

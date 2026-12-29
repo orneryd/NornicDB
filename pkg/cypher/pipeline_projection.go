@@ -997,10 +997,11 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			orderScopes = append(orderScopes, scope)
 		}
 		if columnOrder != nil {
-			if !orderProjectedRows(ctx, result.Rows, columnOrder, orderTerms) {
+			var ok bool
+			result.Rows, ok = orderProjectedWindow(ctx, result.Rows, columnOrder, orderTerms, window)
+			if !ok {
 				return nil, false
 			}
-			result.Rows = sliceRows(result.Rows, window.skip, window.limit)
 			return result, true
 		}
 		if len(orderTerms) > 0 {
@@ -1042,10 +1043,14 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		if columnOrder := projectedOrderColumns(result.Columns, orderTerms); columnOrder != nil {
 			result.Rows = make([][]interface{}, 0, len(rows))
 			projected, completed := e.pipelineProjectPlainReturn(ctx, projs, rows, source, &result.Rows, nil)
-			if !projected || !completed || !orderProjectedRows(ctx, result.Rows, columnOrder, orderTerms) {
+			if !projected || !completed {
 				return nil, false
 			}
-			result.Rows = sliceRows(result.Rows, window.skip, window.limit)
+			var ok bool
+			result.Rows, ok = orderProjectedWindow(ctx, result.Rows, columnOrder, orderTerms, window)
+			if !ok {
+				return nil, false
+			}
 			return result, true
 		}
 	}
@@ -1363,17 +1368,55 @@ func projectedOrderColumns(columns []string, terms []orderByTerm) []int {
 	return indexes
 }
 
-func orderProjectedRows(ctx context.Context, rows [][]interface{}, indexes []int, terms []orderByTerm) bool {
-	_, ok := stablePipelineOrder(ctx, len(rows), func(left, right int) bool {
+func orderProjectedWindow(ctx context.Context, rows [][]interface{}, indexes []int, terms []orderByTerm, window rowWindow) ([][]interface{}, bool) {
+	compare := func(left, right []interface{}) int {
 		for i, index := range indexes {
-			a, b := cypherfn.RuntimeValue(rows[left][index]), cypherfn.RuntimeValue(rows[right][index])
+			a, b := cypherfn.RuntimeValue(left[index]), cypherfn.RuntimeValue(right[index])
 			if order := comparePipelineOrderValue(a, b, terms[i].descending); order != 0 {
-				return order < 0
+				return order
 			}
 		}
-		return false
+		return 0
+	}
+
+	// A small result window needs only its stable prefix. Reject candidates
+	// outside that prefix in one comparison and place qualifying rows after
+	// their earlier ties. Larger windows use the full stable sort.
+	const maxOrderedPrefix = 32
+	if window.limit > 0 && window.skip >= 0 && window.skip <= maxOrderedPrefix &&
+		window.limit <= maxOrderedPrefix-window.skip && len(rows) >= 4*maxOrderedPrefix {
+		size := window.skip + window.limit
+		prefix := make([][]interface{}, 0, size)
+		for i, row := range rows {
+			if i%pipelineMaterializedCancelCheck == 0 {
+				if err := ctx.Err(); err != nil {
+					recordExpressionFailure(ctx, err)
+					return nil, false
+				}
+			}
+			if len(prefix) == size && compare(row, prefix[size-1]) >= 0 {
+				continue
+			}
+			position := sort.Search(len(prefix), func(i int) bool { return compare(row, prefix[i]) < 0 })
+			if len(prefix) < size {
+				prefix = append(prefix, nil)
+			}
+			copy(prefix[position+1:], prefix[position:])
+			prefix[position] = row
+		}
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, false
+		}
+		return sliceRows(prefix, window.skip, window.limit), true
+	}
+	_, ok := stablePipelineOrder(ctx, len(rows), func(left, right int) bool {
+		return compare(rows[left], rows[right]) < 0
 	}, func(left, right int) {
 		rows[left], rows[right] = rows[right], rows[left]
 	})
-	return ok
+	if !ok {
+		return nil, false
+	}
+	return sliceRows(rows, window.skip, window.limit), true
 }
