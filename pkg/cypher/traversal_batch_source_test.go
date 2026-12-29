@@ -343,3 +343,28 @@ func TestBroadGroupingReusesProjectedEndpointsBetweenWindows(t *testing.T) {
 		require.Equal(t, 1, store.selections, "the same endpoint projection should answer all three windows")
 	})
 }
+
+func TestUnlabelledGroupedTraversalReusesEndpointsBetweenWindows(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := &groupedTraversalSelectionProbe{
+			NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test"),
+		}
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+		for _, stmt := range []string{
+			"CREATE (:Origin), (:Destination)",
+			"MATCH (a:Origin), (b:Destination) UNWIND range(1,8193) AS i CREATE (a)-[:R {qty:i % 3}]->(b)",
+		} {
+			_, err := exec.Execute(ctx, stmt, nil)
+			require.NoError(t, err)
+		}
+
+		store.selections, store.typeScans = 0, nil
+		result, err := exec.Execute(ctx, "MATCH ()-[r:R]->() RETURN r.qty AS qty, count(r) AS n ORDER BY qty", nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{int64(0), int64(2731)}, {int64(1), int64(2731)}, {int64(2), int64(2731)}}, result.Rows)
+		require.Equal(t, []string{"R"}, store.typeScans)
+		require.Equal(t, 8193, store.lastEstimate)
+		require.Equal(t, 1, store.selections, "unchanged endpoint headers should answer all windows")
+	})
+}
