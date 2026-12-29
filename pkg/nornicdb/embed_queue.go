@@ -103,6 +103,7 @@ type EmbedWorker struct {
 	// writtenMeanwhile are nodes that begin anew (noteWrittenLocked), and whether another
 	// node had its turn since. claimMu.
 	writtenMeanwhile map[storage.NodeID]bool
+	searchEndedEarly bool // the last search of the pending index stopped before it had seen all of it. claimMu.
 	// Provider setters linearize against sidecar commit and publication.
 	providerWriteMu sync.RWMutex
 
@@ -1440,7 +1441,9 @@ func (ew *EmbedWorker) releaseNodeClaim(nodeID storage.NodeID, nextJob ...*calle
 			close(attempt.parking)
 		}
 	}
-	if claimed && (attempt.invalidated || attempt.token.ProviderGeneration != ew.embeddingEpoch.Load() || ew.ctx.Err() != nil) {
+	// A mark that was removed while the node was in work can be of a text written since.
+	restore := claimed && attempt.markTaken && ew.nodeRetries[nodeID] == nil
+	if claimed && (attempt.invalidated || restore || attempt.token.ProviderGeneration != ew.embeddingEpoch.Load() || ew.ctx.Err() != nil) {
 		// An update needs another attempt, unless the node is not embedded any more; a
 		// deletion must not recreate its pending marker when the invalidated claim finishes.
 		node, err := ew.embeddingSnapshot(nodeID)
@@ -1448,6 +1451,9 @@ func (ew *EmbedWorker) releaseNodeClaim(nodeID storage.NodeID, nextJob ...*calle
 			ew.dropCallerAuthorityLocked(id)
 		} else {
 			ew.addNodeToPendingEmbeddings(nodeID)
+			if restore {
+				ew.signalTrigger()
+			}
 		}
 	}
 	ew.claimMu.Unlock()

@@ -25,6 +25,7 @@ type nodeEmbeddingAttempt struct {
 	selection   embeddingSelection
 	token       *storage.EmbeddingAttempt
 	invalidated bool
+	markTaken   bool          // a search has removed its mark from the pending index, guarded by claimMu
 	parking     chan struct{} // closed on release of a terminal write, guarded by claimMu
 }
 
