@@ -252,8 +252,9 @@ func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string,
 }
 
 // decodeStoredPropertySelection always owns the typed value walk and its
-// diagnostics. A scan can reuse binding decisions and decoder state across
-// records, never the result map or bytes borrowed from an item.
+// diagnostics. Scans reuse binding decisions and decoder state across records.
+// A packed edge reader can also supply temporary result maps. Decoded values
+// do not borrow bytes from the stored item.
 func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any, scan *projectedNodeDecoder) (map[string]any, error) {
 	if len(data) == 0 {
 		if out == nil {
@@ -292,6 +293,9 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 	dec.Reset(reader)
 	if include != nil && len(include) < outSize {
 		outSize = len(include)
+	}
+	if out == nil && scan != nil && scan.borrowedMaps != nil && count <= 8 && len(data) <= 512 {
+		out = scan.borrowedMaps.take(outSize)
 	}
 	if out == nil {
 		out = make(map[string]any, outSize)

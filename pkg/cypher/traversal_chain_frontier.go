@@ -78,6 +78,9 @@ func (f *chainFrontier) closePacked() {
 // segment's window. The walker still owns pattern and path admission.
 func (f *chainFrontier) loadWindow(paths []PathResult) (int, bool) {
 	f.match.pinnedByStart, f.match.endpointBatch = nil, nil
+	if f.packed != nil && f.match.borrowEdgeProperties {
+		f.packed.ReusePropertyMaps()
+	}
 	paths = paths[:min(len(paths), chainFrontierPaths)]
 	if len(paths) < 8 {
 		return len(paths), true

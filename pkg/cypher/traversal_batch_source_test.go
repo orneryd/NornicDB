@@ -368,3 +368,24 @@ func TestUnlabelledGroupedTraversalReusesEndpointsBetweenWindows(t *testing.T) {
 		require.Equal(t, 1, store.selections, "unchanged endpoint headers should answer all windows")
 	})
 }
+
+func TestGroupedReturnBorrowsOnlyTemporaryRelationshipProperties(t *testing.T) {
+	for _, tc := range []struct {
+		returnClause string
+		want         bool
+	}{
+		{"RETURN c.name AS category, sum(p.cost * r.units) AS revenue ORDER BY revenue DESC, category", true},
+		{"RETURN r.units AS units, count(*) AS lines ORDER BY units", true},
+		{"RETURN c.name AS category, sum(p.cost * r.units) + r.units AS revenue", false},
+		{"RETURN c.name AS category, sum(r.units) AS revenue ORDER BY r.units", false},
+		{"RETURN r, sum(r.units) AS revenue", false},
+		{"RETURN c.name AS category, collect(properties(r)) AS lines, sum(r.units) AS revenue", false},
+		{"RETURN c.name AS category, count(DISTINCT r) AS lines, sum(r.units) AS revenue", false},
+	} {
+		t.Run(tc.returnClause, func(t *testing.T) {
+			clauses, ok := pipelineClausesFor(t.Context(), tc.returnClause)
+			require.True(t, ok)
+			require.Equal(t, tc.want, groupedReturnConsumesEdgeProperties(t.Context(), clauses, "r"))
+		})
+	}
+}

@@ -1063,11 +1063,12 @@ type TraversalMatch struct {
 	// tails, path values, writes and intermediate chain bindings.
 	// The demand is keyed by binding, so it also survives reversal of a
 	// seeded chain. A memo lives only for one materialized segment.
-	segmentProperties  map[string][]string
-	endpointMemo       *traversalEndpointMemo
-	endpointBatch      map[storage.NodeID]*storage.Node
-	streamLastSegment  bool
-	endpointProperties []string
+	segmentProperties    map[string][]string
+	endpointMemo         *traversalEndpointMemo
+	endpointBatch        map[storage.NodeID]*storage.Node
+	streamLastSegment    bool
+	borrowEdgeProperties bool
+	endpointProperties   []string
 	// IntermediateNode marks a chained segment whose end node is an
 	// intermediate binding of the chain rather than the pattern's final
 	// endpoint. Its properties may be read by a later segment (a zero-length
@@ -1795,6 +1796,7 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 			UnusedPropertyVariables: match.UnusedPropertyVariables,
 			endpointProperties:      properties,
 			endpointMemo:            endpointMemo,
+			borrowEdgeProperties:    match.borrowEdgeProperties && segIdx == len(match.Segments)-1,
 			// Only the final segment's end node is the pattern's endpoint;
 			// every earlier one is an intermediate binding.
 			IntermediateNode: segIdx < len(match.Segments)-1,

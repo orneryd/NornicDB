@@ -147,6 +147,8 @@ type pipelineMatchPhysicalHint struct {
 	// streams its result to the client (#939) or the next clause takes the
 	// rows one by one (pipelineScanFeeds).
 	streamScan bool
+	// The source feeds the terminal RETURN rather than the row materializer.
+	terminalReturnSource bool
 	// oneRow is a MATCH of one input row: no later row asks for the same
 	// candidates again.
 	oneRow bool

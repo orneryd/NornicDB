@@ -31,6 +31,9 @@ func (e *StorageExecutor) pipelineChainedGroupingSource(ctx context.Context, inp
 		}
 	}
 
+	lastRelationship := shape.Segments[len(shape.Segments)-1].Relationship.Variable
+	borrowProperties := hint.terminalReturnSource && !e.queryPropertyDecayEnabled() && groupedReturnConsumesEdgeProperties(ctx, hint.readTail, lastRelationship)
+
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		input(func(row pipelineRow) bool {
@@ -55,6 +58,7 @@ func (e *StorageExecutor) pipelineChainedGroupingSource(ctx context.Context, inp
 			match.UnusedPropertyVariables = e.traversalUnusedPropertyVariablesForTail(rowCtx, match, "", hint.readTail)
 			match.segmentProperties = traversalChainPropertyDemand(rowCtx, match.Segments, "", hint.readTail)
 			match.streamLastSegment = true
+			match.borrowEdgeProperties = borrowProperties
 
 			bound := make(pipelineRow, len(row)+len(names.variables))
 			keepGoing := true
@@ -82,4 +86,62 @@ func (e *StorageExecutor) pipelineChainedGroupingSource(ctx context.Context, inp
 		})
 		return valid
 	}, true, nil
+}
+
+// groupedReturnConsumesEdgeProperties proves a terminal projection reads the
+// edge during the row callback. Grouping saves the projected keys. Standalone
+// aggregates only need their accumulated values, and sorting by result
+// aliases cannot read the group's saved first row.
+func groupedReturnConsumesEdgeProperties(ctx context.Context, tail []pipelineClause, variable string) bool {
+	if variable == "" || len(tail) != 1 || tail[0].kind != pipelineClauseReturn || memoryScopeFromContext(ctx) != nil {
+		return false
+	}
+	plan := pipelineClauseProjection(ctx, tail[0])
+	if !plan.valid || plan.star || plan.distinct || !plan.hasAggregate {
+		return false
+	}
+	props, known := pipelineNodePropertyDemand(ctx, variable, "", nil, tail)
+	if !known || len(props) == 0 {
+		return false
+	}
+	for _, projection := range plan.projections {
+		expression := projection.expr
+		if projection.isAggr {
+			name, argument, _, standalone := parsePipelineAggregate(expression)
+			if !standalone {
+				return false
+			}
+			switch name {
+			case "count", "sum", "avg", "min", "max":
+			default:
+				return false
+			}
+			if name == "count" && argument == "*" {
+				continue
+			}
+			expression = argument
+		}
+		if !groupPropertyExpression(ctx, expression) {
+			return false
+		}
+	}
+	terms := orderTermsFor(ctx, plan.modifiers)
+	return len(terms) == 0 || projectedOrderColumns(plan.columns, terms) != nil
+}
+
+// Only direct property values and arithmetic can leave this callback.
+// A property value was decoded independently of the pooled outer map.
+func groupPropertyExpression(ctx context.Context, expression string) bool {
+	if _, _, property := nullTestPropertyOperand(expression); property {
+		return true
+	}
+	if _, literal := parseLiteralValue(expression); literal {
+		return true
+	}
+	if inner, enclosed := stripEnclosingExpressionParentheses(expression); enclosed {
+		return groupPropertyExpression(ctx, inner)
+	}
+	op := splitRowOperation(ctx, expression, nil)
+	return op.kind == rowArithmeticOperation &&
+		groupPropertyExpression(ctx, op.left) && groupPropertyExpression(ctx, op.right)
 }

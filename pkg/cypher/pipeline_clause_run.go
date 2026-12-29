@@ -327,6 +327,9 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			} else if input == nil {
 				input = pipelineRowsSource(rows)
 			}
+			hint.terminalReturnSource = again == nil && collector == nil && idx+2 == len(clauses) &&
+				clauses[idx+1].kind == pipelineClauseReturn &&
+				stream.forClause(&clauses[idx+1]) == nil
 			matchText := e.pipelineNamedMatch(ctx, clause.text, "MATCH")
 			shape := matchClauseShapeFor(ctx, matchText)
 			var matched pipelineRowSource

@@ -18,12 +18,50 @@ type packedEdgeRow struct {
 // It materializes each source on demand. Use the window from one goroutine and
 // close it when the traversal ends.
 type PackedEdgeWindow struct {
-	outgoing bool
-	owner    *BadgerEngine
-	view     *badgerReadView
-	scope    *NamespacedEngine
-	rows     map[uint64][]packedEdgeRow
-	scan     projectedNodeDecoder
+	outgoing     bool
+	owner        *BadgerEngine
+	view         *badgerReadView
+	scope        *NamespacedEngine
+	rows         map[uint64][]packedEdgeRow
+	scan         projectedNodeDecoder
+	propertyMaps packedEdgePropertyMaps
+}
+
+// packedEdgePropertyMaps retains only map containers across a frontier. The
+// decoder admits small property bodies, and at most 1024 maps can be
+// outstanding even when one source has a large number of neighbors.
+type packedEdgePropertyMaps struct {
+	maps []map[string]any
+	used int
+}
+
+func (p *packedEdgePropertyMaps) take(size int) map[string]any {
+	const maxMaps = 1024
+	if p.used == maxMaps {
+		return nil
+	}
+	if p.used == len(p.maps) {
+		p.maps = append(p.maps, make(map[string]any, size))
+	}
+	properties := p.maps[p.used]
+	p.used++
+	return properties
+}
+
+func (p *packedEdgePropertyMaps) reset() {
+	for _, properties := range p.maps[:p.used] {
+		clear(properties)
+	}
+	p.used = 0
+}
+
+// ReusePropertyMaps starts a borrowing window. The property maps returned by
+// subsequent Source calls are valid only until the next ReusePropertyMaps or
+// Close. Call it after all consumers of the previous window have finished.
+// Only callers that never expose or retain those maps may opt in.
+func (r *PackedEdgeWindow) ReusePropertyMaps() {
+	r.propertyMaps.reset()
+	r.scan.borrowedMaps = &r.propertyMaps
 }
 
 // OpenPackedEdgeWindow tries to read one dense type into bounded compact
@@ -210,6 +248,8 @@ func (r *PackedEdgeWindow) Close() {
 		r.view.Close()
 		r.view = nil
 		r.rows = nil
+		r.propertyMaps.reset()
+		r.propertyMaps = packedEdgePropertyMaps{}
 		r.scan = projectedNodeDecoder{}
 	}
 }

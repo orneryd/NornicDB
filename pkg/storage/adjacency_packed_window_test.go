@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,43 @@ func TestPackedEdgeWindowPinsBodiesAndDefersToWriteAndVisibilityOwners(t *testin
 	unavailable, err = OpenPackedEdgeWindow(ctx, scope, req, 1<<20)
 	require.NoError(t, err)
 	require.Nil(t, unavailable)
+}
+
+func TestPackedEdgeWindowPropertyMapsAreReusedOnlyBetweenBorrowingWindows(t *testing.T) {
+	db := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	scope := NewNamespacedEngine(db, "test")
+	wide := map[string]any{"a": int64(1), "b": int64(2), "c": int64(3), "d": int64(4),
+		"e": int64(5), "f": int64(6), "g": int64(7), "h": int64(8), "i": int64(9)}
+	seedRelDatabase(t, scope,
+		relEdge("one", "x", "y", "R", map[string]any{"first": []int64{4}}),
+		relEdge("two", "y", "p", "R", map[string]any{"second": int64(7)}),
+		relEdge("wide", "p", "x", "R", wide),
+		relEdge("payload", "q", "x", "R", map[string]any{"value": strings.Repeat("p", 1024)}))
+	req := AdjacentEdgeRead{Direction: AdjacentOutgoing, Types: []string{"R"}, ReadPolicy: SnapshotEdgeMatch}
+	window, err := OpenPackedEdgeWindow(t.Context(), scope, req, 1<<20)
+	require.NoError(t, err)
+	require.NotNil(t, window)
+	t.Cleanup(window.Close)
+
+	read := func(id NodeID) map[string]any {
+		edges, err := window.Source(t.Context(), id)
+		require.NoError(t, err)
+		require.Len(t, edges, 1)
+		return edges[0].Properties
+	}
+	owned := read("x")
+	window.ReusePropertyMaps()
+	first, second, detached, payload := read("x"), read("y"), read("p"), read("q")
+	literal := first["first"]
+	require.Equal(t, []int64{4}, literal)
+	require.Equal(t, map[string]any{"second": int64(7)}, second)
+	window.ReusePropertyMaps()
+	require.Empty(t, first)
+	require.Empty(t, second)
+	require.Equal(t, wide, detached)
+	require.Equal(t, strings.Repeat("p", 1024), payload["value"])
+	require.Equal(t, []int64{4}, literal)
+	require.Equal(t, map[string]any{"second": int64(7)}, read("y"))
+	require.Equal(t, map[string]any{"second": int64(7)}, first)
+	require.Equal(t, []int64{4}, owned["first"])
 }
