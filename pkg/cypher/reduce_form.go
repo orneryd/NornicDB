@@ -83,7 +83,10 @@ func parseReduceForm(function, arguments string) (reduceForm, bool) {
 // and the result is handed over as a list of its own length
 // (runReduceForm).
 type reduceAppendPlan struct {
-	terms []string // t1 … tn
+	// ownedStep is the step window in the independently owned cache key.
+	// Terms and bound texts borrow this backing, never a caller's source.
+	ownedStep string
+	terms     []string // t1 … tn
 	// bound are the texts of the step's sums: a row binding of the same name
 	// would answer one of them instead (bound), so the plan is not used then.
 	bound []string
@@ -104,13 +107,14 @@ func (form reduceForm) appendPlan(ctx context.Context) *reduceAppendPlan {
 	if plan, cached := reduceAppendPlans.get(key); cached {
 		return plan
 	}
+	ownedStep := key[len(form.accumulator)+1:]
 	var plan *reduceAppendPlan
 	var node rowValueNode
 	// A CASE is the one form that holds a + outside brackets, which the
 	// arithmetic split doesn't skip; a step with one has no plan.
 	if !containsIdentifierToken(strings.ToLower(form.step), "case") {
 		compiler := rowValueCompiler{}
-		node, _ = compiler.compile(ctx, expressionPart(form.step))
+		node, _ = compiler.compile(ctx, expressionPart(ownedStep))
 	}
 	var terms, texts []string
 	for node != nil {
@@ -130,7 +134,7 @@ func (form reduceForm) appendPlan(ctx context.Context) *reduceAppendPlan {
 				terms[i], terms[j] = terms[j], terms[i]
 			}
 			if !termsNameAccumulator(terms, form.accumulator) {
-				plan = &reduceAppendPlan{terms: terms, bound: texts}
+				plan = &reduceAppendPlan{ownedStep: ownedStep, terms: terms, bound: texts}
 			}
 			break
 		}

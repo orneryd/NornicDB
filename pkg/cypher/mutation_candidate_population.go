@@ -10,10 +10,13 @@ import (
 // validateNodeCandidatePopulation uses the same node admission for indexed
 // and streamed MATCH candidates, including those reduced into a scalar. The
 // storage owner checks the write's pinned cut without changing the rows read.
-func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, pattern nodePatternInfo, where string) error {
+func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, pattern nodePatternInfo, where string) (failure error) {
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	if recorded == nil || !recorded.owner.MutationPopulationNeedsCheck() {
 		return nil
+	}
+	if domain := mutationDerivedDomainFromContext(ctx); domain != nil {
+		defer func() { failure = domain.capture(ctx, failure) }()
 	}
 	store := e.getStorage(ctx)
 	wrapper, transactional := nativeTransactionView(store)
@@ -29,6 +32,19 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 			properties = append(properties, key)
 		}
 	}
+	var equality []storage.MutationNodePopulationEquality
+	var equalityMemory mutationDomainMemory
+	// Reuse the already-resolved admission value; do not evaluate key syntax
+	// again. Protected images retain the canonical general policy path.
+	if !protected && len(pattern.labels) == 1 && len(required) == 1 {
+		for property, value := range required {
+			if text, ok := value.(string); ok {
+				equalityMemory.memory.scope = memoryScopeFromContext(ctx)
+				defer equalityMemory.close()
+				equality = []storage.MutationNodePopulationEquality{{Property: property, Value: text, Reserve: equalityMemory.grow, Release: equalityMemory.give}}
+			}
+		}
+	}
 	hideSystem := shouldHideSystemNodes(store)
 	return wrapper.tx.ValidateMutationNodePopulation(ctx, pattern.labels, properties, func(node *storage.Node) bool {
 		if !mergeNodeHasLabels(node, pattern.labels) || (hideSystem && isSystemNode(node)) {
@@ -38,15 +54,18 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 			node = auth.ProjectMutationPopulationNode(store, wrapper.toUserNode(node))
 		}
 		return node != nil && e.nodeMatchesProps(node, required)
-	})
+	}, equality...)
 }
 
 // validateEdgeCandidatePopulation compares input membership for an adjacency
 // or type scan without handing newer relationships to a pinned result.
-func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, adjacent *storage.AdjacentEdgeRead, types []string, matches func(*storage.Edge) bool) error {
+func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, adjacent *storage.AdjacentEdgeRead, types []string, matches func(*storage.Edge) bool) (failure error) {
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	if recorded == nil || !recorded.owner.MutationPopulationNeedsCheck() {
 		return nil
+	}
+	if domain := mutationDerivedDomainFromContext(ctx); domain != nil {
+		defer func() { failure = domain.capture(ctx, failure) }()
 	}
 	wrapper, transactional := nativeTransactionView(store)
 	if !transactional || wrapper.tx == nil {

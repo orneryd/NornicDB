@@ -8,6 +8,35 @@ import (
 	"time"
 )
 
+// bufferRemoveEdgeBookkeepingBuffered buffers an edge's primary-key and index
+// deletions, marks it deleted, removes it from the pending set, and adjusts the
+// per-type counter, for each relationship a node delete cascades
+// (incidentEdgesLocked): committed, buffered or staged (#741) alike. The
+// delete's operation records the relationship (its DeletedEdgeFacts) for the
+// positional counters, which the commit derives.
+func (tx *BadgerTransaction) bufferRemoveEdgeBookkeepingBuffered(edge *Edge) error {
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edge.ID, true); err != nil {
+		return err
+	}
+	tx.bufferDelete(edgeKey(edge.ID))
+	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
+		tx.bufferDelete(outKey)
+	}
+	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
+		tx.bufferDelete(inKey)
+	}
+	if typeKey := tx.engine.edgeTypeIndexKeyStringLookup(edge.Type, edge.ID); typeKey != nil {
+		tx.bufferDelete(typeKey)
+	}
+	tx.bufferDeleteEdgeBetweenIndexes(edge)
+
+	tx.deletedEdges[edge.ID] = struct{}{}
+	tx.removePendingEdgeLocked(edge.ID)
+
+	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, -1)
+	return nil
+}
+
 // nodeDeletionResult is internal command state, not a persisted operation format.
 type nodeDeletionResult struct {
 	positional positionalDeltas
@@ -83,7 +112,7 @@ func (b *BadgerEngine) executeNodeDeletion(ctx context.Context, w kvWriter, id N
 			return r, err
 		}
 		if isStaged {
-			tx.bufferRemoveEdgeBookkeepingBuffered(edge)
+			err = tx.bufferRemoveEdgeBookkeepingBuffered(edge)
 		} else {
 			err = b.deleteEdgeInTxn(raw, edge.ID)
 			if errors.Is(err, ErrNotFound) {

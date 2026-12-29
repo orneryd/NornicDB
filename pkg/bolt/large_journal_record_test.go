@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
-	"github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
@@ -602,25 +601,33 @@ func TestManyChunkNodeCommitsAndIsCompacted(t *testing.T) {
 	for _, explicit := range journalForms() {
 		t.Run(journalForm(explicit), func(t *testing.T) {
 			config := journalConfig()
-			config.Database.WALAutoCompactionEnabled = true
 			config.Database.WALSnapshotInterval = 2 * time.Second
 			lab := journalOpen(t, t.TempDir(), config)
 			lab.mustRun("CREATE (:Many {id: 'many', text: 'alpha', flag: false})", nil)
 			lab.embed("Many", chunks)
 			lab.requireVectors("Many", 1, chunks)
-			testfixture.KeepSnapshotsDue(t, lab.root)
-			newest := func() string { return newestPublishedSnapshot(t, lab.root) }
-			before := newest()
+			before, _ := lab.journalSince(0)
 			_, err := lab.run("MATCH (n:Many {id: 'many'}) SET n.flag = true", nil, explicit)
 			require.NoError(t, err, "a property SET on a node with %d chunk vectors commits", chunks)
-			require.Eventually(t, func() bool { return newest() != before }, 30*time.Second, 250*time.Millisecond, "automatic compaction writes a snapshot after the commit")
+			_, largest := lab.journalSince(before)
+			require.Positive(t, largest, "the committed SET has a journal record before compaction")
+
+			// The directory reader needs a settled manifest. Start the periodic
+			// worker after the commit and join it before inspecting its files.
+			owner := lab.db.GetBaseStorageForManager().(*storage.WALEngine)
+			require.NoError(t, owner.EnableAutoCompaction(filepath.Join(lab.root, "snapshots")))
 			require.Eventually(t, func() bool {
-				_, largest := lab.journalSince(0)
-				return largest == 0
-			}, 30*time.Second, 250*time.Millisecond, "and truncates the journal: the commit's record is gone from it")
+				completed, _ := owner.GetSnapshotStats()
+				return completed > 0
+			}, 30*time.Second, 250*time.Millisecond, "automatic compaction completes after the commit")
+			owner.DisableAutoCompaction()
+			_, largest = lab.journalSince(0)
+			require.Zero(t, largest, "automatic compaction retires the commit's journal record")
+			snapshot := newestPublishedSnapshot(t, lab.root)
+			require.NotEmpty(t, snapshot, "automatic compaction publishes the snapshot")
 			key, err := nornicdb.ReadStorageEncryptionKey(lab.root, config)
 			require.NoError(t, err)
-			requireManyChunkSnapshot(t, t.Context(), newest(), chunks, key)
+			requireManyChunkSnapshot(t, t.Context(), snapshot, chunks, key)
 			check := func(stage string) {
 				require.Equal(t, [][]any{{true}}, lab.mustRun("MATCH (n:Many {id: 'many'}) RETURN n.flag", nil), stage)
 				lab.requireVectors("Many", 1, chunks)

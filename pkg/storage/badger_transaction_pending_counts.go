@@ -38,6 +38,9 @@ import (
 // The caller holds tx.mu and has already established that namespace is the
 // transaction's own, non-empty namespace.
 func (tx *BadgerTransaction) committedCountersDescribeRowsLocked() bool {
+	if tx.comparisonRead {
+		return false
+	}
 	if tx.engine == nil || tx.readTS.IsZero() || tx.engine.writeBehind != nil {
 		return true
 	}

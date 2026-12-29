@@ -28,29 +28,69 @@ type MutationReadNames struct {
 // Union returns the names of both reads; either one's nil makes the whole
 // entity the dependency.
 func (names *MutationReadNames) Union(other *MutationReadNames) *MutationReadNames {
+	if borrowed, ok := names.borrowedUnion(other); ok {
+		return borrowed
+	}
+	// Preserve the ordinary allocation strategy, including its capacities.
+	return &MutationReadNames{
+		Properties: compactMutationNames(append(slices.Clone(names.Properties), other.Properties...)),
+		Labels:     compactMutationNames(append(slices.Clone(names.Labels), other.Labels...)),
+		AllLabels:  names.AllLabels || other.AllLabels,
+	}
+}
+
+// UnionReserved returns the same immutable union as Union, reserving newly
+// allocated object and slice-capacity bytes before allocation. String bytes are
+// borrowed from the inputs. A borrowed result reports zero bytes and never calls
+// reserve. Nil reserve still selects exact-capacity allocation. Refusal returns
+// nil, zero and the original error; a charged failed reservation belongs to the
+// caller's accounting owner and is not refunded by the zero allocation result.
+func (names *MutationReadNames) UnionReserved(other *MutationReadNames, reserve func(int64) error) (result *MutationReadNames, allocatedBytes int64, err error) {
+	if borrowed, ok := names.borrowedUnion(other); ok {
+		return borrowed, 0, nil
+	}
+	properties, labels := len(names.Properties)+len(other.Properties), len(names.Labels)+len(other.Labels)
+	bytes := int64(unsafe.Sizeof(MutationReadNames{})) + int64(properties+labels)*int64(unsafe.Sizeof(""))
+	if reserve != nil {
+		if err := reserve(bytes); err != nil {
+			return nil, 0, err
+		}
+	}
+	result = &MutationReadNames{AllLabels: names.AllLabels || other.AllLabels}
+	if properties > 0 {
+		result.Properties = make([]string, properties)
+	}
+	if labels > 0 {
+		result.Labels = make([]string, labels)
+	}
+	copy(result.Properties, names.Properties)
+	copy(result.Properties[len(names.Properties):], other.Properties)
+	copy(result.Labels, names.Labels)
+	copy(result.Labels[len(names.Labels):], other.Labels)
+	result.Properties = compactMutationNames(result.Properties)
+	result.Labels = compactMutationNames(result.Labels)
+	return result, bytes, nil
+}
+
+// borrowedUnion is the common no-allocation decision. Preserve the original
+// left-coverage rule: reverse coverage alone does not add a second scan.
+func (names *MutationReadNames) borrowedUnion(other *MutationReadNames) (*MutationReadNames, bool) {
 	if names == other || names == nil || other.Empty() {
-		return names
+		return names, true
 	}
 	if other == nil || names.Empty() {
-		return other
+		return other, true
 	}
 	covers := func(all, some []string) bool {
 		return !slices.ContainsFunc(some, func(name string) bool { return !slices.Contains(all, name) })
 	}
 	if covers(names.Properties, other.Properties) && covers(names.Labels, other.Labels) && (names.AllLabels || !other.AllLabels) {
-		return names
+		return names, true
 	}
-	merge := func(left, right []string) []string {
-		merged := append(slices.Clone(left), right...)
-		slices.Sort(merged)
-		return slices.Compact(merged)
-	}
-	return &MutationReadNames{
-		Properties: merge(names.Properties, other.Properties),
-		Labels:     merge(names.Labels, other.Labels),
-		AllLabels:  names.AllLabels || other.AllLabels,
-	}
+	return nil, false
 }
+
+func compactMutationNames(names []string) []string { slices.Sort(names); return slices.Compact(names) }
 
 // Empty reports that nothing but the entity's presence was read.
 func (names *MutationReadNames) Empty() bool {
@@ -487,7 +527,9 @@ func (state *deliveredState) compared() []string {
 // depend on. They are validated by the same conflict and publication owner as
 // the transaction's writes.
 type mutationSourceDependencies struct {
-	entries map[mutationSourceKey]mutationSource
+	pending    *MutationPendingSession // opt-in statement-owned physical delivery registry
+	entries    map[mutationSourceKey]mutationSource
+	ownedNames *mutationOwnedNames
 	// tracking is set while a statement that writes reads (BeginMutationReads).
 	tracking bool
 	// handed are the entities that the reads of this statement have handed out.
@@ -578,6 +620,9 @@ func candidateBytes(candidates []*MutationRead) int64 {
 
 // heldBytes estimates what all of them retain.
 func (sources *mutationSourceDependencies) heldBytes() (bytes int64) {
+	if sources.ownedNames != nil {
+		bytes += sources.ownedNames.bytes
+	}
 	for key, state := range sources.delivered {
 		bytes += deliveredBytes(key, state)
 	}
@@ -685,22 +730,36 @@ func (tx *BadgerTransaction) endMutationReads(ctx context.Context) error {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
 	sources := &tx.mutationSources
+	if pending := sources.pending; pending != nil {
+		if err := pending.endLocked(ctx); err != nil {
+			return pending.abortLocked(err)
+		}
+		defer func() { pending.closeLocked(); sources.pending = nil }()
+	}
 	handed := sources.handed
 	viewed := *sources
-	sources.tracking, sources.charge, sources.handed, sources.candidates, sources.viewed, sources.reader, sources.scope = false, nil, nil, nil, nil, nil, nil
+	sources.tracking, sources.handed, sources.candidates, sources.viewed, sources.reader, sources.scope = false, nil, nil, nil, nil, nil
+	defer func() { sources.charge = nil }()
 	if tx.Status != TxStatusActive || tx.writtenLocked() == sources.written {
 		return nil
 	}
 	for key, entry := range handed {
 		var reads *MutationReadNames
 		found := false
+		var unionErr error
 		entry.scopes(func(scope *MutationReadScope) {
+			if unionErr != nil {
+				return
+			}
 			if !found {
 				reads, found = scope.Names, true
 			} else {
-				reads = reads.Union(scope.Names)
+				reads, unionErr = tx.unionMutationReadNamesLocked(ctx, reads, scope.Names, tx.entityLocks.find(entityWriteLockKey(key.kind, key.id)) == nil)
 			}
 		})
+		if unionErr != nil {
+			return unionErr
+		}
 		if found {
 			if err := tx.recordMutationReadSource(ctx, key, reads, viewed.viewsOf(key)); err != nil {
 				return err
@@ -718,8 +777,11 @@ type MutationRead struct {
 	scope *MutationReadScope
 	bound []*MutationReadScope
 	state mutationReadState
-	kept  bool
-	held  bool
+	// observationOnly is set before hand-out and is immutable. Historically
+	// callers inspect a delivered image without the transaction mutex.
+	observationOnly bool
+	kept            bool
+	held            bool
 	// viewed: a view told of it (NarrowMutationRead, HideMutationRead).
 	viewed bool
 	// rejected: it is no match of the pattern that it was looked at for last.
@@ -736,6 +798,14 @@ const (
 
 // MutationReadOf is the hand-out of an image, nil without any.
 func MutationReadOf(node *Node, edge *Edge) *MutationRead {
+	read := mutationPhysicalReadOf(node, edge)
+	if read != nil && read.observationOnly {
+		return nil
+	}
+	return read
+}
+
+func mutationPhysicalReadOf(node *Node, edge *Edge) *MutationRead {
 	if node != nil {
 		return node.handOut()
 	}
@@ -948,14 +1018,35 @@ func (tx *BadgerTransaction) SettleMutationRead(ctx context.Context, node NodeID
 
 func (tx *BadgerTransaction) settleMutationReadLocked(ctx context.Context, key mutationSourceKey, held bool, split func(scopes []*MutationReadScope, held bool) MutationReadSplit) error {
 	entry, found := tx.mutationSources.handed[key]
-	if !found {
-		return nil
-	}
 	var scopes []*MutationReadScope
-	entry.scopes(func(scope *MutationReadScope) { scopes = append(scopes, scope) })
-	if len(scopes) == 0 {
-		return nil
+	if pending := tx.mutationSources.pending; pending != nil {
+		if err := pending.settleLocked(ctx, key, held, split); err != nil {
+			return pending.abortLocked(err)
+		}
+		if !found {
+			return nil
+		}
+		var err error
+		scopes, _, err = pending.remainingScopesLocked(ctx, key, entry, false)
+		if err != nil {
+			return err
+		}
+		pending.markParkedLocked(key)
+		if len(scopes) == 0 {
+			delete(tx.mutationSources.handed, key)
+			tx.mutationSources.account(-handedOutBytes(key, entry, nil))
+			return nil
+		}
+	} else {
+		if !found {
+			return nil
+		}
+		entry.scopes(func(scope *MutationReadScope) { scopes = append(scopes, scope) })
+		if len(scopes) == 0 {
+			return nil
+		}
 	}
+
 	part := split(scopes, held)
 	moved, err := tx.handedOutMovedLocked(ctx, key, part.Decided, tx.mutationSources.viewsOf(key))
 	if err != nil {
@@ -997,10 +1088,10 @@ func (tx *BadgerTransaction) handedOutMovedLocked(ctx context.Context, key mutat
 // source of its own, with the state that was handed out. properties are those the image holds, nil
 // for all; current marks a read of the current state that the transaction's own
 // state does not show.
-func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any, properties []string, current bool) {
+func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any, properties []string, current bool) error {
 	sources := &tx.mutationSources
 	if !sources.tracking {
-		return
+		return nil
 	}
 	var key mutationSourceKey
 	var image mutationSourceImage
@@ -1010,19 +1101,19 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 	case *Node:
 		// A pending or locked entity's image is not a peer's to change.
 		if entity == nil {
-			return
+			return nil
 		}
 		if entity.setHandOut(nil, properties != nil); entity.IsWriteOwnedReadOrigin() {
-			return
+			return tx.notePendingOwnDeliveryLocked(ctx, entity, properties)
 		}
 		node = entity
 		key, image = mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, mutationSourceImageOf(entity, nil)
 	case *Edge:
 		if entity == nil {
-			return
+			return nil
 		}
 		if entity.handed, entity.partial = nil, properties != nil; entity.IsWriteOwnedReadOrigin() {
-			return
+			return tx.notePendingOwnDeliveryLocked(ctx, entity, properties)
 		}
 		edge = entity
 		key, image = mutationSourceKey{kind: bufferedEdgeEntity, id: string(entity.ID)}, mutationSourceImageOf(nil, entity)
@@ -1035,7 +1126,7 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 		sources.reader, sources.scope = ctx, scope
 	}
 	if sources.scope.After {
-		return
+		return nil
 	}
 	key.newer = tx.deliveredNewerLocked(ctx, key, image, properties, current)
 	var handed *MutationRead
@@ -1067,6 +1158,20 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 		sources.candidates[sources.scope] = now
 		sources.account(candidateBytes(now) - candidateBytes(before))
 	}
+	if sources.pending != nil {
+		return sources.pending.deliveredLocked(ctx, handed, false)
+	}
+	return nil
+}
+
+// noteStreamDeliveryLocked records a delivery while a scan may still own a
+// snapshot iterator. A refusal ends the scan before native End rolls it back.
+func (tx *BadgerTransaction) noteStreamDeliveryLocked(ctx context.Context, value any, properties []string) error {
+	if session := tx.mutationSources.pending; session != nil {
+		session.delivering = true
+		defer func() { session.delivering = false }()
+	}
+	return tx.noteDeliveredLocked(ctx, value, properties, false)
 }
 
 // deliveredNewerLocked reports whether an image that a read hands out is not as the
@@ -1133,7 +1238,11 @@ func (tx *BadgerTransaction) recordMutationReadSource(ctx context.Context, key m
 	source, recorded := tx.mutationSources.entries[key]
 	previous := source.reads
 	if recorded {
-		reads = previous.Union(reads)
+		var err error
+		reads, err = tx.unionMutationReadNamesLocked(ctx, previous, reads, tx.entityLocks.find(entityWriteLockKey(key.kind, key.id)) == nil)
+		if err != nil {
+			return err
+		}
 		if views != nil && source.views != nil {
 			views = unionOfViews(source.views, views)
 		} else {

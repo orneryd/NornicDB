@@ -716,18 +716,43 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				}
 			}
 			for _, projection := range plan.projections {
+				scalar, err := projectionScalar(ctx, projection, row)
+				if err != nil {
+					recordExpressionFailure(ctx, err)
+					valid = false
+					return false
+				}
 				value, found := row[projection.expression]
+				if found {
+					// The direct binding lookup is an actual expression read
+					// too. Its retained compiler span identifies the use; no
+					// value or row identity is inferred by the observer.
+					if frame, observed := mutationReadUseFrameOf(ctx); observed {
+						if err := frame.namedRead(ctx, projection.expressionStart, projection.expression, value); err != nil {
+							if scalar != nil {
+								scalar.phase.Close()
+							}
+							recordExpressionFailure(ctx, err)
+							valid = false
+							return false
+						}
+					}
+				}
 				if !found {
 					// A PROFILE statement binds the item's retained expression
 					// origin for this row; any other statement binds nothing.
 					saved, bound := rowExpressionOriginBinding{}, false
-					if profileRuntimeFromContext(ctx) != nil {
+					if rowExpressionOriginsEnabled(ctx) {
 						saved, bound = bindRowExpressionOrigin(row, projection.expressionStart)
 					}
 					value, found = e.evaluateRowExpressionWithContext(ctx, projection.expression, row)
 					if bound {
 						restoreRowExpressionOrigin(row, saved)
 					}
+				}
+				if scalar != nil {
+					run, _, _ := mutationDerivedClause(ctx)
+					run.scalarProduced(scalar, value, found && getExpressionFailure(ctx) == nil)
 				}
 				if !found {
 					pipelineItemUnevaluable(ctx, projection.expression)
@@ -754,7 +779,17 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					scope[name] = value
 				}
 				if plan.where != "" {
+					predicate, err := captureDerivedPredicate(ctx, scope)
+					if err != nil {
+						recordExpressionFailure(ctx, err)
+						valid = false
+						return false
+					}
 					accepted := wherePredicate.holds(e, ctx, scope)
+					if predicate != nil {
+						run, _, _ := mutationDerivedClause(ctx)
+						run.predicateProduced(predicate, accepted, getExpressionFailure(ctx))
+					}
 					if getExpressionFailure(ctx) != nil {
 						valid = false
 						return false
@@ -840,7 +875,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, inputSource 
 			} else {
 				var evaluated bool
 				saved, bound := rowExpressionOriginBinding{}, false
-				if profileRuntimeFromContext(ctx) != nil {
+				if rowExpressionOriginsEnabled(ctx) {
 					saved, bound = bindRowExpressionOrigin(input, iteration.expressionStart)
 				}
 				values, evaluated = e.pipelineUnwindValues(ctx, expression, input)

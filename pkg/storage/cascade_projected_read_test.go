@@ -39,12 +39,12 @@ func TestCascadeIndexProjectionSkipsPayloadIndexedOnlyOnAnotherType(t *testing.T
 	measurement := testing.Benchmark(func(bench *testing.B) {
 		bench.ReportAllocs()
 		for range bench.N {
-			images, release, err := tx.prepareCascadeIndexProjection(ctx, tx.operations)
+			images, release, err := tx.prepareCascadeIndexProjection(ctx, tx.operations, false)
 			require.NoError(bench, err)
 			release()
 			// Inspect every image after all subsequent physical reads reused scratch.
 			for id, want := range expected {
-				require.Equal(bench, want, images[id].Properties)
+				require.Equal(bench, want, images.indexImage(id).Properties)
 			}
 		}
 	})

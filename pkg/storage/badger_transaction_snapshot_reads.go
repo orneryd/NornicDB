@@ -77,6 +77,9 @@ func (p *snapshotLabelPopulation) fits(tx *BadgerTransaction) bool {
 //
 // Caller must hold tx.mu.
 func (tx *BadgerTransaction) storeSnapshotLabelPrefixLocked(ctx context.Context, txn *badger.Txn, key snapshotLabelCacheKey, nodes []*Node, indexNodesByID bool) error {
+	if tx.comparisonRead {
+		return nil
+	}
 	if len(nodes) == 0 || len(nodes) > maxSnapshotLabelPrefixNodes {
 		return nil
 	}
@@ -140,7 +143,7 @@ func (tx *BadgerTransaction) committedNodeLabelsLocked(ctx context.Context, iden
 	// the other end of a locked node's last committed relationship read)
 	// keeps its last committed labels here too: relationship creates and
 	// deletes maintain the stored positional counts from them (NOR-213).
-	if tx.engine.writeBehind != nil || tx.readsNodeLastCommittedLocked(identifier) {
+	if tx.readsLiveWriteBehindLocked() || tx.readsNodeLastCommittedLocked(identifier) {
 		node, err := tx.engine.getNodeProjected(ctx, identifier, []string{}, storedRead)
 		if err != nil {
 			return nil, err
@@ -158,6 +161,9 @@ func (tx *BadgerTransaction) committedNodeLabelsLocked(ctx context.Context, iden
 }
 
 func (tx *BadgerTransaction) cacheCommittedNodeLabelsLocked(node *Node) []string {
+	if tx.comparisonRead {
+		return node.Labels
+	}
 	if labels, cached := tx.snapshotNodeLabels[node.ID]; cached {
 		return labels
 	}
@@ -217,6 +223,9 @@ func (tx *BadgerTransaction) nodeHasEmbeddingSidecar(ctx context.Context, txn *b
 // snapshot cannot answer is a read failure and is returned. Caller holds
 // tx.mu.
 func (tx *BadgerTransaction) cacheSnapshotPrefixNodeByIDLocked(ctx context.Context, txn *badger.Txn, node *Node) error {
+	if tx.comparisonRead {
+		return nil
+	}
 	nodeBytes, ok := snapshotLabelPrefixNodeBytes(node)
 	if !ok || nodeBytes > maxSnapshotPrefixNodeCacheBytes {
 		return nil
@@ -233,6 +242,9 @@ func (tx *BadgerTransaction) cacheSnapshotPrefixNodeByIDLocked(ctx context.Conte
 }
 
 func (tx *BadgerTransaction) cacheValidatedSnapshotPrefixNodeByIDLocked(node *Node, nodeBytes int) {
+	if tx.comparisonRead {
+		return
+	}
 	if _, exists := tx.snapshotPrefixNodeByID[node.ID]; exists {
 		return
 	}
@@ -349,6 +361,9 @@ func snapshotLabelPrefixValueBytes(value interface{}, depth int) (int, bool) {
 }
 
 func (tx *BadgerTransaction) cacheSnapshotEdgeByIDLocked(edge *Edge) {
+	if tx.comparisonRead {
+		return
+	}
 	edgeBytes, ok := snapshotEdgeBytes(edge)
 	if !ok || edgeBytes > maxSnapshotEdgeCacheBytes {
 		return
@@ -393,7 +408,7 @@ func snapshotEdgeBytes(edge *Edge) (int, bool) {
 }
 
 func (tx *BadgerTransaction) getAllCommittedNodesLocked(ctx context.Context) ([]*Node, error) {
-	if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the flusher may land a
 		// buffered commit after the pinned snapshot, so read the latest
 		// (overlaid) view instead.
@@ -482,7 +497,7 @@ func (tx *BadgerTransaction) getCommittedAdjacentEdgesLocked(ctx context.Context
 		edges []*Edge
 		err   error
 	)
-	if tx.snapshotDeregister != nil {
+	if tx.snapshotDeregister != nil && !tx.comparisonRead {
 		edges, err = tx.readCachedSnapshotAdjacentEdgesLocked(ctx, request)
 	} else {
 		edges, err = tx.engine.readAdjacentEdgesAtWithView(ctx, request, tx.readTS, tx.withSnapshotViewLocked)
@@ -670,7 +685,7 @@ func (tx *BadgerTransaction) snapshotHeadConflict(kind bufferedEntityKind, id st
 	// landing heads mid-transaction and its heads are backdated to ACK
 	// time, so the MVCC comparison above is authoritative and the
 	// physical-version check would report false conflicts.
-	if tx.snapshotTx == nil || key == nil || tx.engine.writeBehind != nil {
+	if tx.snapshotTx == nil || key == nil || tx.readsLiveWriteBehindLocked() {
 		return false, nil
 	}
 	var changed bool
@@ -686,7 +701,7 @@ func (tx *BadgerTransaction) snapshotHeadConflictInView(view *badger.Txn, key []
 	if tx.snapshotIsolationConflict(version) {
 		return true, nil
 	}
-	if tx.snapshotTx == nil || key == nil || tx.engine.writeBehind != nil {
+	if tx.snapshotTx == nil || key == nil || tx.readsLiveWriteBehindLocked() {
 		return false, nil
 	}
 	item, err := view.Get(key)
@@ -714,7 +729,7 @@ func (tx *BadgerTransaction) snapshotHeadVersionConflict(kind bufferedEntityKind
 			return true, nil
 		}
 	}
-	return tx.snapshotTx != nil && tx.engine.writeBehind == nil && physicalVersion > tx.snapshotTx.ReadTs(), nil
+	return tx.snapshotTx != nil && !tx.readsLiveWriteBehindLocked() && physicalVersion > tx.snapshotTx.ReadTs(), nil
 }
 
 // mvccHeadKey is the head key of entity id for the physical-version check.

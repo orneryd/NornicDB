@@ -44,6 +44,9 @@ func (tx *BadgerTransaction) resolveConnectedDeletesLocked(ctx context.Context) 
 			return err
 		}
 		oldNode := tx.connectedDeletes[id]
+		if err := tx.beforeMutationPhaseNodeDeleteLocked(id, true); err != nil {
+			return err
+		}
 		delete(tx.deletedNodes, id)
 		result, err := tx.engine.executeNodeDeletion(ctx, tx.staged(), id, oldNode)
 		if err != nil {

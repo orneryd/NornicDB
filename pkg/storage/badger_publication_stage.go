@@ -176,8 +176,24 @@ func (s *publicationStage) apply(ts uint64) {
 // ts that has not finished, by its timestamp. The caller has seen ts published,
 // so all of them are registered, and there will be no others.
 func (s *publicationStage) unfinishedThrough(ts uint64) map[uint64][]any {
+	unfinished, _ := s.unfinishedThroughReserved(ts, nil)
+	return unfinished
+}
+
+func (s *publicationStage) unfinishedThroughReserved(ts uint64, reserve func(int64) error) (map[uint64][]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if reserve != nil {
+		count := 0
+		for at := range s.pending {
+			if at <= ts {
+				count++
+			}
+		}
+		if err := reserve(48 + int64(count)*64); err != nil {
+			return nil, err
+		}
+	}
 	var unfinished map[uint64][]any
 	for at, pub := range s.pending {
 		if at > ts {
@@ -188,7 +204,7 @@ func (s *publicationStage) unfinishedThrough(ts uint64) map[uint64][]any {
 		}
 		unfinished[at] = pub.keys
 	}
-	return unfinished
+	return unfinished, nil
 }
 
 // unfinishedNodes returns those of the caller's nodes that a publication which

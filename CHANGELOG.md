@@ -84,6 +84,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A supported count used directly in `SET`, including through a `WITH` alias,
+  is checked when a newer write lock advances the read cut within the same
+  statement. A changed count fails the write. This does not establish general
+  validation across statements, arbitrary scalar compositions or reducers,
+  `CREATE` values, or rows dropped by a predicate.
+- Retained mutation-read programs, source facts and worker domains count against
+  transaction memory limits. Failed admission or cancellation prevents an ignored
+  statement error from publishing earlier writes, and closing joins retained work.
+
 - **A server starts again when its store holds two equal times or durations under a
   constraint (N152-1341).** Earlier versions accepted them; the start now names the first
   pair in the log instead of ending, and refuses new writes of that value.

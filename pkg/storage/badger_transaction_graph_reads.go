@@ -68,7 +68,7 @@ func (tx *BadgerTransaction) GetNodeProjected(ctx context.Context, nodeID NodeID
 // read: the same write-behind overlay, snapshot caches and MVCC resolution,
 // but decoding only the requested properties and never hydrating embeddings.
 func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context, nodeID NodeID, projection projectedNodeRead) (*Node, error) {
-	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsNodeLastCommittedLocked(nodeID)) {
+	if tx.engine != nil && (tx.readsLiveWriteBehindLocked() || tx.readsNodeLastCommittedLocked(nodeID)) {
 		node, err := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility)
 		if tx.readsNodeLastCommittedLocked(nodeID) {
 			markCurrentReadNode(node)
@@ -100,7 +100,7 @@ func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context
 	}
 	node, err := readEntityAtWithView(ctx, tx.engine, nodeID, tx.readTS, projection, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeProjectedAtInTxn)
 	if err == ErrNotVisibleAtSnapshot {
-		if tx.engine.writeBehind != nil {
+		if tx.readsLiveWriteBehindLocked() {
 			if fresh, freshErr := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility); freshErr == nil {
 				return fresh, nil
 			}
@@ -115,7 +115,7 @@ func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context
 		if fallbackErr != ErrNotFound {
 			return nil, fallbackErr
 		}
-		if tx.engine.writeBehind != nil {
+		if tx.readsLiveWriteBehindLocked() {
 			if fresh, freshErr := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility); freshErr == nil {
 				return fresh, nil
 			}
@@ -326,7 +326,7 @@ func (tx *BadgerTransaction) AllEdges(ctx context.Context) ([]*Edge, error) {
 		return nil, err
 	}
 
-	if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the flusher may land a
 		// buffered commit after the pinned snapshot, and buffered edges are
 		// invisible to the pinned view. Read the latest overlaid view.
@@ -359,7 +359,7 @@ func (tx *BadgerTransaction) GetEdgesByType(ctx context.Context, edgeType string
 		return nil, err
 	}
 
-	if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the flusher may land a
 		// buffered commit after the pinned snapshot, so read the latest
 		// (overlaid) view instead.
@@ -528,7 +528,9 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// carries the caller's context like the admission above.
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
-		tx.noteDeliveredLocked(ctx, node, properties, false)
+		if err := tx.noteStreamDeliveryLocked(ctx, node, properties); err != nil {
+			return err
+		}
 		return streamVisitUnlocked(tx, ctx, &frame, node, visit)
 	}
 
@@ -553,7 +555,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// Write-behind reads are read-committed: the flusher may land a
 	// buffered commit after the pinned snapshot, so the engine's latest
 	// (overlaid) stream is used and no extra overlay merge runs here.
-	engineOverlaid := tx.readTS.IsZero() || (tx.engine != nil && tx.engine.writeBehind != nil)
+	engineOverlaid := tx.readTS.IsZero() || (tx.engine != nil && tx.readsLiveWriteBehindLocked())
 
 	// A whole node can become the old version for a later write (#965).
 	// Projected callbacks borrow read-only nodes, but individual properties
@@ -662,7 +664,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	}
 
 	// Never retain an overlaid read.
-	population := snapshotLabelPopulation{refused: engineOverlaid}
+	population := snapshotLabelPopulation{refused: engineOverlaid || tx.comparisonRead}
 	afterNodeID := NodeID("")
 	if prefix := tx.snapshotLabelPrefixNodes[cacheKey]; !engineOverlaid && tx.snapshotTx != nil && len(prefix) > 0 {
 		var cancel bulkReadCancellation
@@ -683,9 +685,9 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		population.add(tx, node)
 		return emitCommitted(node)
 	}
-	if tx.snapshotTx != nil && tx.engine.writeBehind == nil {
+	if tx.snapshotTx != nil && !tx.readsLiveWriteBehindLocked() {
 		err = tx.engine.streamNodesByLabelFromPhysicalSnapshotAfterRead(ctx, scope, label, tx.withSnapshotViewLocked, scanProperties, afterNodeID, storedRead, streamVisit, scanQueryNodes)
-	} else if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	} else if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		err = tx.engine.streamNodesByLabelProjectedInScope(ctx, scope, label, scanProperties, storedRead, streamVisit, StreamNodesOptions{QueryNodes: scanQueryNodes})
 	} else {
 		err = tx.engine.streamNodesByLabelAtSnapshotWithView(
@@ -795,7 +797,9 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	stopped := false
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
-		tx.noteDeliveredLocked(ctx, node, opts.Projection, false)
+		if err := tx.noteStreamDeliveryLocked(ctx, node, opts.Projection); err != nil {
+			return err
+		}
 		err := streamVisitUnlocked(tx, ctx, &frame, node, visit)
 		if err == ErrIterationStopped {
 			stopped = true
@@ -847,7 +851,7 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	}
 
 	var err error
-	if tx.engine != nil && tx.engine.writeBehind != nil {
+	if tx.engine != nil && tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the engine's latest
 		// (overlaid) stream includes flushes that landed after the pinned
 		// snapshot, with early termination for LIMIT pushdown.
@@ -1123,7 +1127,9 @@ func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, commit
 	}, func(node *Node) *Node { copy := copyNode(node); tx.markWriteOwnedReadOriginLocked(copy); return copy })
 	if tx.mutationSources.tracking {
 		for _, node := range merged {
-			tx.noteDeliveredLocked(ctx, node, nil, false)
+			if err := tx.noteDeliveredLocked(ctx, node, nil, false); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return merged, err
@@ -1146,7 +1152,9 @@ func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, commit
 	}, func(edge *Edge) *Edge { copy := copyEdge(edge); tx.markWriteOwnedReadOriginLocked(copy); return copy })
 	if tx.mutationSources.tracking {
 		for _, edge := range merged {
-			tx.noteDeliveredLocked(ctx, edge, nil, false)
+			if err := tx.noteDeliveredLocked(ctx, edge, nil, false); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return merged, err
@@ -1263,7 +1271,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 	// whose write lock the transaction took after a later commit is read as
 	// last committed too, and so is the other end of a relationship a locked
 	// node's last committed read returned (readsNodeLastCommittedLocked).
-	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsNodeLastCommittedLocked(nodeID)) {
+	if tx.engine != nil && (tx.readsLiveWriteBehindLocked() || tx.readsNodeLastCommittedLocked(nodeID)) {
 		if vectors {
 			node, err := tx.engine.getNode(ctx, nodeID, v)
 			if tx.readsNodeLastCommittedLocked(nodeID) {
@@ -1306,7 +1314,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 		// The head exists but isn't visible at the reader's snapshot.
 		// Treat as a hard miss — falling back to a primary-key read
 		// would expose a peer's post-begin commit and break SI.
-		if tx.engine.writeBehind != nil {
+		if tx.readsLiveWriteBehindLocked() {
 			// Write-behind: the write was committed at buffer-append, and
 			// its MVCC head only appears when the flusher lands it, so a
 			// snapshot pinned before the flush can miss a committed node.
@@ -1331,7 +1339,7 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 		if fallbackErr != ErrNotFound {
 			return nil, fallbackErr
 		}
-		if tx.engine.writeBehind != nil {
+		if tx.readsLiveWriteBehindLocked() {
 			// The pinned snapshot may predate the flush of a node
 			// committed through the buffer (head and record both
 			// absent at pin time). A fresh read resolves it.
@@ -1429,7 +1437,7 @@ func (tx *BadgerTransaction) getCommittedEdgeReadLocked(ctx context.Context, edg
 	// a relationship read as last committed under its write lock, or returned
 	// by a locked node's last committed relationship read
 	// (readsEdgeLastCommittedLocked).
-	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsEdgeLastCommittedLocked(edgeID)) {
+	if tx.engine != nil && (tx.readsLiveWriteBehindLocked() || tx.readsEdgeLastCommittedLocked(edgeID)) {
 		edge, err := tx.engine.getEdge(ctx, edgeID, v)
 		if tx.readsEdgeLastCommittedLocked(edgeID) {
 			markCurrentReadEdge(edge)
@@ -1459,7 +1467,7 @@ func (tx *BadgerTransaction) getCommittedEdgeReadLocked(ctx context.Context, edg
 		// SI: edge head exists but isn't visible at our snapshot.
 		// Surface as ErrNotFound so callers can't observe peer
 		// commits that landed after our begin.
-		if tx.engine.writeBehind != nil {
+		if tx.readsLiveWriteBehindLocked() {
 			// Write-behind: the edge was committed at buffer-append; its
 			// head appears only when the flusher lands it, so a snapshot
 			// pinned before the flush can miss a committed edge. A fresh
@@ -1470,7 +1478,7 @@ func (tx *BadgerTransaction) getCommittedEdgeReadLocked(ctx context.Context, edg
 		}
 		return nil, ErrNotFound
 	}
-	if err == ErrNotFound && tx.engine.writeBehind != nil {
+	if err == ErrNotFound && tx.readsLiveWriteBehindLocked() {
 		// The pinned snapshot may predate the flush of an edge committed
 		// through the buffer (head and record both absent at pin time).
 		if fresh, freshErr := tx.engine.getEdge(ctx, edgeID, v); freshErr == nil {
@@ -1510,7 +1518,7 @@ func (tx *BadgerTransaction) getCommittedEdgeForUpdateLocked(ctx context.Context
 	// Updating it is therefore not a write-write conflict — it is the same
 	// latest-committed state the update read from (monster retest part 1,
 	// "SET on a buffered relationship fails with a conflict").
-	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsLatestLocked(bufferedEdgeEntity, string(edgeID))) {
+	if tx.engine != nil && (tx.readsLiveWriteBehindLocked() || tx.readsLatestLocked(bufferedEdgeEntity, string(edgeID))) {
 		edge, err := tx.engine.getEdge(ctx, edgeID, storedRead)
 		if tx.readsEdgeLastCommittedLocked(edgeID) {
 			markCurrentReadEdge(edge)
@@ -1545,7 +1553,7 @@ func (tx *BadgerTransaction) getCommittedEdgeForUpdateLocked(ctx context.Context
 }
 
 func (tx *BadgerTransaction) getNodesByLabelLocked(ctx context.Context, label string) ([]*Node, error) {
-	if tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the flusher may land a
 		// buffered commit after the pinned snapshot, so read the latest
 		// (overlaid) view instead.

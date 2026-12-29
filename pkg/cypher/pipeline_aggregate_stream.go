@@ -192,7 +192,7 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 	defer run.memory.close()
 	// A PROFILE statement binds each grouping item's retained expression
 	// origin for the row it evaluates; any other statement binds nothing.
-	profiling := profileRuntimeFromContext(ctx) != nil
+	profiling := rowExpressionOriginsEnabled(ctx)
 	validationPlans := compileProjectionValidationPlans(ctx, validationExpressions)
 	completed := source(func(row pipelineRow) bool {
 		if err := ctx.Err(); err != nil {
@@ -512,6 +512,16 @@ func (group *pipelineAggregateGroup) value(ctx context.Context, executor *Storag
 	if len(projection.states) == 0 {
 		return projection.grouping, true
 	}
+	// A standalone count's rewritten expression is just the internal
+	// placeholder for its result. It has no user expression or binding use
+	// to evaluate, so don't compile the placeholder as a statement program.
+	if len(projection.states) == 1 && projection.states[0].name == "count" && projection.expression == traversalAggPlaceholder(0) {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, false
+		}
+		return projection.states[0].result(ctx, executor)
+	}
 	values := group.first
 	if len(projection.states) != 0 {
 		values = make(pipelineRow, len(group.first)+len(projection.states))
@@ -529,7 +539,7 @@ func (group *pipelineAggregateGroup) value(ctx context.Context, executor *Storag
 	// A PROFILE statement binds the item's retained expression origin for
 	// the group's evaluation; any other statement binds nothing.
 	saved, bound := rowExpressionOriginBinding{}, false
-	if profileRuntimeFromContext(ctx) != nil {
+	if rowExpressionOriginsEnabled(ctx) {
 		saved, bound = bindRowExpressionOrigin(values, expressionStart)
 	}
 	value, ok := executor.evaluateRowExpressionWithContext(ctx, projection.expression, values)

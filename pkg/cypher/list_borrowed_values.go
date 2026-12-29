@@ -117,13 +117,18 @@ func parameterReferenceValues(ctx context.Context) *listReferenceSet {
 		return nil
 	}
 	if cache, ok := ctx.Value(paramRowsKey).(*queryParamsContext); ok && sameParameterMap(cache.params, params) {
-		cache.referencesOnce.Do(func() {
+		// Resolve converted carriers before taking the shared cache lock.
+		// parameterRowValues uses that same lock to publish its immutable map.
+		rows := parameterRowValues(ctx)
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		if cache.references == nil {
 			references := &listReferenceSet{}
 			references.add(params, 0)
-			references.add(parameterRowValues(ctx), 0)
+			references.add(rows, 0)
 			references.prepare()
 			cache.references = references
-		})
+		}
 		return cache.references
 	}
 	references := &listReferenceSet{}

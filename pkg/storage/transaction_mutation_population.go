@@ -25,7 +25,7 @@ func (tx *BadgerTransaction) mutationPopulationNeedsCheckLocked(ctx context.Cont
 // no entity observation after MERGE uses a newer holder. matches applies the read's
 // candidate admission rules to the decoded properties and labels. It runs
 // with the transaction lock held and receives images from the two read cuts.
-func (tx *BadgerTransaction) ValidateMutationNodePopulation(ctx context.Context, labels, properties []string, matches func(*Node) bool) error {
+func (tx *BadgerTransaction) ValidateMutationNodePopulation(ctx context.Context, labels, properties []string, matches func(*Node) bool, equality ...MutationNodePopulationEquality) error {
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return err
 	}
@@ -33,21 +33,52 @@ func (tx *BadgerTransaction) ValidateMutationNodePopulation(ctx context.Context,
 	if !tx.mutationPopulationNeedsCheckLocked(ctx) || tx.mutationPopulationLabelUnchangedLocked(labels) {
 		return nil
 	}
-	return tx.engine.withReadView(ctx, nil, func(current *badger.Txn) error {
-		// Capture the delta after pinning the comparison cut, so it includes
-		// all the publications that cut can observe. Later IDs are harmless.
+	var request *MutationNodePopulationEquality
+	if len(equality) == 1 {
+		request = &equality[0]
+	}
+	index, err := tx.populationEqualityIndex(ctx, labels, request)
+	if err != nil {
+		return err
+	}
+	var scratch mutationEqualityScratch
+	if index != nil {
+		scratch.request = request
+		defer scratch.close()
+	}
+	validate := func(current *badger.Txn, equalityCutKnown bool) error {
+		// The complete original delta remains authoritative, even when a
+		// narrower equality union is available. Missing history never waives it.
 		ids, _, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes)
 		if err != nil {
 			return err
 		}
+		var before, after []NodeID
+		narrow := false
+		if complete && equalityCutKnown {
+			before, after, narrow, err = tx.populationEqualityCandidates(ctx, current, index, &scratch)
+			if err != nil {
+				return err
+			}
+		}
 		readNode := tx.mutationPopulationNodeReader(ctx, current, properties)
 		return validatePopulationDelta(ctx, ids, complete, func(id NodeID) bool {
-			return tx.committedNodeSupersededLocked(id) || tx.readsNodeLastCommittedLocked(id)
+			return tx.committedNodeSupersededLocked(id) || tx.readsNodeLastCommittedLocked(id) ||
+				(narrow && !populationEqualityContains(before, after, id))
 		}, func(id NodeID, latest bool) (bool, error) {
 			node, err := readNode(id, latest)
 			return err == nil && node != nil && matches(node), err
 		})
-	}, readViewOptions{scope: tx.namespace})
+	}
+	if index != nil {
+		err := tx.withPopulationEqualityView(ctx, &scratch, validate)
+		if err != nil && !IsMutationPopulationConflict(err) {
+			// A new reserve/read failure cannot be ignored and then committed.
+			return errors.Join(err, tx.abortMutationReadLocked(err))
+		}
+		return err
+	}
+	return tx.engine.withReadView(ctx, nil, func(current *badger.Txn) error { return validate(current, false) }, readViewOptions{scope: tx.namespace})
 }
 
 // Any unchanged mandatory label excludes a membership change from this
@@ -257,7 +288,7 @@ func mutationEndpointAdjacency(adjacent *AdjacentEdgeRead, types []string, id No
 // Unrelated writes and edits that preserve candidate membership pass.
 func validatePopulationDelta[ID ~string](ctx context.Context, ids []ID, complete bool, superseded func(ID) bool, matches func(ID, bool) (bool, error)) error {
 	if !complete {
-		return fmt.Errorf("%w: cannot certify write input after advancing a locked key", ErrConflict)
+		return &mutationPopulationConflict{fmt.Errorf("%w: cannot certify write input after advancing a locked key", ErrConflict)}
 	}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
@@ -278,7 +309,7 @@ func rejectChangedPopulation[ID ~string](id ID, matches func(ID, bool) (bool, er
 		return err
 	}
 	if changed {
-		return fmt.Errorf("%w: write input changed while the transaction kept its snapshot", ErrConflict)
+		return &mutationPopulationConflict{fmt.Errorf("%w: write input changed while the transaction kept its snapshot", ErrConflict)}
 	}
 	return nil
 }
@@ -293,4 +324,19 @@ func populationMembershipChanged[ID ~string](id ID, matches func(ID, bool) (bool
 		return false, err
 	}
 	return before != after, nil
+}
+
+// mutationPopulationConflict identifies only the native candidate membership
+// decision. Reader/callback conflicts and existing direct guards are not one.
+type mutationPopulationConflict struct{ error }
+
+func (failure *mutationPopulationConflict) Unwrap() error { return failure.error }
+
+// IsMutationPopulationConflict reports an exact candidate-population verdict
+// returned by Native's membership validator. It deliberately does not search
+// wrapped or joined errors: an unrelated failure must not become deferrable.
+// The original error text and errors.Is(err, ErrConflict) behavior are retained.
+func IsMutationPopulationConflict(err error) bool {
+	_, ok := err.(*mutationPopulationConflict)
+	return ok
 }

@@ -237,6 +237,10 @@ func (tx *BadgerTransaction) lockEntityForWrite(ctx context.Context, kind buffer
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return false, err
 	}
+	if tx.comparisonRead {
+		tx.mu.Unlock()
+		return false, ErrHistoricalReadOnly
+	}
 	// A write the transaction may not make reports that itself.
 	if tx.ensureOperationAllowedLocked(transactionRead) != nil || tx.schemaTransaction || tx.schemaRuntime != nil || tx.acceptedApplication {
 		tx.mu.Unlock()

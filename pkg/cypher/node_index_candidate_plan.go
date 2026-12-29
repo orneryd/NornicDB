@@ -139,7 +139,7 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context,
 	wrapper, transactional := nativeTransactionView(e.storage)
 	account := openReadAccount(ctx)
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
-	if err != nil || !used || !transactional || wrapper.owner == nil {
+	if err != nil || !used || !transactional || !wrapper.certifiesNativeReadCut() {
 		return plan, used, err
 	}
 	// Identity seeks read their IDs at the pinned cut, and equality seeks the

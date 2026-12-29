@@ -632,6 +632,13 @@ func estimateNodeBodyBytes(node *Node, size func(any) int64) int64 {
 	return bytes + estimateEntityPropertyBytes(node.Properties, size) + estimateEntityPropertyBytes(node.EmbedMeta, size)
 }
 
+// EstimateEdgeReadCacheBytes estimates a decoded relationship's resident body,
+// including typed property lists. Like EstimateNodeReadCacheBytes, it is used
+// by an owner retaining an image through a cache, batch or read callback.
+func EstimateEdgeReadCacheBytes(edge *Edge) int64 {
+	return estimateEdgeBodyBytes(edge, util.EstimateCacheValueBytes)
+}
+
 func estimateEdgeBodyBytes(edge *Edge, size func(any) int64) int64 {
 	if edge == nil {
 		return 0

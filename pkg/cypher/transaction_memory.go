@@ -236,14 +236,17 @@ func nonNegativeBytes(n int64) int64 {
 // transactionMemoryTracker is a running transaction's estimate: the bytes
 // its running statement holds and the bytes it reserved from its pools.
 type transactionMemoryTracker struct {
-	// used is what the statement needs, and nothing else changes it: a nested
-	// execution takes it as its mark. held is what the statement could do without
+	// used includes required transient allocations and statement-resident
+	// metadata leases. held is what the statement could do without
 	// (hold); it lives as long as the prepared parts of an execution, not as long as
 	// a nested execution that took it. The limits and reserved are about both (total).
 	used     atomic.Int64
 	held     atomic.Int64
 	reserved atomic.Int64
-	retained int64 // storage-owned bytes between explicit statements; session-owned
+	// statementResident is the part of used released by explicit leases,
+	// rather than by a nested execution resetting its transient mark.
+	statementResident atomic.Int64
+	retained          int64 // storage-owned bytes between explicit statements; session-owned
 	// epoch counts the ends of what held counts: what was held before one is gone
 	// with it, and is not given back a second time. holders are what the executions
 	// hold in this one, and crowded is set once it had to go (letHeldGo). Guarded by
@@ -399,13 +402,15 @@ func (s runningStatement) memoryFailure() error {
 	return nil
 }
 
-// end returns the statement's memory to the pools.
+// end returns the statement's memory to the pools. Serial metadata leases
+// must already be closed before the tracker can be retired or reused.
 func (t *transactionMemoryTracker) end() {
 	t.mu.Lock()
 	wasTracked := t.tracked
 	t.tracked = false
 	reserved := t.reserved.Swap(0)
 	t.used.Store(0)
+	t.statementResident.Store(0)
 	t.nothingHeld()
 	t.retained = 0
 	t.statement = nil
@@ -420,7 +425,8 @@ func (t *transactionMemoryTracker) end() {
 	}
 }
 
-// settleStaged replaces transient statement charges with the storage-owned
+// settleStaged requires serial metadata leases to be closed, then replaces
+// transient statement charges with the storage-owned
 // staged-write estimate. It checks the overlap before releasing transient
 // work, so an explicit transaction cannot hide retained writes between RUNs.
 func (t *transactionMemoryTracker) settleStaged(staged int64) error {
@@ -532,13 +538,13 @@ func (s *memoryScope) knownLists() *transactionMemoryTracker {
 	return s.tracker
 }
 
-// mark is the scope's use now, for releaseSince, without what is held: a set-up may be
-// charged or go at any time, also on another goroutine.
+// mark is the scope's transient use for releaseSince, excluding
+// statement-resident leases and optional prepared state.
 func (s *memoryScope) mark() int64 {
 	if s == nil {
 		return 0
 	}
-	return s.tracker.used.Load()
+	return s.tracker.used.Load() - s.tracker.statementResident.Load()
 }
 
 // releaseSince gives back what the scope took since mark and does not hold.
@@ -731,14 +737,22 @@ func (s *memoryScope) grow(n int64) error {
 // add takes n bytes for an allocation of allocation bytes (n includes the
 // credit an account takes ahead): a limit's error names the allocation.
 func (s *memoryScope) add(n, allocation int64) error {
+	_, err := s.addCharged(n, allocation)
+	return err
+}
+
+// addCharged reports this allocation's exact contribution at the canonical
+// CAS boundary. A refusal after the CAS still owns n bytes; an existing
+// failure or overflow owns none. Other worker accounts may grow concurrently.
+func (s *memoryScope) addCharged(n, allocation int64) (int64, error) {
 	t := s.tracker
 	if err := t.err(); err != nil {
-		return err
+		return 0, err
 	}
 	for {
 		previous := t.used.Load()
 		if held := t.held.Load(); n <= 0 || previous < 0 || n > math.MaxInt64-previous-held {
-			return t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, previous, transactionMemoryMaxSetting))
+			return 0, t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, previous, transactionMemoryMaxSetting))
 		}
 		if t.used.CompareAndSwap(previous, previous+n) {
 			break
@@ -750,12 +764,12 @@ func (s *memoryScope) add(n, allocation int64) error {
 		total = t.total()
 	}
 	if t.limit > 0 && total > t.limit {
-		return t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, total-n, transactionMemoryMaxSetting))
+		return n, t.fail(memoryLimitExceededError(transactionMemoryLimitCode, allocation, t.limit, total-n, transactionMemoryMaxSetting))
 	}
 	if total > t.reserved.Load() {
-		return t.reserve(allocation)
+		return n, t.reserve(allocation)
 	}
-	return nil
+	return n, nil
 }
 
 // give returns n bytes an account took and didn't spend.
@@ -774,6 +788,56 @@ func (s *memoryScope) growRows(rows []pipelineRow) error {
 		total += estimate.bytes(row)
 	}
 	return s.grow(total)
+}
+
+// memoryRetention owns statement metadata that outlives nested executions.
+// Its charge is excluded from mark/releaseSince but uses the same limits and
+// pool reservations as ordinary work. The caller must close every lease after
+// its producers join and before settleStaged, tracker.end or tracker reuse.
+// This component does not install an observer or provide that lifecycle hook.
+//
+// Calls on the same lease are serialized by its owner. Other worker accounts
+// may change the tracker concurrently: addCharged identifies only this lease's
+// allocation at the canonical CAS boundary. Nested cleanup and final close
+// still run after the statement's producers have joined.
+// A zero-value lease tracks nothing; close is idempotent.
+type memoryRetention struct {
+	scope *memoryScope
+	held  int64
+}
+
+func (a *memoryRetention) grow(n int64) error {
+	if a.scope == nil || n <= 0 {
+		return nil
+	}
+	// A refusal after the canonical CAS still owns its charge; an existing
+	// failure or overflow owns none. Never attribute another worker's growth.
+	charged, err := a.scope.addCharged(n, n)
+	a.held += charged
+	a.scope.tracker.statementResident.Add(charged)
+	return err
+}
+
+func (a *memoryRetention) close() {
+	if a.scope == nil || a.held == 0 {
+		return
+	}
+	a.give(a.held)
+}
+
+// give releases a successful allocation owned by this serial lease. It must
+// never release a borrowed value or infer a refund from a failed allocation.
+// The checked bound prevents a stale/double receipt from erasing another charge.
+func (a *memoryRetention) give(n int64) {
+	if a.scope == nil {
+		return
+	}
+	if n < 0 || n > a.held {
+		panic("memory retention release exceeds owned charge")
+	}
+	a.scope.tracker.statementResident.Add(-n)
+	a.scope.give(n)
+	a.held -= n
 }
 
 // memoryAccountChunk is the most credit an account takes ahead at once.

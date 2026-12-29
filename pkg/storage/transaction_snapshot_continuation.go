@@ -25,6 +25,9 @@ func (tx *BadgerTransaction) ResumeAfterIndependentCommit(ctx context.Context) e
 }
 
 func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserveWrites bool) error {
+	if tx.comparisonRead {
+		return ErrHistoricalReadOnly
+	}
 	lifecycleSeq := tx.engine.prefixDrops.seq.Load()
 	var bufferEpoch uint64
 	if tx.engine.writeBehind != nil {
