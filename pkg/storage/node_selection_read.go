@@ -27,6 +27,9 @@ type NodeSelection struct {
 	// every property, an empty one for none; identity, labels and timestamps
 	// are always there. Presence leaves it unused.
 	Properties []string
+	// EstimatedPopulation is the expected scope of a read split into selections.
+	// It only guides cache admission. A zero estimate uses the selection's size.
+	EstimatedPopulation int
 	// Seen remembers, for reads of Presence, the nodes found under Numbers, one
 	// number for each of IDs. Storage is asked only about the nodes it does not
 	// know, or that were written since they were seen or since the read's view.
@@ -295,7 +298,7 @@ func newNodeSelectionRead(b *BadgerEngine, selection NodeSelection, visit func(p
 	return &nodeSelectionRead{
 		engine: b, selection: selection, ids: selection.IDs, presence: selection.Presence, seen: seen,
 		properties: selection.Properties, include: propertyProjectionSet(selection.Properties),
-		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(len(selection.IDs))),
+		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(max(len(selection.IDs), selection.EstimatedPopulation))),
 	}
 }
 

@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+
+	"github.com/dgraph-io/badger/v4"
 )
 
 // nativeAdjacencyReader is one owned physical read cut. Returning the frame
@@ -14,6 +16,7 @@ type nativeAdjacencyReader struct {
 	out, in             adjacencyDirection
 	cachedOut, cachedIn []*Edge
 	view                *badgerReadView
+	point               badger.PointReader
 }
 type adjacencyDirection struct {
 	ids        []EdgeID
@@ -145,7 +148,7 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 				if _, hidden := d.suppressed[id]; hidden {
 					continue
 				}
-				edge, err := b.readIndexedEdgeInTxn(txn, id, edgeGen)
+				edge, err := b.readIndexedEdgeInTxn(txn, &r.point, id, edgeGen, request.EstimatedPopulation)
 				if err != nil {
 					return err
 				}
@@ -235,7 +238,7 @@ func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(prefix []byte, outgoin
 	var edges []*Edge
 	var ids []EdgeID
 	for it.Rewind(); it.Valid(); it.Next() {
-		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(it.Item().KeyCopy(nil))
+		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(it.Item().Key())
 		if !ok {
 			continue
 		}
@@ -258,7 +261,7 @@ func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(prefix []byte, outgoin
 				continue
 			}
 		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
+		edge, err := b.readIndexedEdgeInTxn(txn, &r.point, edgeID, edgeGen, r.request.EstimatedPopulation)
 		if err != nil {
 			return nil, nil, err
 		}

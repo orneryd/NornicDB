@@ -18,6 +18,7 @@ type chainFrontier struct {
 	adjoin    storage.AdjacentEdgeDirection
 	typeEdges map[storage.EntityIdentity][]*storage.Edge
 	revision  uint64
+	pathCount int
 }
 
 func (e *StorageExecutor) chainFrontierReader(ctx context.Context, match *TraversalMatch, paths int, collecting bool) *chainFrontier {
@@ -40,8 +41,8 @@ func (e *StorageExecutor) chainFrontierReader(ctx context.Context, match *Traver
 	default:
 		return nil
 	}
-	return &chainFrontier{ctx: ctx, executor: e, match: match, store: e.getStorage(ctx), adjoin: direction,
-		read: TraversalContext{cancelCtx: ctx, relTypes: r.Types, maxHops: 1,
+	return &chainFrontier{ctx: ctx, executor: e, match: match, store: e.getStorage(ctx), adjoin: direction, pathCount: paths,
+		read: TraversalContext{cancelCtx: ctx, relTypes: r.Types, maxHops: 1, edgePopulation: paths,
 			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match)}}
 }
 
@@ -133,8 +134,9 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 		}
 		edgesBySource[identity] = edges
 	}
+	selection := storage.NodeSelection{IDs: ids, Properties: f.match.endpointProperties, EstimatedPopulation: f.pathCount}
 	if len(ids) != 0 {
-		if _, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties); err != nil {
+		if err := readTraversalNodeImages(f.ctx, f.store, selection, images); err != nil {
 			recordExpressionFailure(f.ctx, err)
 			return 0, false
 		}
@@ -153,7 +155,8 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 			ids = append(ids, id)
 			images[id] = nil
 		}
-		if _, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties); err != nil {
+		selection.IDs = ids
+		if err := readTraversalNodeImages(f.ctx, f.store, selection, images); err != nil {
 			recordExpressionFailure(f.ctx, err)
 			return 0, false
 		}

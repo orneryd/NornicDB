@@ -54,6 +54,7 @@ type TraversalContext struct {
 	minHops          int
 	maxHops          int
 	usedEdges        map[storage.EntityIdentity]bool
+	edgePopulation   int
 	endpointMemo     *traversalEndpointMemo
 	nodeProperties   []string                         // nil requires full entities; otherwise only demanded fields
 	nodeCache        map[storage.NodeID]*storage.Node // Cache for batch-fetched nodes
@@ -189,11 +190,12 @@ func recordAdjacentPopulation(ctx context.Context, request storage.AdjacentEdgeR
 // headers are requested when the statement needs no relationship properties.
 func (e *StorageExecutor) traversalEdges(ctx *TraversalContext, nodeID storage.NodeID, direction storage.AdjacentEdgeDirection) []*storage.Edge {
 	request := storage.AdjacentEdgeRead{
-		Direction:  direction,
-		Node:       nodeID,
-		Types:      ctx.relTypes,
-		Headers:    ctx.relationshipsNeedOnlyHeaders,
-		ProbeFirst: ctx.probeFirst,
+		Direction:           direction,
+		Node:                nodeID,
+		Types:               ctx.relTypes,
+		Headers:             ctx.relationshipsNeedOnlyHeaders,
+		ProbeFirst:          ctx.probeFirst,
+		EstimatedPopulation: ctx.edgePopulation,
 	}
 	if ctx.maxHops == 1 && ctx.endNodeID != "" {
 		other, valid := storage.EntityIdentityFromKey(string(ctx.endNodeID)).NodeLookupID(e.getStorage(ctx.cancelCtx))

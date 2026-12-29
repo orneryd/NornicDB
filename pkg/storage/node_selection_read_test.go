@@ -363,6 +363,19 @@ func TestNodeSelectionKeepsWhatItRead(t *testing.T) {
 		require.Len(t, readSelection(t, database, selection), stored)
 		require.Empty(t, engine.nodeBodyCache)
 	})
+	t.Run("small batches over a large population", func(t *testing.T) {
+		engine, database, selection := open(t)
+		engine.invalidateCachesAfterRestore()
+		engine.nodeCacheMaxEntries = 1
+		selection.IDs = []NodeID{"n0"}
+		require.Equal(t, int64(0), readSelection(t, database, selection)[0].Properties["short"])
+		require.Contains(t, engine.nodeBodyCache, NodeID("docs:n0"))
+		selection.IDs = []NodeID{"n1"}
+		selection.EstimatedPopulation = stored
+		require.Equal(t, int64(1), readSelection(t, database, selection)[0].Properties["short"])
+		require.Contains(t, engine.nodeBodyCache, NodeID("docs:n0"))
+		require.NotContains(t, engine.nodeBodyCache, NodeID("docs:n1"))
+	})
 }
 
 // Beside writers, every read answers from one view: it sees both nodes of a

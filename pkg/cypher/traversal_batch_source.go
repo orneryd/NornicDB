@@ -23,21 +23,24 @@ func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batc
 			}
 		}
 	}
-	return readTraversalNodeImages(ctx, store, ids, images, properties)
+	if err := readTraversalNodeImages(ctx, store, storage.NodeSelection{IDs: ids, Properties: properties}, images); err != nil {
+		return nil, err
+	}
+	return images, nil
 }
 
-func readTraversalNodeImages(ctx context.Context, store storage.Engine, ids []storage.NodeID, images map[storage.NodeID]*storage.Node, properties []string) (map[storage.NodeID]*storage.Node, error) {
+func readTraversalNodeImages(ctx context.Context, store storage.Engine, selection storage.NodeSelection, images map[storage.NodeID]*storage.Node) error {
 	reads := int64(0)
-	err := storage.ReadNodeSelectionThrough(ctx, store, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) error {
+	err := storage.ReadNodeSelectionThrough(ctx, store, selection, func(position int, node *storage.Node) error {
 		reads++
 		if !shouldHideSystemNodes(store) || !isSystemNode(node) {
-			images[ids[position]] = node
+			images[selection.IDs[position]] = node
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(reads, 1)
-	return images, nil
+	return nil
 }

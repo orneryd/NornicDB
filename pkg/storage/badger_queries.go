@@ -1731,6 +1731,7 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 	}
 	var edges []*Edge
 	var cancel bulkReadCancellation
+	var point badger.PointReader
 	visit := func(item *badger.Item, edgeID EdgeID) error {
 		if len(request.Types) > 0 {
 			decided := false
@@ -1756,7 +1757,7 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 			}
 			return nil
 		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
+		edge, err := b.readIndexedEdgeInTxn(txn, &point, edgeID, edgeGen, request.EstimatedPopulation)
 		if err != nil {
 			return err
 		}
@@ -1923,11 +1924,13 @@ func (b *BadgerEngine) adjacentSnapshotHeadersInTxn(ctx context.Context, txn *ba
 // cached one, else its stored record, which is then cached unless the edge
 // cache was written since gen, captured before txn was opened. A missing
 // record returns nil; other read or decode errors are returned.
-func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, edgeID EdgeID, gen uint64) (*Edge, error) {
-	if cached, ok := b.cacheLoadEdgeForRead(edgeID, txn.ReadTs()); ok && b.writeBehind == nil {
-		return cached, nil
+func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, point *badger.PointReader, edgeID EdgeID, gen uint64, estimatedPopulation int) (*Edge, error) {
+	if b.writeBehind == nil {
+		if cached, ok := b.cacheLoadEdgeForRead(edgeID, txn.ReadTs()); ok {
+			return cached, nil
+		}
 	}
-	item, err := txn.Get(edgeKey(edgeID))
+	item, err := point.Get(txn, edgeKey(edgeID))
 	if errors.Is(err, badger.ErrKeyNotFound) {
 		return nil, nil
 	}
@@ -1945,7 +1948,9 @@ func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, edgeID EdgeID, gen 
 	}); err != nil {
 		return nil, err
 	}
-	b.cacheFillEdgeAtVersion(gen, edge, item.Version(), txn.ReadTs())
+	if b.edgeCacheMaxItems <= 0 || estimatedPopulation <= b.edgeCacheMaxItems {
+		b.cacheFillEdgeAtVersion(gen, edge, item.Version(), txn.ReadTs())
+	}
 	return edge, nil
 }
 

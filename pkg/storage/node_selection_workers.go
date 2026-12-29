@@ -434,7 +434,7 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 			hydration = projectionHydration(nodeItemBodyOnly, w.include)
 		}
 		admission := nodeBodyCacheNoAdmit
-		if w.keep || w.admit && w.properties == nil && !w.presence {
+		if w.admit && (w.keep || w.properties == nil && !w.presence) {
 			admission = nodeBodyCacheAdmit
 		}
 		node, err = w.engine.readNodeItemInTxn(w.txn, item, id, hydration, admission, false, nil)
@@ -447,7 +447,7 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 		}
 	} else {
 		node, err = w.engine.readProjectedNodeItemWithScan(w.txn, item, id, w.properties, w.include, nodeBodyDetached, &w.decoder, false)
-		if err == nil && w.keep && item.ExpiresAt() == 0 {
+		if err == nil && w.keep && w.admit && item.ExpiresAt() == 0 {
 			// The cache takes a copy of the selected properties.
 			w.engine.cacheStoreNodeBody(id, item.Version(), node, w.txn.ReadTs(), w.properties)
 			w.markKept(w.txn, item, id)
