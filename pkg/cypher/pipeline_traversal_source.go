@@ -214,13 +214,23 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 					maxBatchEdges = 512
 				}
 			}
+			// Runtime pattern bindings define the projection for this row.
+			// Never use a prior row's endpoint images for a different demand.
+			var memo *traversalEndpointMemo
+			if broadLabel && batchable {
+				memo = e.newTraversalEndpointMemo(ctx)
+				if memo != nil {
+					const broadMemoLimit = 12 << 20
+					memo.left = broadMemoLimit
+				}
+			}
 			var batch []traversalEdgeBatchRow
 			var batchBytes int64
 			flush := func() error {
 				if len(batch) == 0 {
 					return nil
 				}
-				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties, endpointEstimate)
+				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties, endpointEstimate, memo)
 				if err != nil {
 					return err
 				}

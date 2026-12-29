@@ -320,3 +320,26 @@ func TestSmallProjectedOrderWindowPreservesEarlierTies(t *testing.T) {
 		}
 	})
 }
+func TestBroadGroupingReusesProjectedEndpointsBetweenWindows(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := &groupedTraversalSelectionProbe{
+			NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test"),
+			sourceEstimate:   20_000,
+		}
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+		for _, query := range []string{
+			"CREATE (:Source), (:Leaf {bucket:1})",
+			"MATCH (a:Source), (b:Leaf) UNWIND range(1, 1025) AS i CREATE (a)-[:R {qty:i}]->(b)",
+		} {
+			_, err := exec.Execute(ctx, query, nil)
+			require.NoError(t, err)
+		}
+		store.selections, store.typeScans = 0, nil
+		result, err := exec.Execute(ctx, "MATCH (:Source)-[r:R]->(b) RETURN b.bucket AS bucket, sum(r.qty) AS qty, count(r) AS n ORDER BY bucket", nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{int64(1), int64(525825), int64(1025)}}, result.Rows)
+		require.Equal(t, []string{"R"}, store.typeScans)
+		require.Equal(t, 1, store.selections, "the same endpoint projection should answer all three windows")
+	})
+}

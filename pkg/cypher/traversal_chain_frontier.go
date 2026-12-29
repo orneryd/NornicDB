@@ -219,31 +219,9 @@ func (f *chainFrontier) loadWindow(paths []PathResult) (int, bool) {
 		edgesBySource[identity] = edges
 	}
 	selection := storage.NodeSelection{IDs: ids, Properties: f.match.endpointProperties, EstimatedPopulation: f.pathCount}
-	if len(ids) != 0 {
-		if err := readTraversalNodeImages(f.ctx, f.store, selection, images); err != nil {
-			recordExpressionFailure(f.ctx, err)
-			return 0, false
-		}
-	}
-	if reuse && memo.refresh() {
-		for _, id := range ids {
-			if image := images[id]; image != nil {
-				memo.keep(id, image)
-			}
-		}
-	} else if usedMemo {
-		// A publish between the memo hits and the selection could mix two
-		// revisions. Select the whole window from one authoritative read.
-		ids = ids[:0]
-		for id := range images {
-			ids = append(ids, id)
-			images[id] = nil
-		}
-		selection.IDs = ids
-		if err := readTraversalNodeImages(f.ctx, f.store, selection, images); err != nil {
-			recordExpressionFailure(f.ctx, err)
-			return 0, false
-		}
+	if err := fillTraversalNodeWindow(f.ctx, f.store, selection, images, memo, reuse, usedMemo); err != nil {
+		recordExpressionFailure(f.ctx, err)
+		return 0, false
 	}
 	f.match.pinnedByStart, f.match.endpointBatch = edgesBySource, images
 	return end, true

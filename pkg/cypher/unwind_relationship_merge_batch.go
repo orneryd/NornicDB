@@ -77,7 +77,7 @@ func (e *StorageExecutor) executeUnwindRelationshipMergeBatch(
 		}
 		rows = append(rows, row)
 	}
-	prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, plan.matches)
+	prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, plan.matches, false)
 	if err != nil {
 		return nil, true, err
 	}
@@ -407,10 +407,10 @@ type nodeBatchCandidates map[nodeBatchMatchKey]map[string][]*storage.Node
 
 // prefetchBatchNodes is buildRelationshipBatchNodeMatchIndex as a lookup: the rows
 // bind the nodes that they take of it.
-func (e *StorageExecutor) prefetchBatchNodes(ctx context.Context, rows []map[string]interface{}, matches []matchClauseSpec) (index nodeBatchCandidates, unique bool, err error) {
+func (e *StorageExecutor) prefetchBatchNodes(ctx context.Context, rows []map[string]interface{}, matches []matchClauseSpec, lookupOnly bool) (index nodeBatchCandidates, unique bool, err error) {
 	store := e.getStorage(ctx)
 	index, err = lookedUp(ctx, store, func(ctx context.Context) (found nodeBatchCandidates, err error) {
-		found, unique, err = e.buildRelationshipBatchNodeMatchIndex(ctx, store, rows, matches)
+		found, unique, err = e.buildRelationshipBatchNodeMatchIndex(ctx, store, rows, matches, lookupOnly)
 		return found, err
 	}, func(found nodeBatchCandidates, visit func(node *storage.Node)) {
 		for _, values := range found {
@@ -432,7 +432,7 @@ func (e *StorageExecutor) prefetchBatchNodes(ctx context.Context, rows []map[str
 // the batch routes need. Unlike the release, the answer keeps every node the
 // scan found for a value, so the rows of a batch that is not unique read
 // them (executeUnwindRowsWithBatchCandidates) instead of the index again.
-func (e *StorageExecutor) buildRelationshipBatchNodeMatchIndex(ctx context.Context, store storage.Engine, rows []map[string]interface{}, matches []matchClauseSpec) (nodeBatchCandidates, bool, error) {
+func (e *StorageExecutor) buildRelationshipBatchNodeMatchIndex(ctx context.Context, store storage.Engine, rows []map[string]interface{}, matches []matchClauseSpec, lookupOnly bool) (nodeBatchCandidates, bool, error) {
 	index := make(nodeBatchCandidates, len(matches))
 	schema := store.GetSchema()
 	unique := true
@@ -461,6 +461,10 @@ func (e *StorageExecutor) buildRelationshipBatchNodeMatchIndex(ctx context.Conte
 		}
 		unresolved := distinct
 		if indexed {
+			var projection []string
+			if lookupOnly {
+				projection = []string{key.prop}
+			}
 			unresolved = make(map[string]interface{})
 			// resolved backs the one-node lists of the values the index resolves.
 			resolved := make([]*storage.Node, 0, len(distinct))
@@ -476,7 +480,7 @@ func (e *StorageExecutor) buildRelationshipBatchNodeMatchIndex(ctx context.Conte
 					if err := ctx.Err(); err != nil {
 						return nil, false, err
 					}
-					node, err := e.getQueryNode(ctx, store, id)
+					node, err := e.getQueryNode(ctx, store, id, projection)
 					if err == nil && nodeBatchMatchesValue(node, key, value) {
 						matched++
 						found = node
