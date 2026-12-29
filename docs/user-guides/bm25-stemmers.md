@@ -278,6 +278,17 @@ symbol named `Plugin`. The manifest uses `schema_version: 1`, `api_version: 1`,
 and `type: bm25_stemmer`. See the [runtime types and manifest validation](../../pkg/search/stemmer/stemmer.go)
 and the [Snowball packaging command](../../cmd/nornicdb-snowball/package.go).
 
+- A stem depends on its word alone, never on the words beside it, and is always the same.
+  NornicDB remembers the stems of recent words and uses them for the texts and searches
+  that follow. For each text that is read at the same time, with each stemmer, it keeps up
+  to 4 MiB: words and their stems, no texts. The garbage collector frees what is no longer
+  used.
+- A plugin can also export `StemTokens(tokens []string) []string`, as the ones that
+  `nornicdb-snowball` writes do. Servers before v1.5.7 used it instead of `Stem`; later ones
+  use `Stem`. Both have to give the same stems. If they do not, package the plugin
+  again under a new `--version`, so that its keyword indexes are built anew. A word with
+  an empty stem, such as an Arabic vowel mark by itself, needs nothing: a plugin with
+  both forms keeps it in the index as before, one with `Stem` alone leaves it out as before.
 - The selected plugin must be present at startup in
   `NORNICDB_STEMMER_PLUGINS_DIR` or `plugins.stemmers.directory`.
 - The plugin ID is an operator-facing identifier such as `snowball.french`, not

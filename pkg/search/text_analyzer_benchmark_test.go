@@ -32,9 +32,6 @@ func BenchmarkTextAnalyzerStemmerBatch(b *testing.B) {
 		ID:         "bench.batch",
 		Version:    "1.0.0",
 		Digest:     strings.Repeat("f", 64),
-		Stem: func(token string) string {
-			return token
-		},
 		StemTokens: func(tokens []string) []string {
 			return tokens
 		},

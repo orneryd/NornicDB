@@ -6,6 +6,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,13 +19,15 @@ func TestLiveWriteAnalyzesOnlyChangedProperties(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	s.SetFulltextProperties([]string{"title", "body"})
 	index := s.fulltext().(*FulltextIndexV2)
-	index.analyzer = textAnalyzer{stem: func(word string) string {
-		analyzed = append(analyzed, word)
-		return word
-	}}
 	write := func(title, body string, want ...string) {
 		t.Helper()
 		analyzed = nil
+		index.analyzer = newTextAnalyzer(AnalyzerFingerprint{}, func(word string) string { // one that has met no word yet
+			if !slices.Contains(analyzed, word) { // the garbage collector may take what is remembered
+				analyzed = append(analyzed, word)
+			}
+			return word
+		}, false)
 		n := &storage.Node{ID: "doc", Properties: map[string]any{"title": title, "body": body}}
 		require.NoError(t, s.IndexNode(n))
 		require.Equal(t, want, analyzed)
@@ -35,10 +38,10 @@ func TestLiveWriteAnalyzesOnlyChangedProperties(t *testing.T) {
 		require.Equal(t, expected, got)
 		require.Equal(t, livePostings(fresh), livePostings(index))
 	}
-	write("a a б", "б c c", "a", "a", "б", "б", "c", "c")
+	write("a a б", "б c c", "a", "б", "c")
 	write("a a б", "б c c")
-	write("a б б", "б c c", "a", "б", "б")
-	write("б c c", "a б б", "б", "c", "c", "a", "б", "б")
+	write("a б б", "б c c", "a", "б")
+	write("б c c", "a б б", "б", "c", "a")
 }
 
 // BenchmarkLiveBM25FieldSharing writes eight independently named fields. A
