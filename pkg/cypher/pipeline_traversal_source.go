@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -22,7 +23,10 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if !clause.relationship {
 		return nil, false, nil
 	}
-	if !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx) {
+	ordered := !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx)
+	groupedReturn := len(hint.readTail) == 1 && hint.readTail[0].kind == pipelineClauseReturn &&
+		pipelineClauseGroupsSource(ctx, hint.readTail[0])
+	if ordered && !groupedReturn {
 		return nil, false, nil
 	}
 	pattern, where := clause.pattern, clause.where
@@ -44,12 +48,23 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if strings.Contains(where, pathSelectorFunction) || strings.Contains(where, repeatableElementsFunction) {
 		return nil, false, nil
 	}
-	if planPipelineTraversalScan(shape, where, nil).access == traversalSeededAccess {
+	initialPlan := planPipelineTraversalScan(shape, where, nil)
+	if initialPlan.access == traversalSeededAccess {
 		return nil, false, nil
 	}
 	pathVariable := extractPathAssignmentVariable(pattern)
-	predicate := prepareRowPredicate(where)
 	store := e.getStorage(ctx)
+	// A terminal grouping sorts its own output. Only a native type scan
+	// with header-only endpoints benefits from bypassing the ordered plan.
+	metadata, readOnly := statementReadsMetadata(ctx)
+	batchable := groupedReturn && metadata && readOnly && initialPlan.access == traversalTypeScan &&
+		storage.SupportsQueryNodeSelection(store) &&
+		traversalSourceNeedsOnlyHeader(ctx, shape.StartNode, where, hint.readTail, pathVariable) &&
+		traversalSourceNeedsOnlyHeader(ctx, shape.EndNode, where, hint.readTail, pathVariable)
+	if ordered && !batchable {
+		return nil, false, nil
+	}
+	predicate := prepareRowPredicate(where)
 	endpoints := e.newRelationshipEndpointReader(store)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
@@ -120,7 +135,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				current[name] = value
 				return true
 			}
-			emit := func(edge *storage.Edge, startID, endID storage.NodeID) error {
+			emit := func(edge *storage.Edge, startID, endID storage.NodeID, load func(storage.NodeID, []string) (*storage.Node, error)) error {
 				clear(current)
 				for name, value := range row {
 					current[name] = value
@@ -163,6 +178,33 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				}
 				return nil
 			}
+			// A short window shares a native read view without holding user
+			// property values from a whole traversal.
+			batchable := batchable && plan.access == traversalTypeScan
+			const maxBatchEdges, maxBatchBytes = 2048, 512 << 10
+			var batch []traversalEdgeBatchRow
+			var batchBytes int64
+			flush := func() error {
+				if len(batch) == 0 {
+					return nil
+				}
+				images, err := readTraversalBatchEndpoints(ctx, store, batch)
+				if err != nil {
+					return err
+				}
+				loadBatch := func(id storage.NodeID, _ []string) (*storage.Node, error) {
+					return images[id], nil
+				}
+				for _, row := range batch {
+					if err := emit(row.edge, row.start, row.end, loadBatch); err != nil {
+						return err
+					}
+				}
+				clear(batch)
+				batch = batch[:0]
+				batchBytes = 0
+				return nil
+			}
 			err := plan.visitEdges(rowCtx, e, match, func(edge *storage.Edge, start, end storage.NodeID) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -170,8 +212,25 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				if len(match.Relationship.Types) > 0 && !containsString(match.Relationship.Types, edge.Type) || !e.edgeMatchesProps(edge, match.Relationship.Properties) {
 					return nil
 				}
-				return emit(edge, start, end)
+				if !batchable {
+					return emit(edge, start, end, load)
+				}
+				bytes := storage.EstimateEdgeReadCacheBytes(edge)
+				if len(batch) == maxBatchEdges || bytes > maxBatchBytes-batchBytes {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				if bytes > maxBatchBytes {
+					return emit(edge, start, end, load)
+				}
+				batchBytes += bytes
+				batch = append(batch, traversalEdgeBatchRow{edge: edge, start: start, end: end})
+				return nil
 			})
+			if err == nil {
+				err = flush()
+			}
 			if err != nil {
 				if !errors.Is(err, storage.ErrIterationStopped) {
 					recordExpressionFailure(ctx, err)
@@ -191,9 +250,24 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 // (pipelineNodePropertyDemand). A path variable exposes the whole node, so the
 // endpoint keeps every body, as it does when ctx's statement was canceled
 // before the demand was complete.
+func traversalSourceNeedsOnlyHeader(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) bool {
+	properties := traversalSourceProperties(ctx, node, where, tail, pathVariable)
+	return properties != nil && len(properties) == 0
+}
+
 func traversalSourceProperties(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) []string {
 	if pathVariable != "" {
 		return nil
+	}
+	if node.variable == "" && ctx.Err() == nil {
+		// No later expression can address an anonymous endpoint. Only its
+		// inline pattern can demand properties when no path is returned.
+		properties := make([]string, 0, len(node.properties))
+		for name := range node.properties {
+			properties = append(properties, name)
+		}
+		sort.Strings(properties)
+		return properties
 	}
 	properties, complete := pipelineNodePropertyDemand(ctx, node.variable, where, node.properties, tail)
 	if !complete {

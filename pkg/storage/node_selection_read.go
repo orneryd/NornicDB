@@ -3,6 +3,7 @@ package storage
 import (
 	"cmp"
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -64,6 +65,36 @@ var (
 	_ NodeSelectionReader = (*badgerReadSnapshot)(nil)
 	_ NodeSelectionReader = (*namespacedEntityReadSnapshot)(nil)
 )
+
+// SupportsQueryNodeSelection reports whether a native selection preserves
+// this engine's query visibility. Transparent wrappers opt in by returning
+// themselves from QueryNodeSelectionOwner when they forward selections
+// without introducing another visibility decision.
+func SupportsQueryNodeSelection(engine Engine) bool {
+	for {
+		switch e := engine.(type) {
+		case *BadgerEngine:
+			return true
+		case *NamespacedEngine:
+			engine = e.GetInnerEngine()
+		case *WALEngine:
+			engine = e.GetInnerEngine()
+		default:
+			owner, ok := engine.(interface{ QueryNodeSelectionOwner() Engine })
+			next, unwraps := engine.(EngineUnwrapper)
+			// A wrapper that simply embeds a native owner does not gain
+			// its permission to choose a different read method.
+			if !ok || !unwraps || reflect.ValueOf(engine).Kind() != reflect.Pointer || owner.QueryNodeSelectionOwner() != engine {
+				return false
+			}
+			inner := next.GetInnerEngine()
+			if inner == engine {
+				return false
+			}
+			engine = inner
+		}
+	}
+}
 
 // ReadNodeSelectionThrough reads selection through engine, or returns
 // ErrNotImplemented when it has no NodeSelectionReader. Wrapping engines share

@@ -113,6 +113,10 @@ func (t *sizeTrackingEngine) ReadSearchNode(ctx context.Context, id storage.Node
 	return storage.ReadSearchNodeThrough(ctx, t.Engine, id)
 }
 
+// QueryNodeSelectionOwner identifies this wrapper. PassedReads forwards
+// selections to the same underlying engine that supplies its point reads.
+func (t *sizeTrackingEngine) QueryNodeSelectionOwner() storage.Engine { return t }
+
 // RegisterSnapshotReader preserves MVCC lifecycle admission and tracking across
 // size-tracking wrapper boundaries.
 func (t *sizeTrackingEngine) RegisterSnapshotReader(info storage.SnapshotReaderInfo) func() {

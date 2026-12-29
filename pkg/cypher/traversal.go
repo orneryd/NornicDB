@@ -54,6 +54,7 @@ type TraversalContext struct {
 	minHops          int
 	maxHops          int
 	usedEdges        map[storage.EntityIdentity]bool
+	endpointMemo     *traversalEndpointMemo
 	nodeProperties   []string                         // nil requires full entities; otherwise only demanded fields
 	nodeCache        map[storage.NodeID]*storage.Node // Cache for batch-fetched nodes
 	limit            int                              // OPTIMIZATION: Early termination limit (0 = no limit)
@@ -388,8 +389,12 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// direct callers supply the RETURN items themselves.
 	if hint.readTail != nil {
 		matches.UnusedPropertyVariables = e.traversalUnusedPropertyVariablesForTail(ctx, matches, whereClause, hint.readTail)
-		if !matches.IsChained && matches.PathVariable == "" {
-			matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
+		if matches.PathVariable == "" {
+			if matches.IsChained {
+				matches.segmentProperties = traversalChainPropertyDemand(ctx, matches.Segments, whereClause, hint.readTail)
+			} else {
+				matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
+			}
 		}
 	} else {
 		matches.UnusedPropertyVariables = e.unusedPropertyVariablesFor(ctx, pattern, matches, returnItems, whereClause)
@@ -1054,6 +1059,10 @@ type TraversalMatch struct {
 	// endpointProperties is the read-only tail's projection for a single
 	// segment's cached nodes. nil preserves complete entities for unknown
 	// tails, path values, writes and intermediate chain bindings.
+	// The demand is keyed by binding, so it also survives reversal of a
+	// seeded chain. A memo lives only for one materialized segment.
+	segmentProperties  map[string][]string
+	endpointMemo       *traversalEndpointMemo
 	endpointProperties []string
 	// IntermediateNode marks a chained segment whose end node is an
 	// intermediate binding of the chain rather than the pattern's final
@@ -1755,6 +1764,12 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 	for segIdx := completed; segIdx < len(match.Segments); segIdx++ {
 		seg := match.Segments[segIdx]
 		var extendedPaths []PathResult
+		properties := match.segmentProperties[seg.ToNode.variable]
+		var endpointMemo *traversalEndpointMemo
+		if yield == nil && len(currentPaths) >= 32 && properties != nil &&
+			!containsString(properties, "has_embedding") {
+			endpointMemo = e.newTraversalEndpointMemo(ctx)
+		}
 
 		for _, path := range currentPaths {
 			if len(path.Nodes) == 0 {
@@ -1771,6 +1786,8 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 				Relationship:            seg.Relationship,
 				PathVariable:            match.PathVariable,
 				UnusedPropertyVariables: match.UnusedPropertyVariables,
+				endpointProperties:      properties,
+				endpointMemo:            endpointMemo,
 				// Only the final segment's end node is the pattern's endpoint;
 				// every earlier one is an intermediate binding.
 				IntermediateNode: segIdx < len(match.Segments)-1,
@@ -1939,6 +1956,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 	// labels-only fast paths apply to chained patterns too (#1110).
 	ctx.endpointsNeedOnlyExist = traversalEndpointsNeedOnlyExist(match)
 	ctx.nodeProperties = match.endpointProperties
+	ctx.endpointMemo = match.endpointMemo
 	ctx.endpointsNeedOnlyLabels = traversalEndpointsNeedOnlyLabels(match)
 	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(traversalCtx, match)
 	ctx.pinnedRelationship = match.pinnedRelationship
@@ -1990,6 +2008,9 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 		}
 	}
 	nextNode := ctx.nodeCache[nextNodeID]
+	if nextNode == nil && ctx.endpointMemo != nil {
+		nextNode = ctx.endpointMemo.get(ctx.cancelCtx, nextNodeID)
+	}
 	if nextNode == nil {
 		properties := ctx.nodeProperties
 		if ctx.temporalViewport.Enabled() {
@@ -2009,6 +2030,9 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 			return nil, false
 		}
 		ctx.nodeCache[nextNodeID] = nextNode
+		if ctx.endpointMemo != nil {
+			ctx.endpointMemo.keep(nextNodeID, nextNode)
+		}
 	}
 	visible, err := nodeVisibleInTemporalViewport(nextNode, ctx.temporalViewport, ctx.temporalChecker)
 	if err != nil {
