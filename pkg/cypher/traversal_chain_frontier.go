@@ -17,6 +17,7 @@ type chainFrontier struct {
 	read      TraversalContext
 	adjoin    storage.AdjacentEdgeDirection
 	typeEdges map[storage.EntityIdentity][]*storage.Edge
+	packed    *storage.PackedEdgeWindow
 	revision  uint64
 	pathCount int
 }
@@ -46,9 +47,36 @@ func (e *StorageExecutor) chainFrontierReader(ctx context.Context, match *Traver
 			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match)}}
 }
 
-// load shares adjacency and projected endpoints across one fixed segment's
-// window. The existing walker still owns pattern admission and path identity.
+// load discards a packed source before publishing results if a concurrent
+// change made its committed snapshot unsuitable. Only the speculative route
+// is retried; the existing adjacency owner handles the same input window.
 func (f *chainFrontier) load(paths []PathResult) (int, bool) {
+	if f.packed != nil && !f.packedCurrent() {
+		f.closePacked()
+	}
+	consumed, ok := f.loadWindow(paths)
+	if f.packed != nil && ok && !f.packedCurrent() {
+		f.closePacked()
+		return f.loadWindow(paths)
+	}
+	return consumed, ok
+}
+
+func (f *chainFrontier) packedCurrent() bool {
+	revision, valid, err := storage.ReadGraphMutationVersion(f.store)
+	return err == nil && valid && revision == f.revision && f.packed.Available()
+}
+
+func (f *chainFrontier) closePacked() {
+	if f.packed != nil {
+		f.packed.Close()
+		f.packed = nil
+	}
+}
+
+// loadWindow shares adjacency and projected endpoints across one fixed
+// segment's window. The walker still owns pattern and path admission.
+func (f *chainFrontier) loadWindow(paths []PathResult) (int, bool) {
 	f.match.pinnedByStart, f.match.endpointBatch = nil, nil
 	paths = paths[:min(len(paths), chainFrontierPaths)]
 	if len(paths) < 8 {
@@ -73,7 +101,7 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 	// The scan retains one directional cursor for a large frontier. Small and
 	// selective frontiers keep their existing per-source and cache paths.
 	const minWindowPopulation = 4096
-	if f.pathCount >= minWindowPopulation && f.typeEdges == nil && f.adjoin != storage.AdjacentBoth {
+	if f.pathCount >= minWindowPopulation && f.typeEdges == nil && f.packed == nil && f.adjoin != storage.AdjacentBoth {
 		sources := make([]storage.NodeID, 0, len(paths))
 		seen := make(map[storage.NodeID]struct{}, len(paths))
 		for _, path := range paths {
@@ -138,6 +166,13 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 			// next window starts here without repeating earlier expansions.
 			end = index
 			break
+		} else if f.packed != nil {
+			var err error
+			edges, err = f.packed.Source(f.ctx, id)
+			if err != nil {
+				recordExpressionFailure(f.ctx, err)
+				return 0, false
+			}
 		} else if f.typeEdges == nil {
 			edges = f.executor.traversalEdges(&f.read, id, f.adjoin)
 			if getExpressionFailure(f.ctx) != nil {
@@ -218,7 +253,31 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 // a broad frontier can amortize the scan and the retained type can fit.
 func (f *chainFrontier) preload(paths int) bool {
 	const maxEdges, maxBytes = 65536, 16 << 20
-	if paths < 4096 || !f.read.relationshipsNeedOnlyHeaders || len(f.read.relTypes) != 1 || f.adjoin == storage.AdjacentBoth {
+	if paths < 4096 || len(f.read.relTypes) != 1 || f.adjoin == storage.AdjacentBoth {
+		return true
+	}
+	if !f.read.relationshipsNeedOnlyHeaders {
+		if f.match.IntermediateNode {
+			return true
+		}
+		kind := f.read.relTypes[0]
+		count, countErr := f.store.EdgeCountByType(f.ctx, kind)
+		total, totalErr := f.store.EdgeCount(f.ctx)
+		if countErr != nil || count <= 8192 || totalErr != nil || count < total/2 {
+			return true
+		}
+		revision, valid, err := storage.ReadGraphMutationVersion(f.store)
+		if err != nil || !valid {
+			return true
+		}
+		packed, err := storage.OpenPackedEdgeWindow(f.ctx, f.store, storage.AdjacentEdgeRead{
+			Direction: f.adjoin, Types: f.read.relTypes, ReadPolicy: storage.SnapshotEdgeMatch,
+		}, 48<<20)
+		if err != nil {
+			recordExpressionFailure(f.ctx, err)
+			return false
+		}
+		f.packed, f.revision = packed, revision
 		return true
 	}
 	kind := f.read.relTypes[0]

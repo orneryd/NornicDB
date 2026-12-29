@@ -33,21 +33,29 @@ func readAdjacencyWindow(ctx context.Context, engine Engine, request AdjacentEdg
 	case *BadgerEngine:
 		return owner.readAdjacencyWindow(ctx, request, ids, budget, projection)
 	default:
-		wrapper, ok := engine.(interface {
-			// A policy wrapper must expressly own this route. An embedded
-			// forwarding method has no authority to skip a wrapper's reads.
-			AdjacencyWindowOwner() Engine
-			EngineUnwrapper
-		})
-		if !ok || reflect.ValueOf(engine).Kind() != reflect.Pointer || wrapper.AdjacencyWindowOwner() != engine {
-			return nil, nil
-		}
-		inner := wrapper.GetInnerEngine()
-		if inner == engine {
+		inner := adjacencyWindowInner(engine)
+		if inner == nil {
 			return nil, nil
 		}
 		return readAdjacencyWindow(ctx, inner, request, ids, budget, projection)
 	}
+}
+
+// A wrapper must expressly own native adjacency reads. An embedded forwarding
+// method cannot authorize a read that skips its outer policy.
+func adjacencyWindowInner(engine Engine) Engine {
+	wrapper, ok := engine.(interface {
+		AdjacencyWindowOwner() Engine
+		EngineUnwrapper
+	})
+	if !ok || reflect.ValueOf(engine).Kind() != reflect.Pointer || wrapper.AdjacencyWindowOwner() != engine {
+		return nil
+	}
+	inner := wrapper.GetInnerEngine()
+	if inner == engine {
+		return nil
+	}
+	return inner
 }
 
 func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request AdjacentEdgeRead, ids []NodeID, budget int64, projection *NamespacedEngine) (results [][]*Edge, err error) {

@@ -1804,6 +1804,9 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 		if frontier != nil && !frontier.preload(len(currentPaths)) {
 			return nil
 		}
+		if frontier != nil && frontier.packed != nil {
+			defer frontier.closePacked()
+		}
 		windowEnd := 0
 		for index, path := range currentPaths {
 			if frontier != nil && index == windowEnd {
