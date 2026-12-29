@@ -3,8 +3,10 @@ package memory
 
 import (
 	"math"
+	"runtime/debug"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -55,6 +57,101 @@ func TestRetainedCopiesReleasedBeforeAdmission(t *testing.T) {
 			}
 			require.ErrorIs(t, err, ErrLimitExceeded)
 			require.True(t, released.Load(), "another workload was denied while optional data was still installed")
+		})
+	}
+}
+
+// The observer ends when the last registration is given back, and not at its next look.
+func TestRetainedMemoryObserverEndsWithTheLastRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 2 { // and it begins anew
+			first := RegisterRetainedCache(nil, func(Budget) {})
+			second := RegisterRetainedCache(nil, func(Budget) {})
+			start := time.Now()
+			first.Close()
+			observed := func() bool {
+				retainedCaches.Lock()
+				defer retainedCaches.Unlock()
+				return retainedCaches.ended != nil
+			}
+			require.True(t, observed(), "a registration is left")
+			second.Close()
+			second.Close()
+			require.False(t, observed())
+			require.Zero(t, time.Since(start))
+		}
+	}) // which fails while a goroutine is left
+}
+
+// A look at the budget of a policy lets nothing be collected. A refusal does, also that
+// of an optional copy.
+func TestOnlyARefusalReclaimsMemory(t *testing.T) {
+	const limit = 1 << 20
+	for name, refused := range map[string]func(*testing.T, *Policy, *RetainedCache){
+		"a look": nil,
+		"a reservation": func(t *testing.T, policy *Policy, _ *RetainedCache) {
+			_, err := policy.Reserve(1)
+			require.ErrorIs(t, err, ErrLimitExceeded)
+		},
+		"a wire request": func(t *testing.T, policy *Policy, _ *RetainedCache) {
+			_, err := (&Lease{policy: policy}).WireLimit()
+			require.ErrorIs(t, err, ErrLimitExceeded)
+		},
+		"a copy": func(t *testing.T, _ *Policy, cache *RetainedCache) {
+			_, allowed := cache.Admission(0, false)
+			require.False(t, allowed)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			collected := 0
+			policy := NewPolicy(limit, 0, time.Hour, func() (Sample, error) { return Sample{Used: limit}, nil }, time.Now)
+			policy.recovery.reclaim = func() { collected++ }
+			cache := RegisterRetainedCache(policy, func(Budget) {})
+			defer cache.Close()
+			require.NoError(t, policy.Refresh())
+			ReleaseRetainedCaches(policy, 0) // gives the copy up
+			require.NoError(t, policy.Refresh())
+			require.Zero(t, collected, "nothing was refused")
+			if refused != nil {
+				refused(t, policy, cache)
+				require.NoError(t, policy.Refresh())
+				require.Equal(t, 1, collected)
+			}
+		})
+	}
+}
+
+// The runtime's limit refuses a copy first. The application's policy takes note of that
+// if its own memory is short as well.
+func TestACopyRefusedByTheRuntimeReclaimsForTheApplication(t *testing.T) {
+	const limit = 1 << 20
+	for _, test := range []struct {
+		name      string
+		policy    func(sample func() (Sample, error)) *Policy
+		used      int64
+		collected int
+	}{
+		{"both refuse", func(sample func() (Sample, error)) *Policy { return NewPolicy(limit, 0, time.Hour, sample, time.Now) }, limit, 1},
+		{"the application has plenty", func(sample func() (Sample, error)) *Policy { return NewPolicy(limit, 0, time.Hour, sample, time.Now) }, 1, 0},
+		{"no limit for the application", func(sample func() (Sample, error)) *Policy { return NewPolicy(0, 0, time.Hour, sample, time.Now) }, limit, 0},
+		{"no policy", func(func() (Sample, error)) *Policy { return nil }, limit, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			collected := 0
+			policy := test.policy(func() (Sample, error) { return Sample{Used: test.used}, nil })
+			if policy != nil {
+				policy.recovery.reclaim = func() { collected++ }
+			}
+			cache := RegisterRetainedCache(policy, func(Budget) {})
+			defer cache.Close()
+			require.NoError(t, policy.Refresh())
+			defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit)) // less than any process has
+			budget, allowed := cache.Admission(0, false)
+			require.False(t, allowed)
+			require.Equal(t, "runtime", budget.Source)
+			require.Equal(t, test.collected > 0, policy != nil && policy.recovery.pressure)
+			require.NoError(t, policy.Refresh())
+			require.Equal(t, test.collected, collected)
 		})
 	}
 }
