@@ -319,6 +319,22 @@ func (b *BadgerEngine) edgeFrameInTxn(txn kvWriter, namespace string, edge *Edge
 	return b.edgeCompactV2Frame(kvWriterTxn(txn), namespace, edge, startNum, endNum, measure)
 }
 
+// decodeEdgeItem materializes a detached body while the item's bytes are valid.
+func (b *BadgerEngine) decodeEdgeItem(txn *badger.Txn, item *badger.Item, edgeID EdgeID, scan *projectedNodeDecoder) (*Edge, error) {
+	var edge *Edge
+	err := item.Value(func(val []byte) error {
+		var decodeErr error
+		namespace := namespaceForEdgeID(edgeID)
+		if scan == nil {
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID)
+		} else {
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID, compactEdgeProjection{AnyEndpoints: true, scan: scan})
+		}
+		return decodeErr
+	})
+	return edge, err
+}
+
 // decodeEdgeBodyWithID decodes one V2 body in its physical view, resolves its
 // endpoint and property bindings in that view and attaches the supplied edge
 // ID. It rejects any non-V2 body — V2 stores have been fully rewritten by the

@@ -198,6 +198,8 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		defer it.Close()
 		checkTombstones := b.checksIndexTombstones(v)
+		var point badger.PointReader
+		properties := projectedNodeDecoder{b: b, txn: txn, namespace: strings.TrimSuffix(scope, ":"), bindings: make(map[uint64]projectedProperty)}
 		for it.Rewind(); it.Valid(); it.Next() {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -214,7 +216,7 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 			if checkTombstones && hasIndexTombstone(txn, it.Item().KeyCopy(nil)) {
 				continue
 			}
-			edge, err := b.readEdgeInTxn(txn, edgeID)
+			edge, err := b.readEdgeInTxnWithScratch(txn, &point, edgeID, &properties)
 			if err != nil {
 				return err
 			}
@@ -240,20 +242,24 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 
 // readEdgeInTxn decodes one edge record; a missing record is (nil, nil).
 func (b *BadgerEngine) readEdgeInTxn(txn *badger.Txn, edgeID EdgeID) (*Edge, error) {
-	item, err := txn.Get(edgeKey(edgeID))
+	return b.readEdgeInTxnWithScratch(txn, nil, edgeID, nil)
+}
+
+func (b *BadgerEngine) readEdgeInTxnWithScratch(txn *badger.Txn, reader *badger.PointReader, edgeID EdgeID, properties *projectedNodeDecoder) (*Edge, error) {
+	var item *badger.Item
+	var err error
+	if reader == nil {
+		item, err = txn.Get(edgeKey(edgeID))
+	} else {
+		item, err = reader.Get(txn, edgeKey(edgeID))
+	}
 	if errors.Is(err, badger.ErrKeyNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var edge *Edge
-	err = item.Value(func(val []byte) error {
-		var decodeErr error
-		edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), val, edgeID)
-		return decodeErr
-	})
-	return edge, err
+	return b.decodeEdgeItem(txn, item, edgeID, properties)
 }
 
 // storedEdgeBodyVisitor consumes a borrowed body inside Item.Value, or returns

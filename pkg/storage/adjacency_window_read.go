@@ -51,7 +51,7 @@ func readAdjacencyWindow(ctx context.Context, engine Engine, request AdjacentEdg
 }
 
 func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request AdjacentEdgeRead, ids []NodeID, budget int64, projection *NamespacedEngine) (results [][]*Edge, err error) {
-	if len(ids) == 0 || budget <= 0 || request.Node != "" || request.Other != "" || request.Headers || request.ProbeFirst ||
+	if len(ids) == 0 || budget <= 0 || request.Node != "" || request.Other != "" || request.ProbeFirst || (request.Headers && b.visibilityFiltered()) ||
 		request.ReadPolicy != SnapshotEdgeMatch || (request.Direction != AdjacentOutgoing && request.Direction != AdjacentIncoming) {
 		return nil, nil
 	}
@@ -125,6 +125,11 @@ func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request Adjacent
 	})
 	if err != nil {
 		return nil, err
+	}
+	// A suppression can become visible while the window is being read. Let
+	// the ordinary path apply the current policy before any headers escape.
+	if request.Headers && b.visibilityFiltered() {
+		return nil, nil
 	}
 	return results, nil
 }

@@ -29,19 +29,24 @@ func TestAdjacencyWindowPreservesScopeDirectionAndOrder(t *testing.T) {
 	store := NewNamespacedEngine(b, "test")
 	ctx := t.Context()
 	ids := []NodeID{"b", "missing", "a", "c", "a"}
-	for _, direction := range []AdjacentEdgeDirection{AdjacentOutgoing, AdjacentIncoming} {
-		b.invalidateCachesAfterRestore()
-		req := AdjacentEdgeRead{Direction: direction, Types: []string{"R"}}
-		batch, err := ReadAdjacencyWindow(ctx, store, req, ids, 1<<20)
-		require.NoError(t, err)
-		require.Len(t, batch, len(ids))
-		for i, id := range ids {
-			req.Node = id
-			edges, err := store.ReadAdjacentEdges(ctx, req)
+	for _, headers := range []bool{false, true} {
+		for _, direction := range []AdjacentEdgeDirection{AdjacentOutgoing, AdjacentIncoming} {
+			b.invalidateCachesAfterRestore()
+			req := AdjacentEdgeRead{Direction: direction, Types: []string{"R"}, Headers: headers}
+			batch, err := ReadAdjacencyWindow(ctx, store, req, ids, 1<<20)
 			require.NoError(t, err)
-			require.Equal(t, edges, batch[i])
-			for _, edge := range batch[i] {
-				require.Equal(t, "test", edge.Database)
+			require.Len(t, batch, len(ids))
+			for i, id := range ids {
+				req.Node = id
+				edges, err := store.ReadAdjacentEdges(ctx, req)
+				require.NoError(t, err)
+				require.Equal(t, edges, batch[i])
+				for _, edge := range batch[i] {
+					require.Equal(t, "test", edge.Database)
+					if headers {
+						require.Empty(t, edge.Properties)
+					}
+				}
 			}
 		}
 	}
@@ -111,4 +116,30 @@ func TestAdjacencyWindowLeavesPendingWritesWithSingleSourceOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
 	require.Equal(t, EdgeID("pending"), edges[0].ID)
+}
+
+func TestAdjacencyHeaderWindowDefersToVisibilityPolicy(t *testing.T) {
+	b := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	b.writeBehind.Close()
+	store := NewNamespacedEngine(b, "test")
+	seedRelDatabase(t, store, relEdge("link", "x", "y", "R", nil))
+	ctx := t.Context()
+	request := AdjacentEdgeRead{Direction: AdjacentOutgoing, Types: []string{"R"}, Headers: true}
+
+	require.NoError(t, b.SetManualSuppression(ctx, StoredEntityEdgeKind, "test:link", true))
+	window, err := ReadAdjacencyWindow(ctx, store, request, []NodeID{"x"}, 1<<20)
+	require.NoError(t, err)
+	require.Nil(t, window)
+	single := request
+	single.Node = "x"
+	edges, err := store.ReadAdjacentEdges(ctx, single)
+	require.NoError(t, err)
+	require.Empty(t, edges)
+
+	require.NoError(t, b.SetManualSuppression(ctx, StoredEntityEdgeKind, "test:link", false))
+	window, err = ReadAdjacencyWindow(ctx, store, request, []NodeID{"x"}, 1<<20)
+	require.NoError(t, err)
+	require.Len(t, window, 1)
+	require.Len(t, window[0], 1)
+	require.Equal(t, EdgeID("link"), window[0][0].ID)
 }

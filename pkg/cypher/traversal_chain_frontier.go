@@ -73,7 +73,7 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 	// The scan retains one directional cursor for a large frontier. Small and
 	// selective frontiers keep their existing per-source and cache paths.
 	const minWindowPopulation = 4096
-	if f.pathCount >= minWindowPopulation && f.typeEdges == nil && !f.read.relationshipsNeedOnlyHeaders && f.adjoin != storage.AdjacentBoth {
+	if f.pathCount >= minWindowPopulation && f.typeEdges == nil && f.adjoin != storage.AdjacentBoth {
 		sources := make([]storage.NodeID, 0, len(paths))
 		seen := make(map[storage.NodeID]struct{}, len(paths))
 		for _, path := range paths {
@@ -96,6 +96,7 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 		}
 		request := statementAdjacentRead(f.ctx, storage.AdjacentEdgeRead{
 			Direction: f.adjoin, Types: f.read.relTypes, EstimatedPopulation: f.read.edgePopulation,
+			Headers: f.read.relationshipsNeedOnlyHeaders,
 		})
 		results, err := storage.ReadAdjacencyWindow(f.ctx, f.store, request, sources, edgeBudget)
 		if err != nil {

@@ -122,9 +122,18 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			return nil
 		}
 		if request.Headers {
-			edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, outgoing, edgeGen)
+			edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, outgoing, edgeGen, r.adjacencyCursor)
 			if err != nil {
 				return err
+			}
+			if r.namespace != nil {
+				kept := edges[:0]
+				for _, header := range edges {
+					if projected := r.projectWindowEdge(header, true); projected != nil {
+						kept = append(kept, projected)
+					}
+				}
+				edges = kept
 			}
 		} else if !d.hit {
 			prefix := b.incomingIndexPrefixString(nodeID)
@@ -294,19 +303,31 @@ func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(ctx context.Context, p
 		if r.namespace != nil {
 			// Match the physical endpoint and check the scope before rewriting
 			// identities. The window has no pending overlay to apply afterwards.
-			if !attachedAt(edge, r.request.Node, outgoing) || !r.namespace.hasEdgePrefix(edge.ID) {
+			if !attachedAt(edge, r.request.Node, outgoing) {
 				continue
 			}
-			r.physicalBytes += EstimateEdgeReadCacheBytes(edge)
-			var destination *Edge
-			if owned {
-				destination = edge
+			edge = r.projectWindowEdge(edge, owned)
+			if edge == nil {
+				continue
 			}
-			edge = r.namespace.toUserEdge(edge, destination)
 		}
 		edges = append(edges, edge)
 	}
 	return edges, ids, nil
+}
+
+// projectWindowEdge accounts for physical IDs before narrowing them to the
+// user-facing window. A cache body always gets a separate header.
+func (r *nativeAdjacencyReader) projectWindowEdge(edge *Edge, owned bool) *Edge {
+	if !r.namespace.hasEdgePrefix(edge.ID) {
+		return nil
+	}
+	r.physicalBytes += EstimateEdgeReadCacheBytes(edge)
+	var destination *Edge
+	if owned {
+		destination = edge
+	}
+	return r.namespace.toUserEdge(edge, destination)
 }
 
 // attachedAt reports whether edge has nodeID at the end an adjacency read in

@@ -1709,7 +1709,7 @@ func (b *BadgerEngine) adjacentEdgeHeadersCommitted(ctx context.Context, request
 	var edges []*Edge
 	read := func(txn *badger.Txn) error {
 		var err error
-		edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, request.Direction != AdjacentIncoming, edgeGen)
+		edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, request.Direction != AdjacentIncoming, edgeGen, nil)
 		return err
 	}
 	if len(views) > 0 {
@@ -1720,7 +1720,7 @@ func (b *BadgerEngine) adjacentEdgeHeadersCommitted(ctx context.Context, request
 	return edges, runErr
 }
 
-func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *badger.Txn, request AdjacentEdgeRead, outgoing bool, edgeGen uint64) ([]*Edge, error) {
+func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *badger.Txn, request AdjacentEdgeRead, outgoing bool, edgeGen uint64, cursor *badger.Iterator) ([]*Edge, error) {
 	nodeNum, ok := b.idDict.lookupNodeNumID(request.Node)
 	if !ok {
 		return nil, nil
@@ -1798,9 +1798,12 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 			return edges, nil
 		}
 	}
-	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-	defer it.Close()
-	for it.Rewind(); it.Valid(); it.Next() {
+	it := cursor
+	if it == nil {
+		it = txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+	}
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
 		if err := cancel.check(ctx); err != nil {
 			return nil, err
 		}
@@ -1947,17 +1950,8 @@ func (b *BadgerEngine) readIndexedEdgeImage(txn *badger.Txn, point *badger.Point
 	if cached, ok := b.cacheLoadEdgeAtVersion(edgeID, item.Version()); ok {
 		return cached, false, nil
 	}
-	var edge *Edge
-	if err := item.Value(func(val []byte) error {
-		var decodeErr error
-		namespace := namespaceForEdgeID(edgeID)
-		if scan == nil {
-			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID)
-		} else {
-			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID, compactEdgeProjection{AnyEndpoints: true, scan: scan})
-		}
-		return decodeErr
-	}); err != nil {
+	edge, err := b.decodeEdgeItem(txn, item, edgeID, scan)
+	if err != nil {
 		return nil, false, err
 	}
 	if b.edgeCacheMaxItems <= 0 || estimatedPopulation <= b.edgeCacheMaxItems {
