@@ -140,7 +140,7 @@ reported energy covers the full run, not just the query window.
 Use the same script checkout and seed settings for each engine build. Set
 `NORNIC_BIN` to the absolute path of a prebuilt NornicDB executable to keep the
 script from rebuilding it. Give each run an independent benchmark data
-directory. Set `NORNICDB_QUERY_CACHE_SIZE=0` on each NornicDB run to measure
+directory. Set `NORNICDB_QUERY_CACHE_ENABLED=false` on each NornicDB run to measure
 query execution and storage access without reusing complete query results.
 
 ## Files produced by this benchmark
