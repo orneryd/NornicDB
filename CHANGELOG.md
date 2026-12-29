@@ -84,6 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A finished HTTP request no longer stays in memory (N152-1438).** The server keeps short
+  texts of a request, such as its statement in a cache, a name of a property or an open
+  transaction. Each of them held the whole request, with every large parameter in it: 200
+  small statements with a parameter of 5 MB held 954 MiB. The same holds for a text that is
+  kept of a larger JSON document, for example from `apoc.convert.fromJsonMap`.
 - A supported count used directly in `SET`, including through a `WITH` alias,
   is checked when a newer write lock advances the read cut within the same
   statement. A changed count fails the write. This does not establish general

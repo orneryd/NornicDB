@@ -28,8 +28,8 @@
     "sha256": "c9b0f4987a0b88f9b895d553bfaf9e5104bc48f3f78aae2b693981d45b02023f"
   },
   "pkg/convert/json.go:jsonNumbers": {
-    "reason": "Owner: the one JSON number read decision (kind and range of every JSON number, per domain policy); its switch walks lists and maps to reach the json.Number leaves it decides.",
-    "sha256": "eaa71c9ea3c495242bceaf8b30c39849b430fec787757f909ceb04c64840f04e"
+    "reason": "Owner: the one JSON number read decision (kind and range of every JSON number, per domain policy); its switch walks lists and maps to reach the json.Number leaves it decides, and gives each text a place of its own.",
+    "sha256": "d24b7228ce84ce8581b9f455344820363e382440222aa6c7bb5c09f3c17dd3f6"
   },
   "pkg/convert/json_encode.go:any": {
     "reason": "Owner (output): the JSON writer's value dispatch (jsonWriterState.any); an encoder, not an input reader; every FLOAT is written through the one write decision appendJSONFloat. Typed persisted-state metadata spelling is temporarily disabled across dynamic interface values and restored for siblings; this state controls output spelling only, not number acceptance or input normalization. The added save/restore is the reviewed source delta. OrderedJSONMap now delegates ordered object fields to this same output writer and shared cycle tracker; this adds no input-number conversion, and existing numeric float emission stays canonical.",
