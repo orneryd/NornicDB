@@ -69,6 +69,47 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 	reuse := memo.refresh()
 	usedMemo := false
 	end := len(paths)
+	var window map[storage.NodeID][]*storage.Edge
+	// The scan retains one directional cursor for a large frontier. Small and
+	// selective frontiers keep their existing per-source and cache paths.
+	const minWindowPopulation = 4096
+	if f.pathCount >= minWindowPopulation && f.typeEdges == nil && !f.read.relationshipsNeedOnlyHeaders && f.adjoin != storage.AdjacentBoth {
+		sources := make([]storage.NodeID, 0, len(paths))
+		seen := make(map[storage.NodeID]struct{}, len(paths))
+		for _, path := range paths {
+			if len(path.Nodes) == 0 {
+				continue
+			}
+			source := path.Nodes[len(path.Nodes)-1]
+			if source == nil || !f.executor.pipelineNodeMatchesPattern(f.ctx, source, f.match.StartNode) {
+				continue
+			}
+			id, valid := source.Identity().NodeLookupID(f.store)
+			if !valid {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			sources = append(sources, id)
+		}
+		request := statementAdjacentRead(f.ctx, storage.AdjacentEdgeRead{
+			Direction: f.adjoin, Types: f.read.relTypes, EstimatedPopulation: f.read.edgePopulation,
+		})
+		results, err := storage.ReadAdjacencyWindow(f.ctx, f.store, request, sources, edgeBudget)
+		if err != nil {
+			recordExpressionFailure(f.ctx, err)
+			return 0, false
+		}
+		if results != nil {
+			window = make(map[storage.NodeID][]*storage.Edge, len(results))
+			for i, edges := range results {
+				window[sources[i]] = edges
+				recordAdjacentPopulation(f.ctx, request, edges)
+			}
+		}
+	}
 	for index, path := range paths {
 		if f.ctx.Err() != nil {
 			return 0, false
@@ -89,7 +130,14 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 			continue
 		}
 		edges := f.typeEdges[identity]
-		if f.typeEdges == nil {
+		if batch, ok := window[id]; ok {
+			edges = batch
+		} else if window != nil {
+			// The byte limit stopped the shared scan before this source. The
+			// next window starts here without repeating earlier expansions.
+			end = index
+			break
+		} else if f.typeEdges == nil {
 			edges = f.executor.traversalEdges(&f.read, id, f.adjoin)
 			if getExpressionFailure(f.ctx) != nil {
 				return 0, false

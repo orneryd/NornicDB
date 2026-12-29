@@ -17,6 +17,7 @@ type nativeAdjacencyReader struct {
 	cachedOut, cachedIn []*Edge
 	view                *badgerReadView
 	point               badger.PointReader
+	adjacencyCursor     *badger.Iterator // shared across a bounded native read window
 }
 type adjacencyDirection struct {
 	ids        []EdgeID
@@ -129,7 +130,7 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			}
 			if prefix != nil {
 				var err error
-				edges, d.ids, err = r.collectEdgesByIndexPrefix(prefix, outgoing, d)
+				edges, d.ids, err = r.collectEdgesByIndexPrefix(ctx, prefix, outgoing, d)
 				if err != nil {
 					return err
 				}
@@ -229,15 +230,22 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 // adjacency costs one value comparison and no allocation. For one type,
 // ids contains only that type's committed IDs, including decayed edges.
 // Untyped and multi-type reads retain the complete directional list.
-func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(prefix []byte, outgoing bool, d *adjacencyDirection) ([]*Edge, []EdgeID, error) {
+func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(ctx context.Context, prefix []byte, outgoing bool, d *adjacencyDirection) ([]*Edge, []EdgeID, error) {
 	b, txn, nowNanos := r.engine, r.view.txn, DecayScoringTime()
 	edgeGen, v, types := r.edgeGen, r.visibility, r.request.Types
-	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-	defer it.Close()
+	it := r.adjacencyCursor
+	if it == nil {
+		it = txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+	}
 
 	var edges []*Edge
 	var ids []EdgeID
-	for it.Rewind(); it.Valid(); it.Next() {
+	var cancel bulkReadCancellation
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+		if err := cancel.check(ctx); err != nil {
+			return nil, nil, err
+		}
 		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(it.Item().Key())
 		if !ok {
 			continue
