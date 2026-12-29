@@ -18,6 +18,9 @@ type nativeAdjacencyReader struct {
 	view                *badgerReadView
 	point               badger.PointReader
 	adjacencyCursor     *badger.Iterator // shared across a bounded native read window
+	propertyScan        *projectedNodeDecoder
+	namespace           *NamespacedEngine // the immediate projection of a native read window
+	physicalBytes       int64             // window size before trimming the backing strings
 }
 type adjacencyDirection struct {
 	ids        []EdgeID
@@ -177,7 +180,7 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			}
 			edges = visible
 		}
-		if !request.Headers {
+		if !request.Headers && r.namespace == nil {
 			attached := edges[:0]
 			var attachCancel bulkReadCancellation
 			for _, edge := range edges {
@@ -269,7 +272,7 @@ func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(ctx context.Context, p
 				continue
 			}
 		}
-		edge, err := b.readIndexedEdgeInTxn(txn, &r.point, edgeID, edgeGen, r.request.EstimatedPopulation)
+		edge, owned, err := b.readIndexedEdgeImage(txn, &r.point, edgeID, edgeGen, r.request.EstimatedPopulation, r.propertyScan)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -287,6 +290,19 @@ func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(ctx context.Context, p
 				continue
 			}
 			return []*Edge{edge}, nil, nil
+		}
+		if r.namespace != nil {
+			// Match the physical endpoint and check the scope before rewriting
+			// identities. The window has no pending overlay to apply afterwards.
+			if !attachedAt(edge, r.request.Node, outgoing) || !r.namespace.hasEdgePrefix(edge.ID) {
+				continue
+			}
+			r.physicalBytes += EstimateEdgeReadCacheBytes(edge)
+			var destination *Edge
+			if owned {
+				destination = edge
+			}
+			edge = r.namespace.toUserEdge(edge, destination)
 		}
 		edges = append(edges, edge)
 	}

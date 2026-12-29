@@ -9,23 +9,29 @@ import (
 // retained edge bytes. An oversized first source is returned on its own. A
 // nil window means the engine needs its ordinary single-source read path.
 func ReadAdjacencyWindow(ctx context.Context, engine Engine, request AdjacentEdgeRead, ids []NodeID, budget int64) ([][]*Edge, error) {
+	return readAdjacencyWindow(ctx, engine, request, ids, budget, nil)
+}
+
+// projection is the view immediately outside engine. Carry it down to the
+// native reader so freshly decoded edges can be converted in place.
+func readAdjacencyWindow(ctx context.Context, engine Engine, request AdjacentEdgeRead, ids []NodeID, budget int64, projection *NamespacedEngine) ([][]*Edge, error) {
 	switch owner := engine.(type) {
 	case *NamespacedEngine:
-		edges, err := ReadAdjacencyWindow(ctx, owner.inner, request, qualifiedNodeIDs(owner.scope, ids), budget)
-		if err != nil || edges == nil {
+		edges, err := readAdjacencyWindow(ctx, owner.inner, request, qualifiedNodeIDs(owner.scope, ids), budget, owner)
+		if err != nil || edges == nil || projection == nil {
 			return edges, err
 		}
 		for i := range edges {
-			edges[i], err = owner.toUserEdgesInNamespace(ctx, edges[i], false, false)
+			edges[i], err = projection.toUserEdgesInNamespace(ctx, edges[i], false, false)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return edges, nil
 	case *WALEngine:
-		return ReadAdjacencyWindow(ctx, owner.engine, request, ids, budget)
+		return readAdjacencyWindow(ctx, owner.engine, request, ids, budget, projection)
 	case *BadgerEngine:
-		return owner.readAdjacencyWindow(ctx, request, ids, budget)
+		return owner.readAdjacencyWindow(ctx, request, ids, budget, projection)
 	default:
 		wrapper, ok := engine.(interface {
 			// A policy wrapper must expressly own this route. An embedded
@@ -40,11 +46,11 @@ func ReadAdjacencyWindow(ctx context.Context, engine Engine, request AdjacentEdg
 		if inner == engine {
 			return nil, nil
 		}
-		return ReadAdjacencyWindow(ctx, inner, request, ids, budget)
+		return readAdjacencyWindow(ctx, inner, request, ids, budget, projection)
 	}
 }
 
-func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request AdjacentEdgeRead, ids []NodeID, budget int64) (results [][]*Edge, err error) {
+func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request AdjacentEdgeRead, ids []NodeID, budget int64, projection *NamespacedEngine) (results [][]*Edge, err error) {
 	if len(ids) == 0 || budget <= 0 || request.Node != "" || request.Other != "" || request.Headers || request.ProbeFirst ||
 		request.ReadPolicy != SnapshotEdgeMatch || (request.Direction != AdjacentOutgoing && request.Direction != AdjacentIncoming) {
 		return nil, nil
@@ -78,7 +84,11 @@ func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request Adjacent
 	err = recoverBadgerClosedPanic(func() error {
 		cursor := view.txn.NewIterator(badgerPrefixIteratorOptions([]byte{family}))
 		defer cursor.Close()
-		reader := nativeAdjacencyReader{engine: b, visibility: visibleRead, view: view, adjGen: adjGen, edgeGen: edgeGen, adjacencyCursor: cursor}
+		properties := projectedNodeDecoder{b: b, txn: view.txn, namespace: scope, bindings: make(map[uint64]projectedProperty)}
+		reader := nativeAdjacencyReader{
+			engine: b, visibility: visibleRead, view: view, adjGen: adjGen, edgeGen: edgeGen,
+			adjacencyCursor: cursor, propertyScan: &properties, namespace: projection,
+		}
 		side := &reader.in
 		if outgoing {
 			side = &reader.out
@@ -91,12 +101,17 @@ func (b *BadgerEngine) readAdjacencyWindow(ctx context.Context, request Adjacent
 			request.Node = id
 			reader.request = request
 			*side = adjacencyDirection{}
+			reader.physicalBytes = 0
 			edges, err := reader.read(ctx, outgoing)
 			if err != nil {
 				return err
 			}
-			for _, edge := range edges {
-				budget -= EstimateEdgeReadCacheBytes(edge)
+			if projection != nil {
+				budget -= reader.physicalBytes
+			} else {
+				for _, edge := range edges {
+					budget -= EstimateEdgeReadCacheBytes(edge)
+				}
 			}
 			if budget < 0 && len(results) != 0 {
 				break

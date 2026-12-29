@@ -47,6 +47,31 @@ func TestAdjacencyWindowPreservesScopeDirectionAndOrder(t *testing.T) {
 	}
 
 	req := AdjacentEdgeRead{Direction: AdjacentOutgoing, Types: []string{"R"}}
+	for run, estimate := range []int{b.edgeCacheMaxItems + 1, 0, 0} {
+		if run < 2 {
+			b.invalidateCachesAfterRestore()
+		}
+		req.EstimatedPopulation = estimate
+		edges, err := ReadAdjacencyWindow(ctx, store, req, []NodeID{"a"}, 1<<20)
+		require.NoError(t, err)
+		require.Len(t, edges, 1)
+		require.Len(t, edges[0], 2)
+		var seenCost bool
+		for _, edge := range edges[0] {
+			require.Equal(t, "test", edge.Database)
+			require.Equal(t, NodeID("a"), edge.StartNode)
+			if edge.ID == EdgeID("ab") {
+				require.Equal(t, int64(17), edge.Properties["cost"])
+				seenCost = true
+			}
+		}
+		require.True(t, seenCost)
+		physical, err := b.GetEdge(ctx, "test:ab")
+		require.NoError(t, err)
+		require.Equal(t, EdgeID("test:ab"), physical.ID)
+		require.Equal(t, NodeID("test:a"), physical.StartNode)
+		require.Equal(t, NodeID("test:b"), physical.EndNode)
+	}
 	batch, err := ReadAdjacencyWindow(ctx, store, req, []NodeID{"a", "c"}, 1)
 	require.NoError(t, err)
 	require.Len(t, batch, 1)

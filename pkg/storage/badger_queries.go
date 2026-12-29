@@ -1925,33 +1925,45 @@ func (b *BadgerEngine) adjacentSnapshotHeadersInTxn(ctx context.Context, txn *ba
 // cache was written since gen, captured before txn was opened. A missing
 // record returns nil; other read or decode errors are returned.
 func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, point *badger.PointReader, edgeID EdgeID, gen uint64, estimatedPopulation int) (*Edge, error) {
+	edge, _, err := b.readIndexedEdgeImage(txn, point, edgeID, gen, estimatedPopulation, nil)
+	return edge, err
+}
+
+// readIndexedEdgeImage returns ownership only for a newly decoded body. Cache
+// hits are shared and a cache fill stores a separate copy of the owned body.
+func (b *BadgerEngine) readIndexedEdgeImage(txn *badger.Txn, point *badger.PointReader, edgeID EdgeID, gen uint64, estimatedPopulation int, scan *projectedNodeDecoder) (*Edge, bool, error) {
 	if b.writeBehind == nil {
 		if cached, ok := b.cacheLoadEdgeForRead(edgeID, txn.ReadTs()); ok {
-			return cached, nil
+			return cached, false, nil
 		}
 	}
 	item, err := point.Get(txn, edgeKey(edgeID))
 	if errors.Is(err, badger.ErrKeyNotFound) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if cached, ok := b.cacheLoadEdgeAtVersion(edgeID, item.Version()); ok {
-		return cached, nil
+		return cached, false, nil
 	}
 	var edge *Edge
 	if err := item.Value(func(val []byte) error {
 		var decodeErr error
-		edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), val, edgeID)
+		namespace := namespaceForEdgeID(edgeID)
+		if scan == nil {
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID)
+		} else {
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespace, val, edgeID, compactEdgeProjection{AnyEndpoints: true, scan: scan})
+		}
 		return decodeErr
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if b.edgeCacheMaxItems <= 0 || estimatedPopulation <= b.edgeCacheMaxItems {
 		b.cacheFillEdgeAtVersion(gen, edge, item.Version(), txn.ReadTs())
 	}
-	return edge, nil
+	return edge, true, nil
 }
 
 // readAdjacentEdgesBetween answers a between request: the relationships

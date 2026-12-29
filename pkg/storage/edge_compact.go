@@ -228,7 +228,10 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		if !selection.AnyEndpoints && (startNum != selection.Start || endNum != selection.End) {
 			return nil, startNum, endNum, nil
 		}
-		include, exclude, scan = selection.Include, selection.Exclude, selection.scan
+		include, exclude = selection.Include, selection.Exclude
+		if selection.scan != nil && (selection.scan.checked || selection.scan.namespace == namespace) {
+			scan = selection.scan
+		}
 		if include != nil && len(include) == 0 && (scan == nil || !scan.checked) {
 			return edge, startNum, endNum, nil
 		}
@@ -238,7 +241,7 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}
-	} else if len(projection) == 0 {
+	} else if len(projection) == 0 || projection[0].scan != nil {
 		props = map[string]any{}
 	}
 	edge.Properties = props
