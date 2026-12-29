@@ -65,6 +65,7 @@ func ReadSearchNodeThrough(ctx context.Context, engine Engine, id NodeID) (*Node
 
 func detachSearchChunks(node *Node) (*Node, ChunkVectorObservation, error) {
 	chunks := ChunkVectorObservation{chunks: node.ChunkEmbeddings}
+	node.EmbedMeta = EmbedMetaWithoutVectors(node)
 	node.ChunkEmbeddings = nil
 	return node, chunks, nil
 }

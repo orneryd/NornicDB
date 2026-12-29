@@ -235,6 +235,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the stored node are now checked before each request to the provider.
 - A node whose embedding had failed was given up when its database with a store of its own
   was stopped before the next attempt. It is now embedded after the start.
+- **A search hit is read without its stored vectors on a server, too (N152-1418).** The layer
+  that a server puts around every database did not pass on that the store can read a node
+  without its vectors. So `db.retrieve`, `db.rretrieve`, their pages, POST /nornicdb/search,
+  the gRPC and GraphQL search and MCP `discover` read every hit with all of them, one after
+  the other: 100 hits with 400 vectors each took 4 s instead of 8 ms. The first page of a
+  grouped search read every node of the database that way and could end with "result stream
+  capacity exceeded". The same holds for a server in a cluster and for a user with limited
+  rights. Some answers change with it:
+  - `has_embedding` of a hit is now what MATCH says of the same node. It was false for vectors
+    stored within the node without a number of chunks, and true for an embedding whose first
+    chunk is empty but which states a number.
+  - A damaged stored embedding no longer ends a search for whole nodes with an error; the hit
+    is returned. The damage still shows when the search index is built, that of the metadata
+    also in MATCH and in a search with `matches: false` that returns single properties.
+  - A page by ID or by group no longer lists nodes that are hidden or have faded, so its totals
+    can be smaller.
+  - In a cluster, results now count as accesses for the ON ACCESS rules of a promotion policy,
+    so the scores that depend on them can change there.
 - Nodes with an excluded label were embedded after a node had failed and a scan had found
   that one again.
 - A regeneration by a caller held up the queue for about half a minute if it met a node

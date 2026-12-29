@@ -848,18 +848,16 @@ func mergeWriteBehindEntities[T any, K comparable](committed, overlay []*T, touc
 	return out
 }
 
-// copyNodeForStrippedRead keeps the presence of inline chunks when a
-// whole query row or a projection naming has_embedding drops the vectors.
-// Direct storage writes can omit the count. Only the detached result may
-// gain metadata, never the stored body or its cached image.
+// copyNodeForStrippedRead keeps the number of inline chunks when a
+// whole query row or a projection naming has_embedding drops the vectors
+// (EmbedMetaWithoutVectors). Only the detached result may gain metadata, never
+// the stored body or its cached image.
 func copyNodeForStrippedRead(node *Node, properties []string) *Node {
 	result := copyNodeWithoutEmbeddings(node)
-	if node != nil && len(node.ChunkEmbeddings) > 0 && node.HasChunkEmbeddings() &&
-		!result.HasChunkEmbeddings() && (properties == nil || slices.Contains(properties, hasEmbeddingProperty)) {
-		if result.EmbedMeta == nil {
-			result.EmbedMeta = make(map[string]any, 1)
-		}
-		result.EmbedMeta["chunk_count"] = len(node.ChunkEmbeddings)
+	if node != nil && len(node.ChunkEmbeddings) > 0 && (properties == nil || slices.Contains(properties, hasEmbeddingProperty)) {
+		result.ChunkEmbeddings = node.ChunkEmbeddings
+		result.EmbedMeta = EmbedMetaWithoutVectors(result)
+		result.ChunkEmbeddings = nil
 	}
 	return result
 }

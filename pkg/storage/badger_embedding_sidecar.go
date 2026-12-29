@@ -413,7 +413,9 @@ func (b *BadgerEngine) GetNodeEmbeddingMeta(ctx context.Context, id NodeID) (map
 			if state.deleted {
 				return ErrNotFound
 			}
-			meta = copyNode(state.node).EmbedMeta
+			if counted := EmbedMetaWithoutVectors(state.node); counted != nil {
+				meta = ownedEntries(nil, counted)
+			}
 			return nil
 		}
 		item, err := txn.Get(nodeKey(id))
@@ -429,15 +431,11 @@ func (b *BadgerEngine) GetNodeEmbeddingMeta(ctx context.Context, id NodeID) (map
 			if err != nil {
 				return err
 			}
-			sidecarMeta, fresh, err := b.freshEmbeddingSidecarMeta(embeddingRecordReader{txn: txn}, node, id)
+			node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, id, false)
 			if err != nil {
 				return err
 			}
-			if fresh {
-				meta = sidecarMeta
-			} else {
-				meta = node.EmbedMeta
-			}
+			meta = EmbedMetaWithoutVectors(node)
 			return nil
 		})
 	})

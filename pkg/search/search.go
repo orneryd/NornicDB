@@ -6417,17 +6417,29 @@ func (s *Service) adaptiveBM25Search(
 	filter := func(results []indexResult) ([]indexResult, error) {
 		if scope != nil && !scopedScoring {
 			admitted := results[:0]
-			for _, hit := range results {
-				document, found := documents[hit.ID]
-				if !found {
-					continue
+			for batch := range slices.Chunk(results, visibleCorpusReadBatch) {
+				var ids []storage.NodeID
+				for _, hit := range batch {
+					if _, found := documents[hit.ID]; found {
+						ids = append(ids, storage.NodeID(hit.ID))
+					}
 				}
-				node, err := ReadHit(ctx, storage.NodeID(hit.ID), scope.engine.GetNode)
+				read, err := scope.checkedNodes(ctx, ids, func(storage.NodeID) bool { return false })
 				if err != nil {
 					return nil, err
 				}
-				if node != nil && document == s.extractSearchableText(node) {
-					admitted = append(admitted, hit)
+				for _, hit := range batch {
+					document, found := documents[hit.ID]
+					if !found {
+						continue
+					}
+					node, err := read(storage.NodeID(hit.ID))
+					if err != nil {
+						return nil, err
+					}
+					if node != nil && document == s.extractSearchableText(node) {
+						admitted = append(admitted, hit)
+					}
 				}
 			}
 			results = admitted

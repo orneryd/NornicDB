@@ -410,13 +410,58 @@ func (g *fineGrainedGraph) BatchGetNodes(ctx context.Context, ids []storage.Node
 	if err != nil {
 		return nil, err
 	}
+	return g.visibleNodesByID(nodes), nil
+}
+
+// visibleNodesByID is visibleNode for each of nodes, without those that the user may not see.
+func (g *fineGrainedGraph) visibleNodesByID(nodes map[storage.NodeID]*storage.Node) map[storage.NodeID]*storage.Node {
 	visible := make(map[storage.NodeID]*storage.Node, len(nodes))
 	for id, node := range nodes {
 		if projected := g.visibleNode(node); projected != nil {
 			visible[id] = projected
 		}
 	}
-	return visible, nil
+	return visible
+}
+
+// GetNodeWithoutEmbeddings is GetNode without reading the node's vectors.
+func (g *fineGrainedGraph) GetNodeWithoutEmbeddings(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	node, err := storage.PassedReads{Engine: g.engine}.GetNodeWithoutEmbeddings(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if visible := g.visibleNode(node); visible != nil {
+		return visible, nil
+	}
+	return nil, storage.ErrNotFound
+}
+
+// BatchGetNodesWithoutEmbeddings is BatchGetNodes without reading the nodes' vectors.
+func (g *fineGrainedGraph) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	nodes, err := storage.PassedReads{Engine: g.engine}.BatchGetNodesWithoutEmbeddings(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return g.visibleNodesByID(nodes), nil
+}
+
+// BatchGetNodesWithoutEmbeddingsSupported reports what the store beneath can do.
+func (g *fineGrainedGraph) BatchGetNodesWithoutEmbeddingsSupported() bool {
+	return storage.PassedReads{Engine: g.engine}.BatchGetNodesWithoutEmbeddingsSupported()
+}
+
+// GetNodeEmbeddingMeta returns the metadata of a node's embedding as the user sees it on the
+// node. Both are of one read: the metadata of a second one could belong to a node that has
+// been hidden meanwhile.
+func (g *fineGrainedGraph) GetNodeEmbeddingMeta(ctx context.Context, id storage.NodeID) (map[string]any, error) {
+	node, err := storage.PassedReads{Engine: g.engine}.GetQueryNode(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if visible := g.visibleNode(node); visible != nil {
+		return storage.EmbedMetaWithoutVectors(visible), nil
+	}
+	return nil, storage.ErrNotFound
 }
 
 // StreamNodesByLabelProjected keeps MATCH and LIMIT on the caller's snapshot.

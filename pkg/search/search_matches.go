@@ -252,7 +252,7 @@ func chunkSpansFromMeta(node *storage.Node, meta map[string]any, opts *embedding
 		return spans
 	}
 	chunks := managedChunkTexts(meta)
-	if len(chunks) == 0 || len(chunks) != embeddingutil.ChunkCount(meta) {
+	if len(chunks) == 0 || len(chunks) != storage.EmbeddedChunkCount(node.ChunkEmbeddings, meta) {
 		return []embeddingutil.ChunkSpan{}
 	}
 	if spans := embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts).ChunkSpans(chunks); spans != nil {

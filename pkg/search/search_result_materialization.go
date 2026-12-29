@@ -279,8 +279,7 @@ func searchResultFromNode(id string, node *storage.Node, projection resultProper
 		// large excluded properties behind. Retain metadata without either payload.
 		metadata := *node
 		metadata.Properties = nil
-		metadata.ChunkEmbeddings = nil
-		metadata.NamedEmbeddings = nil
+		metadata.DropVectors()
 		result.sourceNode = &metadata
 	}
 	if t, ok := node.Properties["type"].(string); ok {
@@ -324,8 +323,7 @@ func (result SearchResult) MaterializedNode(database ...string) *storage.Node {
 	}
 	node.Labels = result.Labels
 	node.Properties = result.Properties
-	node.ChunkEmbeddings = nil
-	node.NamedEmbeddings = nil
+	node.DropVectors()
 	return storage.CopyNode(&node)
 }
 
@@ -349,7 +347,7 @@ func (r *SearchResponse) MaterializedNodes(ctx context.Context, database string)
 		case r.ownsNodes && result.sourceNode != nil:
 			node := result.sourceNode
 			node.ID, node.Labels, node.Properties = result.NodeID, result.Labels, result.Properties
-			node.ChunkEmbeddings, node.NamedEmbeddings = nil, nil
+			node.DropVectors()
 			nodes[index] = node
 		default:
 			nodes[index] = result.MaterializedNode(database)

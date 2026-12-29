@@ -39,7 +39,7 @@ func TestSizeTrackingEngine_GetQueryNode(t *testing.T) {
 	require.Equal(t, "t", node.Properties["title"])
 	require.True(t, node.HasChunkEmbeddings())
 
-	wrapped := &sizeTrackingEngine{Engine: &fullReadOnlyEngine{Engine: store}}
+	wrapped := &sizeTrackingEngine{PassedReads: storage.PassedReads{Engine: &fullReadOnlyEngine{Engine: store}}}
 	node, err = wrapped.GetQueryNode(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, chunks, node.ChunkEmbeddings)

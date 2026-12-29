@@ -157,7 +157,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 			}
 			var err error
-			nodes, err = ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
+			nodes, err = scope.readNodes(ctx, nodeIDs, false)
 			if err != nil {
 				return nil, err
 			}

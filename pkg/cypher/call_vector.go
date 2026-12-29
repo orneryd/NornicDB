@@ -137,8 +137,7 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 			// Scoring owns this detached image from its original read view.
 			// Project that same image for rows; never reread a newer snapshot.
 			if metadataRows && hit.node != nil {
-				hit.node.NamedEmbeddings = nil
-				hit.node.ChunkEmbeddings = nil
+				hit.node.DropVectors()
 			}
 			result.Rows = append(result.Rows, []interface{}{hit.node, hit.score})
 		}

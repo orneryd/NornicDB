@@ -422,7 +422,7 @@ func (h *historicalReadEngine) historicalNodeAtInTxn(ctx context.Context, txn *b
 		}
 		// A historical read has no vectors, and the detached image owns the
 		// labels, properties and metadata it returns.
-		return copyNodeWithoutEmbeddings(node), nil
+		return copyNodeForStrippedRead(node, projection), nil
 	case errors.Is(err, ErrNotVisibleAtSnapshot):
 		return nil, h.belowFloor(txn, prefixMVCCNode, numID, haveNumID)
 	case errors.Is(err, ErrNotFound):

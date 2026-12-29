@@ -19,10 +19,9 @@ import (
 
 type blockingContinuationEngine struct {
 	storage.Engine
-	streamer storage.StreamingEngine
-	started  chan struct{}
-	resume   chan struct{}
-	once     sync.Once
+	started chan struct{}
+	resume  chan struct{}
+	once    sync.Once
 }
 
 type nonStreamingContinuationEngine struct {
@@ -44,48 +43,25 @@ func (e *projectedContinuationEngine) GraphMutationVersion() (uint64, bool) {
 	return e.Engine.(storage.GraphMutationVersionProvider).GraphMutationVersion()
 }
 
-func (e *projectedContinuationEngine) StreamNodesByPrefixProjected(ctx context.Context, prefix string, properties []string, visit func(*storage.Node) error) error {
+func (e *projectedContinuationEngine) StreamNodesWithOptions(ctx context.Context, options storage.StreamNodesOptions, visit func(*storage.Node) error) error {
 	e.calls++
-	e.prefixes = append(e.prefixes, prefix)
-	e.properties = append([]string(nil), properties...)
-	return storage.StreamNodesWithFallback(ctx, e.Engine, 1000, func(node *storage.Node) error {
-		if !strings.HasPrefix(string(node.ID), prefix) {
-			return nil
-		}
-		if properties == nil {
-			return visit(node)
-		}
-		projected := *node
-		projected.Properties = make(map[string]any, len(properties))
-		for _, property := range properties {
-			if value, ok := node.Properties[property]; ok {
-				projected.Properties[property] = value
-			}
-		}
-		return visit(&projected)
-	})
+	e.prefixes = append(e.prefixes, options.Prefix)
+	e.properties = append([]string(nil), options.Projection...)
+	return e.Engine.StreamNodesWithOptions(ctx, options, visit)
 }
 
 func (e *blockingContinuationEngine) GraphMutationVersion() (uint64, bool) {
 	return e.Engine.(storage.GraphMutationVersionProvider).GraphMutationVersion()
 }
 
-func (e *blockingContinuationEngine) StreamNodes(ctx context.Context, fn func(*storage.Node) error) error {
-	return e.streamer.StreamNodes(ctx, func(node *storage.Node) error {
+func (e *blockingContinuationEngine) StreamNodesWithOptions(ctx context.Context, options storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	return e.Engine.StreamNodesWithOptions(ctx, options, func(node *storage.Node) error {
 		e.once.Do(func() {
 			close(e.started)
 			<-e.resume
 		})
-		return fn(node)
+		return visit(node)
 	})
-}
-
-func (e *blockingContinuationEngine) StreamEdges(ctx context.Context, fn func(*storage.Edge) error) error {
-	return e.streamer.StreamEdges(ctx, fn)
-}
-
-func (e *blockingContinuationEngine) StreamNodeChunks(ctx context.Context, chunkSize int, fn func([]*storage.Node) error) error {
-	return e.streamer.StreamNodeChunks(ctx, chunkSize, fn)
 }
 
 func TestSearchTextContinuationExpandsWithoutReembedding(t *testing.T) {
@@ -1540,8 +1516,7 @@ func TestSearchTextContinuationIDModeRejectsMutationDuringBuild(t *testing.T) {
 	_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "node-a", Labels: []string{"Document"}})
 	require.NoError(t, err)
 	blocking := &blockingContinuationEngine{
-		Engine: engine, streamer: engine,
-		started: make(chan struct{}), resume: make(chan struct{}),
+		Engine: engine, started: make(chan struct{}), resume: make(chan struct{}),
 	}
 	service := NewService(blocking, DefaultVectorDimensions, nil)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })

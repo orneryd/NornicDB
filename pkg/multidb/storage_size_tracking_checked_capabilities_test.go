@@ -23,7 +23,7 @@ func TestSizeTrackingEngineReportsCompositeCapabilityFailure(t *testing.T) {
 		}
 		return engine, nil
 	})
-	wrapped := &sizeTrackingEngine{Engine: composite}
+	wrapped := &sizeTrackingEngine{PassedReads: storage.PassedReads{Engine: composite}}
 	_, err := storage.ReadNamespaces(wrapped)
 	require.ErrorIs(t, err, accessErr)
 	_, err = storage.ReadLifecycleStatus(wrapped)
