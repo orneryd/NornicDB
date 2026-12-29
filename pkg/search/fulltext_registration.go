@@ -148,3 +148,13 @@ func (o *fulltextDocumentOwner) dropUnprepared(projection *fulltextDocumentProje
 	}
 	o.changes.Unlock()
 }
+
+// EndUndeclaredFulltextDocuments follows a change of the declared indexes: the corpora of
+// those that are gone end, without waiting for the next question.
+func (s *Service) EndUndeclaredFulltextDocuments() {
+	if o := s.knownDocumentOwner(); o != nil {
+		o.changes.Lock()
+		o.endUndeclaredLocked()
+		o.changes.Unlock()
+	}
+}

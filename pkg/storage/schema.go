@@ -2052,6 +2052,13 @@ func (sm *SchemaManager) GetVectorIndex(name string) (*VectorIndex, bool) {
 	return idx, exists
 }
 
+// FulltextIndexNames returns the names of the declared full-text indexes, in order.
+func (sm *SchemaManager) FulltextIndexNames() []string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return slices.Sorted(maps.Keys(sm.fulltextIndexes))
+}
+
 // GetFulltextIndex returns a fulltext index by name. The pointer is the identity of the
 // declaration: it stays the same while the index is declared, whatever else changes in
 // the schema, and it is another one after the index was dropped and created again, even

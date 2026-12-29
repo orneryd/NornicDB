@@ -120,7 +120,8 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, target full
 	return svc.ReadFulltextDocuments(ctx, engine, scope, build, read)
 }
 
-// fulltextCorpus describes the corpus of an index. engine is the storage of the search
+// fulltextCorpus is the one description of an index's corpus: for a read, and for the
+// preparation of the index before anybody reads it. engine is the storage of the search
 // service, whose schema tells how long the index is declared.
 func fulltextCorpus(engine storage.Engine, target fulltextTarget) (search.FulltextDocumentScope, search.FulltextDocumentBuilder) {
 	// Schema identities use the same lossless string owner as catalog/schema
@@ -152,6 +153,57 @@ func fulltextCorpus(engine storage.Engine, target fulltextTarget) (search.Fullte
 		return &search.FulltextDocument{Text: doc.contentLower, Tokens: doc.contentTokenN, Value: doc, MatchFields: doc.properties, RetainedBytes: doc.retainedSize}
 	}
 	return search.FulltextDocumentScope{NodeLabels: labels, Properties: append([]string{}, properties...), Name: name, Definition: string(definition), Relationships: target.relationships, Candidate: candidate, Declaration: target.declaration, Declared: declared}, build
+}
+
+// PrepareFulltextIndexes has svc prepare the corpus of every declared full-text index
+// of its database that has none, one after the other. It returns when that is
+// done, with what failed. Where search prepares nothing ahead, the first question does.
+func PrepareFulltextIndexes(ctx context.Context, svc *search.Service) error {
+	engine := svc.StorageEngine()
+	schema := engine.GetSchema()
+	if schema == nil || storageHasDecayFiltering(engine) || !svc.PreparesAhead() {
+		return nil
+	}
+	var failed error
+	for _, name := range schema.FulltextIndexNames() {
+		scope, build, exists := declaredFulltextCorpus(engine, schema, name)
+		if !exists {
+			continue
+		}
+		// One that fails does not keep the others from being prepared.
+		failed = errors.Join(failed, svc.PrepareFulltextDocuments(ctx, scope, build))
+	}
+	return failed
+}
+
+// declaredFulltextCorpus is the corpus of an index as the schema defines it now.
+func declaredFulltextCorpus(engine storage.Engine, schema *storage.SchemaManager, name string) (search.FulltextDocumentScope, search.FulltextDocumentBuilder, bool) {
+	index, exists := schema.GetFulltextIndex(name)
+	if !exists {
+		return search.FulltextDocumentScope{}, nil, false
+	}
+	target := fulltextTarget{name: name, labels: index.Labels, properties: index.Properties, declaration: index}
+	if len(index.RelationshipTypes) > 0 {
+		target.labels, target.relationships = index.RelationshipTypes, true
+	}
+	scope, build := fulltextCorpus(engine, target)
+	return scope, build, true
+}
+
+// followFulltextIndexes has the database's search service follow a change of the
+// declared full-text indexes once it is committed: it lets go of the corpora of those
+// that are gone, and prepares the new ones in the background. An executor without a
+// service leaves both to the first read.
+func (e *StorageExecutor) followFulltextIndexes(ctx context.Context) error {
+	svc := e.search()
+	if svc == nil {
+		return nil
+	}
+	return e.afterCommit(ctx, func(ctx context.Context) error {
+		svc.EndUndeclaredFulltextDocuments()
+		svc.RunBackgroundTask(func() { _ = PrepareFulltextIndexes(svc.LifetimeContext(), svc) })
+		return nil
+	})
 }
 
 // fulltextIndexMember is the index's label or relationship-type membership, the

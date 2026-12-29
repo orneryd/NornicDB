@@ -601,6 +601,9 @@ func (e *StorageExecutor) callDbIndexFulltextCreateIndex(ctx context.Context, ar
 		}
 		return nil, localizedError(failure, err)
 	}
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return nil, err
+	}
 
 	return &ExecuteResult{
 		Columns: legacyProcedureColumns(procedure.name),

@@ -1685,6 +1685,13 @@ func (s *Service) BM25Enabled() bool { return s.bm25Enabled.Load() }
 // VectorEnabled reports whether vector search is enabled for this service.
 func (s *Service) VectorEnabled() bool { return s.vectorEnabled.Load() }
 
+// PreparesAhead reports whether full-text indexes are prepared before anybody asks for them.
+// They are not where search is switched off, nor where it is built on first use: there each
+// is prepared by its own first question, also after the first use of the built-in search.
+func (s *Service) PreparesAhead() bool {
+	return (s.BM25Enabled() || s.VectorEnabled()) && !s.warmingLazy.Load()
+}
+
 // FulltextDocCount returns the number of documents in the BM25 fulltext
 // index. Used by tests and observability to confirm whether writes are
 // actually landing in BM25 or being short-circuited by the disabled flag.

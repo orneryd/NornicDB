@@ -85,8 +85,25 @@ type fulltextDocumentView struct {
 	queryNodes    bool
 	nodeLabels    []string
 	build         FulltextDocumentBuilder
-	rows          []*FulltextDocument
-	documents     map[string]*FulltextDocument
+	fulltextContents
+	prepared      bool // by the service, which alone does what goes over all documents (tidy)
+	graph         uint64
+	publication   storage.PublishedEntityCut
+	events        uint64
+	initialized   bool
+	order         []string
+	orderDirty    bool
+	images        map[*FulltextDocument]fulltextDocumentChange
+	captureImages bool
+}
+
+// fulltextContents is the documents of a view and all that is derived from them. It is
+// always complete: a change of one document is done or not (replace), and work over all
+// of them is done beside it and put in as a whole (tidy). Whatever ends such work, the
+// next question finds every document.
+type fulltextContents struct {
+	rows      []*FulltextDocument
+	documents map[string]*FulltextDocument
 	// frequencies holds only the most recent requested term set's body
 	// document counts, so its size is one query's unique terms. Any document
 	// replacement or reset drops it.
@@ -96,14 +113,6 @@ type fulltextDocumentView struct {
 	bodyBytes     int64
 	retiredWeight int64
 	retainedBytes int64
-	graph         uint64
-	publication   storage.PublishedEntityCut
-	events        uint64
-	initialized   bool
-	order         []string
-	orderDirty    bool
-	images        map[*FulltextDocument]fulltextDocumentChange
-	captureImages bool
 }
 
 // FulltextDocuments presents either leased complete statistics or an ordered
@@ -258,17 +267,17 @@ func fulltextFrequencyBytes(frequencies []fulltextFrequency) int64 {
 
 // temporary reports a request-scoped view: rows in order, with no retained
 // documents.
-func (v *fulltextDocumentView) temporary() bool { return v.documents == nil }
+func (v *fulltextContents) temporary() bool { return v.documents == nil }
 
 // documentCount is the number of documents of either representation.
-func (v *fulltextDocumentView) documentCount() int {
+func (v *fulltextContents) documentCount() int {
 	if v.temporary() {
 		return len(v.rows)
 	}
 	return len(v.documents)
 }
 
-func (v *fulltextDocumentView) replace(ctx context.Context, id string, doc *FulltextDocument) error {
+func (v *fulltextContents) replace(ctx context.Context, id string, doc *FulltextDocument) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -319,7 +328,7 @@ type fulltextDocumentProjection struct {
 	// fulltextFollowFrom on the service follows them itself (following), so that
 	// no question finds the work of an hour.
 	record *storage.PublishedEntityChanges
-	// again says that the copy was lost while the service followed it.
+	// again says that the service has to look once more after this round.
 	following, again bool
 	// stopFollowing ends the round under way when the copy is taken out.
 	stopFollowing context.CancelFunc
@@ -398,20 +407,21 @@ func (p *fulltextDocumentProjection) behindLocked() bool {
 	return !covered || pending >= fulltextFollowFrom
 }
 
-// followLocked has the service follow a copy that is there, unless it is at it. When the
-// copy is lost while the service is, it looks once more, because nothing else tells it.
-func (o *fulltextDocumentOwner) followLocked(projection *fulltextDocumentProjection, lost bool) {
+// followLocked has the service follow a copy that is there, unless it is at it. Then it
+// looks once more if it must, because nothing else tells it.
+func (o *fulltextDocumentOwner) followLocked(projection *fulltextDocumentProjection, must bool) {
 	switch {
 	case projection.generation == 0 || projection.preparing != nil:
 	case projection.following:
-		projection.again = projection.again || lost
+		projection.again = projection.again || must
 	default:
 		projection.following = o.follow(projection)
 	}
 }
 
-// recordLost is told that no record reaches back to the copy any more.
-func (o *fulltextDocumentOwner) recordLost(projection *fulltextDocumentProjection) {
+// followSoon has the service look at a copy that nothing else tells it of: no record
+// reaches back to it any more, or a question has found it untidy.
+func (o *fulltextDocumentOwner) followSoon(projection *fulltextDocumentProjection) {
 	o.changes.Lock()
 	if o.holdsLocked(projection) {
 		o.followLocked(projection, true)
@@ -687,13 +697,11 @@ func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDo
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return v.compact(ctx)
+	return err
 }
 
-// compact releases hash-table capacity left by removed or replaced documents.
+// compacted releases hash-table capacity left by removed or replaced documents: it
+// returns the same documents in a table of their own, and leaves these as they are.
 // Retired work bounds the deletions; rebuilding after four resident weights
 // keeps capacity proportional to resident data, including when a fixed-size
 // corpus changes its vocabulary repeatedly. It reuses the sole representation
@@ -701,18 +709,44 @@ func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDo
 // score inputs and order are unchanged. A retained frequency set describes the
 // documents it counted, so this rebuild drops it and the next counting read
 // fills it again.
-func (v *fulltextDocumentView) compact(ctx context.Context) error {
-	if v.retiredWeight < 4*(int64(len(v.documents))+v.bodyBytes+1) {
-		return nil
-	}
-	documents := v.documents
-	v.resetDocuments(len(documents), true)
-	return untilCancelled(ctx, maps.All(documents), func(id string, document *FulltextDocument) error {
-		return v.replace(ctx, id, document)
+func (v *fulltextContents) compacted(ctx context.Context) (compact fulltextContents, err error) {
+	compact.resetDocuments(len(v.documents), true)
+	err = untilCancelled(ctx, maps.All(v.documents), func(id string, document *FulltextDocument) error {
+		return compact.replace(ctx, id, document)
 	})
+	return compact, err
 }
 
-func (v *fulltextDocumentView) resetDocuments(capacity int, retained bool) {
+func (v *fulltextContents) sparse() bool {
+	return v.retiredWeight >= 4*(int64(len(v.documents))+v.bodyBytes+1)
+}
+
+// tidy does the work over all documents that a copy needs besides the documents
+// themselves: it is compacted when much of it was replaced, and has its literal index.
+// That is the service's work, on its own context, as reading the documents is. A question
+// that finds it undone (untidy) asks the service for it, and goes without. The view
+// keeps what it has until all of it is done.
+func (v *fulltextDocumentView) tidy(ctx context.Context) error {
+	contents := v.fulltextContents
+	if contents.sparse() {
+		compact, err := contents.compacted(ctx)
+		if err != nil {
+			return err
+		}
+		contents = compact
+	}
+	if err := contents.buildLiterals(ctx); err != nil {
+		return err
+	}
+	v.fulltextContents = contents
+	return nil
+}
+
+func (v *fulltextDocumentView) untidy() bool {
+	return v.sparse() || v.literals == nil && v.literalsPay()
+}
+
+func (v *fulltextContents) resetDocuments(capacity int, retained bool) {
 	v.rows, v.documents = nil, nil
 	if retained {
 		v.documents = make(map[string]*FulltextDocument, capacity)

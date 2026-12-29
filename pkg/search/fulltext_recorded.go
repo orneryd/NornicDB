@@ -20,7 +20,8 @@ import (
 // read nor a preparation waits for a quiet moment or is lost to a write.
 //
 // Reading a whole corpus is the service's work and not a request's: a request that
-// finds no usable corpus waits for it, within its own limit.
+// finds no usable corpus waits for it, within its own limit. So is all other work over
+// every document of a corpus (tidy).
 
 const (
 	// fulltextReadAttempts is how often a read looks for a corpus: one that is there,
@@ -121,6 +122,65 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 // StorageEngine is the storage of the database this service searches.
 func (s *Service) StorageEngine() storage.Engine { return s.engine }
 
+// PrepareFulltextDocuments has the service read the corpus of scope before anybody
+// asks for it, and returns when it is ready. It does nothing where the corpus is there,
+// where the store keeps no record of its changes, where the index is not declared any
+// more, and while memory is short: a corpus that was released waits for a question.
+func (s *Service) PrepareFulltextDocuments(ctx context.Context, scope FulltextDocumentScope, build FulltextDocumentBuilder) error {
+	ctx, release, err := s.beginRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	o := s.documentOwner()
+	if o == nil {
+		return storage.ErrStorageClosed
+	}
+	registration := o.register(&scope, scope.Name)
+	if registration == nil {
+		return nil
+	}
+	if !storage.KeepsPublishedChanges(s.engine) {
+		return nil
+	}
+	if o.subscribe(s.engine); !o.subscribed {
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, permitted := o.cache.Admission(0, o.released(registration)); !permitted || o.released(registration) {
+			return nil
+		}
+		projection := o.projectionOf(registration)
+		if projection == nil {
+			return nil
+		}
+		o.changes.Lock()
+		generation := projection.generation
+		o.changes.Unlock()
+		if generation > 0 {
+			return nil
+		}
+		preparation := s.prepareFulltextCorpus(o, projection, generation, corpusOf(&scope, build))
+		if preparation == nil {
+			o.dropUnprepared(projection)
+			return nil
+		}
+		select {
+		case <-preparation.done:
+			// One that was ended begins anew if the index still wants it: the database
+			// was emptied meanwhile.
+			if !preparation.retired() {
+				return preparation.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func corpusOf(scope *FulltextDocumentScope, build FulltextDocumentBuilder) fulltextCorpusScope {
 	return fulltextCorpusScope{
 		name: scope.Name, relationships: scope.Relationships,
@@ -187,7 +247,14 @@ func (s *Service) serveRecordedCorpus(ctx context.Context, o *fulltextDocumentOw
 		return false, generation, nil
 	}
 	view.queryNodes = scope.QueryNodes
-	if err := view.catchUp(ctx, s.lifecycleCtx, snapshot, scope.Candidate, nodes, edges); err != nil {
+	// From here on the copy is another one, whatever becomes of this read: its memory is
+	// accounted for at the end, and the service is asked now for what the changes need.
+	defer o.admitDocuments(projection, view)
+	err = view.catchUp(ctx, s.lifecycleCtx, snapshot, scope.Candidate, nodes, edges)
+	if view.untidy() {
+		o.followSoon(projection)
+	}
+	if err != nil {
 		return false, generation, err
 	}
 	view.publication = snapshot.PublishedCut()
@@ -195,7 +262,6 @@ func (s *Service) serveRecordedCorpus(ctx context.Context, o *fulltextDocumentOw
 	if err := deliverFulltextDocuments(ctx, read, FulltextDocuments{view: view, acquisition: *acquisition, snapshot: snapshot}); err != nil {
 		return false, generation, err
 	}
-	o.admitDocuments(projection, view)
 	return true, generation, nil
 }
 
@@ -286,7 +352,7 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 	view.events = o.events
 	o.changes.Unlock()
 	view.resetDocuments(0, true)
-	view.orderDirty = true
+	view.orderDirty, view.prepared = true, true
 	if err := view.readWhole(ctx, scope); err != nil {
 		return err
 	}
@@ -316,7 +382,7 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 			projection.record.Close()
 		}
 		projection.record, projection.preparing = history, nil
-		history.OnLost(func() { o.recordLost(projection) })
+		history.OnLost(func() { o.followSoon(projection) })
 	}
 	o.changes.Unlock()
 	if !installed {
@@ -351,7 +417,8 @@ func (v *fulltextDocumentView) readWhole(ctx context.Context, scope fulltextCorp
 	return nil
 }
 
-// follow brings the view to the present and reports how many entities it read.
+// follow brings the view to the present and reports how many entities it read. It is the
+// service's round, for a new copy and for one in use, and leaves the view tidy.
 func (v *fulltextDocumentView) follow(ctx context.Context, engine storage.Engine, history *storage.PublishedEntityChanges, scope fulltextCorpusScope) (int, error) {
 	snapshot, err := storage.OpenPublishedEntitySnapshot(ctx, engine, v.relationships)
 	if err != nil {
@@ -367,7 +434,7 @@ func (v *fulltextDocumentView) follow(ctx context.Context, engine storage.Engine
 	}
 	v.publication = snapshot.PublishedCut()
 	history.Advance(v.publication)
-	return len(nodes) + len(edges), nil
+	return len(nodes) + len(edges), v.tidy(ctx)
 }
 
 // followFulltextCorpus brings projection's corpus up to date in rounds, without a
@@ -432,11 +499,10 @@ func (s *Service) followOnce(ctx context.Context, o *fulltextDocumentOwner, proj
 		return false
 	}
 	_, err := view.follow(ctx, s.engine, projection.history, scope)
-	if err == nil {
-		o.admitDocuments(projection, view)
-	}
 	if err == errFulltextRecordPassed {
 		s.passed(o, projection)
+	} else {
+		o.admitDocuments(projection, view)
 	}
 	<-projection.lease
 	if err == errFulltextRecordPassed {

@@ -300,6 +300,14 @@ func heldCommit(t *testing.T, base *storage.MemoryEngine, work func(tx *storage.
 	return release
 }
 
+// A service is told at its start which indexes are declared. One without any keeps
+// nothing for them, and has nobody look at the memory.
+func TestFulltextServiceWithoutAnIndexKeepsNothing(t *testing.T) {
+	_, _, svc := recordedFixture(t)
+	svc.EndUndeclaredFulltextDocuments()
+	require.Nil(t, svc.knownDocumentOwner())
+}
+
 // A commit under way costs no corpus, for a question that reads rows and for one
 // that does not, after a preparation and after a refresh, and whichever of them the
 // commit was under way for.
@@ -882,6 +890,283 @@ func TestFulltextRecordedNeedsNoQuietMoment(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	require.Greater(t, commits.Load(), int64(100))
+}
+
+// The service prepares a corpus before anybody asks: the first question finds it. A
+// corpus that is there is not read again, one for a new definition is, and one that was
+// released for want of memory waits for a question.
+func TestFulltextRecordedPreparedBeforeTheFirstQuestion(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 300)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	prepare := func(scope FulltextDocumentScope) int64 {
+		index.built.Store(0)
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), scope, index.build))
+		return index.built.Load()
+	}
+	require.EqualValues(t, 300, prepare(index.scope(false)))
+	require.Zero(t, prepare(index.scope(false)))
+	_, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Zero(t, index.built.Load(), "the first question reads no document")
+	next := &recordedIndex{name: index.name, labels: index.labels, properties: index.properties}
+	index.next.Store(next)
+	require.Zero(t, prepare(index.scope(false)), "an index that is not declared any more")
+	anew := next.scope(false)
+	require.EqualValues(t, 300, prepare(anew))
+	owner := svc.documentOwner()
+	owner.releaseDocuments(memory.Budget{})
+	require.Zero(t, prepare(anew), "a released corpus is not prepared again by itself")
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, svc.PrepareFulltextDocuments(ended, anew, next.build), context.Canceled)
+}
+
+// lookup is the literal index of the service's copy, looked at as a question does.
+func lookup(owner *fulltextDocumentOwner, name string) (literals *fulltextLiteralIndex, untidy bool) {
+	projection := copyOf(owner, name)
+	if projection == nil {
+		return nil, false
+	}
+	projection.lease <- struct{}{}
+	defer func() { <-projection.lease }()
+	if projection.view == nil {
+		return nil, false
+	}
+	return projection.view.literals, projection.view.untidy()
+}
+
+// searched asks index for a word and gives the nodes that have it, and the literal index
+// the question used.
+func searched(t *testing.T, svc *Service, store storage.Engine, index *recordedIndex, word string) (found []string, used *fulltextLiteralIndex) {
+	t.Helper()
+	require.NoError(t, svc.ReadFulltextDocuments(t.Context(), store, index.scope(false), index.build, func(ctx context.Context, d FulltextDocuments) error {
+		found, used = nil, d.view.literals
+		if err := ReadFulltextCandidates(ctx, d, FulltextLiteralSelector{Op: FulltextLiteral, Text: word}, FulltextLiteralTree{}, func(id string, document *FulltextDocument) error {
+			if strings.Contains(document.Text, word) {
+				found = append(found, id)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if d.view.literals != used {
+			return errors.New("the question has built the literal index")
+		}
+		return nil
+	}))
+	slices.Sort(found)
+	return found, used
+}
+
+// The literal index of a copy is a part of it. It is there when the preparation ends, it
+// comes when an index that was created empty is filled, and it is there again after the
+// copy was compacted. No question builds it, and one that finds it missing has its answer
+// without it. A client that gives up during the preparation costs nothing.
+func TestFulltextRecordedLiteralIndexIsTheServices(t *testing.T) {
+	word := func(round, i int) string { return fmt.Sprintf("round%d-word%d-", round, i) }
+	set := func(t *testing.T, store storage.Engine, round int) {
+		for i := range 200 {
+			require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: storage.NodeID(fmt.Sprintf("n%05d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": word(round, i)}}}))
+		}
+	}
+	docs := func() *recordedIndex {
+		return &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	}
+	t.Run("prepared", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		recordedNodes(t, store, 200)
+		index := docs()
+		entered, release := stopInPreparation(index)
+		t.Cleanup(release)
+		ctx, giveUp := context.WithCancel(t.Context())
+		asked := make(chan error, 1)
+		go func() {
+			asked <- svc.ReadFulltextDocuments(ctx, store, index.scope(false), index.build, func(context.Context, FulltextDocuments) error { return nil })
+		}()
+		<-entered
+		giveUp()
+		require.ErrorIs(t, <-asked, context.Canceled)
+		release()
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+		literals, untidy := lookup(svc.documentOwner(), index.name)
+		require.NotNil(t, literals)
+		require.False(t, untidy)
+		found, used := searched(t, svc, store, index, "text-17")
+		require.Equal(t, []string{"n00017", "n00170", "n00171", "n00172", "n00173", "n00174", "n00175", "n00176", "n00177", "n00178", "n00179"}, found)
+		require.Same(t, literals, used)
+		require.EqualValues(t, 200, index.built.Load())
+		require.EqualValues(t, 1, generationOf(svc, index.name))
+	})
+	t.Run("filled later", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		index := docs()
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+		recordedNodes(t, store, 3000)
+		require.Eventually(t, func() bool { literals, _ := lookup(svc.documentOwner(), index.name); return literals != nil }, 20*time.Second, time.Millisecond, "nobody has asked")
+		found, _ := searched(t, svc, store, index, "text-2999")
+		require.Equal(t, []string{"n02999"}, found)
+	})
+	t.Run("missing", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		index := docs()
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+		// Too few to be followed: the question brings them in itself.
+		recordedNodes(t, store, 200)
+		found, used := searched(t, svc, store, index, "text-199")
+		require.Equal(t, []string{"n00199"}, found)
+		require.Nil(t, used)
+		require.Eventually(t, func() bool { literals, _ := lookup(svc.documentOwner(), index.name); return literals != nil }, 20*time.Second, time.Millisecond, "the question has asked for it")
+	})
+	t.Run("compacted", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		recordedNodes(t, store, 200)
+		index := docs()
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+		first, _ := lookup(svc.documentOwner(), index.name)
+		for round := range 12 {
+			set(t, store, round)
+			found, _ := searched(t, svc, store, index, word(round, 7))
+			require.Equal(t, []string{"n00007"}, found, "round %d", round)
+			require.Eventually(t, func() bool {
+				literals, untidy := lookup(svc.documentOwner(), index.name)
+				return literals != nil && !untidy
+			}, 20*time.Second, time.Millisecond)
+		}
+		last, _ := lookup(svc.documentOwner(), index.name)
+		require.NotSame(t, first, last, "the copy was compacted")
+		found, used := searched(t, svc, store, index, word(11, 8))
+		require.Equal(t, []string{"n00008"}, found)
+		require.Same(t, last, used)
+	})
+}
+
+// countedContext ends after so many looks at it.
+type countedContext struct {
+	context.Context
+	left atomic.Int64
+}
+
+func (c *countedContext) Err() error {
+	if c.left.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// Dropping the index and closing the service end the building of the literal index
+// wherever it is, as every other part of a preparation. Nothing half built is left.
+func TestFulltextLiteralIndexEndsWithItsContext(t *testing.T) {
+	view := &fulltextDocumentView{prepared: true}
+	view.resetDocuments(0, true)
+	for i := range 1000 {
+		require.NoError(t, view.replace(t.Context(), fmt.Sprint(i), &FulltextDocument{Text: fmt.Sprint("text ", i)}))
+	}
+	for _, looks := range []int64{0, 1, 500, 1500} {
+		ctx := &countedContext{Context: t.Context()}
+		ctx.left.Store(looks)
+		require.ErrorIs(t, view.tidy(ctx), context.Canceled, "after %d", looks)
+		require.Nil(t, view.literals)
+		require.True(t, view.untidy())
+		index, err := view.literalIndex(t.Context())
+		require.NoError(t, err)
+		require.Nil(t, index, "a question does not build it")
+	}
+	require.NoError(t, view.tidy(t.Context()))
+	require.NotNil(t, view.literals)
+	require.False(t, view.untidy())
+}
+
+// A question brings changes into the copy, too few for the service to have come by itself,
+// and its client gives up: while the changes go in, or while the answer is made. What the
+// copy needs then does not wait for a question that succeeds, nor for another write, and
+// its memory is accounted for.
+func TestFulltextRecordedGivenUpQuestionLeavesNothingUndone(t *testing.T) {
+	for _, during := range []string{"the changes", "the answer"} {
+		t.Run(during, func(t *testing.T) {
+			_, store, svc := recordedFixture(t)
+			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+			recordedNodes(t, store, 500)
+			owner := svc.documentOwner()
+			require.Zero(t, index.built.Load(), "too few to be followed")
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			if during == "the changes" {
+				stop := func() {
+					if index.built.Load() == 300 {
+						giveUp()
+					}
+				}
+				index.onBuild.Store(&stop)
+			}
+			err := svc.ReadFulltextDocuments(ctx, store, index.scope(false), index.build, func(ctx context.Context, d FulltextDocuments) error {
+				giveUp()
+				return ctx.Err()
+			})
+			require.ErrorIs(t, err, context.Canceled)
+			require.Eventually(t, func() bool { literals, _ := lookup(owner, index.name); return literals != nil }, 10*time.Second, time.Millisecond, "nobody asks or writes any more")
+			found, _ := searched(t, svc, store, index, "text-499")
+			require.Equal(t, []string{"n00499"}, found)
+			require.EqualValues(t, 1, generationOf(svc, index.name))
+		})
+	}
+	t.Run("memory", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+		require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+		withoutFollowing(svc)
+		recordedNodes(t, store, 500)
+		failed := errors.New("the answer is not wanted any more")
+		require.ErrorIs(t, svc.ReadFulltextDocuments(t.Context(), store, index.scope(false), index.build, func(context.Context, FulltextDocuments) error { return failed }), failed)
+		status := svc.FulltextRetention()
+		require.Len(t, status, 1)
+		require.Equal(t, 500, status[0].Documents)
+	})
+}
+
+// The service stops, or the index goes, while a copy in use is tidied: whoever still
+// reads that copy finds all its documents, at whatever point the work ended.
+func TestFulltextRecordedTidyingEndsWithoutALoss(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 1000)
+	withoutFollowing(svc)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build))
+	owner := svc.documentOwner()
+	for _, literals := range []bool{true, false} {
+		for _, looks := range []int64{0, 1, 2, 500, 999, 1000, 1001, 1500, 3000, 4500} {
+			step := fmt.Sprintf("literals=%v, ended after %d", literals, looks)
+			projection := copyOf(owner, index.name)
+			projection.lease <- struct{}{}
+			view := projection.view
+			if view.retiredWeight = 1 << 40; !literals {
+				view.literals = nil
+			}
+			before := view.literals
+			ctx := &countedContext{Context: t.Context()}
+			ctx.left.Store(looks)
+			require.ErrorIs(t, view.tidy(ctx), context.Canceled, step)
+			after, untidy := view.literals, view.untidy()
+			<-projection.lease
+			got, err := checkedRead(t.Context(), svc, store, index, true)
+			require.NoError(t, err, step)
+			require.Len(t, got, 1000, step)
+			found, _ := searched(t, svc, store, index, "text-999")
+			require.Equal(t, []string{"n00999"}, found, step)
+			require.Same(t, before, after, step)
+			require.True(t, untidy, step)
+		}
+	}
+	projection := copyOf(owner, index.name)
+	projection.lease <- struct{}{}
+	require.NoError(t, projection.view.tidy(t.Context()))
+	require.False(t, projection.view.untidy())
+	<-projection.lease
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 1000)
+	require.EqualValues(t, 1, generationOf(svc, index.name))
 }
 
 // A write that leaves the indexed text alone leaves the corpus and what is derived

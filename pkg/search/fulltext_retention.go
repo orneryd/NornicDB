@@ -45,15 +45,21 @@ func (s *Service) documentOwner() *fulltextDocumentOwner {
 	return s.fulltextDocuments
 }
 
+// knownDocumentOwner returns the owner, or nil while no index was declared or asked for:
+// a service without one registers nothing.
+func (s *Service) knownDocumentOwner() *fulltextDocumentOwner {
+	s.fulltextDocumentsMu.Lock()
+	defer s.fulltextDocumentsMu.Unlock()
+	return s.fulltextDocuments
+}
+
 // FulltextRetention returns the current optional-copy state for the existing
 // database search status owner. Reading status never initializes an index.
 func (s *Service) FulltextRetention() []FulltextRetentionStatus {
 	if s == nil {
 		return nil
 	}
-	s.fulltextDocumentsMu.Lock()
-	o := s.fulltextDocuments
-	s.fulltextDocumentsMu.Unlock()
+	o := s.knownDocumentOwner()
 	if o == nil {
 		return nil
 	}
