@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"errors"
+	"math"
 	"sort"
 	"strings"
 
@@ -65,7 +66,10 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	metadata, readOnly := statementReadsMetadata(ctx)
 	nativeGroup := (groupedReturn || groupedWith) && metadata && readOnly && storage.SupportsQueryNodeSelection(store)
 	labelGroup := nativeGroup && initialPlan.access == traversalLabelScan && memoryScopeFromContext(ctx) == nil
-	broadLabel := labelGroup && broadGroupingTypeScan(ctx, store, shape)
+	var endpointEstimate int
+	if labelGroup {
+		endpointEstimate = broadGroupingTypeScanPopulation(ctx, store, shape)
+	}
 	batchable := false
 	if nativeGroup && (initialPlan.access == traversalTypeScan || labelGroup) {
 		startDemand := traversalSourceProperties(ctx, shape.StartNode, where, hint.readTail, pathVariable)
@@ -74,7 +78,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 		batchable = headersOnly || labelGroup && startDemand != nil && endDemand != nil &&
 			!containsString(startDemand, "has_embedding") && !containsString(endDemand, "has_embedding")
 	}
-	broadLabel = broadLabel && batchable
+	broadLabel := endpointEstimate > 0 && batchable
 	if ordered && !batchable {
 		return nil, false, nil
 	}
@@ -216,7 +220,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				if len(batch) == 0 {
 					return nil
 				}
-				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties)
+				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties, endpointEstimate)
 				if err != nil {
 					return err
 				}
@@ -272,28 +276,32 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	}, true, nil
 }
 
+// A labelled seek is normally more selective than a type scan. A broad
+// label with a bounded type-to-seed ratio pays for one ordered scan instead
+// of opening an adjacency reader at every node. Both endpoints still have to
+// satisfy their original labels in the row admission. Return the population
+// estimate so each batch can apply admission at the scan's scale.
+func broadGroupingTypeScanPopulation(ctx context.Context, store storage.Engine, match *TraversalMatch) int {
+	if len(match.StartNode.labels) != 1 || len(match.Relationship.Types) != 1 {
+		return 0
+	}
+	nodes, answer, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: match.StartNode.labels[0], Estimate: true})
+	if err != nil || !answer.available() || nodes < 8192 {
+		return 0
+	}
+	edges, err := store.EdgeCountByType(ctx, match.Relationship.Types[0])
+	if err != nil || edges <= 0 || edges/6 > nodes {
+		return 0
+	}
+	return int(min(nodes, int64(math.MaxInt)))
+}
+
 // traversalSourceProperties is the projection a traversal endpoint asks storage
 // for: the demand of the endpoint's inline map and WHERE plus the read-only
 // clauses after the MATCH, read from the one owner a label scan reads too
 // (pipelineNodePropertyDemand). A path variable exposes the whole node, so the
 // endpoint keeps every body, as it does when ctx's statement was canceled
 // before the demand was complete.
-// A labelled seek is normally more selective than a type scan. A broad
-// label with a bounded type-to-seed ratio pays for one ordered scan instead
-// of opening an adjacency reader at every node. Both endpoints still have to
-// satisfy their original labels in the row admission.
-func broadGroupingTypeScan(ctx context.Context, store storage.Engine, match *TraversalMatch) bool {
-	if len(match.StartNode.labels) != 1 || len(match.Relationship.Types) != 1 {
-		return false
-	}
-	nodes, answer, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: match.StartNode.labels[0], Estimate: true})
-	if err != nil || !answer.available() || nodes < 8192 {
-		return false
-	}
-	edges, err := store.EdgeCountByType(ctx, match.Relationship.Types[0])
-	return err == nil && edges > 0 && edges/6 <= nodes
-}
-
 func traversalSourceProperties(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) []string {
 	if pathVariable != "" {
 		return nil

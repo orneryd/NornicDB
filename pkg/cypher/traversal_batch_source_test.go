@@ -11,6 +11,8 @@ import (
 type groupedTraversalSelectionProbe struct {
 	*storage.NamespacedEngine
 	selections      int
+	sourceEstimate  int64
+	lastEstimate    int
 	typeScans       []string
 	leafReads       int
 	beforeSelection func()
@@ -20,6 +22,7 @@ func (p *groupedTraversalSelectionProbe) QueryNodeSelectionOwner() storage.Engin
 
 func (p *groupedTraversalSelectionProbe) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
 	p.selections++
+	p.lastEstimate = selection.EstimatedPopulation
 	if p.beforeSelection != nil {
 		p.beforeSelection()
 	}
@@ -68,6 +71,13 @@ func TestChainFrontierReselectsMemoHitsAfterPublishDuringBatch(t *testing.T) {
 	require.Equal(t, 3, store.selections, "the mixed window should be read again after the write")
 	require.Equal(t, int64(2), match.endpointBatch[leaf.ID].Properties["bucket"])
 	require.Equal(t, int64(3), match.endpointBatch[otherLeaf.ID].Properties["bucket"])
+}
+
+func (p *groupedTraversalSelectionProbe) ReadCountStore(ctx context.Context, request storage.CountStoreReadRequest) (storage.CountStoreRead, error) {
+	if p.sourceEstimate > 0 && request.Estimate && request.Kind == storage.CountStoreNodesByLabel && request.Name == "Source" {
+		return storage.CountStoreRead{Count: p.sourceEstimate, DescribesRows: true}, nil
+	}
+	return p.NamespacedEngine.ReadCountStore(ctx, request)
 }
 
 func (p *groupedTraversalSelectionProbe) StreamEdgesByType(ctx context.Context, kind string, visit func(*storage.Edge) error) error {
@@ -225,7 +235,7 @@ func TestLabelSeededGroupingBatchesEndpoints(t *testing.T) {
 	withCypherParsers(t, func(t *testing.T) {
 		ctx := t.Context()
 		store := &groupedTraversalSelectionProbe{NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test")}
-		exec := NewStorageExecutor(store)
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
 		seed, err := exec.Execute(ctx, "CREATE (a:Source {key:'a'}), (b:Visible {key:'b'}), (c:Hidden {key:'c'}), (a)-[:R {qty:2}]->(b), (a)-[:R {qty:3}]->(c) RETURN c", nil)
 		require.NoError(t, err)
 		require.Len(t, seed.Rows, 1)
@@ -246,11 +256,19 @@ func TestLabelSeededGroupingBatchesEndpoints(t *testing.T) {
 			require.Equal(t, [][]any{tc.row}, got.Rows)
 			require.Positive(t, store.selections, "a selective label seed should feed a projected endpoint batch")
 			require.Empty(t, store.typeScans, "the label seed should still own candidate selection")
+			require.Zero(t, store.lastEstimate)
 		}
+
+		// The planner sees a broad source label even though each batch is small.
+		store.sourceEstimate = 20_000
+		got, err := exec.Execute(ctx, outgoing, nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{"a", int64(5), int64(2)}}, got.Rows)
+		require.Equal(t, int(store.sourceEstimate), store.lastEstimate)
 
 		store.selections = 0
 		policy := &groupedTraversalPolicyProbe{groupedTraversalSelectionProbe: store, hidden: hidden}
-		got, err := NewStorageExecutor(policy).Execute(ctx, outgoing, nil)
+		got, err = NewStorageExecutor(policy).Execute(ctx, outgoing, nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]any{{"a", int64(2), int64(1)}}, got.Rows)
 		require.Zero(t, store.selections, "the wrapper's policy must decide endpoint visibility")

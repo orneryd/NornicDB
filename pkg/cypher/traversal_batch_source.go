@@ -12,7 +12,7 @@ type traversalEdgeBatchRow struct {
 	start, end storage.NodeID
 }
 
-func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batch []traversalEdgeBatchRow, properties []string) (map[storage.NodeID]*storage.Node, error) {
+func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batch []traversalEdgeBatchRow, properties []string, estimatedPopulation int) (map[storage.NodeID]*storage.Node, error) {
 	ids := make([]storage.NodeID, 0, len(batch)*2)
 	images := make(map[storage.NodeID]*storage.Node, len(batch)*2)
 	for _, row := range batch {
@@ -23,7 +23,7 @@ func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batc
 			}
 		}
 	}
-	if err := readTraversalNodeImages(ctx, store, storage.NodeSelection{IDs: ids, Properties: properties}, images); err != nil {
+	if err := readTraversalNodeImages(ctx, store, storage.NodeSelection{IDs: ids, Properties: properties, EstimatedPopulation: estimatedPopulation}, images); err != nil {
 		return nil, err
 	}
 	return images, nil
