@@ -830,27 +830,6 @@ func (tx *BadgerTransaction) bufferDelete(key []byte) {
 	tx.pendingDeletes[keyStr] = true
 }
 
-// bufferSetEdgeBetweenIndexes stages both exact relationship lookup indexes.
-// Allocates numeric IDs for endpoints + edge via the engine's id
-// dictionary. Any allocation failure propagates as a returned error.
-func (tx *BadgerTransaction) bufferSetEdgeBetweenIndexes(edge *Edge) error {
-	startNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.StartNode))
-	if err != nil {
-		return err
-	}
-	endNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.EndNode))
-	if err != nil {
-		return err
-	}
-	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), EdgeID(edge.ID))
-	if err != nil {
-		return err
-	}
-	tx.bufferSet(edgeBetweenIndexKey(startNum, endNum, edge.Type, edgeNum), []byte(edge.ID))
-	tx.bufferSet(edgeBetweenHeadKey(startNum, endNum, edge.Type), []byte(edge.ID))
-	return nil
-}
-
 // bufferDeleteEdgeBetweenIndexes stages set removal and conservatively clears
 // the head so later reads can self-heal from the set or legacy outgoing index.
 // A missing numID means no index entry exists — nothing to delete.
@@ -1995,7 +1974,7 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			return fmt.Errorf("incoming index: %w", err)
 		}
 		tx.bufferSet(newInKey, []byte{})
-		if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+		if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 			return fmt.Errorf("edge-between index: %w", err)
 		}
 	}
@@ -2018,21 +1997,18 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			tx.bufferSet(newTypeKey, []byte{})
 		}
 		if oldEdge.StartNode == edge.StartNode && oldEdge.EndNode == edge.EndNode {
-			if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+			if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 				return fmt.Errorf("edge-between index: %w", err)
 			}
 		}
 	}
 
-	header, err := tx.stageEdgeBodyLocked(edge)
+	record, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
-		tx.bufferSet(outKey, header)
-	}
-	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
-		tx.bufferSet(inKey, header)
+	if err := tx.engine.setAdjacencyValuesInTxn(tx.staged(), edge, record); err != nil {
+		return err
 	}
 
 	// Track for read-your-writes.

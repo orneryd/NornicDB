@@ -33,7 +33,7 @@ type stagedKV BadgerTransaction
 func (tx *BadgerTransaction) staged() *stagedKV { return (*stagedKV)(tx) }
 
 // stageEdgeBodyLocked transfers a newly encoded record directly to the
-// transaction. Adjacency entries only need its detached header.
+// transaction and returns it for index maintenance.
 func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) ([]byte, error) {
 	staged := tx.staged()
 	record, err := tx.engine.encodeEdgeInTxn(staged, namespaceForEdgeID(edge.ID), edge)
@@ -43,30 +43,35 @@ func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) ([]byte, error) {
 	if err = staged.Set(edgeKey(edge.ID), record); err != nil {
 		return nil, err
 	}
-	return adjacencyValueFromRecord(record), nil
+	return record, nil
 }
 
 func (tx *BadgerTransaction) bufferEdgePhysicalWritesLocked(edge *Edge) error {
-	header, err := tx.stageEdgeBodyLocked(edge)
+	record, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	outKey, err := tx.engine.outgoingIndexKeyString(tx.staged(), edge.StartNode, edge.ID)
+	startNum, endNum, header, err := edgeAdjacencyParts(record)
+	if err != nil {
+		return fmt.Errorf("staged edge header: %w", err)
+	}
+	staged := tx.staged()
+	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, staged, edge.ID)
 	if err != nil {
 		return fmt.Errorf("outgoing index: %w", err)
 	}
-	tx.bufferSet(outKey, header)
-	inKey, err := tx.engine.incomingIndexKeyString(tx.staged(), edge.EndNode, edge.ID)
-	if err != nil {
-		return fmt.Errorf("incoming index: %w", err)
+	// The compact body already resolved both endpoints. Reuse those IDs
+	// and the same immutable, detached header for both adjacency entries.
+	if err := staged.Set(outgoingIndexKey(startNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(inKey, header)
-	typeKey, err := tx.engine.edgeTypeIndexKeyString(tx.staged(), edge.Type, edge.ID)
-	if err != nil {
-		return fmt.Errorf("edge type index: %w", err)
+	if err := staged.Set(incomingIndexKey(endNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(typeKey, []byte{})
-	if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+	if err := staged.Set(edgeTypeIndexKey(edge.Type, edgeNum), []byte{}); err != nil {
+		return err
+	}
+	if err := writeEdgeBetweenIndexesByNumber(staged, edge, startNum, endNum, edgeNum); err != nil {
 		return fmt.Errorf("edge-between index: %w", err)
 	}
 	return nil
