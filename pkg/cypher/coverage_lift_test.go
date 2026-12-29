@@ -473,19 +473,19 @@ func TestCoverageLiftApplySetToNodeMapAndDynamicLabels(t *testing.T) {
 		"labels": []interface{}{"Engineer", "Base", "MATCH", "bad-label", "Analyst"},
 	})
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n = $props", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n = $props"), nil, nil)
 	assert.Equal(t, map[string]interface{}{"name": "Ada", "age": int64(37)}, node.Properties)
 	node.Properties["name"] = "mutated"
 	assert.Equal(t, "Ada", getParamsFromContext(ctx)["props"].(map[string]interface{})["name"])
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n = $payload.replacement", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n = $payload.replacement"), nil, nil)
 	assert.Equal(t, map[string]interface{}{"name": "Grace", "active": true}, node.Properties)
 
 	// A dynamic label may be any non-empty string, as in Neo4j.
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n:$($labels), n:Reviewer, n:Reviewer, ignored = true, n", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n:$($labels), n:Reviewer, n:Reviewer, ignored = true, n"), nil, nil)
 	assert.ElementsMatch(t, []string{"Base", "Engineer", "MATCH", "bad-label", "Analyst", "Reviewer"}, node.Labels)
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n += $props", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n += $props"), nil, nil)
 	assert.Equal(t, "Ada", node.Properties["name"])
 	assert.Equal(t, int64(37), node.Properties["age"])
 }

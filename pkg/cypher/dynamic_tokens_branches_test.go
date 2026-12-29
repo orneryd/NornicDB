@@ -32,46 +32,46 @@ func TestDynamicTokenBranches(t *testing.T) {
 
 	// A parameter that wasn't supplied, in every reader of a dynamic token.
 	withParams := withParams(ctx, map[string]interface{}{"other": 1})
-	_, err = exec.dynamicTokenValue(withParams, "$missing", nil, nil)
+	_, err = exec.dynamicTokenValue(withParams, expressionPart("$missing"), nil, nil)
 	require.Error(t, err)
 	_, err = exec.chainLabelNames(withParams, []labelChainItem{{expression: "$missing"}}, nil, nil)
 	require.Error(t, err)
-	_, err = exec.dynamicPropertyKeyOf(withParams, "$missing", nil, nil, false)
+	_, err = exec.dynamicPropertyKeyOf(withParams, expressionPart("$missing"), nil, nil, false)
 	require.Error(t, err)
-	_, err = exec.resolveRowDynamicTokens(withParams, "(n:$($missing))", nil, nil)
+	_, err = exec.resolveRowDynamicTokens(withParams, expressionPart("(n:$($missing))"), nil, nil)
 	require.Error(t, err)
-	_, err = exec.resolveRowDynamicTokens(ctx, "(n:$(null))", nil, nil)
+	_, err = exec.resolveRowDynamicTokens(ctx, expressionPart("(n:$(null))"), nil, nil)
 	requireCode(t, err, "Neo.ClientError.Statement.TypeError")
 
 	// The pattern resolver leaves quoted text, parameters and unbalanced text.
-	resolved, err := exec.resolveRowDynamicTokens(ctx, "(`n`:$('A') $props)-[:$('R')]->(m:X)", nil, nil)
+	resolved, err := exec.resolveRowDynamicTokens(ctx, expressionPart("(`n`:$('A') $props)-[:$('R')]->(m:X)"), nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, "(`n`:A $props)-[:R]->(m:X)", resolved)
-	resolved, err = exec.resolveRowDynamicTokens(ctx, "(n:$('A')", nil, nil)
+	require.Equal(t, "(`n`:A $props)-[:R]->(m:X)", resolved.Text)
+	resolved, err = exec.resolveRowDynamicTokens(ctx, expressionPart("(n:$('A')"), nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, "(n:A", resolved)
-	resolved, err = exec.resolveRowDynamicTokens(ctx, "(n:$(", nil, nil)
+	require.Equal(t, "(n:A", resolved.Text)
+	resolved, err = exec.resolveRowDynamicTokens(ctx, expressionPart("(n:$("), nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, "(n:$(", resolved)
-	resolved, err = exec.resolveRowDynamicTokens(ctx, "(n:Fixed: $([]))", nil, nil)
+	require.Equal(t, "(n:$(", resolved.Text)
+	resolved, err = exec.resolveRowDynamicTokens(ctx, expressionPart("(n:Fixed: $([]))"), nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, "(n:Fixed)", resolved)
-	resolved, err = exec.resolveRowDynamicTokens(ctx, "(n {k: 1})", nil, nil)
+	require.Equal(t, "(n:Fixed)", resolved.Text)
+	resolved, err = exec.resolveRowDynamicTokens(ctx, expressionPart("(n {k: 1})"), nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, "(n {k: 1})", resolved)
+	require.Equal(t, "(n {k: 1})", resolved.Text)
 
 	// A label item on a relationship, where its kind isn't known statically.
-	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", "r:$('X')", nil, nil)
+	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", readSetItems("r:$('X')"), nil, nil)
 	requireCode(t, err, "Neo.ClientError.Statement.TypeError")
-	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", "r[$missing] = 1", nil, nil)
+	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", readSetItems("r[$missing] = 1"), nil, nil)
 	require.Error(t, err)
-	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", "r['k'] = {a: 1}", nil, nil)
+	_, err = exec.applySetToRelationshipWithContext(ctx, edge, "r", readSetItems("r['k'] = {a: 1}"), nil, nil)
 	require.Error(t, err)
-	_, err = exec.applySetToNodeWithContext(ctx, node, "n", "n:$(1)", nil, nil)
+	_, err = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n:$(1)"), nil, nil)
 	requireCode(t, err, "Neo.ClientError.Statement.TypeError")
-	_, err = exec.applySetToNodeWithContext(ctx, node, "n", "n:Bad Label", nil, nil)
+	_, err = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n:Bad Label"), nil, nil)
 	require.Error(t, err)
-	_, err = exec.applySetToNodeWithContext(ctx, node, "n", "n['k'] = {a: 1}", nil, nil)
+	_, err = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n['k'] = {a: 1}"), nil, nil)
 	require.Error(t, err)
 	result := &ExecuteResult{Stats: &QueryStats{}}
 	err = exec.pipelineApplyRemove(ctx, []pipelineRow{{"r": edge}}, "REMOVE r:$('X')", result)
@@ -92,10 +92,10 @@ func TestDynamicTokenBranches(t *testing.T) {
 	cancel()
 	err = exec.pipelineApplyRemove(cancelled, []pipelineRow{{"n": node}}, "REMOVE n.k", result)
 	require.ErrorIs(t, err, context.Canceled)
-	items, err := parseRemoveItems("n.a, , n:A")
+	items, err := parseRemoveItems(expressionPart("n.a, , n:A"))
 	require.NoError(t, err)
 	require.Len(t, items, 2)
-	_, err = parseRemoveItems("n[ ]")
+	_, err = parseRemoveItems(expressionPart("n[ ]"))
 	require.Error(t, err)
 
 	// The internal label test: its arguments, an evaluation error, a value
@@ -147,12 +147,12 @@ func TestDynamicTokenBranches(t *testing.T) {
 
 	// The label-chain reader: malformed dynamic items.
 	for _, chain := range []string{"$(x", "$(x) y", "`A` y", "A:$()"} {
-		_, err := setLabelChainItems(chain)
+		_, err := setLabelChainItems(expressionPart(chain))
 		require.Error(t, err, chain)
 	}
-	items2, err := setLabelChainItems("A: $(x) :B")
+	items2, err := setLabelChainItems(expressionPart("A: $(x) :B"))
 	require.NoError(t, err)
-	require.Equal(t, []labelChainItem{{name: "A"}, {expression: "x"}, {name: "B"}}, items2)
+	require.Equal(t, []labelChainItem{{name: "A"}, {expression: "x", start: 5}, {name: "B"}}, items2)
 
 	// Readers of the new item forms: the dynamic key, value and label
 	// expressions are read, the fixed target and label are writes (a deleted

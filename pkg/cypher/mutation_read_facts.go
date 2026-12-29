@@ -122,6 +122,25 @@ func (run *mutationDerivedRun) clauseContext(ctx context.Context, clause pipelin
 	return run.uses.invocation(ctx, clause, following...)
 }
 
+// clauseFrames gives every clause that an invocation runs its own frame, nil when
+// nothing asks for one. The body of a FOREACH or a CALL is a part of the statement's
+// program: one without derived reads of its own has no run, and its clauses still
+// evaluate under the run of the clause around it, each at its own place and with its
+// own reads.
+type clauseFrames func(ctx context.Context, clause pipelineClause, following ...pipelineClause) (context.Context, error)
+
+// clauseFramesFor returns the frames of run, or those of the run around ctx. A frame
+// of a body's clause ends with the clause, so the outer run retains and pays nothing.
+func clauseFramesFor(ctx context.Context, run *mutationDerivedRun) clauseFrames {
+	if run != nil {
+		return run.clauseContext
+	}
+	if around, observed := mutationReadUseFrameOf(ctx); observed {
+		return around.owner.invocation
+	}
+	return nil
+}
+
 func (run *mutationDerivedRun) consume(ctx context.Context, use mutationReadUse, value any) error {
 	// Admission/WHERE use alone is not a write consumption. An actual value
 	// read by a writing clause is; native direct guards remain independent.
@@ -135,18 +154,15 @@ func (run *mutationDerivedRun) consume(ctx context.Context, use mutationReadUse,
 			break
 		}
 	}
-	for _, clause := range run.clauses {
-		start, end := clause.syntax.Span()
-		if start != clauseStart || end != clauseEnd {
-			continue
-		}
+	// The frame names the clause that runs, which can be one of a body.
+	frame, _ := mutationReadUseFrameOf(ctx)
+	if clause, runs := frame.clauseAt(clauseStart, clauseEnd); runs {
 		switch clause.kind {
 		case pipelineClauseSet, pipelineClauseCreate, pipelineClauseMerge:
 			writing = true
 		case pipelineClauseWith:
 			projection = run.program.projections[clause.syntax.ID()]
 		}
-		break
 	}
 	// A compiled direct projection transfers the binding, not its value's
 	// identity. Only this actually evaluated source use can create the alias.

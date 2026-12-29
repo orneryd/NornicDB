@@ -34,7 +34,10 @@ func captureMutationDerivedCount(ctx context.Context, kind, body string, values 
 	at := frame.clauseStart + origin.previous
 	for _, candidate := range run.clauses {
 		start, end := candidate.syntax.Span()
-		if start <= at && at < end && frame.containsClause(start, end) && candidate.kind == pipelineClauseSet {
+		if start > at || at >= end || candidate.kind != pipelineClauseSet {
+			continue
+		}
+		if _, runs := frame.clauseAt(start, end); runs {
 			clause, found = candidate, true
 			break
 		}

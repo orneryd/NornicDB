@@ -79,6 +79,8 @@ type labelExpressionRewriter struct {
 	// declares: a property map entry reading one of them becomes a WHERE
 	// predicate (samePatternMapReads); nil outside a MATCH pattern.
 	patternVariables map[string]bool
+	// movedReads are the entries that samePatternMapReads moved.
+	movedReads []setAssignment
 	// cypher25 is set for a Cypher 25 statement, where a dynamic label or
 	// type may also be tested in an expression (WHERE n:$(e), RETURN
 	// r:$any(l)), as Neo4j 2026.09 allows: the test becomes the label
@@ -131,6 +133,7 @@ func desugarLabelExpressions(ctx context.Context, query string, params map[strin
 		return query, nil, nil
 	}
 	rewritten, rewrite := applyLabelRewriteEdits(query, r.edits, true)
+	rewrite.movedReads = r.movedReads
 	return rewritten, rewrite, nil
 }
 
@@ -830,27 +833,36 @@ func (r *labelExpressionRewriter) samePatternMapReads(open, from, close int, var
 	if end < 0 {
 		return
 	}
-	entries := splitTopLevelComma(q[brace+1 : end])
+	entries := appendExpressionParts(nil, q[brace+1:end], false)
 	kept := make([]string, 0, len(entries))
-	var moved []string
+	type movedEntry struct {
+		key   string
+		value expressionFragment
+	}
+	var moved []movedEntry
 	for _, entry := range entries {
-		colon := indexOutsideQuotes(entry, ':')
+		colon := indexOutsideQuotes(entry.text, ':')
 		if colon < 0 {
 			return
 		}
-		key, value := strings.TrimSpace(entry[:colon]), strings.TrimSpace(entry[colon+1:])
-		if key == "" || !r.readsPatternVariable(value) {
-			kept = append(kept, strings.TrimSpace(entry))
+		key, value := strings.TrimSpace(entry.text[:colon]), entry.window(colon+1, len(entry.text)).trimmed()
+		if key == "" || !r.readsPatternVariable(value.text) {
+			kept = append(kept, entry.text)
 			continue
 		}
-		moved = append(moved, key+" = "+value)
+		value.start += brace + 1
+		moved = append(moved, movedEntry{key: key, value: value})
 	}
 	if len(moved) == 0 {
 		return
 	}
 	variable = r.elementVariable(open, variable)
-	for _, equality := range moved {
-		*predicates = append(*predicates, variable+"."+equality)
+	for _, entry := range moved {
+		equality := variable + "." + entry.key + " = " + entry.value.text
+		*predicates = append(*predicates, equality)
+		assignment := readSetAssignment(expressionPart(equality))
+		assignment.right = entry.value
+		r.movedReads = append(r.movedReads, assignment)
 	}
 	if len(kept) == 0 {
 		r.edit(brace, end+1, "")

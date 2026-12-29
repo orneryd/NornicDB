@@ -44,6 +44,13 @@ type mergeClauseActions struct {
 	onCreate, onMatch mergeActionClauses
 }
 
+// mergeClauseReading is a MERGE clause split into its parts, and where they start in
+// the clause's body.
+type mergeClauseReading struct {
+	mergeClauseActions
+	spans mergeActionSpans
+}
+
 // mergeActionClauses are the action clauses of one kind, each its "SET ..."
 // text as a slice of the MERGE clause. The first two need no allocation.
 type mergeActionClauses struct {
@@ -68,22 +75,6 @@ func (clauses mergeActionClauses) assignments(index int) string {
 	return strings.TrimSpace(inlineOverflowAt(clauses.inline[:], clauses.overflow, index)[len("SET"):])
 }
 
-// setText is every clause as one SET text for pipelineApplySet, each a SET
-// of its own ("SET a SET b"); "" for none.
-func (clauses mergeActionClauses) setText() string {
-	switch clauses.count {
-	case 0:
-		return ""
-	case 1:
-		return clauses.inline[0]
-	}
-	text := clauses.inline[0]
-	for index := 1; index < clauses.count; index++ {
-		text += " " + inlineOverflowAt(clauses.inline[:], clauses.overflow, index)
-	}
-	return text
-}
-
 // mergeActionAssignments returns the assignments of every clause, in order.
 func mergeActionAssignments(clauses mergeActionClauses) []string {
 	var assignments []string
@@ -94,10 +85,11 @@ func mergeActionAssignments(clauses mergeActionClauses) []string {
 }
 
 // mergeActionsFor returns the statement's reading of a MERGE clause.
-func mergeActionsFor(ctx context.Context, clause string) *mergeClauseActions {
-	return clauseAnalysisFor(ctx, clauseAnalysisMergeActions, clause, func(clause string) *mergeClauseActions {
-		actions := splitMergeClauseActions(ctx, pipelineClauseBody(clause, "MERGE"), nil)
-		return &actions
+func mergeActionsFor(ctx context.Context, clause string) *mergeClauseReading {
+	return clauseAnalysisFor(ctx, clauseAnalysisMergeActions, clause, func(clause string) *mergeClauseReading {
+		reading := &mergeClauseReading{}
+		reading.mergeClauseActions = splitMergeClauseActions(ctx, pipelineClauseBody(clause, "MERGE"), &reading.spans)
+		return reading
 	})
 }
 
@@ -163,20 +155,60 @@ func splitMergeClauseActions(ctx context.Context, mergeBody string, spans *merge
 	return parts
 }
 
-// applyMergeActions applies a MERGE's ON CREATE or ON MATCH SET text
-// (mergeActionClauses.setText) to the rows the MERGE produced, through the shared SET
-// applier, and adds what it wrote to stats.
-func (e *StorageExecutor) applyMergeActions(ctx context.Context, rows []pipelineRow, actions string, stats *QueryStats) error {
-	e.holdRowEntities(ctx, rows)
-	if actions == "" {
+// mergeActionPlan is the action clauses of one kind of a MERGE as one SET, each a SET
+// of its own, read when they are first applied: a MERGE mostly runs one kind. They keep
+// where they start in the MERGE clause, body's.
+type mergeActionPlan struct {
+	body  expressionFragment
+	spans mergeClauseSpans
+	count int
+	kept  lazyReading[*setClausePlan]
+}
+
+// newMergeActionPlan is nil for no action.
+func newMergeActionPlan(body expressionFragment, spans mergeClauseSpans, count int) *mergeActionPlan {
+	if count == 0 {
 		return nil
 	}
-	setStats, ok, err := e.pipelineApplySet(ctx, rows, actions)
+	return &mergeActionPlan{body: body, spans: spans, count: count}
+}
+
+func (actions *mergeActionPlan) read(ctx context.Context) *setClausePlan {
+	return actions.kept.get(ctx, func() *setClausePlan {
+		var buffer [2]expressionFragment
+		lists := buffer[:0]
+		for index := 0; index < actions.count; index++ {
+			span := inlineOverflowAt(actions.spans.inline[:], actions.spans.overflow, index)
+			lists = append(lists, actions.body.window(span.Start+len("SET"), span.End).trimmed())
+		}
+		return readSetClauses(ctx, lists...)
+	})
+}
+
+// applyMergeActions applies a MERGE's ON CREATE or ON MATCH SET clauses to the rows
+// the MERGE produced, through the shared SET applier, and adds what it wrote to stats.
+func (e *StorageExecutor) applyMergeActions(ctx context.Context, rows []pipelineRow, actions *mergeActionPlan, stats *QueryStats) error {
+	if actions == nil {
+		return e.applyMergeSet(ctx, rows, nil, stats)
+	}
+	return e.applyMergeSet(ctx, rows, actions.read(ctx), stats)
+}
+
+func (e *StorageExecutor) applyMergeSet(ctx context.Context, rows []pipelineRow, actions *setClausePlan, stats *QueryStats) error {
+	e.holdRowEntities(ctx, rows)
+	if actions == nil {
+		return nil
+	}
+	setStats, _, ok, err := e.pipelineApplySetPlan(ctx, rows, actions, nil)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", localization.CypherMergeInvalidAction(actions))
+		texts := make([]string, len(actions.assignments))
+		for index, assignment := range actions.assignments {
+			texts[index] = assignment.text
+		}
+		return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", localization.CypherMergeInvalidAction("SET "+strings.Join(texts, ", ")))
 	}
 	addQueryStats(stats, setStats)
 	return nil
@@ -274,10 +306,11 @@ func directedMergePath(pattern string) string {
 // row) or the whole path is created, reusing the row's bound variables
 // (#907). created reports which. A null or NaN property in the pattern is a
 // SemanticError, as for a single relationship (validateMergePatternProperties).
-func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow, pattern string, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge) (rows []pipelineRow, stats *QueryStats, created bool, err error) {
+// placeInClause says where a part of pattern was written in the clause.
+func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow, pattern string, placeInClause func(start, end int) int, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge) (rows []pipelineRow, stats *QueryStats, created bool, err error) {
 	// The match is the statement rewrite's MATCH: a property map reading
 	// the pattern's own variables (b {k: a.k}) is a WHERE predicate there.
-	match, _, err := desugarLabelExpressions(ctx, "MATCH "+pattern, nil, cypherVersionFromContext(ctx) == "25")
+	match, rewrite, err := desugarLabelExpressions(ctx, "MATCH "+pattern, nil, cypherVersionFromContext(ctx) == "25")
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -356,15 +389,24 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 	// (the match's WHERE, the only predicates a MERGE pattern can have) is
 	// set once its elements exist, as Neo4j's MERGE evaluates it; CREATE
 	// itself can't read an element it creates.
-	createPattern, assignments := identityPattern, ""
+	createPattern := identityPattern
 	if where := topLevelKeywordIndex(ctx, match, "WHERE"); where >= 0 {
 		createPattern = strings.TrimSpace(match[len("MATCH"):where])
-		assignments = strings.Join(splitTopLevelAndConjuncts(ctx, match[where+len("WHERE"):]), ", ")
 	}
 	// One row: the create reports not-ok only with an error.
 	createdRows, result, _, err := e.pipelineApplyCreateClauses(ctx, []pipelineRow{row}, []pipelineClause{{kind: pipelineClauseCreate, text: "CREATE " + directedMergePath(createPattern)}})
-	if err == nil && assignments != "" {
-		err = e.applyMergeActions(ctx, createdRows, "SET "+assignments, result.Stats)
+	if err == nil && rewrite != nil && len(rewrite.movedReads) > 0 {
+		own := &setClausePlan{}
+		for _, read := range rewrite.movedReads {
+			start := read.right.start - len("MATCH ")
+			read.right.start = placeInClause(start, start+len(read.right.text))
+			own.assignments = append(own.assignments, read)
+			if !containsString(own.targets, read.target) {
+				own.targets = append(own.targets, read.target)
+			}
+		}
+		own.runs = setClauseRuns(own.assignments)
+		err = e.applyMergeSet(ctx, createdRows, own, result.Stats)
 	}
 	if err != nil {
 		if !mergeCreateConflict(err) {

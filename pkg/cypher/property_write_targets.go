@@ -64,7 +64,7 @@ func matchNodeHasDirectWrite(ctx context.Context, variable string, tail []pipeli
 				}
 			}
 		case pipelineClauseRemove:
-			items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
+			items, err := parseRemoveItems(expressionPart(pipelineClauseBody(clause.text, "REMOVE")))
 			if err != nil {
 				return false
 			}
