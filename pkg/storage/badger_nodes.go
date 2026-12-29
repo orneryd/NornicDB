@@ -393,7 +393,7 @@ func (b *BadgerEngine) GetQueryNode(ctx context.Context, id NodeID) (*Node, erro
 func (b *BadgerEngine) readNodeMetadata(ctx context.Context, id NodeID, v readVisibility, hydration nodeItemHydration) (*Node, error) {
 	copyImage, cache := copyNode, nodeReadCacheQuery
 	if hydration == nodeItemBodyOnly {
-		copyImage, cache = copyNodeWithoutEmbeddings, nodeReadCacheProjection
+		copyImage, cache = func(node *Node) *Node { return copyNodeForStrippedRead(node, nil) }, nodeReadCacheProjection
 	}
 	return b.getNodeByID(ctx, id, v, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
 		return b.readNodeItemInTxn(txn, item, id, hydration, nodeBodyCacheAdmit, false, nil)

@@ -41,7 +41,7 @@ type hitReads struct {
 	armed  bool
 	seen   []string
 	fail   int    // the read that fails, from 1
-	late   bool   // a selection returns its first node before it fails
+	late   bool   // a selection returns its first node before it fails, a batch half of its nodes
 	onFail func() // called before the read fails
 	gone   string
 }
@@ -99,10 +99,19 @@ func (r *hitReads) GetEdge(ctx context.Context, id storage.EdgeID) (*storage.Edg
 }
 
 func (r *hitReads) batch(kind string, read func() (map[storage.NodeID]*storage.Node, error)) (map[storage.NodeID]*storage.Node, error) {
-	if err := r.read(kind); err != nil {
-		return nil, err
+	failure := r.read(kind)
+	if failure != nil && !r.late {
+		return nil, failure
 	}
 	nodes, err := read()
+	if failure != nil {
+		for id := range nodes {
+			if len(nodes) <= 1 || id < "n2" {
+				delete(nodes, id)
+			}
+		}
+		return nodes, failure
+	}
 	for id := range nodes {
 		if r.isGone(string(id)) {
 			delete(nodes, id)
@@ -335,11 +344,11 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"hybrid, reranker":              {reads: "bodies 1, body 4, metadata 4", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"vector, matches":               {reads: "bodies 1, metadata 4", ask: search("", vector, func(o *SearchOptions) { o.SkipMatches = false })},
 
-		"sees everything, keyword":   {reads: "node 8", user: "everything", ask: search("common", nil, nil)},
-		"sees everything, one label": {reads: "node 8, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
-		"sees everything, vector":    {reads: "node 8", user: "everything", ask: search("", vector, nil)},
+		"sees everything, keyword":   {reads: "bodies 2", user: "everything", ask: search("common", nil, nil)},
+		"sees everything, one label": {reads: "bodies 2, selection 1", user: "everything", ask: search("common", nil, func(o *SearchOptions) { o.Types = []string{"Article"} })},
+		"sees everything, vector":    {reads: "bodies 2", user: "everything", ask: search("", vector, nil)},
 		// No public search asks for several vectors of one node, so this one asks the reader.
-		"sees everything, many vectors a node": {reads: "nodes 1", user: "everything", vectors: 6, left: 18, ask: func(ctx context.Context, service *Service) ([]string, error) {
+		"sees everything, many vectors a node": {reads: "bodies 1", user: "everything", vectors: 6, left: 18, ask: func(ctx context.Context, service *Service) ([]string, error) {
 			ctx, _, err := service.withIndexedSearchScope(ctx)
 			if err != nil {
 				return nil, err
@@ -358,10 +367,10 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			}
 			return found, err
 		}},
-		"sees everything, hybrid":              {reads: "node 12", user: "everything", ask: search("common", vector, nil)},
-		"sees everything, hybrid, reranker":    {reads: "node 20", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
-		"sees some properties, keyword":        {reads: "node 4, nodes 1", user: "some properties", ask: search("common", nil, nil)},
-		"sees some properties, unknown fields": {reads: "node 4, nodes 2", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
+		"sees everything, hybrid":              {reads: "bodies 3", user: "everything", ask: search("common", vector, nil)},
+		"sees everything, hybrid, reranker":    {reads: "bodies 3, body 4", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
+		"sees some properties, keyword":        {reads: "bodies 2", user: "some properties", ask: search("common", nil, nil)},
+		"sees some properties, unknown fields": {reads: "bodies 3", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
 
 		"candidates": {reads: "bodies 1", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			candidates, err := service.VectorSearchCandidates(ctx, vector, hitReadOptions(admitAll))
@@ -381,7 +390,7 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			admitAll(options)
 			return vectorHits(service.VectorQueryNodesWithOptions(ctx, vector, VectorQuerySpec{Limit: 10, Exact: true}, options))
 		}},
-		"sees everything, vector query": {reads: "node 4", user: "everything", ask: func(ctx context.Context, service *Service) ([]string, error) {
+		"sees everything, vector query": {reads: "bodies 1", user: "everything", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			return vectorHits(service.VectorQueryNodes(ctx, vector, VectorQuerySpec{Limit: 10}))
 		}},
 		"sees everything, exact vector query": {reads: "node 4", user: "everything", ask: func(ctx context.Context, service *Service) ([]string, error) {
@@ -467,7 +476,7 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 
 			for nth := 1; nth <= len(reads); nth++ {
 				for _, late := range []bool{false, true} {
-					if late && !slices.Contains(reads, "selection") {
+					if late && !slices.Contains([]string{"selection", "bodies", "nodes"}, reads[nth-1]) {
 						continue
 					}
 					found, err, again, store := ask(t, func(r *hitReads, _ context.CancelFunc) { r.fail, r.late = nth, late })

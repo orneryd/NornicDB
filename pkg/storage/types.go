@@ -51,6 +51,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
@@ -1375,18 +1376,57 @@ func (n *Node) GetDefaultEmbedding() []float32 {
 	return nil
 }
 
-// HasChunkEmbeddings reports whether the node has chunk embedding vectors:
-// loaded ones (a non-empty first chunk), or, when none are loaded, the stored
-// ones its embedding metadata counts (chunk_count), which an embedding-free
-// read (NodeWithoutEmbeddingsReader) leaves in storage.
+// HasChunkEmbeddings reports whether the node has chunk embedding vectors, loaded or left in
+// storage (EmbeddedChunkCount).
 func (n *Node) HasChunkEmbeddings() bool {
-	if n == nil {
-		return false
+	return n != nil && EmbeddedChunkCount(n.ChunkEmbeddings, n.EmbedMeta) > 0
+}
+
+// EmbeddedChunkCount is how many chunks an embedding has: as many as are loaded or as its
+// metadata states (chunk_count), whichever is more and in whichever type the number was decoded
+// into. An embedding whose first loaded chunk is empty has none. It is the one rule for a whole
+// node and for one that was read without its vectors, which states the number of those left out
+// (EmbedMetaWithoutVectors). What the number cannot tell is that a chunk after the first is
+// empty or missing.
+func EmbeddedChunkCount(vectors [][]float32, meta map[string]any) int {
+	stated := max(0, chunkCountFromMeta(meta))
+	if len(vectors) == 0 {
+		return stated
 	}
-	if len(n.ChunkEmbeddings) > 0 {
-		return len(n.ChunkEmbeddings[0]) > 0
+	if len(vectors[0]) == 0 {
+		return 0
 	}
-	return chunkCountFromMeta(n.EmbedMeta) > 0
+	loaded := len(vectors)
+	for len(vectors[loaded-1]) == 0 {
+		loaded--
+	}
+	return max(loaded, stated)
+}
+
+// DropVectors takes the vectors out of the node for a reader that does without them. Its metadata
+// states how many chunks there were, so that everybody who asks for them gets the same answer.
+func (n *Node) DropVectors() {
+	n.EmbedMeta = EmbedMetaWithoutVectors(n)
+	n.ChunkEmbeddings, n.NamedEmbeddings = nil, nil
+}
+
+// EmbedMetaWithoutVectors is the node's embedding metadata for a reader that does not get its
+// vectors: it states their number (EmbeddedChunkCount). The metadata of the node itself stays as
+// it is.
+func EmbedMetaWithoutVectors(node *Node) map[string]any {
+	if node == nil {
+		return nil
+	}
+	count := EmbeddedChunkCount(node.ChunkEmbeddings, node.EmbedMeta)
+	if len(node.ChunkEmbeddings) == 0 || max(0, chunkCountFromMeta(node.EmbedMeta)) == count {
+		return node.EmbedMeta
+	}
+	meta := maps.Clone(node.EmbedMeta)
+	if meta == nil {
+		meta = make(map[string]any, 1)
+	}
+	meta["chunk_count"] = count
+	return meta
 }
 
 // =============================================================================

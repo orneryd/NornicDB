@@ -13,7 +13,7 @@ import (
 // sizeTrackingEngine wraps a database-scoped engine and maintains cached storage-size
 // bytes in DatabaseManager metadata for O(1) reads.
 type sizeTrackingEngine struct {
-	storage.Engine
+	storage.PassedReads
 	manager    *DatabaseManager
 	dbName     string
 	checker    *databaseLimitChecker
@@ -46,9 +46,9 @@ var _ storage.RelationshipPropertyEqualityLookup = (*sizeTrackingEngine)(nil)
 
 func newSizeTrackingEngine(engine storage.Engine, manager *DatabaseManager, dbName string, checkers ...*databaseLimitChecker) storage.Engine {
 	wrapped := &sizeTrackingEngine{
-		Engine:  engine,
-		manager: manager,
-		dbName:  dbName,
+		PassedReads: storage.PassedReads{Engine: engine},
+		manager:     manager,
+		dbName:      dbName,
 	}
 	if len(checkers) > 0 {
 		wrapped.checker = checkers[0]
@@ -111,35 +111,6 @@ func (t *sizeTrackingEngine) SearchNodeReadOwner() storage.Engine { return t }
 // ReadSearchNode preserves the wrapped engine's revision-bound vector observation.
 func (t *sizeTrackingEngine) ReadSearchNode(ctx context.Context, id storage.NodeID) (*storage.Node, storage.ChunkVectorObservation, error) {
 	return storage.ReadSearchNodeThrough(ctx, t.Engine, id)
-}
-
-// GetQueryNode forwards the query-row node read (storage.QueryNodeReader),
-// else reads the full node.
-func (t *sizeTrackingEngine) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	if reader, ok := t.Engine.(storage.QueryNodeReader); ok {
-		return reader.GetQueryNode(ctx, id)
-	}
-	return t.Engine.GetNode(ctx, id)
-}
-
-// GetNodeProjected preserves the wrapped database's point projection capability.
-// Use storage's canonical delegation so engines without it retain the same
-// full-read projection and error semantics as the other engine wrappers.
-func (t *sizeTrackingEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
-	return storage.GetNodeProjectedThrough(ctx, t.Engine, id, properties)
-}
-
-// ReadNodeSelection preserves the wrapped database's read of many known nodes.
-func (t *sizeTrackingEngine) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
-	return storage.ReadNodeSelectionThrough(ctx, t.Engine, selection, visit)
-}
-
-// RecordMaterializedAccess preserves result-access accounting across the
-// database size-tracking wrapper.
-func (t *sizeTrackingEngine) RecordMaterializedAccess(entityID string) {
-	if recorder, ok := t.Engine.(interface{ RecordMaterializedAccess(string) }); ok {
-		recorder.RecordMaterializedAccess(entityID)
-	}
 }
 
 // RegisterSnapshotReader preserves MVCC lifecycle admission and tracking across
@@ -294,19 +265,6 @@ func (t *sizeTrackingEngine) StreamNodesByPrefix(ctx context.Context, prefix str
 // through untouched.
 func (t *sizeTrackingEngine) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, fn func(node *storage.Node) error) error {
 	return t.Engine.StreamNodesWithOptions(ctx, opts, fn)
-}
-
-// StreamNodesByLabelProjected preserves label-indexed candidate streaming
-// across this wrapper boundary. Embedding storage.Engine only promotes the
-// methods declared on that interface, not every method the wrapped engine's
-// dynamic type happens to implement, so a label-scoped MATCH would otherwise
-// fail this type assertion and fall back to a whole-namespace StreamNodes
-// scan (O(store) instead of O(label); see #561).
-func (t *sizeTrackingEngine) StreamNodesByLabelProjected(ctx context.Context, label string, properties []string, visit func(*storage.Node) error) error {
-	if reader, ok := t.Engine.(storage.ProjectedLabelNodeReader); ok {
-		return reader.StreamNodesByLabelProjected(ctx, label, properties, visit)
-	}
-	return storage.ErrNotImplemented
 }
 
 // ForEachNodeIDByLabel preserves label->ID lookup capabilities across wrapper

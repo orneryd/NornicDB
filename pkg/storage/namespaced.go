@@ -277,9 +277,7 @@ func (n *NamespacedEngine) GetNodeWithoutEmbeddings(ctx context.Context, id Node
 		if err != nil || node == nil {
 			return node, err
 		}
-		node.ChunkEmbeddings = nil
-		node.NamedEmbeddings = nil
-		return node, nil
+		return copyNodeForStrippedRead(node, nil), nil
 	}
 	return materializedRead(func() (*Node, error) { return reader.GetNodeWithoutEmbeddings(ctx, n.PrefixNodeID(id)) }, func(value *Node) *Node { return n.toUserNode(value, nodeUserView{}) }, true)
 }

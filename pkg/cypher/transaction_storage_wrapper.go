@@ -672,8 +672,7 @@ func copyNodeProjected(node *storage.Node, properties []string) *storage.Node {
 // removed while retaining metadata and user properties.
 func copyNodeWithoutEmbeddingVectors(node *storage.Node) *storage.Node {
 	out := *node
-	out.ChunkEmbeddings = nil
-	out.NamedEmbeddings = nil
+	out.DropVectors()
 	return &out
 }
 

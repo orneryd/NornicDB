@@ -569,62 +569,64 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 	scoreVector, release := s.vectorQueryScoreReader(normalizedQuery, quantizedIndex)
 	defer release()
 
+	eligible := make([]string, 0, len(candidateNodes))
 	for nodeID := range candidateNodes {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
+		if nodeMeta, ok := meta[nodeID]; ok && (spec.Label == "" || slices.Contains(nodeMeta.labels, spec.Label)) {
+			eligible = append(eligible, nodeID)
 		}
-		nodeMeta, ok := meta[nodeID]
-		if !ok {
-			continue
+	}
+	scope := s.indexedScope(ctx)
+	for batch := range slices.Chunk(eligible, visibleCorpusReadBatch) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-
-		if spec.Label != "" {
-			has := false
-			for _, l := range nodeMeta.labels {
-				if l == spec.Label {
-					has = true
+		var read func(storage.NodeID) (*storage.Node, error)
+		if scope != nil {
+			// The scores come from the index; the vectors would only be read to see whether a
+			// named one is there.
+			ids := make([]storage.NodeID, len(batch))
+			for index, nodeID := range batch {
+				ids[index] = storage.NodeID(nodeID)
+			}
+			var err error
+			if read, err = scope.checkedNodes(ctx, ids, func(id storage.NodeID) bool { return len(meta[string(id)].named) > 0 }); err != nil {
+				return nil, err
+			}
+		}
+		for _, nodeID := range batch {
+			nodeMeta, score := meta[nodeID], scoreVector
+			if scope != nil {
+				node, err := read(storage.NodeID(nodeID))
+				if err != nil {
+					return nil, err
+				}
+				if node == nil {
+					continue
+				}
+				score = func(key string) (float64, bool) {
+					entry, valid := decodeVectorEntryKey(key)
+					if !valid || entry.NodeID != nodeID || !indexedVectorVisible(node, entry) {
+						return 0, false
+					}
+					return scoreVector(key)
+				}
+			}
+			// The vector that represents this node (VectorSourcePrecedence).
+			bestScore := -2.0
+			for _, keys := range representingVectors(spec.Property, vectorName, nodeMeta.named, nodeMeta.props, nodeMeta.chunks) {
+				for _, vecID := range keys {
+					if score, ok := score(vecID); ok && score > bestScore {
+						bestScore = score
+					}
+				}
+				if bestScore >= -1.0 {
 					break
 				}
 			}
-			if !has {
-				continue
-			}
-		}
 
-		score := scoreVector
-		if scope := s.indexedScope(ctx); scope != nil {
-			node, err := ReadHit(ctx, storage.NodeID(nodeID), scope.engine.GetNode)
-			if err != nil {
-				return nil, err
-			}
-			if node == nil {
-				continue
-			}
-			score = func(key string) (float64, bool) {
-				entry, valid := decodeVectorEntryKey(key)
-				if !valid || entry.NodeID != nodeID || !indexedVectorVisible(node, entry) {
-					return 0, false
-				}
-				return scoreVector(key)
-			}
-		}
-		// The vector that represents this node (VectorSourcePrecedence).
-		bestScore := -2.0
-		for _, keys := range representingVectors(spec.Property, vectorName, nodeMeta.named, nodeMeta.props, nodeMeta.chunks) {
-			for _, vecID := range keys {
-				if score, ok := score(vecID); ok && score > bestScore {
-					bestScore = score
-				}
-			}
 			if bestScore >= -1.0 {
-				break
+				out = append(out, vectorQueryScoredNode{id: nodeID, score: bestScore})
 			}
-		}
-
-		if bestScore >= -1.0 {
-			out = append(out, vectorQueryScoredNode{id: nodeID, score: bestScore})
 		}
 	}
 

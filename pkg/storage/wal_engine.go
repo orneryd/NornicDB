@@ -899,7 +899,7 @@ func (w *WALEngine) GetNodeWithoutEmbeddings(ctx context.Context, id NodeID) (*N
 	if err != nil {
 		return nil, err
 	}
-	return copyNodeWithoutEmbeddings(node), nil
+	return copyNodeForStrippedRead(node, nil), nil
 }
 
 // GetEdge delegates to underlying engine.

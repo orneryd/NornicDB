@@ -216,8 +216,8 @@ func TestFailedHitReadFailsTheStatement(t *testing.T) {
 		// A row that is gone lets the documents be acquired anew.
 		words + count: one("", 1), words + rows: one("", 1), words + score: one("", 4), words + title: one("selection 1", 4), words + whole: one("selection 1", 4),
 		"reader: " + words + title: one("selection 1", 4), "reader: " + words + whole: one("selection 1", 4),
-		// The rights to each node's vector are decided first.
-		"reader: " + vectors + score: one("node 4, selection 1", 3), "reader: " + vectors + title: one("node 4, selection 1", 3), "reader: " + vectors + whole: one("node 4, nodes 1", 3),
+		// The rights to the nodes' vectors are decided first, on the nodes read together.
+		"reader: " + vectors + score: one("nodes 1, selection 1", 3), "reader: " + vectors + title: one("nodes 1, selection 1", 3), "reader: " + vectors + whole: one("nodes 2", 3),
 		reasons + "YIELD relationship RETURN relationship":              {reads: "relationship 3", gone: "r0", left: 3},
 		"reader: " + reasons + "YIELD relationship RETURN relationship": {reads: "node 6, relationship 3", gone: "r0", left: 3},
 

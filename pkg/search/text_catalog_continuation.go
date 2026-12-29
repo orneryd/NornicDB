@@ -119,13 +119,14 @@ func (s *Service) streamCompleteContinuationNodes(ctx context.Context, options *
 	// both the projected reader and the fallback stream call: one observation
 	// of this scan, never two.
 	observed := queryprofile.EntityVisitor(ctx, queryprofile.KindAllNodesScan, "", visit)
-	// A Where may read any property, so it gets whole nodes.
+	// The walk gives what a read of every node gives, without the vectors: hidden nodes are
+	// left out here as they are when a page is read. A Where may read any property, so it
+	// gets whole nodes.
+	walk := storage.StreamNodesOptions{ApplyDecayFilter: true, StripEmbeddings: true, QueryNodes: true}
 	if request.AuthorizeNode == nil && options.Where == nil {
-		if reader, ok := s.searchReadEngine(ctx).(storage.ProjectedPrefixNodeReader); ok {
-			return reader.StreamNodesByPrefixProjected(ctx, "", s.completeContinuationProjectionProperties(ctx, options, request), observed)
-		}
+		walk.Projection = s.completeContinuationProjectionProperties(ctx, options, request)
 	}
-	return storage.StreamNodesWithFallback(ctx, s.searchReadEngine(ctx), 1000, observed)
+	return s.searchReadEngine(ctx).StreamNodesWithOptions(ctx, walk, observed)
 }
 
 func (s *Service) completeContinuationProjectionProperties(ctx context.Context, options *SearchOptions, request SearchContinuationRequest) []string {

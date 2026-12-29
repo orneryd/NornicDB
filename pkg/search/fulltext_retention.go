@@ -438,7 +438,7 @@ func selectedNodeCopy(node *storage.Node, properties []string) *storage.Node {
 		return storage.CopyNode(node)
 	}
 	selected := *node
-	selected.ChunkEmbeddings, selected.NamedEmbeddings = nil, nil
+	selected.DropVectors()
 	selected.Properties = make(map[string]any, len(properties))
 	for _, property := range properties {
 		if value, ok := node.Properties[property]; ok {

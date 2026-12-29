@@ -373,7 +373,7 @@ func (e *exactSearch[at]) scoreNode(ctx context.Context, id string) error {
 // withoutVectors is node without the vectors that it holds beside its properties.
 func withoutVectors(node *storage.Node) *storage.Node {
 	image := *node
-	image.NamedEmbeddings, image.ChunkEmbeddings = nil, nil
+	image.DropVectors()
 	return &image
 }
 
