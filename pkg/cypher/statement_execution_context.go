@@ -121,7 +121,9 @@ type statementExecutionContext struct {
 	mutationSources        *pipelineRecordedSources // Immutable inherited slot; child scopes override through context.WithValue.
 	nodeImages             statementNodeImagePolicy
 	guardRelationshipReads storage.EdgeMatchReadPolicy
-	apocIO                 apocio.Capability // One handle to this statement's APOC I/O capability.
+	apocIO                 apocio.Capability          // One handle to this statement's APOC I/O capability.
+	outer                  *statementExecutionContext // The statement that runs this one, or nil.
+	notes                  resultNotes                // What its result rests on, as far as it is to be kept.
 }
 
 func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, instant time.Time, outcome *statementOutcome) *statementExecutionContext {
@@ -132,6 +134,7 @@ func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, inst
 		statement.outcome = &statement.owned
 	}
 	if outer, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok {
+		statement.outer = outer
 		if outer.binding == e.queryEmbedder {
 			statement.embedders = outer.embedders
 			return statement

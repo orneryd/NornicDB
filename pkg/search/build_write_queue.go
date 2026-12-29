@@ -279,6 +279,7 @@ func (s *Service) publishBuildOutcome(generation uint64, err error) []func() {
 		s.setBuildPhase("idle")
 	}
 	s.building.Store(false)
+	s.indexChanged()
 	return notifications
 }
 
@@ -287,6 +288,7 @@ func (s *Service) publishBuildOutcome(generation uint64, err error) []func() {
 func (s *Service) publishReady() {
 	s.setBuildPhase("ready")
 	s.ready.Store(true)
+	s.indexChanged()
 }
 
 // installHandedOver installs one queued refresh as a live write does: buildMu

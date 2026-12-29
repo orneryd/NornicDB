@@ -201,7 +201,7 @@ func (e *StorageExecutor) executeViaFabricWithTx(ctx context.Context, cypher str
 	fabricExecutor.SetConcurrentExecution(autoCommit && !contract.dynamic && !contract.writes && !contract.calls)
 	fabricExecutor.SetGraphArgumentEvaluator(e.evaluateGraphArguments)
 	fabricExecutor.SetGraphVisibility(catalogDatabaseVisible)
-	fabricExecutor.SetRemoteStatementPolicy(readRemoteStatementPolicy)
+	fabricExecutor.SetRemoteStatementPolicy(remoteStatementPolicy)
 	fabricExecutor.SetGraphAuthorizer(func(ctx context.Context, database, query string) error {
 		lowered, rewrite, err := desugarInterpolation(ctx, query)
 		if err != nil {
@@ -263,7 +263,7 @@ type fabricPreparedExec struct {
 }
 
 // fabricResultCacheKey binds each local target's identity, catalog generation
-// and graph revision in sorted order. Equal numeric revisions on different
+// and state (databaseState) in sorted order. Equal numeric revisions on different
 // targets, or on a recreated selection, must never reuse the same result.
 func (e *StorageExecutor) fabricResultCacheKey(ctx context.Context, prepared *fabricPreparedExec, cypher string, params map[string]interface{}) (string, bool) {
 	selections, local := e.fabricLocalSelections(ctx, prepared)
@@ -293,14 +293,14 @@ func (e *StorageExecutor) fabricResultCacheKey(ctx context.Context, prepared *fa
 		}
 		// A composite that cannot open a participant reports that failure
 		// instead of a revision: no cache key can be proven for this target.
-		revision, supported, revisionErr := storage.ReadGraphMutationVersion(engine)
-		if revisionErr != nil || !supported {
+		state, known := e.selectedStateOf(engine)
+		if !known {
 			return "", false
 		}
 		writeCacheKeyString(&key, &scratch, selection.name)
 		writeCacheKeyString(&key, &scratch, selection.database)
 		key.buf = binary.AppendUvarint(key.buf, scope.Generation())
-		key.buf = binary.AppendUvarint(key.buf, revision)
+		writeCacheKeyString(&key, &scratch, state.key())
 		scopes = append(scopes, scope)
 	}
 	if !e.StatementCacheSelectionValid() || !statementScopesValid(scopes) {
@@ -839,6 +839,11 @@ func (c *cypherFabricExecutor) ExecuteRecordQuery(ctx context.Context, dbName, q
 
 func (c *cypherFabricExecutor) ExecuteQueryWithRecord(ctx context.Context, dbName string, engine storage.Engine, query string, params map[string]interface{}, recordBindings map[string]interface{}) ([]string, [][]interface{}, error) {
 	ctx = WithAuthToken(ctx, c.authToken)
+	name := dbName
+	if selection := fabric.GraphSelectionFromContext(ctx); selection != "" {
+		name = selection
+	}
+	c.base.noteDatabase(ctx, name, query, dbName, engine)
 	var exec *StorageExecutor
 	statement := c.statementFor(ctx, c.fabricTransaction())
 	if statement.tx != nil {

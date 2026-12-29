@@ -108,6 +108,7 @@ func (p *VectorIndexPopulation) transition(event populationEvent, err error) {
 	populations := &p.svc.vectorIndexPopulations
 	populations.mu.Lock()
 	defer populations.mu.Unlock()
+	p.svc.indexChanged() // who sees it reads the record after this step: readers wait for the lock
 	current := populations.records[p.name]
 	switch event {
 	case populationBegun:

@@ -129,6 +129,7 @@ func (sm *SchemaManager) installSchemaLocked(snapshot *SchemaManager, installati
 	// installing it, just as they do for a definition replacement.
 	sm.tokenSnapshot.Store(nil)
 	defer sm.publishTokenSnapshotLocked(nil, nil)
+	defer sm.schemaChangedLocked()
 	if installation == transactionSchemaInstallation {
 		for name, index := range snapshot.compositeIndexes {
 			if existing := sm.compositeIndexes[name]; existing != nil && existing.Label == index.Label && reflect.DeepEqual(existing.Properties, index.Properties) && existing.OwningConstraint == index.OwningConstraint {

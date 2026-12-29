@@ -1214,6 +1214,15 @@ func (e *StorageExecutor) newUnmanagedSearchService(dimensions int) *search.Serv
 	return e.keepUnmanagedSearchService(svc)
 }
 
+// searchOf returns the service that searches database for a statement of this executor
+// (shareSearchFor), or nil.
+func (e *StorageExecutor) searchOf(database string) *search.Service {
+	if e.searchResolver != nil && database != "" {
+		return e.searchResolver(database)
+	}
+	return e.search()
+}
+
 // shareSearchFor gives target the search of database: the resolver, for the
 // named database, when this executor resolves; otherwise this executor's
 // service, as before resolvers.
@@ -1223,7 +1232,7 @@ func (e *StorageExecutor) shareSearchFor(target *StorageExecutor, database strin
 		target.searchDatabase = database
 		return
 	}
-	target.SetSearchService(e.search())
+	target.SetSearchService(e.searchOf(database))
 	target.searchResolver = e.searchResolver
 	target.searchDatabase = e.searchDatabase
 }

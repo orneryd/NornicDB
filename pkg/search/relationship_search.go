@@ -107,6 +107,10 @@ type relationshipSearch struct {
 	// Tests can hold or fail this boundary without replacing file writes.
 	syncDirectory func(string) error
 
+	// changed advances the service's IndexRevision. It is called under mu by whoever
+	// changes what a search finds: a search that sees the new revision waits for mu.
+	changed func()
+
 	mu       sync.RWMutex
 	fulltext bm25Index
 	entries  map[string]*relationshipEntry
@@ -155,6 +159,7 @@ func (s *Service) EnableRelationshipSearch(embed RelationshipEmbedFunc) {
 	}
 	fulltext := NewFulltextIndexV2WithAnalyzer(s.bm25Analyzer)
 	s.relationships.Store(&relationshipSearch{
+		changed:  s.indexChanged,
 		fulltext: fulltext,
 		entries:  make(map[string]*relationshipEntry),
 		embed:    embed,
@@ -293,6 +298,7 @@ func (s *Service) indexRelationship(rs *relationshipSearch, edge *storage.Edge, 
 	} else if rs.loading {
 		rs.live[id] = struct{}{}
 	}
+	rs.changed()
 	if text == "" {
 		rs.fulltext.Remove(id)
 	} else {
@@ -349,6 +355,7 @@ func (s *Service) RemoveRelationship(id storage.EdgeID) {
 
 func (s *Service) removeRelationship(rs *relationshipSearch, id storage.EdgeID) {
 	rs.mu.Lock()
+	rs.changed()
 	if rs.loading {
 		rs.live[string(id)] = struct{}{}
 	}
@@ -646,6 +653,7 @@ func (rs *relationshipSearch) useWorkingModel(load bool) error {
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.changed()
 	rs.model = model
 	for id, saved := range rs.unconfirmed {
 		if entry := rs.entries[id]; entry != nil && !entry.embedded {
@@ -747,6 +755,9 @@ func (rs *relationshipSearch) installStaged() (changed bool) {
 	for id, embedded := range rs.staged {
 		if current := rs.entries[id]; current != nil && current.Source == embedded.Source {
 			if rs.completeLocked(&embedded) {
+				if !changed {
+					rs.changed()
+				}
 				rs.setLocked(id, &embedded, nil)
 				changed = true
 			} else {

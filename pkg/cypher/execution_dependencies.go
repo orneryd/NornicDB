@@ -36,13 +36,16 @@ const (
 
 // These are registry declarations for the supported text interpreters. Read
 // mode alone is not a determinism declaration: live/opaque handlers are omitted.
+// Deterministic says that the rows come from nothing but the arguments, the graph,
+// the schema and the search of the database, whose changes databaseStateOf tells, or
+// from a provider that the key names. db.index.stats, for one, is not: no revision
+// names the memory of the indexes.
 var builtinProcedureResultCache = map[string]ProcedureResultCache{
 	"db.temporal.asOf":                     {CypherInputs: []ProcedureCypherInput{{Argument: 1, ParametersArgument: 3, MaxArguments: 3}}},
 	"db.labels":                            {Deterministic: true},
 	"db.relationshipTypes":                 {Deterministic: true},
 	"db.propertyKeys":                      {Deterministic: true},
 	"db.indexes":                           {Deterministic: true},
-	"db.index.stats":                       {Deterministic: true},
 	"db.constraints":                       {Deterministic: true},
 	"db.schema.nodeTypeProperties":         {Deterministic: true},
 	"db.schema.relTypeProperties":          {Deterministic: true},

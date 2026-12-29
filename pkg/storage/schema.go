@@ -78,6 +78,7 @@ func (c Constraint) EffectiveEntityType() ConstraintEntityType {
 type SchemaManager struct {
 	mu         contextRWMutex
 	tokenOrder schemaTokenOrder
+	revision   atomic.Uint64 // see ReadSchemaRevision
 	// Names are added to the snapshot only after successful registration; a
 	// schema replacement publishes a fresh snapshot.
 	tokenSnapshot atomic.Pointer[schemaTokenSnapshot]
@@ -238,7 +239,7 @@ type SchemaManager struct {
 //
 //	All methods are thread-safe for concurrent access.
 func NewSchemaManager() *SchemaManager {
-	return &SchemaManager{
+	sm := &SchemaManager{
 		uniqueConstraints:       make(map[nodePropertyKey]*UniqueConstraint),
 		constraints:             make(map[string]Constraint),
 		constraintContracts:     make(map[string]ConstraintContract),
@@ -249,6 +250,8 @@ func NewSchemaManager() *SchemaManager {
 		rangeIndexes:            make(map[string]*RangeIndex),
 		lookupIndexes:           defaultLookupIndexes(),
 	}
+	sm.schemaChangedLocked()
+	return sm
 }
 
 // addConstraintLocked admits c (admitConstraintLocked) and applies it when
@@ -554,9 +557,10 @@ func (sm *SchemaManager) beginSchemaMutation(ctx context.Context) (schemaMutatio
 	return lease, nil
 }
 
-// release abandons a mutation that published nothing: the schema lock and then
-// the publication gate, the reverse of the order they were taken.
+// release ends the mutation, whether it published something or not: the schema lock
+// and then the publication gate, the reverse of the order they were taken.
 func (lease schemaMutationLease) release() {
+	lease.schema.schemaChangedLocked()
 	lease.schema.persistAdmission = nil
 	lease.schema.mu.Unlock()
 	lease.schema.publicationGate.Unlock()
