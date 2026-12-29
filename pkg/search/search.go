@@ -95,11 +95,11 @@ package search
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	"hash/fnv"
 	"log/slog"
 	"maps"
 	"os"
@@ -613,51 +613,55 @@ func newSearchResultCache(maxSize int, ttl time.Duration) *searchResultCache {
 	}
 }
 
-// searchCacheKey builds a deterministic key for query, embedding, and options.
+// searchCacheKey builds a deterministic key for query, embedding, and options. Two
+// questions with different answers never share a key: every name and value is there
+// whole and with its length, so none of them can read as two others or as a part of the
+// next, and the embedding is there as its SHA-256. Types, property names and filters
+// mean the same in any order and are sorted.
 func searchCacheKey(query string, embedding []float32, opts *SearchOptions) string {
 	if opts == nil {
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
-	embeddingHash := fnv.New64a()
-	var floatBytes [4]byte
+	numbers := make([]byte, 0, 4*len(embedding))
 	for _, value := range embedding {
-		binary.LittleEndian.PutUint32(floatBytes[:], math.Float32bits(value))
-		_, _ = embeddingHash.Write(floatBytes[:])
+		numbers = binary.LittleEndian.AppendUint32(numbers, math.Float32bits(value))
 	}
-	typesCopy := make([]string, len(opts.Types))
-	copy(typesCopy, opts.Types)
-	sort.Strings(typesCopy)
-	includeProperties := append([]string(nil), opts.IncludeProperties...)
-	excludeProperties := append([]string(nil), opts.ExcludeProperties...)
-	sort.Strings(includeProperties)
-	sort.Strings(excludeProperties)
+	digest := sha256.Sum256(numbers)
 
-	// Build a stable representation of Filters: sorted keys, sorted values within each key.
-	filterKeys := make([]string, 0, len(opts.Filters))
-	for k := range opts.Filters {
-		filterKeys = append(filterKeys, k)
+	key := make([]byte, 0, 512+len(query))
+	text := func(value string) {
+		key = binary.AppendUvarint(key, uint64(len(value)))
+		key = append(key, value...)
 	}
-	sort.Strings(filterKeys)
-	filterParts := make([]string, 0, len(filterKeys))
-	for _, k := range filterKeys {
-		vals := make([]string, len(opts.Filters[k]))
-		copy(vals, opts.Filters[k])
-		sort.Strings(vals)
-		filterParts = append(filterParts, k+"="+strings.Join(vals, ","))
+	list := func(values []string) {
+		key = binary.AppendUvarint(key, uint64(len(values)))
+		for _, value := range values {
+			text(value)
+		}
 	}
+	sorted := func(values []string) { list(slices.Sorted(slices.Values(values))) }
+
+	text(query)
+	key = binary.AppendUvarint(key, uint64(len(embedding)))
+	key = append(key, digest[:]...)
+	sorted(opts.Types)
+	key = binary.AppendUvarint(key, uint64(len(opts.Filters)))
+	for _, name := range slices.Sorted(maps.Keys(opts.Filters)) {
+		text(name)
+		sorted(opts.Filters[name])
+	}
+	sorted(opts.IncludeProperties)
+	sorted(opts.ExcludeProperties)
+	list(opts.HitProperties)
 
 	quantization := effectiveHNSWQuantizationOptions(opts)
-	return strings.Join([]string{
-		query,
-		strconv.Itoa(len(embedding)),
-		strconv.FormatUint(embeddingHash.Sum64(), 16),
+	text(strings.Join([]string{ // numbers and switches: none contains the separator
 		strconv.Itoa(opts.Limit),
 		strconv.Itoa(opts.HNSWEf),
 		strconv.FormatBool(quantization.ignore),
 		strconv.FormatBool(quantization.rescore),
 		strconv.FormatFloat(quantization.oversampling, 'g', -1, 64),
-		strings.Join(typesCopy, "|"),
 		strconv.FormatBool(opts.RerankEnabled),
 		strconv.Itoa(opts.RerankTopK),
 		strconv.Itoa(effectiveRerankMaxChars(opts)),
@@ -677,12 +681,9 @@ func searchCacheKey(query string, embedding []float32, opts *SearchOptions) stri
 		strconv.FormatFloat(opts.MaxOverfetchRatio, 'g', -1, 64),
 		strconv.FormatFloat(opts.OverfetchGrowthFactor, 'g', -1, 64),
 		strconv.Itoa(opts.MaxCandidateLimit),
-		strings.Join(filterParts, ";"),
-		strings.Join(includeProperties, "|"),
-		strings.Join(excludeProperties, "|"),
 		strconv.Itoa(int(opts.hitNodeRead())),
-		fmt.Sprintf("%q", opts.HitProperties),
-	}, "\x00")
+	}, " "))
+	return string(key)
 }
 
 func (c *searchResultCache) Get(key string) *SearchResponse {

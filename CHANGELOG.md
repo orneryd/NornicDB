@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `db.indexes()`, `db.constraints()` and the other lists of the schema end with a schema
     command of any client, and `db.indexes()` with the end of the population of a vector index.
   - A search of relationships ends when their vectors have been made.
+- Two searches whose filters, labels or property names differed only in where one of them
+  ends, such as a filter on the value `Boston,London` and one on `Boston` and `London`, were one
+  question for the result cache: the second was given the answer of the first (N152-1284).
 - The graph functions answer as GDS does in more cases (N152-431).
   `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not
   have the label in the graph; until now it returned the value. FastRP rounds a list
