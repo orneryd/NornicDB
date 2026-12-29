@@ -64,6 +64,9 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 	edgesBySource := make(map[storage.EntityIdentity][]*storage.Edge, len(paths))
 	images := make(map[storage.NodeID]*storage.Node, len(paths))
 	ids := make([]storage.NodeID, 0, len(paths))
+	memo := f.match.endpointMemo
+	reuse := memo.refresh()
+	usedMemo := false
 	end := len(paths)
 	for index, path := range paths {
 		if f.ctx.Err() != nil {
@@ -116,16 +119,44 @@ func (f *chainFrontier) load(paths []PathResult) (int, bool) {
 				continue
 			}
 			if _, known := images[id]; !known {
-				images[id] = nil
-				ids = append(ids, id)
+				var image *storage.Node
+				if reuse {
+					image = memo.nodes[id]
+				}
+				images[id] = image
+				if image == nil {
+					ids = append(ids, id)
+				} else {
+					usedMemo = true
+				}
 			}
 		}
 		edgesBySource[identity] = edges
 	}
-	_, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties)
-	if err != nil {
-		recordExpressionFailure(f.ctx, err)
-		return 0, false
+	if len(ids) != 0 {
+		if _, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties); err != nil {
+			recordExpressionFailure(f.ctx, err)
+			return 0, false
+		}
+	}
+	if reuse && memo.refresh() {
+		for _, id := range ids {
+			if image := images[id]; image != nil {
+				memo.keep(id, image)
+			}
+		}
+	} else if usedMemo {
+		// A publish between the memo hits and the selection could mix two
+		// revisions. Select the whole window from one authoritative read.
+		ids = ids[:0]
+		for id := range images {
+			ids = append(ids, id)
+			images[id] = nil
+		}
+		if _, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties); err != nil {
+			recordExpressionFailure(f.ctx, err)
+			return 0, false
+		}
 	}
 	f.match.pinnedByStart, f.match.endpointBatch = edgesBySource, images
 	return end, true

@@ -10,15 +10,64 @@ import (
 
 type groupedTraversalSelectionProbe struct {
 	*storage.NamespacedEngine
-	selections int
-	typeScans  []string
+	selections      int
+	typeScans       []string
+	leafReads       int
+	beforeSelection func()
 }
 
 func (p *groupedTraversalSelectionProbe) QueryNodeSelectionOwner() storage.Engine { return p }
 
 func (p *groupedTraversalSelectionProbe) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
 	p.selections++
+	if p.beforeSelection != nil {
+		p.beforeSelection()
+	}
+	if len(selection.Properties) == 1 && selection.Properties[0] == "bucket" {
+		p.leafReads += len(selection.IDs)
+	}
 	return p.NamespacedEngine.ReadNodeSelection(ctx, selection, visit)
+}
+
+func TestChainFrontierReselectsMemoHitsAfterPublishDuringBatch(t *testing.T) {
+	ctx := t.Context()
+	store := &groupedTraversalSelectionProbe{NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test")}
+	exec := NewStorageExecutor(store)
+	result, err := exec.Execute(ctx, `CREATE (a:Root)-[:R]->(b:Leaf {bucket:1}), (c:Root)-[:R]->(d:Leaf {bucket:3}) RETURN a,b,c,d`, nil)
+	require.NoError(t, err)
+	root, leaf := result.Rows[0][0].(*storage.Node), result.Rows[0][1].(*storage.Node)
+	otherRoot, otherLeaf := result.Rows[0][2].(*storage.Node), result.Rows[0][3].(*storage.Node)
+	revision, available, err := storage.ReadGraphMutationVersion(store)
+	require.NoError(t, err)
+	require.True(t, available)
+	memo := &traversalEndpointMemo{store: store, revision: revision, left: 4096, nodes: make(map[storage.NodeID]*storage.Node)}
+	match := &TraversalMatch{endpointMemo: memo, endpointProperties: []string{"bucket"}}
+	frontier := chainFrontier{
+		ctx: ctx, executor: exec, match: match, store: store, adjoin: storage.AdjacentOutgoing,
+		read: TraversalContext{cancelCtx: ctx, relTypes: []string{"R"}, maxHops: 1, relationshipsNeedOnlyHeaders: true},
+	}
+	nodes := make([]*storage.Node, 32)
+	for index := range nodes {
+		nodes[index] = root
+	}
+	loaded, valid := frontier.load(initialChainPaths(nodes))
+	require.True(t, valid)
+	require.Equal(t, len(nodes), loaded)
+	require.Equal(t, int64(1), memo.nodes[leaf.ID].Properties["bucket"])
+
+	nodes[len(nodes)-1] = otherRoot
+	store.beforeSelection = func() {
+		store.beforeSelection = nil
+		_, err := exec.Execute(ctx, "MATCH (b:Leaf {bucket:1}) SET b.bucket=2", nil)
+		require.NoError(t, err)
+	}
+	loaded, valid = frontier.load(initialChainPaths(nodes))
+	require.True(t, valid)
+	require.Equal(t, len(nodes), loaded)
+	require.Empty(t, memo.nodes)
+	require.Equal(t, 3, store.selections, "the mixed window should be read again after the write")
+	require.Equal(t, int64(2), match.endpointBatch[leaf.ID].Properties["bucket"])
+	require.Equal(t, int64(3), match.endpointBatch[otherLeaf.ID].Properties["bucket"])
 }
 
 func (p *groupedTraversalSelectionProbe) StreamEdgesByType(ctx context.Context, kind string, visit func(*storage.Edge) error) error {
@@ -94,6 +143,7 @@ func TestGroupedFixedChainStreamsAndBatchesAcrossFrontiers(t *testing.T) {
 		require.Equal(t, [][]any{{int64(0), int64(2048), int64(64)}, {int64(1), int64(2048), int64(64)}}, result.Rows)
 		require.Greater(t, store.selections, 1, "the chain should batch nodes across several windows")
 		require.Equal(t, []string{"B"}, store.typeScans, "broad second hop should scan the type only once")
+		require.Equal(t, 128, store.leafReads, "repeated leaf endpoints should be selected once across stable windows")
 
 		// A typed edge used by the first hop cannot also satisfy the second
 		// hop of the same path, even though a different path can reuse it.
@@ -127,11 +177,16 @@ func TestChainFrontierDropsPreloadedAdjacencyAfterPublish(t *testing.T) {
 	ctx := t.Context()
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test")
 	exec := NewStorageExecutor(store)
-	result, err := exec.Execute(ctx, "CREATE (a:Root)-[r:R]->(:Leaf) RETURN a, r", nil)
+	result, err := exec.Execute(ctx, "CREATE (a:Root)-[r:R]->(b:Leaf {bucket:1}) RETURN a, r, b", nil)
 	require.NoError(t, err)
 	root := result.Rows[0][0].(*storage.Node)
 	edge := result.Rows[0][1].(*storage.Edge)
-	match := &TraversalMatch{endpointProperties: []string{}}
+	leaf := result.Rows[0][2].(*storage.Node)
+	revision, available, err := storage.ReadGraphMutationVersion(store)
+	require.NoError(t, err)
+	require.True(t, available)
+	memo := &traversalEndpointMemo{store: store, revision: revision, left: 4096, nodes: make(map[storage.NodeID]*storage.Node)}
+	match := &TraversalMatch{endpointProperties: []string{"bucket"}, endpointMemo: memo}
 	frontier := chainFrontier{
 		ctx: ctx, executor: exec, match: match, store: store, adjoin: storage.AdjacentOutgoing,
 		read: TraversalContext{cancelCtx: ctx, relTypes: []string{"R"}, maxHops: 1, relationshipsNeedOnlyHeaders: true},
@@ -139,12 +194,26 @@ func TestChainFrontierDropsPreloadedAdjacencyAfterPublish(t *testing.T) {
 	require.True(t, frontier.preload(4096))
 	require.Len(t, frontier.typeEdges[root.Identity()], 1)
 
-	require.NoError(t, store.DeleteEdge(ctx, edge.ID))
 	nodes := make([]*storage.Node, 32)
 	for index := range nodes {
 		nodes[index] = root
 	}
-	loaded, valid := frontier.load(initialChainPaths(nodes))
+	paths := initialChainPaths(nodes)
+	loaded, valid := frontier.load(paths)
+	require.True(t, valid)
+	require.Equal(t, len(nodes), loaded)
+	require.Equal(t, int64(1), memo.nodes[leaf.ID].Properties["bucket"])
+
+	_, err = exec.Execute(ctx, "MATCH (b:Leaf) SET b.bucket=2", nil)
+	require.NoError(t, err)
+	loaded, valid = frontier.load(paths)
+	require.True(t, valid)
+	require.Equal(t, len(nodes), loaded)
+	require.Empty(t, memo.nodes)
+	require.Equal(t, int64(2), match.endpointBatch[leaf.ID].Properties["bucket"])
+
+	require.NoError(t, store.DeleteEdge(ctx, edge.ID))
+	loaded, valid = frontier.load(paths)
 	require.True(t, valid)
 	require.Equal(t, len(nodes), loaded)
 	require.Nil(t, frontier.typeEdges)

@@ -38,14 +38,21 @@ func (e *StorageExecutor) newTraversalEndpointMemo(ctx context.Context) *travers
 
 func (m *traversalEndpointMemo) get(ctx context.Context, id storage.NodeID) *storage.Node {
 	node := m.nodes[id]
-	if node == nil || ctx.Err() != nil {
-		return nil
-	}
-	if current, valid, err := storage.ReadGraphMutationVersion(m.store); err != nil || !valid || current != m.revision {
-		m.nodes, m.left = nil, 0
+	if node == nil || ctx.Err() != nil || !m.refresh() {
 		return nil
 	}
 	return node
+}
+
+func (m *traversalEndpointMemo) refresh() bool {
+	if m == nil || m.nodes == nil {
+		return false
+	}
+	if current, valid, err := storage.ReadGraphMutationVersion(m.store); err != nil || !valid || current != m.revision {
+		m.nodes, m.left = nil, 0
+		return false
+	}
+	return true
 }
 
 func (m *traversalEndpointMemo) keep(id storage.NodeID, node *storage.Node) {
