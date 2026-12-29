@@ -88,7 +88,7 @@ func requireSameIndexes(t *testing.T, want, got *Service, queries []string, vect
 			s.Chunks[id] = append([]string{}, chunks...)
 		}
 		for _, id := range svc.fulltext().(*FulltextIndexV2).documentIDs() {
-			s.Texts[id], _ = svc.fulltext().GetDocument(id)
+			s.Texts[id], _ = indexedRecord(svc.fulltext(), id)
 		}
 		if svc.vectorFileStore != nil {
 			for _, id := range svc.vectorFileStore.IDs() {
@@ -283,6 +283,30 @@ func TestStartBuildsTheGraphAnewAfterManyChanges(t *testing.T) {
 	require.LessOrEqual(t, len(loaded.internalToID), count+count/10+1, "the comparison went on working on the graph it gives up")
 	require.Equal(t, count, svc.servingHNSW().Size())
 	require.Zero(t, svc.servingHNSW().TombstoneRatio(), "the graph was built anew")
+}
+
+// TestStartBesideATextFileOfAnotherVersionKeepsVectorsAndGraph: a start after an
+// upgrade builds the text anew from the stored nodes, and nothing but the text. The
+// next start uses all files.
+func TestStartBesideATextFileOfAnotherVersionKeepsVectorsAndGraph(t *testing.T) {
+	const count = 300
+	for _, name := range []string{"bm25-v155", "bm25-a23a6130"} {
+		t.Run(name, func(t *testing.T) {
+			engine, _, dir := savedCorpus(t, count)
+			older, err := os.ReadFile(filepath.Join("testdata", name))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "bm25"), older, 0o600))
+			svc, did := startFromSaved(t, engine, dir)
+			require.Equal(t, comparison{compared: true, again: count, graphLoaded: true, graphKept: true}, did)
+			fresh := newSearchPersistenceTestService(t, engine, t.TempDir(), true)
+			require.NoError(t, fresh.BuildIndexes(t.Context()))
+			requireSameIndexes(t, fresh, svc, savedQueries, savedVectorQueries)
+			svc.runPersist()
+			_, did = startFromSaved(t, engine, dir)
+			require.Zero(t, did.again)
+			require.True(t, did.graphLoaded)
+		})
+	}
 }
 
 // TestStartFromSavedIndexesOfAnEmptiedDatabase: no entry stays of a database
@@ -572,8 +596,8 @@ func TestStartTakesOnlyTheFilesItsRecordNames(t *testing.T) {
 			}
 			started, compared := start(property)
 			require.Equal(t, test.compares, compared)
-			text, _ := started.fulltext().GetDocument("doc")
-			require.Equal(t, want, text)
+			text, _ := indexedWords(started.fulltext(), "doc")
+			require.Equal(t, sortedWords(want), text)
 			require.Equal(t, 1, started.EmbeddingCount())
 		})
 	}
@@ -668,18 +692,16 @@ func TestStartKeepsUnchangedTextOfEveryScript(t *testing.T) {
 		"stemmed": {stem, "Straw houses the Häusers"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			analyzer, ok := test.analyzer.(textAnalyzer)
-			require.True(t, ok)
-			require.Equal(t, len(analyzer.Analyze(test.text)), analyzer.countWords(test.text))
 			index := NewFulltextIndexV2WithAnalyzer(test.analyzer)
 			fields := []FulltextField{{Name: "title", Text: "title " + test.text}, {Name: "body", Text: "body x body " + test.text}}
 			index.IndexFields("doc", fields[0].Text+" "+fields[1].Text, fields)
 			_, stored := index.FieldProvenance("doc")
 			require.True(t, stored)
-			require.True(t, index.canKeepFieldProvenance("doc", fields))
+			kept, _ := index.document("doc")
+			require.True(t, kept.holds(prepareParts(fields)))
 			moved := []FulltextField{{Name: "title", Text: "title " + test.text + " body x"}, {Name: "body", Text: "body " + test.text}}
 			require.Equal(t, fields[0].Text+" "+fields[1].Text, moved[0].Text+" "+moved[1].Text)
-			require.False(t, index.canKeepFieldProvenance("doc", moved))
+			require.False(t, kept.holds(prepareParts(moved)))
 		})
 	}
 }

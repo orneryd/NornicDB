@@ -115,7 +115,7 @@ property reads use the existing shared scoring path without that scan.
 Time-based decay and manual suppression also disable reuse because visibility
 or a query-local reveal scope can change without a graph write.
 The first startup with this index format rebuilds older BM25 checkpoints from
-graph storage to record field provenance.
+graph storage to record the words of each property.
 
 A vector stored in a graph property requires read access to that property.
 Managed vectors require `graph.node.embedding.read` or

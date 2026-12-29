@@ -16,13 +16,10 @@ func TestLivePrivateDocumentCounts(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	s.SetFulltextProperties([]string{"title", "body"})
 	n := &storage.Node{ID: "doc", Properties: map[string]any{"title": "z a z", "body": "Z b b Å"}}
-	doc := nodeFulltext{index: true, text: bm25TextView{base: s.extractSearchableText(n)}}
-	doc.prepare(s, n)
-	require.Nil(t, doc.frequency, "service-owned tokens must not allocate a duplicate document frequency map")
 	require.NoError(t, s.IndexNode(n))
 	idx := s.fulltext().(*FulltextIndexV2)
 	reference := NewFulltextIndexV2WithAnalyzer(nil)
-	reference.IndexFields("doc", doc.text.flat(), s.searchableFieldTexts(n, s.FulltextProperties()))
+	reference.IndexFields("doc", s.extractSearchableText(n), s.searchableFieldTexts(n, s.FulltextProperties()))
 	want, ok := reference.FieldProvenance("doc")
 	require.True(t, ok)
 	got, ok := idx.FieldProvenance("doc")
@@ -30,26 +27,6 @@ func TestLivePrivateDocumentCounts(t *testing.T) {
 	require.Equal(t, want, got)
 	require.Equal(t, reference.Search("z a b å", 10), idx.Search("z a b å", 10))
 	require.Zero(t, s.bm25MetadataBytes, "no limit asks for the size; TestLivePrivateDocumentCountsHonorsExactBudget has it")
-}
-
-func TestBudgetedWritesPrepareProvenanceOnlyAfterAdmission(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		options ServiceOptions
-	}{{"text", ServiceOptions{BM25MemoryMaxBytes: 1}}, {"vectors", ServiceOptions{VectorMemoryMaxBytes: 1}}, {"metadata", ServiceOptions{MetadataMemoryMaxBytes: 1}}} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := NewService(newNamespacedMemoryEngine(t), 2, &tc.options)
-			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			s.SetFulltextProperties([]string{"body"})
-			n := &storage.Node{ID: "doc", Properties: map[string]any{"body": "z a a"}}
-			doc := nodeFulltext{index: true, text: bm25TextView{base: s.extractSearchableText(n)}}
-			doc.prepare(s, n)
-			require.Nil(t, doc.sortedFor)
-			require.Nil(t, doc.provenance)
-			require.Equal(t, []string{"z", "a", "a"}, doc.terms)
-			require.Equal(t, map[string]int{"z": 1, "a": 2}, doc.frequency)
-		})
-	}
 }
 
 func TestLivePrivateDocumentCountsHonorsExactBudget(t *testing.T) {

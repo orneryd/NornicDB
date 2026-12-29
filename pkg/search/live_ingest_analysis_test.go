@@ -60,8 +60,8 @@ func TestPreparedFulltextMatchesPublicWrites(t *testing.T) {
 			prepared.Index(entry.ID, entry.Text, terms, frequency, true)
 			require.Equal(t, plain.Count(), prepared.Count())
 			for _, id := range []string{"one", "two", ""} {
-				plainText, plainOK := plain.GetDocument(id)
-				preparedText, preparedOK := prepared.GetDocument(id)
+				plainText, plainOK := indexedWords(plain, id)
+				preparedText, preparedOK := indexedWords(prepared, id)
 				require.Equal(t, plainOK, preparedOK)
 				require.Equal(t, plainText, preparedText)
 			}

@@ -296,13 +296,7 @@ func (s *Service) indexRelationship(rs *relationshipSearch, edge *storage.Edge, 
 	if text == "" {
 		rs.fulltext.Remove(id)
 	} else {
-		if fieldIndex, ok := rs.fulltext.(interface {
-			IndexFields(string, string, []FulltextField)
-		}); ok {
-			fieldIndex.IndexFields(id, text, s.relationshipSearchableFieldTexts(edge))
-		} else {
-			rs.fulltext.Index(id, text, nil, nil, false)
-		}
+		rs.fulltext.IndexFields(id, text, s.relationshipSearchableFieldTexts(edge))
 	}
 	entry := rs.entries[id]
 	if entry == nil && persisted != nil {
@@ -995,11 +989,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	}
 	rs.mu.RLock()
 	bm25 := fulltext.Search(query, depth)
-	var indexedDocuments map[string]string
+	var indexedDocuments map[string]bm25Document
 	if scope != nil && !scopedScoring {
-		indexedDocuments = make(map[string]string, len(bm25))
+		indexedDocuments = make(map[string]bm25Document, len(bm25))
 		for _, hit := range bm25 {
-			if document, ok := rs.fulltext.GetDocument(hit.ID); ok {
+			if document, ok := rs.fulltext.document(hit.ID); ok {
 				indexedDocuments[hit.ID] = document
 			}
 		}
@@ -1078,7 +1072,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 				return nil, err
 			}
 			document, ok := indexedDocuments[candidate.ID]
-			if hit.edge != nil && (scopedScoring || (ok && document == s.relationshipSearchableText(hit.edge))) {
+			if hit.edge != nil && (scopedScoring || (ok && document.readsAs(s.relationshipSearchableFieldTexts(hit.edge)))) {
 				keywords = append(keywords, candidate)
 			}
 		}

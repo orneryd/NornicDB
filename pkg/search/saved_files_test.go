@@ -60,7 +60,7 @@ func sealedKinds(source storage.Engine, database string) []sealedKind {
 			index := NewFulltextIndexV2WithAnalyzer(DefaultTextAnalyzer())
 			index.savedFiles = fresh()
 			require.NoError(t, index.Load(filepath.Join(dir, "bm25.v2")))
-			text, _ := index.GetDocument("doc")
+			text, _ := indexedWords(index, "doc")
 			return text
 		}},
 		{"hnsw", func(t *testing.T, dir, word string) {

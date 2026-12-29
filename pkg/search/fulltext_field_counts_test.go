@@ -15,35 +15,9 @@ func TestLiveBM25FieldCountsMatchDocumentAnalysis(t *testing.T) {
 	service.SetFulltextProperties([]string{"public", "private"})
 	index := service.fulltext().(*FulltextIndexV2)
 	oracle := NewFulltextIndexV2WithAnalyzer(nil)
-	for _, tc := range []struct {
-		body   string
-		merged bool
-	}{
-		{strings.Repeat("A b! ", 400), true},
-		{strings.Repeat("A ", 65537), true},
-		{strings.Repeat(". ", 800), true},
-		{strings.Repeat("ßİⅠ ", 300), false},
-		{"small", false},
-	} {
-		node := &storage.Node{ID: "doc", Properties: map[string]any{"public": tc.body, "private": "hidden A shared"}}
+	for _, body := range []string{strings.Repeat("A b! ", 400), strings.Repeat("A ", 65537), strings.Repeat(". ", 800), strings.Repeat("ßİⅠ ", 300), "small"} {
+		node := &storage.Node{ID: "doc", Properties: map[string]any{"public": body, "private": "hidden A shared"}}
 		text := service.extractSearchableText(node)
-		prepared := nodeFulltext{text: bm25TextView{base: text}}
-		require.Equal(t, tc.merged, len(text) >= 1024 && prepared.prepareFieldCounts(service, node, index))
-		if tc.merged {
-			got := map[string]int{}
-			for k, v := range prepared.counts {
-				got[k] = v
-			}
-			want := DefaultTextAnalyzer().Analyze(text)
-			require.Equal(t, len(want), prepared.fieldTermCount)
-			require.Equal(t, termFrequencies(want), got)
-			seen := 0
-			for range prepared.counts {
-				seen++
-				break
-			}
-			require.Equal(t, 1, seen)
-		}
 		require.NoError(t, service.IndexNode(node))
 		oracle.IndexFields("doc", text, service.searchableFieldTexts(node, service.FulltextProperties()))
 		a, aok := index.FieldProvenance("doc")
@@ -51,7 +25,7 @@ func TestLiveBM25FieldCountsMatchDocumentAnalysis(t *testing.T) {
 		require.Equal(t, bok, aok)
 		require.Equal(t, b, a)
 		require.Equal(t, oracle.docLengths, index.docLengths)
-		require.Equal(t, oracle.termIndex, index.termIndex)
+		require.Equal(t, livePostings(oracle), livePostings(index))
 		for _, term := range []string{"a", "hidden", "b", "shared"} {
 			require.Equal(t, oracle.Search(term, 5), index.Search(term, 5))
 		}

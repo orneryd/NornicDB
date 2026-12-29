@@ -36,7 +36,7 @@ func TestFulltextRemovalReusesCompleteFieldProvenance(t *testing.T) {
 	index.Index("without-fields", "alpha beta", nil, nil, false)
 	analyzer.calls.Store(0)
 	index.Remove("without-fields")
-	require.Positive(t, analyzer.calls.Load(), "documents without provenance still require the analyzer")
+	require.Zero(t, analyzer.calls.Load(), "the record of a document without fields has its words too")
 	require.Zero(t, index.Count())
 
 	index.IndexFields("persisted", "alpha beta alpha", []FulltextField{

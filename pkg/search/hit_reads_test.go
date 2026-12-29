@@ -370,7 +370,7 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"sees everything, hybrid":              {reads: "bodies 3", user: "everything", ask: search("common", vector, nil)},
 		"sees everything, hybrid, reranker":    {reads: "bodies 3, body 4", user: "everything", ask: search("common", vector, func(o *SearchOptions) { o.RerankEnabled = true })},
 		"sees some properties, keyword":        {reads: "bodies 2", user: "some properties", ask: search("common", nil, nil)},
-		"sees some properties, unknown fields": {reads: "bodies 3", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { clear(s.fulltext().(*FulltextIndexV2).fieldDocuments) }},
+		"sees some properties, unknown fields": {reads: "bodies 3", user: "some properties", ask: search("common", nil, nil), prepare: func(s *Service) { joinIndexedParts(s.fulltext()) }},
 
 		"candidates": {reads: "bodies 1", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			candidates, err := service.VectorSearchCandidates(ctx, vector, hitReadOptions(admitAll))
@@ -419,7 +419,7 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 		"sees everything, relationships":      {reads: "node 6, relationship 3", user: "everything", gone: "r0", ask: search("common", nil, relationships)},
 		"sees some properties, relationships": {reads: "node 12, relationship 6", user: "some properties", gone: "r0", ask: search("common", nil, relationships)},
 		"sees some properties, relationships, unknown fields": {reads: "node 14, relationship 7", user: "some properties", gone: "r0", ask: search("common", nil, relationships), prepare: func(s *Service) {
-			clear(s.relationshipSearch().fulltext.(*FulltextIndexV2).fieldDocuments)
+			joinIndexedParts(s.relationshipSearch().fulltext)
 		}},
 		"nodes and relationships, reranker": {reads: "bodies 1, body 4, relationship 6", ask: search("common", nil, func(o *SearchOptions) { o.Graph, o.RerankEnabled = true, true })},
 

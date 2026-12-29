@@ -16,8 +16,8 @@ Replace `<release-tag>` with the chosen tag. `noui` excludes bundled UI assets. 
 
 ## Go API migration for 1.5.7
 
-Two low-level functions of `pkg/storage` changed since v1.5.6. Applications
-that only use `pkg/nornicdb` do not call them.
+Some low-level functions of `pkg/storage` and `pkg/search` changed since v1.5.6.
+Applications that only use `pkg/nornicdb` do not call them.
 
 - `RecoverBufferedCommitsAtOpenAfter(engine, wal, afterSeq)` takes a
   `*NativeRestore` instead of a sequence. Pass `nil` for a store that has never
@@ -33,6 +33,12 @@ refused its record. After a restart that number can go to another record, which 
 snapshot does not hold. For the boundary of a native restore take
 `(*WAL).NativeRestoreBoundary()`, also new: it repairs the journal's writer first if
 the last write has failed.
+
+In `pkg/search`, `(*FulltextIndexV2).GetDocument` and `PhraseSearch` were removed: the
+word index no longer keeps the texts they read. Read a text from the store it was
+indexed from. `IndexFieldsPrepared` was removed too. Call `IndexFields`, which analyzes
+only the fields that have changed. `Index` with `prepared` set to `true` needs the
+tokens only: its `frequency` argument is not read any more, and may be `nil`.
 
 `RecoverFromWAL`, `RecoverWithTransactions` and their variants now refuse a
 snapshot that is older than the retired part of the journal, and a rebuild without

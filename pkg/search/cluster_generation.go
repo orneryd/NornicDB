@@ -256,12 +256,12 @@ type clusterMemberText struct {
 	tokens  map[string]float64
 }
 
-// clusterTextTokens analyzes the document a vector belongs to (the vector's
-// own document, else its node's).
+// clusterTextTokens counts the indexed words of the document a vector belongs to
+// (the vector's own document, else its node's). A record counts a word of one
+// property up to 65,535 times, as a posting does.
 func (s *Service) clusterTextTokens(id string) map[string]float64 {
 	s.mu.RLock()
 	fulltext := s.fulltext()
-	analyzer := normalizeAnalyzer(s.bm25Analyzer)
 	s.mu.RUnlock()
 	if fulltext == nil {
 		return nil
@@ -270,15 +270,7 @@ func (s *Service) clusterTextTokens(id string) map[string]float64 {
 	if !valid {
 		return nil
 	}
-	text, ok := fulltext.GetDocument(owner)
-	if !ok || text == "" {
-		return nil
-	}
-	tokens := make(map[string]float64)
-	for _, tok := range analyzer.Analyze(text) {
-		tokens[tok]++
-	}
-	return tokens
+	return fulltext.documentWords(owner)
 }
 
 // deriveClusterTerms counts the tokens of members' documents.

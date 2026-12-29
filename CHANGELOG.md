@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Go source compatibility:** `storage.RecoverBufferedCommitsAtOpenAfter` and
   `(*storage.WAL).RecordNativeRestoreBoundary` have changed. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157)
   before upgrading embedded applications that call them.
+- **Go source compatibility:** `GetDocument`, `PhraseSearch` and `IndexFieldsPrepared` of
+  `search.FulltextIndexV2` were removed. The index no longer keeps the texts that the first
+  two read. `Index` does not read its `frequency` argument any more. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157).
 - The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
   stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
   it: the old one warns about large stores that are written to and in order.
@@ -479,6 +482,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
   `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
   with the value written out it stopped after five.
+- **The word index keeps the words of a document once, and no copy of its text
+  (N152-1169, N152-1170).** Beside its postings it kept, for good, the spelled words of
+  each property and the whole text. Now each document has the numbers of its words and a
+  digest of each property. 40,000 texts of 128 words take 1.9 KB each in the index, no
+  longer 5.7 KB, and 2.1 KB in the saved file, no longer 6.2 KB. A change of one property
+  of a long node analyzes that property only, in every script. Word searches find the
+  same, in the same order and with the same scores, also for users with limited rights.
+  One thing is counted differently: a word that one property has more than 65,535 times
+  weighs as 65,535 when a combined search chooses its clusters.
+  The first start after the upgrade builds the word index anew once and keeps saved
+  vectors and their graph; so does a start of an earlier version with the new file.
+  `db.nornic.memory.index.bm25.max` counts what is kept of a node's text, never more
+  than the bytes of the text as before: nodes that fitted a limit still fit it, and long
+  texts take less of it.
 - `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
   every path.
 - `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the

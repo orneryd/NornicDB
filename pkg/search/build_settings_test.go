@@ -62,7 +62,7 @@ func TestSearchBuildSettingsRebuildsMismatchedFulltextCache(t *testing.T) {
 	stale.Index("nornic:stale", "obsoleteonly", nil, nil, false)
 	require.NoError(t, stale.Save(path))
 	settings := svc.currentSearchBuildSettings()
-	settings.BM25 = strings.Replace(settings.BM25, "format="+bm25V2FormatVersion, "format=other", 1)
+	settings.BM25 = strings.Replace(settings.BM25, "format="+bm25TextVersion, "format=other", 1)
 	require.NoError(t, saveSearchBuildSettings(searchBuildSettingsPath(path, "", ""), settings, nil))
 
 	require.NoError(t, svc.BuildIndexes(context.Background()))
@@ -217,7 +217,7 @@ func TestBuildSettings_BM25FormatAndPersistBranches(t *testing.T) {
 	svc := NewService(engine, 384, nil)
 
 	// The single fulltext implementation stamps its own format marker.
-	require.Contains(t, svc.composeBM25BuildSettings(), "format="+bm25V2FormatVersion)
+	require.Contains(t, svc.composeBM25BuildSettings(), "format="+bm25TextVersion)
 
 	// Empty paths return early.
 	svc.persistSearchBuildSettings("", "", "")

@@ -46,7 +46,7 @@ func TestHybridObservedRefresh(t *testing.T) {
 	n.Properties["title"] = "new"
 	require.NoError(t, engine.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
 	require.NoError(t, s.RefreshNode(t.Context(), id))
-	doc, ok := s.fulltext().GetDocument(string(id))
+	doc, ok := indexedWords(s.fulltext(), string(id))
 	require.True(t, ok)
 	require.Contains(t, doc, "new")
 	n.ChunkEmbeddings[0] = []float32{3, 0}
@@ -112,7 +112,7 @@ func TestCustomTemporalRefreshKeepsWholeImage(t *testing.T) {
 		id, err := e.CreateNode(t.Context(), &storage.Node{ID: "doc", Properties: map[string]any{"title": "visible"}, ChunkEmbeddings: [][]float32{{1, 0}}})
 		require.NoError(t, err)
 		require.NoError(t, s.RefreshNode(t.Context(), id))
-		doc, ok := s.fulltext().GetDocument(string(id))
+		doc, ok := indexedWords(s.fulltext(), string(id))
 		require.True(t, ok)
 		require.Contains(t, doc, "visible")
 		require.Equal(t, 1, int(spy.Full.Load()))

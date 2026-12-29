@@ -165,19 +165,6 @@ func countASCIIWords(text string) (int, bool) {
 	return count, true
 }
 
-// countWords is len(a.Analyze(text)), without the words where they are not needed,
-// for an analyzer that stems word by word or not at all.
-func (a textAnalyzer) countWords(text string) int {
-	if a.stem != nil {
-		return len(a.Analyze(text))
-	}
-	count := 0
-	for range bm25Words(normalizeBM25Text(text, isASCII(text))) {
-		count++
-	}
-	return count
-}
-
 func (a textAnalyzer) Analyze(text string) []string {
 	words := splitBM25Words(text)
 	if len(words) == 0 {

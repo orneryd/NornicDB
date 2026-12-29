@@ -21,7 +21,7 @@ func TestModelSpaceExclusionPrecedesDimensionValidation(t *testing.T) {
 	require.NoError(t, svc.BuildIndexes(context.Background()))
 	require.NoError(t, svc.IndexNode(old))
 	require.Equal(t, 1, svc.EmbeddingCount())
-	_, ok := svc.fulltext().GetDocument("old")
+	_, ok := indexedWords(svc.fulltext(), "old")
 	require.True(t, ok)
 }
 

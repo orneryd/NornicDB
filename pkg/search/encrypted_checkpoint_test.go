@@ -53,7 +53,7 @@ func TestEncryptedSearchCheckpoints(t *testing.T) {
 			require.Zero(t, warm.GetBuildProgress().ProcessedNodes, "an intact encrypted tuple should skip the graph scan")
 			require.Equal(t, kind, warm.nodeTypes["doc"])
 			ft := warm.fulltext().(*FulltextIndexV2)
-			saved, ok := ft.GetDocument("doc")
+			saved, ok := indexedWords(ft, "doc")
 			require.True(t, ok)
 			require.Contains(t, saved, secret)
 			p := filepath.Join(dir, "borrowed")

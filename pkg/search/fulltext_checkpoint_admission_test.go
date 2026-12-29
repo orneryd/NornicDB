@@ -4,6 +4,7 @@ package search
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,13 +49,10 @@ func TestBM25CheckpointLoadPreservesWriterStates(t *testing.T) {
 					require.NoError(t, err)
 					var snapshot bm25V2Snapshot
 					require.NoError(t, msgpack.Unmarshal(data, &snapshot))
-					for _, state := range snapshot.TermIndex {
+					for _, state := range snapshot.Vocabulary {
 						for i, j := 0, len(state.Postings)-1; i < j; i, j = i+1, j-1 {
 							state.Postings[i], state.Postings[j] = state.Postings[j], state.Postings[i]
 						}
-					}
-					for i, j := 0, len(snapshot.Lexicon)-1; i < j; i, j = i+1, j-1 {
-						snapshot.Lexicon[i], snapshot.Lexicon[j] = snapshot.Lexicon[j], snapshot.Lexicon[i]
 					}
 					data, err = msgpack.Marshal(&snapshot)
 					require.NoError(t, err)
@@ -98,7 +96,7 @@ func BenchmarkBM25CheckpointAdmission(b *testing.B) {
 func TestBM25CheckpointIntegrityAdmission(t *testing.T) {
 	for _, kind := range []string{"missing_digest", "bad_digest", "truncated_digest", "previous_format", "missing_terms", "nil_term",
 		"document_count", "document_mapping", "document_length", "total_length", "average_length",
-		"missing_posting", "posting_document", "posting_frequency", "duplicate_posting", "wrong_lexicon"} {
+		"missing_posting", "posting_document", "posting_frequency", "duplicate_posting", "word_twice"} {
 		t.Run(kind, func(t *testing.T) {
 			index := NewFulltextIndexV2WithAnalyzer(nil)
 			index.Index("a", "orchard orchard citrus", nil, nil, false)
@@ -109,13 +107,14 @@ func TestBM25CheckpointIntegrityAdmission(t *testing.T) {
 			require.NoError(t, err)
 			var snapshot bm25V2Snapshot
 			require.NoError(t, msgpack.Unmarshal(data, &snapshot))
+			orchard := slices.IndexFunc(snapshot.Vocabulary, func(st *bm25TermState) bool { return st.Word == "orchard" })
 			switch kind {
 			case "previous_format":
 				snapshot.Version = "2.1.0"
 			case "missing_terms":
-				snapshot.TermIndex = nil
+				snapshot.Vocabulary = nil
 			case "nil_term":
-				snapshot.TermIndex["orchard"] = nil
+				snapshot.Vocabulary[orchard] = nil
 			case "document_count":
 				snapshot.DocCount++
 			case "document_mapping":
@@ -127,16 +126,16 @@ func TestBM25CheckpointIntegrityAdmission(t *testing.T) {
 			case "average_length":
 				snapshot.AvgDocLength++
 			case "missing_posting":
-				snapshot.TermIndex["orchard"].Postings = snapshot.TermIndex["orchard"].Postings[:1]
+				snapshot.Vocabulary[orchard].Postings = snapshot.Vocabulary[orchard].Postings[:1]
 			case "posting_document":
-				snapshot.TermIndex["orchard"].Postings[0].DocNum = 1000
+				snapshot.Vocabulary[orchard].Postings[0].DocNum = 1000
 			case "posting_frequency":
-				snapshot.TermIndex["orchard"].Postings[0].TF = 500
+				snapshot.Vocabulary[orchard].Postings[0].TF = 500
 			case "duplicate_posting":
-				state := snapshot.TermIndex["orchard"]
+				state := snapshot.Vocabulary[orchard]
 				state.Postings = append(state.Postings, state.Postings[0])
-			case "wrong_lexicon":
-				snapshot.Lexicon[0] = "not-an-indexed-term"
+			case "word_twice":
+				snapshot.Vocabulary[orchard].Word = "meadow"
 			}
 			if kind == "missing_digest" || kind == "previous_format" {
 				type payload bm25V2Snapshot

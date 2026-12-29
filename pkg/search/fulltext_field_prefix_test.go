@@ -3,11 +3,9 @@ package search
 import (
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 func TestVerifiedPrefixFieldsMatchFreshDocument(t *testing.T) {
@@ -40,40 +38,6 @@ func TestVerifiedPrefixFieldsMatchFreshDocument(t *testing.T) {
 			require.Equal(t, want.Search(term, 4), idx.Search(term, 4))
 		}
 	}
-	// Supplied terms can describe a different string. An equal word count
-	// and a matching document prefix alone cannot authorize reuse.
-	wrong := strings.Repeat("other word ", 1200)
-	text := a + " prior"
-	fields := []FulltextField{{Name: "\x01property:first", Text: wrong}, {Name: "\x01property:middle", Text: "prior"}}
-	terms := DefaultTextAnalyzer().Analyze(wrong + " prior")
-	idx.IndexFieldsPrepared("doc", text, fields, terms, termFrequencies(terms))
-	n := &storage.Node{ID: "doc", Properties: map[string]any{"first": a, "middle": "different"}}
-	require.NoError(t, s.IndexNode(n))
-	oracle := NewFulltextIndexV2WithAnalyzer(nil)
-	oracle.IndexFields("doc", s.extractSearchableText(n), s.searchableFieldTexts(n, s.FulltextProperties()))
-	expected, _ := oracle.FieldProvenance("doc")
-	actual, _ := idx.FieldProvenance("doc")
-	require.Equal(t, expected, actual)
-}
-
-func TestVerifiedFieldCheckpointAndMemory(t *testing.T) {
-	type previousField struct {
-		Name   string
-		Length uint32
-		packed bool
-		Terms  []bm25FieldFrequency
-	}
-	require.Equal(t, unsafe.Sizeof(previousField{}), unsafe.Sizeof(bm25Field{}))
-	require.Equal(t, unsafe.Sizeof([]bm25Field{}), unsafe.Sizeof(bm25FieldDocument{}))
-	previous := bm25FieldDocument{Fields: []bm25Field{{Name: "public", Length: 2, packed: true, fromDocumentAnalysis: true, Terms: plainTerms([]bm25FieldFrequency{{Term: "a", Frequency: 2}})}}}
-	wire, err := msgpack.Marshal(previous)
-	require.NoError(t, err)
-	var restored bm25FieldDocument
-	require.NoError(t, msgpack.Unmarshal(wire, &restored))
-	require.Len(t, restored.Fields, 1)
-	require.False(t, restored.Fields[0].fromDocumentAnalysis)
-	require.False(t, restored.Fields[0].packed)
-	require.Equal(t, previous.Fields[0].Terms, restored.Fields[0].Terms)
 }
 
 func TestVerifiedSuffixAfterFieldInsertAndDelete(t *testing.T) {

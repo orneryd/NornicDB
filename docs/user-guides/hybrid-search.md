@@ -78,6 +78,8 @@ in [BM25 Stemmer Plugins](bm25-stemmers.md).
 
 On the first build after upgrading to v1.5.5, NornicDB rebuilds BM25 checkpoints from format 2.3.0 using the graph store. Allow time for one keyword-index rebuild on large databases. Format 2.4.0 preserves field ownership when a node update moves words between properties that have different read permissions. The graph store requires no migration for this change.
 
+Its format is now 2.5.0, and a keyword index of an earlier format is rebuilt once in the same way. Saved vectors and their graph are kept. An earlier version does the same with a file of format 2.5.0. The keyword index no longer keeps the text of a node, and it keeps the words of each property as numbers, so it needs much less memory and a smaller file.
+
 ## Embedding Text Inputs
 
 The vector side of hybrid search depends on whatever text was embedded for the node.

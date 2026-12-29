@@ -63,7 +63,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 			if damaged {
 				require.Equal(t, int64(1), progress.UnreadableNodes)
 				require.Len(t, response.Results, 2)
-				_, found := svc.fulltext().GetDocument("b")
+				_, found := indexedWords(svc.fulltext(), "b")
 				require.False(t, found)
 				snapshot, err := storage.OpenReadSnapshot(t.Context(), engine)
 				require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 				require.Len(t, response.Results, 3)
 			}
 			for _, id := range []string{"a", "c"} {
-				_, found := svc.fulltext().GetDocument(id)
+				_, found := indexedWords(svc.fulltext(), id)
 				require.True(t, found, id)
 			}
 		})
