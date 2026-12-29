@@ -463,13 +463,21 @@ type WriteBehindBuffer struct {
 	beginPresenceClosed bool
 	// order orders the writes that commit to Badger themselves after the
 	// commits acknowledged before them (orderAfterBufferedCommits).
-	order        writeOrder
-	readScopes   sync.Map
+	order      writeOrder
+	readScopes sync.Map
+	// readEpoch grows with every commit that enters the buffer and every
+	// generation that leaves it. It is odd exactly while the buffer holds one.
+	// Both change under mu only, so generations that retire at the same time do
+	// so one after the other, and each finds the buffer as the last one left it.
 	readEpoch    atomic.Uint64
 	readTracking bool
-	active       *CommitBuffer
-	draining     []*CommitBuffer
-	opCount      int
+	// bypass counts the backups that are taking their moment (takeBackupMoment).
+	// Until they have it, new commits go to Badger directly: otherwise busy
+	// writers could fill the buffer before every attempt.
+	bypass   atomic.Int32
+	active   *CommitBuffer
+	draining []*CommitBuffer
+	opCount  int
 
 	interval time.Duration
 	maxOps   int
@@ -1014,8 +1022,15 @@ func (w *WriteBehindBuffer) removeDrained(buf *CommitBuffer) {
 	if w.pendingIndex != nil && w.pendingIndex.empty() {
 		w.pendingIndex = nil
 	}
-	if w.opCount == 0 && len(w.draining) == 0 {
-		w.readEpoch.Store((w.readEpoch.Load() + 2) &^ 1)
+	// Every retirement advances the epoch, also while the buffer holds others: a
+	// transaction that began before it reads a store without this generation and has
+	// to learn that it was replayed (replayedSinceBeginLocked).
+	if empty := w.opCount == 0 && len(w.draining) == 0; empty || retired {
+		epoch := (w.readEpoch.Load() + 2) | 1
+		if empty {
+			epoch &^= 1
+		}
+		w.readEpoch.Store(epoch)
 	}
 	w.mu.Unlock()
 	if retired {

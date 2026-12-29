@@ -252,6 +252,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write gets one: with a large store no write was carried out for minutes. The backup takes no
   share any more. A program that restores through the storage package itself while a backup runs
   is now refused after 30 seconds instead of waiting; the server waits as before.
+- **A full backup of a server with several databases is of one moment (N152-1368).** Databases with
+  a store of their own were copied one after the other while writes went on, each from the moment
+  at which its turn came. After a restore, records that name each other across two databases did
+  not fit together: in ten of ten backups of a busy server some hundred nodes named a point of a
+  vector collection that was not in the copy. `POST /admin/backup` and the full Qdrant snapshot,
+  plain and encrypted, now fix the state of all stores at once and then copy it. Writes wait only
+  while that state is fixed, which takes well under a millisecond as a rule, and the backup does not
+  wait for a large commit. With asynchronous writes (`async_writes_enabled`) a backup of a single
+  store could miss a confirmed write in the same way and hold a later one; that is repaired as well.
+  There new writes are stored directly until the state is fixed, and the backup can have to wait for
+  a large commit. The format of the backup is unchanged.
+- With asynchronous writes, a COMMIT that is stored directly could fail with "conflict detected"
+  although nobody else had changed the node: an earlier write of the same client was applied from
+  memory after the transaction had begun, while other writes were still waiting there. A COMMIT
+  that writes a node with a temporal constraint, for example, is stored directly.
 - A start checks a journal of many small records faster: it reads them in blocks instead of four
   file operations for each record, twice.
 - A roll-over of the journal that fails before its new file is listed, for example on a full

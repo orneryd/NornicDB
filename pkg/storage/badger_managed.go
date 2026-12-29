@@ -472,6 +472,11 @@ func (m *managedBadgerDB) Backup(w io.Writer, since uint64) (uint64, error) {
 		return 0, err
 	}
 	defer m.oracle.endRead(readTs)
+	return m.backupAt(readTs, w, since)
+}
+
+// backupAt is Backup at a read timestamp that the caller has registered.
+func (m *managedBadgerDB) backupAt(readTs uint64, w io.Writer, since uint64) (uint64, error) {
 	stream := m.DB.NewStreamAt(readTs)
 	// Each Badger producer reserves a 32 MiB output buffer, even for an
 	// empty range. Backup has one serial encoder and destination. Feed it
@@ -948,10 +953,17 @@ func newCommitOracle(maxVersion uint64) *commitOracle {
 func (o *commitOracle) beginRead() (uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.readsHeld {
-		return 0, localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
+	if err := o.readAdmissionLocked(); err != nil {
+		return 0, err
 	}
 	return o.registerReadLocked(), nil
+}
+
+func (o *commitOracle) readAdmissionLocked() error {
+	if o.readsHeld {
+		return localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
+	}
+	return nil
 }
 
 // beginReadHeld is beginRead for viewHeld: it reads past a hold.
