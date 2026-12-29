@@ -47,6 +47,20 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 			return &HiddenEdgeIdentityConflictError{EdgeID: edgeID, Namespace: tx.namespace}
 		}
 	}
+	// Read the endpoint heads of a bulk relationship commit from one
+	// committed Badger view outside the writer's SSI read set. The protected
+	// validation pass already owns shared authority on those endpoints.
+	// Keep the single-point path for transactions without a relationship
+	// batch, and skip opening a view for exclusive offline import.
+	if len(tx.pendingEdges) > 1 && tx.offlineImport == nil && tx.revalidatesEndpoints() {
+		return tx.engine.withView(func(view *badger.Txn) error {
+			return tx.validateOperationConflicts(ctx, view)
+		})
+	}
+	return tx.validateOperationConflicts(ctx, nil)
+}
+
+func (tx *BadgerTransaction) validateOperationConflicts(ctx context.Context, endpointView *badger.Txn) error {
 	for _, op := range tx.operations {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -88,7 +102,7 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 			// labels were resolved from its successfully committed chunks
 			// before this create was staged.
 			if tx.offlineImport == nil {
-				if err := tx.checkEdgeEndpointConflicts(ctx, op.Edge); err != nil {
+				if err := tx.checkEdgeEndpointConflictsInView(ctx, op.Edge, endpointView); err != nil {
 					return err
 				}
 			}
@@ -99,7 +113,7 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 			if err := tx.checkEdgeWriteConflict(ctx, op.EdgeID, true); err != nil {
 				return err
 			}
-			if err := tx.checkEdgeEndpointConflicts(ctx, op.Edge); err != nil {
+			if err := tx.checkEdgeEndpointConflictsInView(ctx, op.Edge, endpointView); err != nil {
 				return err
 			}
 		case OpDeleteEdge:
@@ -423,6 +437,10 @@ func (tx *BadgerTransaction) checkEdgeWriteConflict(ctx context.Context, edgeID 
 }
 
 func (tx *BadgerTransaction) checkEdgeEndpointConflicts(ctx context.Context, edge *Edge) error {
+	return tx.checkEdgeEndpointConflictsInView(ctx, edge, nil)
+}
+
+func (tx *BadgerTransaction) checkEdgeEndpointConflictsInView(ctx context.Context, edge *Edge, view *badger.Txn) error {
 	if edge == nil || !tx.revalidatesEndpoints() {
 		return nil
 	}
@@ -457,7 +475,7 @@ func (tx *BadgerTransaction) checkEdgeEndpointConflicts(ctx context.Context, edg
 				continue
 			}
 		}
-		head, err := tx.endpointHead(ctx, nodeID)
+		head, err := tx.endpointHead(ctx, nodeID, view)
 		if err != nil && err != ErrNotFound {
 			return &CommitFailureError{Cause: err}
 		}
@@ -489,11 +507,20 @@ func (tx *BadgerTransaction) checkEdgeEndpointConflicts(ctx context.Context, edg
 // node instead of twice per edge. The cache is only read within a single
 // commit validation pass, which is point-in-time by construction, so the
 // memoized value is exactly as fresh as the first read.
-func (tx *BadgerTransaction) endpointHead(ctx context.Context, nodeID NodeID) (MVCCHead, error) {
+func (tx *BadgerTransaction) endpointHead(ctx context.Context, nodeID NodeID, view *badger.Txn) (MVCCHead, error) {
 	if head, ok := tx.nodeHeadCache[nodeID]; ok {
 		return head, nil
 	}
-	head, err := tx.engine.GetNodeCurrentHead(ctx, nodeID)
+	var head MVCCHead
+	var err error
+	if view == nil {
+		head, err = tx.engine.GetNodeCurrentHead(ctx, nodeID)
+	} else {
+		if err := tx.engine.pendingNamespaceConflict(namespaceForNodeID(nodeID)); err != nil {
+			return MVCCHead{}, err
+		}
+		head, err = tx.engine.loadNodeMVCCHeadInTxn(view, nodeID)
+	}
 	if err == nil {
 		if tx.nodeHeadCache == nil {
 			tx.nodeHeadCache = make(map[NodeID]MVCCHead, 64)
