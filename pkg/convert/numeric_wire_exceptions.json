@@ -600,8 +600,8 @@
     "sha256": "c73a8cbaaa112250ddd2951a044de2d6d575a506872e7d72b6fc67a5e01967ee"
   },
   "internal/jsontext/codec.go:unmarshal": {
-    "reason": "Author: #1665 implementation lane (Codex). Retained typed/string binder: standard JSON validates syntax and locates type errors; the fork preserves projected strings. The added immutable numbers mode selects UseNumber before binding, then the numeric domain normalizes kinds. Re-reviewed after release df07c94fb: only error metadata now delegates to jsonRootName and JSON Pointer field projection to match Go 1.27; syntax validation, exact string projection and number binding/normalization are unchanged. The typed binder also supports optional unknown-field rejection for policy documents.",
-    "sha256": "1fb16b78597fbbfa7c6887de2b4694b71c75528d898bfa06c3e94a0b04161fdf"
+    "reason": "Author: #1665 implementation lane (Codex). Retained typed/string binder: standard JSON validates syntax and locates type errors; the fork preserves projected strings. The added immutable numbers mode selects UseNumber before binding, then the numeric domain normalizes kinds. Re-reviewed after release df07c94fb: only error metadata now delegates to jsonRootName and JSON Pointer field projection to match Go 1.27; syntax validation, exact string projection and number binding/normalization are unchanged. The typed binder also supports optional unknown-field rejection for policy documents. Both now read the complete document with Unmarshal, which copies its strings; number binding and syntax checks are unchanged.",
+    "sha256": "fa5514a90e25f90f1ed3ad4f37956dcce5d355768973663ef6c8a7d93f3f393a"
   },
   "internal/testutil/remotegraph/remote_graph.go:New": {
     "reason": "Author: #1665 implementation lane (Codex). Internal remote-graph fixture server reads typed control requests and writes fixed test graph envelopes, not a production property admission path; unchanged TJ body.",

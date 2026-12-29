@@ -78,19 +78,16 @@ func unmarshal(raw []byte, out any, numbers, rejectUnknown bool, stages ...Decod
 	projected, edits := projection.bytes, projection.edits
 	// Only validated/projected input reaches this opt-in; ordinary upstream
 	// decoders retain standard UTF8 normalization.
-	var err error
-	if numbers || rejectUnknown {
-		decoder := alt.NewDecoder(bytes.NewReader(projected))
-		if numbers {
-			decoder.UseNumber()
-		}
-		if rejectUnknown {
-			decoder.DisallowUnknownFields()
-		}
-		err = decoder.DecodeWithOption(out, alt.DecodePreserveInvalidUTF8())
-	} else {
-		err = alt.UnmarshalWithOption(projected, out, alt.DecodePreserveInvalidUTF8())
+	options := plainOptions
+	switch {
+	case numbers && rejectUnknown:
+		options = strictNumberOptions
+	case numbers:
+		options = numberOptions
+	case rejectUnknown:
+		options = strictOptions
 	}
+	err := alt.UnmarshalWithOption(projected, out, options...)
 	var source *cyphertext.Source
 	if len(edits) > 0 {
 		source = cyphertext.NewSource(context.Background(), string(raw), cyphertext.AcceptedSource).Rewrite(string(projected), edits)
@@ -121,6 +118,33 @@ func unmarshal(raw []byte, out any, numbers, rejectUnknown bool, stages ...Decod
 	}
 
 	return err
+}
+
+// The library has these two options for its stream decoder only. Its strings point into the
+// input, so one that is kept holds the whole document. Unmarshal copies them, and has the
+// complete document anyway. The lists are made once: many small texts are read by a call
+// of their own.
+var (
+	keepInvalidUTF8       = alt.DecodePreserveInvalidUTF8()
+	useNumber             = optionOf((*alt.Decoder).UseNumber)
+	disallowUnknownFields = optionOf((*alt.Decoder).DisallowUnknownFields)
+
+	plainOptions        = []alt.DecodeOptionFunc{keepInvalidUTF8}
+	numberOptions       = []alt.DecodeOptionFunc{keepInvalidUTF8, useNumber}
+	strictOptions       = []alt.DecodeOptionFunc{keepInvalidUTF8, disallowUnknownFields}
+	strictNumberOptions = []alt.DecodeOptionFunc{keepInvalidUTF8, useNumber, disallowUnknownFields}
+)
+
+// optionOf returns what set changes in a stream decoder as an option of Unmarshal.
+func optionOf(set func(*alt.Decoder)) alt.DecodeOptionFunc {
+	decoder := alt.NewDecoder(strings.NewReader("null"))
+	set(decoder)
+	var changed alt.DecodeOption
+	var value any
+	if err := decoder.DecodeWithOption(&value, func(option *alt.DecodeOption) { changed = *option }); err != nil {
+		panic(err)
+	}
+	return func(option *alt.DecodeOption) { option.Flags |= changed.Flags }
 }
 
 // Decoder uses the standard parser to frame one original JSON value. Decode
