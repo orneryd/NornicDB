@@ -6,6 +6,8 @@ import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
+	"slices"
 	"sort"
 	"strings"
 
@@ -601,45 +603,13 @@ func (e *StorageExecutor) orderPipelineRowsWithScopes(ctx context.Context, rows,
 	less := func(left, right orderValue) bool {
 		return comparePipelineOrderKeys(left.values, right.values, terms) < 0
 	}
-	// Rows already in key order, which a label scan ordered by its own key
-	// produces, need no reordering: one comparison per adjacent pair decides
-	// it, so the common healthy case stays cheaper than the library's stable
-	// sort and takes no scratch.
-	alreadyOrdered := true
-	for index := 1; index < len(ordered); index++ {
-		if index%pipelineMaterializedCancelCheck == 0 {
-			if err := ctx.Err(); err != nil {
-				recordExpressionFailure(ctx, err)
-				return false
-			}
-		}
-		if less(ordered[index], ordered[index-1]) {
-			alreadyOrdered = false
-			break
-		}
-	}
-	if alreadyOrdered {
-		return true
-	}
-	// An in-place stable sort keyed by the terms: equal keys keep their input
-	// order, and its comparisons and moves observe the caller's cancellation
-	// at bounded intervals (the library's sort cannot be interrupted). It uses
-	// a logarithmic merge stack, so ordering n rows keeps no n-sized scratch
-	// beyond the keys charged above.
-	sorter := inPlaceStableSort{
-		less: func(left, right int) bool { return less(ordered[left], ordered[right]) },
-		swap: func(left, right int) { ordered[left], ordered[right] = ordered[right], ordered[left] },
-		check: func() bool {
-			if err := ctx.Err(); err != nil {
-				recordExpressionFailure(ctx, err)
-				return false
-			}
-			return true
-		},
-		budget: pipelineMaterializedCancelCheck,
-	}
-	if !sorter.stable(len(ordered)) {
-		return false
+	changed, ok := stablePipelineOrder(ctx, len(ordered), func(left, right int) bool {
+		return less(ordered[left], ordered[right])
+	}, func(left, right int) {
+		ordered[left], ordered[right] = ordered[right], ordered[left]
+	})
+	if !ok || !changed {
+		return ok
 	}
 	for index := range rows {
 		if index%pipelineMaterializedCancelCheck == 0 {
@@ -654,14 +624,43 @@ func (e *StorageExecutor) orderPipelineRowsWithScopes(ctx context.Context, rows,
 	return true
 }
 
+// stablePipelineOrder leaves an already sorted input in place. Otherwise tied
+// rows keep their incoming order and cancellation stops the comparer and moves.
+func stablePipelineOrder(ctx context.Context, count int, less func(int, int) bool, swap func(int, int)) (changed, ok bool) {
+	check := func() bool {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return false
+		}
+		return true
+	}
+	if !check() {
+		return false, false
+	}
+	for index := 1; index < count; index++ {
+		if index%pipelineMaterializedCancelCheck == 0 && !check() {
+			return false, false
+		}
+		if less(index, index-1) {
+			sorter := inPlaceStableSort{less: less, swap: swap, check: check, budget: pipelineMaterializedCancelCheck}
+			return true, sorter.stable(count)
+		}
+	}
+	return false, true
+}
+
+func comparePipelineOrderValue(left, right interface{}, descending bool) int {
+	order := compareValuesForSort(left, right)
+	if descending {
+		return -order
+	}
+	return order
+}
+
 func comparePipelineOrderKeys(left, right []interface{}, terms []orderByTerm) int {
 	for i, term := range terms {
-		comparison := compareValuesForSort(left[i], right[i])
-		if comparison != 0 {
-			if term.descending {
-				return -comparison
-			}
-			return comparison
+		if order := comparePipelineOrderValue(left[i], right[i], term.descending); order != 0 {
+			return order
 		}
 	}
 	return 0
@@ -958,6 +957,11 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			}
 			orderTerms = alignOrderTerms(orderTerms, expressions)
 		}
+		var columnOrder []int
+		metadata, readOnly := statementReadsMetadata(ctx)
+		if metadata && readOnly && !returnDistinct && memoryScopeFromContext(ctx) == nil {
+			columnOrder = projectedOrderColumns(result.Columns, orderTerms)
+		}
 		var projectedRows, orderScopes []pipelineRow
 		for _, group := range groups {
 			if err := ctx.Err(); err != nil {
@@ -973,7 +977,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 				}
 				outRow = append(outRow, value)
 			}
-			if len(orderTerms) == 0 {
+			if len(orderTerms) == 0 || columnOrder != nil {
 				result.Rows = append(result.Rows, outRow)
 				continue
 			}
@@ -991,6 +995,13 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			}
 			projectedRows = append(projectedRows, projected)
 			orderScopes = append(orderScopes, scope)
+		}
+		if columnOrder != nil {
+			if !orderProjectedRows(ctx, result.Rows, columnOrder, orderTerms) {
+				return nil, false
+			}
+			result.Rows = sliceRows(result.Rows, window.skip, window.limit)
+			return result, true
 		}
 		if len(orderTerms) > 0 {
 			return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, window, returnDistinct)
@@ -1316,4 +1327,41 @@ func projectFromRow(row pipelineRow, expr string) (interface{}, bool) {
 		return v, true
 	}
 	return nil, false
+}
+
+// projectedOrderColumns admits ordering by simple output aliases. Other terms
+// keep their original group expression scope.
+func projectedOrderColumns(columns []string, terms []orderByTerm) []int {
+	if len(terms) == 0 {
+		return nil
+	}
+	for i, column := range columns {
+		if slices.Contains(columns[:i], column) {
+			return nil
+		}
+	}
+	indexes := make([]int, 0, len(terms))
+	for _, term := range terms {
+		index := slices.Index(columns, term.column)
+		if index < 0 || isLiteralKeyword(term.column) || simpleSemanticIdentifier(term.column) != term.column {
+			return nil
+		}
+		indexes = append(indexes, index)
+	}
+	return indexes
+}
+
+func orderProjectedRows(ctx context.Context, rows [][]interface{}, indexes []int, terms []orderByTerm) bool {
+	_, ok := stablePipelineOrder(ctx, len(rows), func(left, right int) bool {
+		for i, index := range indexes {
+			a, b := cypherfn.RuntimeValue(rows[left][index]), cypherfn.RuntimeValue(rows[right][index])
+			if order := comparePipelineOrderValue(a, b, terms[i].descending); order != 0 {
+				return order < 0
+			}
+		}
+		return false
+	}, func(left, right int) {
+		rows[left], rows[right] = rows[right], rows[left]
+	})
+	return ok
 }

@@ -256,3 +256,17 @@ func TestLabelSeededGroupingBatchesEndpoints(t *testing.T) {
 		require.Zero(t, store.selections, "the wrapper's policy must decide endpoint visibility")
 	})
 }
+
+func TestGroupedOrderByProjectedAliasesPreservesWindow(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test"))
+		_, err := exec.Execute(ctx, "CREATE (:Rank {k:'a'}), (:Rank {k:'a'}), (:Rank {k:'b'}), (:Rank {k:'b'}), (:Rank {k:'c'}), (:Rank)", nil)
+		require.NoError(t, err)
+		for _, order := range []string{"total DESC, k ASC", "total + 0 DESC, k ASC"} {
+			rows, err := exec.Execute(ctx, "MATCH (n:Rank) RETURN n.k AS k, count(n) AS total ORDER BY "+order+" SKIP 1 LIMIT 3", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{"b", int64(2)}, {"c", int64(1)}, {nil, int64(1)}}, rows.Rows)
+		}
+	})
+}
