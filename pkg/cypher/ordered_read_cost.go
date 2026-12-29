@@ -113,10 +113,11 @@ func (e *StorageExecutor) orderedTraversalPays(ctx context.Context, pattern, whe
 // the WHERE seeks when no point seek does, or "". How many nodes such a seek lists is known
 // only after listing them, so it cannot be compared with the ordered read.
 func (e *StorageExecutor) rangeSeekProperty(ctx context.Context, pattern nodePatternInfo, whereClause string) (string, error) {
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil || len(pattern.labels) == 0 {
+	indexes, ok := propertyIndexesOf(e.storage, false)
+	if !ok || len(pattern.labels) == 0 || !indexes.Available(ctx, false) {
 		return "", nil
 	}
+	schema := indexes.Schema()
 	plan := nodeSeekPlanFor(ctx, whereClause, pattern.variable)
 	property, _, bounded := indexedRangeBounds(plan.ranges(ctx), getParamsFromContext(ctx))
 	if !bounded {

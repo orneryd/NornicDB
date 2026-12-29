@@ -21,6 +21,11 @@ var ErrPropertyIndexValueOrderUnavailable = errors.New("property index value ord
 // use PropertyIndexAllNonNil, TopK or grouped visits; those return the explicit
 // ErrPropertyIndexValueOrderUnavailable when the population cannot be ordered.
 func (sm *SchemaManager) PropertyIndexNonNilCandidates(ctx context.Context, label, property string) (ids []NodeID, found bool, err error) {
-	snapshot, found, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{mode: indexNonNilCandidates, limit: -1})
+	return sm.PropertyIndexes().NonNilCandidates(ctx, label, property)
+}
+
+// NonNilCandidates is PropertyIndexNonNilCandidates for the view.
+func (v PropertyIndexView) NonNilCandidates(ctx context.Context, label, property string) (ids []NodeID, found bool, err error) {
+	snapshot, found, err := v.read(ctx, label, property, propertyIndexRead{mode: indexNonNilCandidates, limit: -1, unordered: true})
 	return snapshot.ids, found, err
 }

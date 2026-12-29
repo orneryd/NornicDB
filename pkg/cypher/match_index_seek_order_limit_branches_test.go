@@ -79,7 +79,7 @@ func TestTryCollectNodesFromPropertyIndexNotNullPaths(t *testing.T) {
 	require.EqualValues(t, 12, nodes[1].Properties["score"])
 
 	item := nodePatternInfo{variable: "n", labels: []string{"Item"}}
-	ids, used, err := exec.resolvePropertyIndexNotNullCandidates(ctx, item, nodeSeekPlanFor(ctx, "n.score IS NOT NULL", item.variable))
+	ids, used, err := exec.resolvePropertyIndexNotNullCandidates(ctx, item, nodeSeekPlanFor(ctx, "n.score IS NOT NULL", item.variable), false)
 	nodes, ok, err = readResolvedCandidateNodes(exec, ctx, item, nodeCandidateIndexedProperty, ids, used, err)
 	require.NoError(t, err)
 	require.True(t, ok)

@@ -46,11 +46,11 @@ func TestIndexCandidateCollectorsCancellationAndRetry(t *testing.T) {
 			return planCandidateSeekNodes(exec, ctx, seek, planned, err)
 		},
 		"range": func(ctx context.Context) ([]*storage.Node, bool, error) {
-			ids, used, err := exec.resolvePropertyIndexRangeCandidates(ctx, pattern, nodeSeekPlanFor(ctx, "n.k >= 1", pattern.variable), nil)
+			ids, used, err := exec.resolvePropertyIndexRangeCandidates(ctx, pattern, nodeSeekPlanFor(ctx, "n.k >= 1", pattern.variable), nil, false)
 			return readResolvedCandidateNodes(exec, ctx, pattern, nodeCandidateIndexedProperty, ids, used, err)
 		},
 		"non-null": func(ctx context.Context) ([]*storage.Node, bool, error) {
-			ids, used, err := exec.resolvePropertyIndexNotNullCandidates(ctx, pattern, nodeSeekPlanFor(ctx, "n.k IS NOT NULL", pattern.variable))
+			ids, used, err := exec.resolvePropertyIndexNotNullCandidates(ctx, pattern, nodeSeekPlanFor(ctx, "n.k IS NOT NULL", pattern.variable), false)
 			return readResolvedCandidateNodes(exec, ctx, pattern, nodeCandidateIndexedProperty, ids, used, err)
 		},
 		"inline": func(ctx context.Context) ([]*storage.Node, bool, error) {

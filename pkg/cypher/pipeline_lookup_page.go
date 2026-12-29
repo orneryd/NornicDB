@@ -263,6 +263,7 @@ func (e *StorageExecutor) pipelineLookupPageNodeSource(ctx context.Context, inpu
 			if stream != nil {
 				err = e.visitOrderedNodeStream(ctx, stream, visit)
 			} else {
+				hint.single = true
 				err = e.visitPipelineInitialNodeCandidates(ctx, resolved, hint, visit)
 			}
 			if err != nil {

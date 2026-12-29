@@ -865,7 +865,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimit(
 	limit int,
 	mode indexOrderMode,
 ) ([]*storage.Node, bool, error) {
-	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false, false)
+	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false, false, false)
 }
 
 func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(
@@ -877,34 +877,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 	mode indexOrderMode,
 	distinctPrimary bool,
 	skips bool,
-) ([]*storage.Node, bool, error) {
-	wrapper, transactional := nativeTransactionView(e.storage)
-	if transactional && wrapper.certifiesNativeReadCut() {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil || !current {
-			return nil, false, err
-		}
-	}
-	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary, skips)
-	if err != nil || !used || !transactional || !wrapper.certifiesNativeReadCut() {
-		return nodes, used, err
-	}
-	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-	if err != nil || !current {
-		return nil, false, err
-	}
-	return nodes, true, nil
-}
-
-func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
-	ctx context.Context,
-	nodePattern nodePatternInfo,
-	whereClause string,
-	orderExpr string,
-	limit int,
-	mode indexOrderMode,
-	distinctPrimary bool,
-	skips bool,
+	single bool,
 ) ([]*storage.Node, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -912,7 +885,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	if limit <= 0 || len(nodePattern.labels) == 0 {
 		return nil, false, nil
 	}
-	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, whereClause, orderExpr, mode, distinctPrimary)
+	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, whereClause, orderExpr, mode, distinctPrimary, single)
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -925,7 +898,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 			return nil, false, err
 		}
 	}
-	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, read.specs, read.label, limit, read.bounds, distinctPrimary)
+	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, read.specs, read.label, limit, read.bounds, distinctPrimary, single)
 	if mode == indexOrderExplicitNotNull {
 		// The index holds every row the explicit IS NOT NULL WHERE admits, so
 		// a shorter window is already the complete answer.
@@ -950,7 +923,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 // pattern's sort property: the one candidate label whose index carries it, the
 // parsed sort specifications, the WHERE's value bounds, and whether every
 // admitted node is proven to have the sort property. The ordered window
-// (tryCollectNodesFromPropertyIndexOrderLimitCurrent) and the lookup page's
+// (tryCollectNodesFromPropertyIndexOrderLimitWithDistinct) and the lookup page's
 // ordered stream (planOrderedNodeStream) share this one admission.
 type orderedIndexRead struct {
 	specs          []nodeOrderSpec
@@ -970,6 +943,7 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 	orderExpr string,
 	mode indexOrderMode,
 	distinctPrimary bool,
+	single bool,
 ) (orderedIndexRead, bool, error) {
 	// The explicit IS NOT NULL form reads the WHERE property before the ORDER
 	// BY because it accepts the seek only when the two name the same property.
@@ -1010,10 +984,11 @@ func (e *StorageExecutor) admitOrderedIndexRead(
 		}
 	}
 
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+	indexes, ok := propertyIndexesOf(e.storage, single)
+	if !ok || !indexes.Available(ctx, true) {
 		return orderedIndexRead{}, false, nil
 	}
+	schema := indexes.Schema()
 
 	// More than one candidate label would merge several indexes in order; that
 	// ordering is not implemented for either mode yet.

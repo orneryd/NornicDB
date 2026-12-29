@@ -636,6 +636,7 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 				candidateCtx = withValueBindings(ctx, input)
 			}
 			accepted := true
+			hint.single = true
 			err := e.visitPipelineInitialNodeCandidates(candidateCtx, pattern, hint, func(node *storage.Node) error {
 				if err := ctx.Err(); err != nil {
 					return err

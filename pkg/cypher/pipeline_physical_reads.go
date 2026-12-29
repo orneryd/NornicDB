@@ -109,6 +109,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	hint := e.pipelineMatchHint(ctx, clauses[1:])
+	hint.single = true
 	if hint.needed.none() {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
@@ -295,7 +296,7 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	}
 	// A lookup an index can narrow is counted from the same seed the row
 	// read uses (#820); only otherwise is the label streamed.
-	candidates, whereApplied, indexed, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{})
+	candidates, whereApplied, indexed, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}

@@ -64,6 +64,10 @@ type entityWriteLocks struct {
 	index  map[entityWriteLockIdentity]int
 	schema *SchemaManager
 	latest int
+	// committed is whether one of held is a node that the transaction has not
+	// created, among the first asked (locksCommittedNodeLocked).
+	committed bool
+	asked     int
 	// readImages caches the last committed images of held latest locks and the
 	// edge endpoint and pair indexes built with them, so an overlay read reuses
 	// an image read once under the lock instead of reading the store again

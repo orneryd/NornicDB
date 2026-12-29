@@ -2334,13 +2334,18 @@ func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, propert
 // ErrPropertyIndexValueOrderUnavailable reports nonnull memberships the index
 // cannot value-order; callers must order the actual property values instead.
 func (sm *SchemaManager) PropertyIndexTopK(ctx context.Context, label, property string, limit int, descending bool) ([]NodeID, error) {
+	return sm.PropertyIndexes().TopK(ctx, label, property, limit, descending)
+}
+
+// TopK is PropertyIndexTopK for the view.
+func (v PropertyIndexView) TopK(ctx context.Context, label, property string, limit int, descending bool) ([]NodeID, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		return nil, nil
 	}
-	snapshot, _, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{descending: descending, limit: limit, exactBounds: true})
+	snapshot, _, err := v.read(ctx, label, property, propertyIndexRead{descending: descending, limit: limit, exactBounds: true})
 	return snapshot.ids, err
 }
 

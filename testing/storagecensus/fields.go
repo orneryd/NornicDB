@@ -183,6 +183,10 @@ var fieldClasses = map[string]fieldRow{
 	// skipping a held image; a second writer could hide an image from later
 	// reads, so keep both concrete generic owners explicit.
 	"pkg/storage.lockedImageCache.loaded": {class: "publication-order", owners: []string{"pkg/storage.loadLockedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.loadLockedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
+	// asked is a cursor of the same kind over the held locks: up to it none is known
+	// to lock a committed node. A second writer could hide such a lock, and with it
+	// that an index must not answer for the end of a walk (mayCorrectLocked).
+	"pkg/storage.entityWriteLocks.asked": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.locksCommittedNodeLocked"}},
 	// Exact empty-range lookup metadata is written and read only by its transaction owner.
 	"pkg/storage.entityWriteLocks.absenceIndex":      adjacencyDecisionIndexRow,
 	"pkg/storage.entityWriteLocks.absenceCollisions": adjacencyDecisionIndexRow,
@@ -518,10 +522,13 @@ var fieldClasses = map[string]fieldRow{
 	// population that exceeded a candidate bound. The bound only selects
 	// between the complete label population and the complete changed-ID
 	// alternative; a stale bound can skip a probe but never narrow a candidate
-	// set, so these transaction-local planning bounds are cache.
+	// set, so these transaction-local planning bounds are cache. labelNodes is the
+	// size of a label as first asked: it only chooses between two complete ways to
+	// the same nodes (propertyIndexPays) and is never given out as a count.
 	"pkg/storage.BadgerTransaction.indexFills":                 {class: "index fills before the transaction's snapshot"},
 	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelGen": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin": {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.labelNodes":                 {class: "transaction read cache"},
 	"pkg/storage.CommitBuffer.deletes":                         {class: "write-behind generation contents"},
 	"pkg/storage.CommitBuffer.ops":                             {class: "write-behind generation size"},
 	"pkg/storage.CommitBuffer.beginPins":                       {class: "transaction snapshot readers"},
@@ -578,6 +585,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.nodeIndexPast":                "past index entries that open transactions read",
 	"pkg/storage.nodeIndexCut":                 "past index entries that open transactions read",
 	"pkg/storage.nodeIndexHold":                "past index entries that open transactions read",
+	"pkg/storage.transactionIndexEntries":      "one index read's correction for a transaction (local value)",
 	"pkg/storage.deleteCleanup":                "background cleanup scheduling",
 	"pkg/storage.idDictShard":                  "id dictionary",
 	"pkg/storage.idDictionary":                 "id dictionary",
