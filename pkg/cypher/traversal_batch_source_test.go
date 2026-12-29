@@ -288,3 +288,17 @@ func TestGroupedOrderByProjectedAliasesPreservesWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestReturnOrdersByProjectedAliasesWithSkipAndLimit(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"), QueryCachePolicy{MaxEntries: 0})
+		for _, order := range []string{"total DESC, k ASC", "total + 0 DESC, k ASC"} {
+			rows, err := exec.Execute(ctx,
+				"UNWIND [{k:'a', n:2}, {k:'b', n:2}, {k:'c', n:1}, {n:1}] AS input "+
+					"RETURN input.k AS k, input.n AS total ORDER BY "+order+" SKIP 1 LIMIT 3", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{"b", int64(2)}, {"c", int64(1)}, {nil, int64(1)}}, rows.Rows)
+		}
+	})
+}

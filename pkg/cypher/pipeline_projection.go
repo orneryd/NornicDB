@@ -1037,6 +1037,18 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 	// ORDER BY and DISTINCT see the incoming row with the projection over
 	// it; the merged scope is built only when one of them needs it.
 	orderTerms := orderTermsFor(ctx, modifiers)
+	metadata, readOnly := statementReadsMetadata(ctx)
+	if metadata && readOnly && !returnDistinct && memoryScopeFromContext(ctx) == nil {
+		if columnOrder := projectedOrderColumns(result.Columns, orderTerms); columnOrder != nil {
+			result.Rows = make([][]interface{}, 0, len(rows))
+			projected, completed := e.pipelineProjectPlainReturn(ctx, projs, rows, source, &result.Rows, nil)
+			if !projected || !completed || !orderProjectedRows(ctx, result.Rows, columnOrder, orderTerms) {
+				return nil, false
+			}
+			result.Rows = sliceRows(result.Rows, window.skip, window.limit)
+			return result, true
+		}
+	}
 	orderedExpressions := orderedProjectionExpressions(orderTerms, len(projs), func(index int) (string, string) {
 		return projs[index].expr, projs[index].alias
 	})

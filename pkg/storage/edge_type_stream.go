@@ -388,6 +388,24 @@ func (t *TracedEngine) StreamEdgesByTypeInScope(ctx context.Context, scope, edge
 	return streamEdgesByTypeInScope(ctx, t.Engine, scope, edgeType, visit)
 }
 
+// detachedTypeStream is limited to the native decoder and transparent
+// forwarders. The native scan decodes committed bodies and copies buffered
+// ones. Other streams may visit shared images under their read-only contract.
+func detachedTypeStream(engine Engine) bool {
+	for {
+		switch owner := engine.(type) {
+		case *BadgerEngine, *MemoryEngine:
+			return true
+		case *WALEngine:
+			engine = owner.engine
+		case *TracedEngine:
+			engine = owner.Engine
+		default:
+			return false
+		}
+	}
+}
+
 // StreamEdgesByType streams this namespace's edges of edgeType with
 // user-facing (unprefixed) IDs. The inner stream is scoped to the namespace,
 // so other databases' edges are skipped before they are decoded.
@@ -395,11 +413,16 @@ func (n *NamespacedEngine) StreamEdgesByType(ctx context.Context, edgeType strin
 	if visit == nil {
 		return ErrInvalidData
 	}
+	detached := detachedTypeStream(n.inner)
 	return streamEdgesByTypeInScope(ctx, n.inner, n.nodeScope(), edgeType, func(edge *Edge) error {
 		if edge == nil || !n.hasEdgePrefix(edge.ID) {
 			return nil
 		}
-		return visit(n.toUserEdge(edge, nil))
+		var destination *Edge
+		if detached {
+			destination = edge
+		}
+		return visit(n.toUserEdge(edge, destination))
 	})
 }
 
