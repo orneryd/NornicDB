@@ -14,8 +14,9 @@ import (
 // Past entries of the equality indexes, for open transactions.
 //
 // An equality index lists the nodes of a key as last committed. An open
-// transaction looks a key up as of its BEGIN, so it also needs the entries
-// that commits removed since then, and must not see the ones they added.
+// transaction looks a key up, or a range of keys (transactionIndexEntries), as
+// of its BEGIN, so it also needs the entries that commits removed since then,
+// and must not see the ones they added.
 // nodeIndexHistory keeps that difference by key. A commit that changes a node's
 // entry while an older transaction is open notes the commit's version for the
 // entry, and keeps the entry it removed with the versions it was valid for. A
@@ -65,11 +66,13 @@ type nodeIndexHistory struct {
 // nodeIndexPast is the past of one index: the version of each entry's latest
 // change, and the entries removed from each key, a canonical property value of
 // an arity-1 index or a composite index's prefix hash. records is the number of
-// both.
+// both. revision counts the changes noted, not what a sweep drops, which no open
+// transaction reads.
 type nodeIndexPast struct {
-	changed map[nodeIndexEntry]uint64
-	removed map[interface{}][]pastNodeIndexEntry
-	records int
+	changed  map[nodeIndexEntry]uint64
+	removed  map[interface{}][]pastNodeIndexEntry
+	records  int
+	revision uint64
 }
 
 // nodeIndexEntry names one entry of a node in an index: an arity-1 index has
@@ -424,6 +427,7 @@ func (c nodeIndexChanges) note(index *CompositeIndex, node NodeID, old, written 
 			h.records++
 		}
 		past.changed[entry] = c.version
+		past.revision++
 	}
 }
 

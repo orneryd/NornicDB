@@ -103,6 +103,10 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
+	// single marks the read of a MATCH that is one node pattern. A read for an end
+	// of a relationship pattern never sets it: a transaction can find such a node
+	// by the walk as it finds it by no index (storage.PropertyIndexView).
+	single bool
 	// window is set by a read whose nodes become the answer: the nodes that its SKIP
 	// leaves out are not kept, and are taken off the window (collectWindowNodes).
 	window *rowWindow
@@ -1073,6 +1077,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		candidates, cached := candidateCache[cacheKey]
 		if cacheKey == "" || !cached {
 			var err error
+			candidateHint.single = true
 			candidates.nodes, candidates.whereApplied, err = e.collectPipelineInitialNodeCandidates(withValueBindings(ctx, row), nodePattern, candidateWhere, candidateHint)
 			if err != nil {
 				return nil, true, err

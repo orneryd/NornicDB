@@ -31,15 +31,7 @@ func (e *StorageExecutor) planOrderedNodeStream(ctx context.Context, nodePattern
 	if _, viewport := TemporalViewportFromContext(ctx); viewport {
 		return nil, false
 	}
-	// An explicit transaction's ordered read requires its index snapshot to
-	// still be current, as the ordered window requires.
-	if wrapper, transactional := e.storage.(*transactionStorageWrapper); transactional && wrapper.owner != nil {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil || !current {
-			return nil, false
-		}
-	}
-	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, "", orderExpr, indexOrderGeneral, false)
+	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, "", orderExpr, indexOrderGeneral, false, true)
 	if err != nil || !ok {
 		return nil, false
 	}
@@ -49,14 +41,14 @@ func (e *StorageExecutor) planOrderedNodeStream(ctx context.Context, nodePattern
 	if read.specs[0].descending {
 		return nil, false
 	}
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+	indexes, ok := propertyIndexesOf(e.storage, true)
+	if !ok {
 		return nil, false
 	}
 	// Certify that the index population is value-ordered before the page
 	// trusts the stream: list and map keys make the ordered read unavailable,
 	// and the rows must then keep the scan's order instead.
-	if _, err := schema.PropertyIndexTopK(ctx, read.label, read.indexProperty, 1, false); err != nil {
+	if _, err := indexes.TopK(ctx, read.label, read.indexProperty, 1, false); err != nil {
 		return nil, false
 	}
 	return &orderedNodeStream{pattern: nodePattern, read: read}, true
@@ -70,8 +62,8 @@ func (e *StorageExecutor) planOrderedNodeStream(ctx context.Context, nodePattern
 // storage.ErrIterationStopped ends the stream without error.
 func (e *StorageExecutor) visitOrderedNodeStream(ctx context.Context, stream *orderedNodeStream, visit func(*storage.Node) error) error {
 	read, pattern := stream.read, stream.pattern
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+	indexes, ok := propertyIndexesOf(e.storage, true)
+	if !ok {
 		return e.visitOrderedNodeStreamByScan(ctx, stream, visit)
 	}
 	compareGroup := func(a, b *storage.Node) int {
@@ -83,7 +75,7 @@ func (e *StorageExecutor) visitOrderedNodeStream(ctx context.Context, stream *or
 	hideSystemNodes := shouldHideSystemNodes(e.getStorage(ctx))
 	stopped := false
 	var visitErr error
-	found, err := schema.VisitPropertyIndexGroupsInRange(ctx, read.label, read.indexProperty, false, read.bounds, func(ids []storage.NodeID) bool {
+	found, err := indexes.VisitGroups(ctx, read.label, read.indexProperty, false, read.bounds, func(ids []storage.NodeID) bool {
 		group := make([]*storage.Node, 0, len(ids))
 		for _, id := range ids {
 			if err := ctx.Err(); err != nil {

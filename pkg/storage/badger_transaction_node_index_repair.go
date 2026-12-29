@@ -261,4 +261,5 @@ func (tx *BadgerTransaction) clearIndexRepairLabelProbesLocked() {
 	tx.indexRepairCurrentLabel = ""
 	tx.indexRepairCurrentLabelGen = 0
 	tx.indexRepairCurrentLabelMin = 0
+	tx.labelNodes, tx.indexPasts = nil, nil
 }

@@ -443,6 +443,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   make a statement slower with an index than without one.
 - `ORDER BY` an indexed property with `SKIP` reads the rows up to the end of the page
   from the index (N152-1056). Every page after the first read and sorted the label.
+- **A transaction keeps using a property index for ranges, `IS NOT NULL` and `ORDER BY`
+  after a node has been written (N152-1417).** After its first write to any node, or once
+  another client had committed one, `MATCH (n:L) WHERE n.q >= $a AND n.q < $b` read every
+  node of the label. The index now gives the entries as the transaction sees them, as it
+  did for equality. The label is still read where that is less work, for example when more
+  than about a quarter of a large label or a twentieth of a small one is asked for, and
+  where more than the entries decides: at an end of a relationship pattern while the
+  transaction holds a node locked and others have committed, and after a `MERGE` of a node
+  that is newer than the transaction. A transaction whose first read is a range that finds
+  nothing now keeps its snapshot, as after any other read.
 - `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
   few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
   order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.

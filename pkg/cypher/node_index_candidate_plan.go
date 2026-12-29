@@ -134,33 +134,9 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // the same order, resolved to the node IDs the selected route lists. used is
 // false when no index route applies. A plan whose candidateCount is zero is the
 // route's own empty answer, not an estimate: the caller still reads the plan to
-// report it, and that read reads no node.
+// report it, and that read reads no node. In a transaction every route lists the
+// entries that the transaction sees (readNodeIndex, propertyIndexesOf).
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
-	wrapper, transactional := nativeTransactionView(e.storage)
-	account := openReadAccount(ctx)
-	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
-	if err != nil || !used || !transactional || !wrapper.certifiesNativeReadCut() {
-		return plan, used, err
-	}
-	// Identity seeks read their IDs at the pinned cut, and equality seeks the
-	// index entries of that cut. Ordered and range windows still require their
-	// independent whole-index certification.
-	if plan.route == nodeCandidateIDEquality || plan.route == nodeCandidateIDIn ||
-		plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
-		return plan, true, nil
-	}
-	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-	if err != nil || !current {
-		account.giveBack()
-		return nodeIndexCandidatePlan{}, false, err
-	}
-	return plan, used, nil
-}
-
-// planPipelineIndexedNodeCandidatesCurrent prepares routes from the current
-// postings. Its caller certifies that an explicit transaction still reads
-// those postings' version before and after this preparation.
-func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
 	params := getParamsFromContext(ctx)
 	// The pattern, WHERE and parameters are the resolved inputs the read
 	// applies; they are read once, here, as the dispatch read them.
@@ -168,10 +144,10 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if e.fineGrainedGraph == nil && hint.servesOrder(ctx, whereClause) {
 		orderedPlans := []func(context.Context) ([]*storage.Node, bool, error){
 			func(ctx context.Context) ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderExplicitNotNull, hint.distinctPrimary, hint.skip > 0)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderExplicitNotNull, hint.distinctPrimary, hint.skip > 0, hint.single)
 			},
 			func(ctx context.Context) ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderGeneral, hint.distinctPrimary, hint.skip > 0)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.orderRows.rows, indexOrderGeneral, hint.distinctPrimary, hint.skip > 0, hint.single)
 			},
 		}
 		for _, ordered := range orderedPlans {
@@ -233,12 +209,12 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if used {
 		return plan, true, nil
 	}
-	ids, used, err := e.resolvePropertyIndexRangeCandidates(ctx, nodePattern, prepared, params)
+	ids, used, err := e.resolvePropertyIndexRangeCandidates(ctx, nodePattern, prepared, params, hint.single)
 	if err != nil {
 		return nodeIndexCandidatePlan{}, false, err
 	}
 	if !used {
-		ids, used, err = e.resolvePropertyIndexNotNullCandidates(ctx, nodePattern, prepared)
+		ids, used, err = e.resolvePropertyIndexNotNullCandidates(ctx, nodePattern, prepared, hint.single)
 		if err != nil || !used {
 			return nodeIndexCandidatePlan{}, false, err
 		}
@@ -594,7 +570,7 @@ func (e *StorageExecutor) resolveNodeIndexSeekCandidates(ctx context.Context, se
 // pattern labels' index on the WHERE's bounded property lists. Only the bounds
 // narrow the seed; the caller still evaluates the whole WHERE on every
 // candidate (#820).
-func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan, params map[string]interface{}) (nodeIDResults, bool, error) {
+func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan, params map[string]interface{}, single bool) (nodeIDResults, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIDResults{}, false, err
 	}
@@ -605,18 +581,18 @@ func (e *StorageExecutor) resolvePropertyIndexRangeCandidates(ctx context.Contex
 	if !ok {
 		return nodeIDResults{}, false, nil
 	}
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+	indexes, ok := propertyIndexesOf(e.storage, single)
+	if !ok {
 		return nodeIDResults{}, false, nil
 	}
-	return e.resolveIndexedPropertyCandidates(ctx, schema, nodePattern, property, func(label string) ([]storage.NodeID, bool, error) {
-		return schema.PropertyIndexRange(ctx, label, property, bounds)
+	return e.resolveIndexedPropertyCandidates(ctx, indexes.Schema(), nodePattern, property, func(label string) ([]storage.NodeID, bool, error) {
+		return indexes.Range(ctx, label, property, bounds)
 	})
 }
 
 // resolvePropertyIndexNotNullCandidates prepares the IS NOT NULL seek: the node
 // IDs the pattern labels' index on the WHERE's property lists.
-func (e *StorageExecutor) resolvePropertyIndexNotNullCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan) (nodeIDResults, bool, error) {
+func (e *StorageExecutor) resolvePropertyIndexNotNullCandidates(ctx context.Context, nodePattern nodePatternInfo, plan *nodeSeekPlan, single bool) (nodeIDResults, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIDResults{}, false, err
 	}
@@ -627,12 +603,12 @@ func (e *StorageExecutor) resolvePropertyIndexNotNullCandidates(ctx context.Cont
 	if property == "" {
 		return nodeIDResults{}, false, nil
 	}
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+	indexes, ok := propertyIndexesOf(e.storage, single)
+	if !ok {
 		return nodeIDResults{}, false, nil
 	}
-	return e.resolveIndexedPropertyCandidates(ctx, schema, nodePattern, property, func(label string) ([]storage.NodeID, bool, error) {
-		return schema.PropertyIndexNonNilCandidates(ctx, label, property)
+	return e.resolveIndexedPropertyCandidates(ctx, indexes.Schema(), nodePattern, property, func(label string) ([]storage.NodeID, bool, error) {
+		return indexes.NonNilCandidates(ctx, label, property)
 	})
 }
 

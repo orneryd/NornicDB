@@ -107,6 +107,10 @@ type BadgerTransaction struct {
 	indexRepairCurrentLabel    string
 	indexRepairCurrentLabelGen uint64
 	indexRepairCurrentLabelMin int64
+	// labelNodes and indexPasts are what the transaction has asked for its reads
+	// by property indexes (schema_property_index_cost.go).
+	labelNodes map[string]int64
+	indexPasts map[*PropertyIndex]*transactionIndexPast
 	// indexHold keeps the index entries of the transaction's snapshot
 	// (nodeIndexHistory) until it commits or closes, and indexFills is the
 	// number of index fills before that snapshot (nodeIndexFills).

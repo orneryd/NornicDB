@@ -245,17 +245,19 @@ func labellessPropertyIndexUsable(ctx context.Context, engine storage.Engine, la
 	return false
 }
 
-// orderedPropertyIndexSchema returns the schema whose property indexes can
-// answer an ordered or not-null index scan through engine, or nil when they
-// can't: inside a transaction that has written nodes, the order of the
-// committed index isn't the transaction's order, so those scans read the
-// transaction's merged label scan instead. A transaction that has written no
-// nodes reads the index, as an auto-commit statement does.
-func orderedPropertyIndexSchema(engine storage.Engine) *storage.SchemaManager {
-	if wrapper, transactional := nativeTransactionView(engine); transactional && wrapper.tx.HasPendingNodeMutations() {
-		return nil
+// propertyIndexesOf is the view that engine has of its property indexes for
+// range, not-null and ordered reads. single is whether the read is that of a
+// MATCH of one node (pipelineMatchPhysicalHint). ok is false when there is no
+// schema.
+func propertyIndexesOf(engine storage.Engine, single bool) (indexes storage.PropertyIndexView, ok bool) {
+	schema := engine.GetSchema()
+	if schema == nil {
+		return storage.PropertyIndexView{}, false
 	}
-	return engine.GetSchema()
+	if wrapper, transactional := nativeTransactionView(engine); transactional {
+		return schema.PropertyIndexesIn(wrapper.tx, wrapper.certifiesNativeReadCut(), single), true
+	}
+	return schema.PropertyIndexes(), true
 }
 
 // transactionStorageWrapper wraps a BadgerTransaction to implement storage.Engine

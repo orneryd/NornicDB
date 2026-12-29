@@ -54,9 +54,9 @@ func (h *indexedOrderHeap) Pop() interface{} {
 // instead of every entry after its bound (N152-656, N152-919), without copying
 // or reading an entry twice. Every window capture releases its locks before
 // callbacks, and no group is split across windows.
-func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds, distinctPrimary bool) ([]*storage.Node, bool, error) {
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds, distinctPrimary, single bool) ([]*storage.Node, bool, error) {
+	indexes, ok := propertyIndexesOf(e.storage, single)
+	if !ok {
 		return nil, false, nil
 	}
 	compareWithinGroup := func(a, b *storage.Node) int {
@@ -86,7 +86,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	compared, examined := strings.TrimSpace(where) == "" && len(pattern.properties) == 0, 0
 	for window := limit; ; {
 		var visitErr error
-		found, next, err := schema.VisitPropertyIndexGroupsWindow(ctx, label, specs[0].propName, specs[0].descending, bounds, window, after, func(ids []storage.NodeID) bool {
+		found, next, err := indexes.VisitGroupsWindow(ctx, label, specs[0].propName, specs[0].descending, bounds, window, after, func(ids []storage.NodeID) bool {
 			visited = true
 			remaining := limit - len(nodes)
 			var groupTop *indexedOrderHeap
