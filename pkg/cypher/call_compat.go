@@ -299,34 +299,6 @@ func matchesRelationshipTypes(edge *storage.Edge, targetTypes []string) bool {
 	return false
 }
 
-// edgePropertiesContain reports whether any of the edge's declared
-// properties (or every property, when targetProperties is empty)
-// contains lowerQuery as a case-insensitive substring.
-func edgePropertiesContain(edge *storage.Edge, targetProperties []string, lowerQuery string) bool {
-	if len(targetProperties) > 0 {
-		for _, prop := range targetProperties {
-			val, ok := edge.Properties[prop]
-			if !ok {
-				continue
-			}
-			if str, ok := val.(string); ok {
-				if strings.Contains(lowerASCII(str), lowerQuery) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, val := range edge.Properties {
-		if str, ok := val.(string); ok {
-			if strings.Contains(lowerASCII(str), lowerQuery) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func extractEdgeTextContent(edge *storage.Edge, properties []string) string {
 	if edge == nil {
 		return ""

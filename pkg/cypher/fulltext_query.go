@@ -39,6 +39,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -84,6 +85,120 @@ type ftToken struct {
 	hadPrecedingSpace bool
 }
 
+// lowerFulltext is the one lowering of a full-text question and of the texts it is
+// asked of. Like Neo4j's standard analyzer it lowers letter by letter: İ is i, and
+// ß, a final sigma and separate accents stay what they are.
+func lowerFulltext(text string) string {
+	var lower strings.Builder
+	copied := 0 // what stands before it is in lower; the rest of text is copied in whole stretches
+	for i := 0; i < len(text); {
+		c := text[i]
+		if lowerFulltextBytes[c] {
+			i++
+			continue
+		}
+		// Letters of two and three bytes that stay as they are, the bulk of a text
+		// in another script, are passed over here.
+		if 0xc2 <= c && c < 0xe0 && i+1 < len(text) && text[i+1]&0xc0 == 0x80 {
+			if r := rune(c&0x1f)<<6 | rune(text[i+1]&0x3f); lowerFulltextLetters[r] == r {
+				i += 2
+				continue
+			}
+		} else if 0xe1 <= c && c < 0xf0 && c != 0xed && i+2 < len(text) && text[i+1]&0xc0 == 0x80 && text[i+2]&0xc0 == 0x80 {
+			if !lowerFulltextPages[c&0x0f<<4|text[i+1]&0x3f>>2] {
+				i += 3
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if letter := lowerFulltextLetter(r); letter != r || r == utf8.RuneError && size == 1 {
+			if copied == 0 {
+				lower.Grow(len(text))
+			}
+			lower.WriteString(text[copied:i])
+			lower.WriteRune(letter)
+			copied = i + size
+		}
+		i += size
+	}
+	if copied == 0 {
+		return text
+	}
+	lower.WriteString(text[copied:])
+	return lower.String()
+}
+
+// Three answers of unicode.ToLower, whose search in the case ranges for each letter
+// would cost more than the rest of the lowering: the bytes that are letters by
+// themselves and stay as they are (ASCII without A to Z), the lower case of each
+// letter of up to two bytes (Latin, Greek, Cyrillic, Hebrew, Arabic), and the pages
+// of 256 letters in which any letter has a case.
+var lowerFulltextBytes, lowerFulltextLetters, lowerFulltextPages = func() (bytes [256]bool, letters [0x800]rune, pages [0x200]bool) {
+	for r := range letters {
+		letters[r] = unicode.ToLower(rune(r))
+		if r < utf8.RuneSelf {
+			bytes[r] = letters[r] == rune(r)
+		}
+	}
+	for _, cased := range unicode.CaseRanges {
+		for page := cased.Lo >> 8; page <= cased.Hi>>8; page++ {
+			pages[page] = true
+		}
+	}
+	return bytes, letters, pages
+}()
+
+func lowerFulltextLetter(r rune) rune {
+	if int(r) < len(lowerFulltextLetters) {
+		return lowerFulltextLetters[r]
+	}
+	if page := int(r >> 8); page >= len(lowerFulltextPages) || !lowerFulltextPages[page] {
+		return r
+	}
+	return unicode.ToLower(r)
+}
+
+// compileFulltextRegex compiles a regular expression for lowered texts. The case of
+// letters is the parser's own there: under (?i) it adds the other cases to what is
+// written, in classes, names and numbers alike, and negates after that. İ is the one
+// letter whose lower case, i, is not in its fold group.
+func compileFulltextRegex(source string) (*regexp.Regexp, error) {
+	if !utf8.ValidString(source) {
+		source = string([]rune(source)) // a byte of no letter is U+FFFD, as in the texts
+	}
+	return regexp.Compile("(?i)" + strings.ReplaceAll(unescapeFulltextLetters(source), "İ", "i"))
+}
+
+// unescapeFulltextLetters takes the backslash from an escaped letter outside ASCII,
+// which Neo4j reads as the letter and Go's parser refuses. Between \Q and \E it is text.
+func unescapeFulltextLetters(source string) string {
+	var plain strings.Builder
+	copied := 0
+	for i := 0; i < len(source); {
+		switch {
+		case source[i] != '\\' || i+1 == len(source):
+			i++
+		case source[i+1] >= utf8.RuneSelf:
+			plain.WriteString(source[copied:i])
+			i++
+			copied = i
+		case source[i+1] == 'Q':
+			if end := strings.Index(source[i:], `\E`); end >= 0 {
+				i += end
+			} else {
+				i = len(source)
+			}
+		default:
+			i += 2
+		}
+	}
+	if copied == 0 {
+		return source
+	}
+	plain.WriteString(source[copied:])
+	return plain.String()
+}
+
 // ftTokenize converts a Lucene classic query string into a token stream.
 // It never returns an error — malformed input (unterminated quotes, stray
 // escapes) is best-effort: whatever text was seen is emitted as a term or
@@ -115,10 +230,10 @@ func ftTokenize(input string) []ftToken {
 	}
 
 	for i < len(input) {
-		r := input[i]
-		if unicode.IsSpace(rune(r)) {
+		r, size := utf8.DecodeRuneInString(input[i:])
+		if unicode.IsSpace(r) {
 			precedingSpace = true
-			i++
+			i += size
 			continue
 		}
 
@@ -249,17 +364,15 @@ func ftTokenize(input string) []ftToken {
 		// Bare term: consume run of term chars, decoding `\X` escapes.
 		var b strings.Builder
 		for i < len(input) {
-			c := input[i]
+			c, size := utf8.DecodeRuneInString(input[i:])
 			if c == '\\' && i+1 < len(input) {
-				b.WriteByte(input[i+1])
-				i += 2
-				continue
-			}
-			if !isTermChar(rune(c)) {
+				i++
+				_, size = utf8.DecodeRuneInString(input[i:])
+			} else if !isTermChar(c) {
 				break
 			}
-			b.WriteByte(c)
-			i++
+			b.WriteString(input[i : i+size])
+			i += size
 		}
 		if b.Len() == 0 {
 			// Unrecognized single char. Skip to avoid an infinite loop.
@@ -509,11 +622,10 @@ type patRange struct {
 }
 
 func (p patRange) matchField(ctx *ftEvalCtx, doc *ftDoc, field string) (bool, float64) {
-	v, ok := doc.fieldValue(field)
+	s, ok := doc.fieldValue(field)
 	if !ok {
 		return false, 0
 	}
-	s := lowerASCII(v)
 	if p.lo != "" && p.lo != "*" {
 		if p.loIncl {
 			if s < p.lo {
@@ -557,6 +669,7 @@ func (p patRegex) primaryTerm() string                      { return "" }
 // separated tokens in the field.
 type patFuzzy struct {
 	term    string
+	letters []rune // of term
 	maxEdit int
 }
 
@@ -569,7 +682,7 @@ func (p patFuzzy) matchField(ctx *ftEvalCtx, doc *ftDoc, field string) (bool, fl
 		return false, 0
 	}
 	for _, tok := range strings.Fields(v) {
-		if levenshtein(tok, p.term) <= p.maxEdit {
+		if tok == p.term || levenshtein(tok, p.letters) <= p.maxEdit {
 			return true, 0
 		}
 	}
@@ -886,7 +999,7 @@ func (p *ftParser) parseRange(field string) (ftNode, error) {
 	hiIncl := closeTok.kind == tkRBrack
 	return &ftLeafNode{
 		field:   field,
-		pattern: patRange{lo: lowerASCII(lo), hi: lowerASCII(hi), loIncl: loIncl, hiIncl: hiIncl},
+		pattern: patRange{lo: lowerFulltext(lo), hi: lowerFulltext(hi), loIncl: loIncl, hiIncl: hiIncl},
 	}, nil
 }
 
@@ -921,10 +1034,10 @@ func (p *ftParser) parseAtom(field string) (ftNode, error) {
 				}
 			}
 		}
-		return &ftLeafNode{field: field, pattern: patText{text: lowerASCII(tk.text), boost: 1}}, nil
+		return &ftLeafNode{field: field, pattern: patText{text: lowerFulltext(tk.text), boost: 1}}, nil
 	case tkRegex:
 		p.advance()
-		re, err := regexp.Compile("(?i)" + tk.text)
+		re, err := compileFulltextRegex(tk.text)
 		if err != nil {
 			return nil, localizedError(localization.CypherCoreFulltextBadRegex(tk.text, err), err)
 		}
@@ -949,9 +1062,10 @@ func (p *ftParser) parseAtom(field string) (ftNode, error) {
 					p.advance()
 				}
 			}
-			return &ftLeafNode{field: field, pattern: patFuzzy{term: lowerASCII(text), maxEdit: maxEdit}}, nil
+			term := lowerFulltext(text)
+			return &ftLeafNode{field: field, pattern: patFuzzy{term: term, letters: []rune(term), maxEdit: maxEdit}}, nil
 		}
-		return &ftLeafNode{field: field, pattern: patText{text: lowerASCII(text)}}, nil
+		return &ftLeafNode{field: field, pattern: patText{text: lowerFulltext(text)}}, nil
 	}
 	return nil, localizedError(localization.CypherCoreFulltextUnexpectedToken(tk.text), nil)
 }
@@ -968,7 +1082,7 @@ func followsWildcardChar(p *ftParser) bool {
 
 func (p *ftParser) parseWildcard(field, prefix string) (ftNode, error) {
 	var b strings.Builder
-	b.WriteString(regexp.QuoteMeta(lowerASCII(prefix)))
+	b.WriteString(regexp.QuoteMeta(lowerFulltext(prefix)))
 	for {
 		tk := p.peek()
 		if tk.kind == tkStar {
@@ -983,12 +1097,12 @@ func (p *ftParser) parseWildcard(field, prefix string) (ftNode, error) {
 		}
 		if tk.kind == tkTerm && !tk.hadPrecedingSpace {
 			p.advance()
-			b.WriteString(regexp.QuoteMeta(lowerASCII(tk.text)))
+			b.WriteString(regexp.QuoteMeta(lowerFulltext(tk.text)))
 			continue
 		}
 		break
 	}
-	re, err := regexp.Compile("(?i)^" + b.String() + "$")
+	re, err := regexp.Compile("^" + b.String() + "$")
 	if err != nil {
 		return nil, localizedError(localization.CypherCoreFulltextBadWildcard(err), err)
 	}
@@ -1047,8 +1161,7 @@ type ftDoc struct {
 }
 
 // fieldValue is the direct normalized-property lookup, including a literal
-// "*" key. The scoring body is independent of field identity. Range comparison
-// has always ASCII-lowered its input; it needs no original-case copy.
+// "*" key. The scoring body is independent of field identity.
 func (d *ftDoc) fieldValue(field string) (string, bool) {
 	if d == nil {
 		return "", false
@@ -1168,26 +1281,20 @@ func collectPrimaryTerms(n ftNode) []string {
 // Levenshtein (small helper — corpus values are short so an O(mn) DP is fine)
 // ---------------------------------------------------------------------------
 
-func levenshtein(a, b string) int {
-	if a == b {
-		return 0
-	}
-	if len(a) == 0 {
-		return len(b)
-	}
-	if len(b) == 0 {
-		return len(a)
-	}
+// levenshtein counts in letters, not in the bytes they are written with.
+func levenshtein(a string, b []rune) int {
 	prev := make([]int, len(b)+1)
 	curr := make([]int, len(b)+1)
 	for j := range prev {
 		prev[j] = j
 	}
-	for i := 1; i <= len(a); i++ {
+	i := 0
+	for _, letter := range a {
+		i++
 		curr[0] = i
 		for j := 1; j <= len(b); j++ {
 			cost := 1
-			if a[i-1] == b[j-1] {
+			if letter == b[j-1] {
 				cost = 0
 			}
 			del := prev[j] + 1

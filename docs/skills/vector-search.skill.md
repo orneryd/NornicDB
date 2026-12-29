@@ -170,6 +170,8 @@ RETURN relationship, score
 
 `score` is BM25; higher is better. NornicDB's BM25 indexer also indexes properties beyond those listed in `ON EACH` for substring lookup, but only the listed properties contribute to the priority ranking.
 
+Upper and lower case are the same in every alphabet, letter by letter as in Neo4j's default analyzer: `über` finds "ÜBER" and `istanbul` finds "İstanbul", while ß is not ss and é is not e. A regular expression between slashes differs from Neo4j in this: letters that share a capital are one letter there, so `/οδος/` finds "οδοσ" too, which the word `οδος` does not. `db.retrieve` compares more loosely: there ß and ss are the same, and so are an accented letter and the letter followed by its accent.
+
 ## Discovery
 
 ```cypher
