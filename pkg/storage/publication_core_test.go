@@ -14,6 +14,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOperationWriteOrderPreservesPublicationFootprint(t *testing.T) {
+	ops := []Operation{
+		{Type: OpCreateNode, Node: &Node{ID: "db:new", Labels: []string{"Product"}}},
+		{Type: OpUpdateNode, Node: &Node{ID: "db:renamed", Labels: []string{"Order"}}, OldNode: &Node{ID: "db:renamed", Labels: []string{"Legacy"}}},
+		{Type: OpUpdateEdge, Edge: &Edge{ID: "db:moved", StartNode: "db:a", EndNode: "db:c"},
+			OldEdge: &Edge{ID: "db:moved", StartNode: "db:a", EndNode: "db:b"}},
+		{Type: OpDeleteEdge, EdgeID: "db:deletedEdge", OldEdge: &Edge{ID: "db:deletedEdge", StartNode: "db:d", EndNode: "db:e"}},
+		{Type: OpDeleteNode, NodeID: "db:gone", DeletedEdgeIDs: []EdgeID{"db:legacyCascade"},
+			DeletedEdgeFacts: []AffectedFact{{EdgeID: "db:cascade", StartNode: "db:gone", EndNode: "db:survivor", Deleted: true}}},
+	}
+	keys, err := appendOperationPublicationKeys(t.Context(), nil, nil, ops)
+	require.NoError(t, err)
+	var expected writtenEntities
+	publicationKeys(keys).VisitAffectedFacts(expected.addFact)
+	got, err := operationEntities(t.Context(), ops)
+	require.NoError(t, err)
+	require.Subset(t, expected.nodes, got.nodes)
+	require.Subset(t, got.nodes, expected.nodes)
+	require.Subset(t, expected.edges, got.edges)
+	require.Subset(t, got.edges, expected.edges)
+	require.ElementsMatch(t, expected.deletedNodes, got.deletedNodes)
+}
+
 func TestPublicationCoreHelpsEarlierOutOfOrderRegistration(t *testing.T) {
 	schema := NewSchemaManager()
 	require.NoError(t, schema.AddUniqueConstraint("unique_u", "L", "u"))

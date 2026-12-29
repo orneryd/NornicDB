@@ -49,13 +49,43 @@ func (e *writtenEntities) edge(edge *Edge) {
 	}
 }
 
-// operationEntities are the entities a transaction's operations write.
+// operationEntities collects the write-order footprint directly from the
+// same operations that supply the publication keys. Scheduling needs the
+// affected identities and endpoints, so it does not build a key slice or
+// box each before/after image as a publication fact.
 func operationEntities(ctx context.Context, ops []Operation) (writtenEntities, error) {
-	keys, err := appendOperationPublicationKeys(ctx, nil, nil, ops)
-	if err != nil {
+	var result writtenEntities
+	visitor := operationPublicationVisitor{
+		node: func(id NodeID, _ *Node, written *Node, _ bool) error {
+			result.node(id)
+			if written == nil && id != "" {
+				result.deletedNodes = append(result.deletedNodes, id)
+			}
+			return nil
+		},
+		edge: func(id EdgeID, old, written *Edge, _ bool) error {
+			if id != "" {
+				result.edges = append(result.edges, id)
+				for _, image := range [2]*Edge{old, written} {
+					if image != nil {
+						result.node(image.StartNode)
+						result.node(image.EndNode)
+					}
+				}
+			}
+			return nil
+		},
+		deletedEdge: func(id EdgeID) {
+			if id != "" {
+				result.edges = append(result.edges, id)
+			}
+		},
+		fact: result.addFact,
+	}
+	if err := visitOperationPublication(ctx, ops, visitor); err != nil {
 		return writtenEntities{}, err
 	}
-	return affectedEntities(publicationKeys(keys)), nil
+	return result, nil
 }
 
 // writeOrderStripes partitions the write-behind order by entity, so writes of
