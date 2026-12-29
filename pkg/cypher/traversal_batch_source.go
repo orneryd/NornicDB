@@ -12,7 +12,7 @@ type traversalEdgeBatchRow struct {
 	start, end storage.NodeID
 }
 
-func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batch []traversalEdgeBatchRow) (map[storage.NodeID]*storage.Node, error) {
+func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batch []traversalEdgeBatchRow, properties []string) (map[storage.NodeID]*storage.Node, error) {
 	ids := make([]storage.NodeID, 0, len(batch)*2)
 	images := make(map[storage.NodeID]*storage.Node, len(batch)*2)
 	for _, row := range batch {
@@ -23,8 +23,12 @@ func readTraversalBatchEndpoints(ctx context.Context, store storage.Engine, batc
 			}
 		}
 	}
+	return readTraversalNodeImages(ctx, store, ids, images, properties)
+}
+
+func readTraversalNodeImages(ctx context.Context, store storage.Engine, ids []storage.NodeID, images map[storage.NodeID]*storage.Node, properties []string) (map[storage.NodeID]*storage.Node, error) {
 	reads := int64(0)
-	err := storage.ReadNodeSelectionThrough(ctx, store, storage.NodeSelection{IDs: ids, Properties: []string{}}, func(position int, node *storage.Node) error {
+	err := storage.ReadNodeSelectionThrough(ctx, store, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) error {
 		reads++
 		if !shouldHideSystemNodes(store) || !isSystemNode(node) {
 			images[ids[position]] = node

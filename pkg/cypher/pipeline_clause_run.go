@@ -371,6 +371,11 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
 		case pipelineClauseOptionalMatch:
+			if expanded, supported := e.pipelineOptionalGroupSource(ctx, rows, clause, clauses[idx+1:]); supported {
+				source, rows = profileRuntimeClauseOutputSource(ctx, collector, expanded), nil
+				addPipelinePatternBindings(ctx, e, scope, clause.text, "OPTIONAL MATCH")
+				continue
+			}
 			matchCtx := ctx
 			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
 				matchCtx = mutationRelationshipDecisionContext(ctx)

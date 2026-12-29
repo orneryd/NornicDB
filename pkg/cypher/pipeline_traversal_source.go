@@ -26,7 +26,9 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	ordered := !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx)
 	groupedReturn := len(hint.readTail) == 1 && hint.readTail[0].kind == pipelineClauseReturn &&
 		pipelineClauseGroupsSource(ctx, hint.readTail[0])
-	if ordered && !groupedReturn {
+	groupedWith := len(hint.readTail) == 2 && hint.readTail[0].kind == pipelineClauseWith &&
+		hint.readTail[1].kind == pipelineClauseReturn && pipelineClauseGroupsSource(ctx, hint.readTail[0])
+	if ordered && !groupedReturn && !groupedWith {
 		return nil, false, nil
 	}
 	pattern, where := clause.pattern, clause.where
@@ -39,6 +41,9 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	// Admission has no input row. Inspect syntax through the shared reader;
 	// the scan planner retains the existing property-seeded access paths.
 	shape := clause.traversalStructure(ctx, e)
+	if shape != nil && shape.IsChained && groupedReturn {
+		return e.pipelineChainedGroupingSource(ctx, input, clause, hint)
+	}
 	if shape == nil || shape.IsChained || shape.Relationship.VariableLength || shape.Relationship.MinHops != 1 || shape.Relationship.MaxHops != 1 {
 		return nil, false, nil
 	}
@@ -54,13 +59,22 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	}
 	pathVariable := extractPathAssignmentVariable(pattern)
 	store := e.getStorage(ctx)
-	// A terminal grouping sorts its own output. Only a native type scan
-	// with header-only endpoints benefits from bypassing the ordered plan.
+	// A terminal grouping sorts its own output. A native type scan can
+	// batch endpoints when the planner proves the projection and the scan
+	// costs less work than expanding from a broad label.
 	metadata, readOnly := statementReadsMetadata(ctx)
-	batchable := groupedReturn && metadata && readOnly && initialPlan.access == traversalTypeScan &&
-		storage.SupportsQueryNodeSelection(store) &&
-		traversalSourceNeedsOnlyHeader(ctx, shape.StartNode, where, hint.readTail, pathVariable) &&
-		traversalSourceNeedsOnlyHeader(ctx, shape.EndNode, where, hint.readTail, pathVariable)
+	nativeGroup := (groupedReturn || groupedWith) && metadata && readOnly && storage.SupportsQueryNodeSelection(store)
+	broadLabel := nativeGroup && initialPlan.access == traversalLabelScan && memoryScopeFromContext(ctx) == nil &&
+		broadGroupingTypeScan(ctx, store, shape)
+	batchable := false
+	if nativeGroup && (initialPlan.access == traversalTypeScan || broadLabel) {
+		startDemand := traversalSourceProperties(ctx, shape.StartNode, where, hint.readTail, pathVariable)
+		endDemand := traversalSourceProperties(ctx, shape.EndNode, where, hint.readTail, pathVariable)
+		headersOnly := startDemand != nil && len(startDemand) == 0 && endDemand != nil && len(endDemand) == 0
+		batchable = headersOnly || broadLabel && startDemand != nil && endDemand != nil &&
+			!containsString(startDemand, "has_embedding") && !containsString(endDemand, "has_embedding")
+	}
+	broadLabel = broadLabel && batchable
 	if ordered && !batchable {
 		return nil, false, nil
 	}
@@ -98,6 +112,9 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 					}
 				}
 				return true
+			}
+			if broadLabel && plan.access == traversalLabelScan {
+				plan.access = traversalTypeScan
 			}
 			rowCtx := withValueBindings(ctx, row)
 			match := e.parseTraversalPattern(rowCtx, pattern)
@@ -181,14 +198,25 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 			// A short window shares a native read view without holding user
 			// property values from a whole traversal.
 			batchable := batchable && plan.access == traversalTypeScan
-			const maxBatchEdges, maxBatchBytes = 2048, 512 << 10
+			const maxBatchBytes = 512 << 10
+			maxBatchEdges := 2048
+			var batchProperties []string
+			if batchable {
+				batchProperties = append([]string{}, startProperties...)
+				for _, name := range endProperties {
+					batchProperties = appendUniquePipelineBinding(batchProperties, name)
+				}
+				if len(batchProperties) != 0 {
+					maxBatchEdges = 512
+				}
+			}
 			var batch []traversalEdgeBatchRow
 			var batchBytes int64
 			flush := func() error {
 				if len(batch) == 0 {
 					return nil
 				}
-				images, err := readTraversalBatchEndpoints(ctx, store, batch)
+				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties)
 				if err != nil {
 					return err
 				}
@@ -250,9 +278,20 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 // (pipelineNodePropertyDemand). A path variable exposes the whole node, so the
 // endpoint keeps every body, as it does when ctx's statement was canceled
 // before the demand was complete.
-func traversalSourceNeedsOnlyHeader(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) bool {
-	properties := traversalSourceProperties(ctx, node, where, tail, pathVariable)
-	return properties != nil && len(properties) == 0
+// A labelled seek is normally more selective than a type scan. A broad
+// label with a bounded type-to-seed ratio pays for one ordered scan instead
+// of opening an adjacency reader at every node. Both endpoints still have to
+// satisfy their original labels in the row admission.
+func broadGroupingTypeScan(ctx context.Context, store storage.Engine, match *TraversalMatch) bool {
+	if len(match.StartNode.labels) != 1 || len(match.Relationship.Types) != 1 {
+		return false
+	}
+	nodes, answer, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: match.StartNode.labels[0], Estimate: true})
+	if err != nil || !answer.available() || nodes < 8192 {
+		return false
+	}
+	edges, err := store.EdgeCountByType(ctx, match.Relationship.Types[0])
+	return err == nil && edges > 0 && edges/6 <= nodes
 }
 
 func traversalSourceProperties(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) []string {

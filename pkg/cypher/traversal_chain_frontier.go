@@ -1,0 +1,193 @@
+package cypher
+
+import (
+	"context"
+	"errors"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
+
+const chainFrontierPaths = 256
+
+type chainFrontier struct {
+	ctx       context.Context
+	executor  *StorageExecutor
+	match     *TraversalMatch
+	store     storage.Engine
+	read      TraversalContext
+	adjoin    storage.AdjacentEdgeDirection
+	typeEdges map[storage.EntityIdentity][]*storage.Edge
+	revision  uint64
+}
+
+func (e *StorageExecutor) chainFrontierReader(ctx context.Context, match *TraversalMatch, paths int, collecting bool) *chainFrontier {
+	// A memo was admitted only for current, native read-only queries with a
+	// complete endpoint projection. Preserve selective predicates and stopping
+	// behavior on their existing point-driven paths.
+	r := match.Relationship
+	if !collecting || memoryScopeFromContext(ctx) != nil || paths < 32 || match.endpointMemo == nil || r.VariableLength || r.MinHops != 1 || r.MaxHops != 1 ||
+		len(match.StartNode.properties)+len(match.EndNode.properties)+len(r.Properties) != 0 {
+		return nil
+	}
+	var direction storage.AdjacentEdgeDirection
+	switch r.Direction {
+	case "outgoing":
+		direction = storage.AdjacentOutgoing
+	case "incoming":
+		direction = storage.AdjacentIncoming
+	case "both":
+		direction = storage.AdjacentBoth
+	default:
+		return nil
+	}
+	return &chainFrontier{ctx: ctx, executor: e, match: match, store: e.getStorage(ctx), adjoin: direction,
+		read: TraversalContext{cancelCtx: ctx, relTypes: r.Types, maxHops: 1,
+			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match)}}
+}
+
+// load shares adjacency and projected endpoints across one fixed segment's
+// window. The existing walker still owns pattern admission and path identity.
+func (f *chainFrontier) load(paths []PathResult) (int, bool) {
+	f.match.pinnedByStart, f.match.endpointBatch = nil, nil
+	paths = paths[:min(len(paths), chainFrontierPaths)]
+	if len(paths) < 8 {
+		return len(paths), true
+	}
+	const edgeBudget = 512 << 10
+	if f.typeEdges != nil {
+		current, valid, err := storage.ReadGraphMutationVersion(f.store)
+		if err != nil || !valid || current != f.revision {
+			f.typeEdges = nil
+		}
+	}
+	var bytes int64
+	edgesBySource := make(map[storage.EntityIdentity][]*storage.Edge, len(paths))
+	images := make(map[storage.NodeID]*storage.Node, len(paths))
+	ids := make([]storage.NodeID, 0, len(paths))
+	end := len(paths)
+	for index, path := range paths {
+		if f.ctx.Err() != nil {
+			return 0, false
+		}
+		if len(path.Nodes) == 0 {
+			continue
+		}
+		source := path.Nodes[len(path.Nodes)-1]
+		if source == nil {
+			continue
+		}
+		identity := source.Identity()
+		if _, loaded := edgesBySource[identity]; loaded || !f.executor.pipelineNodeMatchesPattern(f.ctx, source, f.match.StartNode) {
+			continue
+		}
+		id, valid := identity.NodeLookupID(f.store)
+		if !valid {
+			continue
+		}
+		edges := f.typeEdges[identity]
+		if f.typeEdges == nil {
+			edges = f.executor.traversalEdges(&f.read, id, f.adjoin)
+			if getExpressionFailure(f.ctx) != nil {
+				return 0, false
+			}
+		}
+		for _, edge := range edges {
+			bytes += storage.EstimateEdgeReadCacheBytes(edge)
+			if bytes > edgeBudget {
+				break
+			}
+		}
+		if bytes > edgeBudget {
+			if index == 0 {
+				edgesBySource[identity] = edges
+				f.match.pinnedByStart = edgesBySource
+				return 1, true
+			}
+			end = index
+			break
+		}
+		for _, edge := range edges {
+			next := edge.StartIdentity()
+			if f.adjoin == storage.AdjacentOutgoing || (f.adjoin == storage.AdjacentBoth && next == identity) {
+				next = edge.EndIdentity()
+			}
+			id, valid := next.NodeLookupID(f.store)
+			if !valid {
+				continue
+			}
+			if _, known := images[id]; !known {
+				images[id] = nil
+				ids = append(ids, id)
+			}
+		}
+		edgesBySource[identity] = edges
+	}
+	_, err := readTraversalNodeImages(f.ctx, f.store, ids, images, f.match.endpointProperties)
+	if err != nil {
+		recordExpressionFailure(f.ctx, err)
+		return 0, false
+	}
+	f.match.pinnedByStart, f.match.endpointBatch = edgesBySource, images
+	return end, true
+}
+
+// preload trades random adjacency seeks for one ordered type stream only when
+// a broad frontier can amortize the scan and the retained type can fit.
+func (f *chainFrontier) preload(paths int) bool {
+	const maxEdges, maxBytes = 65536, 16 << 20
+	if paths < 4096 || !f.read.relationshipsNeedOnlyHeaders || len(f.read.relTypes) != 1 || f.adjoin == storage.AdjacentBoth {
+		return true
+	}
+	kind := f.read.relTypes[0]
+	count, err := f.store.EdgeCountByType(f.ctx, kind)
+	if err != nil || count <= 0 || count > int64(min(maxEdges, paths/2)) {
+		return true
+	}
+	revision, valid, err := storage.ReadGraphMutationVersion(f.store)
+	if err != nil || !valid {
+		return true
+	}
+	bySource := make(map[storage.EntityIdentity][]*storage.Edge)
+	var bytes int64
+	complete := true
+	err = storage.StreamEdgesByType(f.ctx, f.store, kind, func(edge *storage.Edge) error {
+		bytes += storage.EstimateEdgeReadCacheBytes(edge) + 64
+		if bytes > maxBytes {
+			complete = false
+			return storage.ErrIterationStopped
+		}
+		source := edge.StartIdentity()
+		if f.adjoin == storage.AdjacentIncoming {
+			source = edge.EndIdentity()
+		}
+		bySource[source] = append(bySource[source], edge)
+		return nil
+	})
+	if err != nil && !errors.Is(err, storage.ErrIterationStopped) {
+		recordExpressionFailure(f.ctx, err)
+		return false
+	}
+	if err == nil && complete {
+		f.typeEdges, f.revision = bySource, revision
+	}
+	return true
+}
+
+func initialChainPaths(nodes []*storage.Node) []PathResult {
+	paths := make([]PathResult, len(nodes))
+	for index := range nodes {
+		paths[index].Nodes = nodes[index : index+1 : index+1]
+	}
+	return paths
+}
+
+func pathResultsReuseRelationship(left, right PathResult) bool {
+	for _, leftRelationship := range left.Relationships {
+		for _, rightRelationship := range right.Relationships {
+			if leftRelationship != nil && rightRelationship != nil && leftRelationship.Identity() == rightRelationship.Identity() {
+				return true
+			}
+		}
+	}
+	return false
+}
