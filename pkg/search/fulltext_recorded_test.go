@@ -304,8 +304,11 @@ func heldCommit(t *testing.T, base *storage.MemoryEngine, work func(tx *storage.
 // nothing for them, and has nobody look at the memory.
 func TestFulltextServiceWithoutAnIndexKeepsNothing(t *testing.T) {
 	_, _, svc := recordedFixture(t)
-	svc.EndUndeclaredFulltextDocuments()
+	svc.ExpectFulltextDocuments()
 	require.Nil(t, svc.knownDocumentOwner())
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	svc.ExpectFulltextDocuments(index.scope(false))
+	require.NotNil(t, svc.knownDocumentOwner())
 }
 
 // A commit under way costs no corpus, for a question that reads rows and for one
@@ -508,7 +511,7 @@ func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 	for name, act := range retire {
 		t.Run(name, func(t *testing.T) {
 			_, store, svc := recordedFixture(t)
-			recordedNodes(t, store, 3000)
+			recordedNodes(t, store, 3*fulltextPreparationStep)
 			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 			entered, release := stopInPreparation(index)
 			t.Cleanup(release)
@@ -522,7 +525,7 @@ func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 			release()
 			if name == "released" {
 				require.NoError(t, <-asked)
-				require.Equal(t, 3000, got)
+				require.Equal(t, 3*fulltextPreparationStep, got)
 			} else {
 				require.ErrorIs(t, <-asked, ErrFulltextIndexChanged)
 			}
@@ -533,7 +536,7 @@ func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 	}
 	t.Run("defined anew", func(t *testing.T) {
 		_, store, svc := recordedFixture(t)
-		recordedNodes(t, store, 3000)
+		recordedNodes(t, store, 3*fulltextPreparationStep)
 		old := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 		entered, release := stopInPreparation(old)
 		t.Cleanup(release)
@@ -1316,6 +1319,268 @@ func TestFulltextRecordedLostCorpusComesBackByItself(t *testing.T) {
 			require.NoError(t, storage.LosePublishedChangesForTesting(store))
 			nothingHeld(t, store)
 			require.Zero(t, index.built.Load())
+		})
+	}
+}
+
+// A statement or the start of a server has read what is declared, an index goes, and
+// only then its preparation begins: it makes no copy, for that index was not one any
+// more when it asked.
+func TestFulltextRecordedPreparationBeginsAfterTheDrop(t *testing.T) {
+	for _, told := range []bool{true, false} {
+		for _, prepared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("told=%v prepared=%v", told, prepared), func(t *testing.T) {
+				_, store, svc := recordedFixture(t)
+				recordedNodes(t, store, 200)
+				index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+				scope := index.scope(false)
+				svc.ExpectFulltextDocuments(scope)
+				if prepared {
+					require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), scope, index.build))
+				}
+				index.drop()
+				if told {
+					svc.ExpectFulltextDocuments()
+				}
+				index.built.Store(0)
+				svc.ExpectFulltextDocuments(scope)
+				require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), scope, index.build))
+				require.Zero(t, index.built.Load())
+				owner := svc.documentOwner()
+				owner.changes.Lock()
+				require.Empty(t, owner.registrations)
+				owner.changes.Unlock()
+				nothingHeld(t, store)
+				ready, _ := svc.FulltextDocumentsReady(scope)
+				require.True(t, ready)
+			})
+		}
+	}
+}
+
+// An index is not ready only while its first corpus is prepared, or is about to be. It
+// is ready again at once when that ends without a corpus, because memory is short, and
+// it stays ready when a corpus that was there is lost and read anew.
+func TestFulltextRecordedReadyButForTheFirstPreparation(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	ready := func() bool { ready, _ := svc.FulltextDocumentsReady(index.scope(false)); return ready }
+	prepare := func() <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build) }()
+		return done
+	}
+	require.True(t, ready(), "nobody prepares it")
+	svc.ExpectFulltextDocuments(index.scope(false))
+	require.False(t, ready(), "the service is about to")
+	entered, release := stopInPreparation(index)
+	t.Cleanup(release)
+	prepared := prepare()
+	<-entered
+	require.False(t, ready())
+	// Memory runs short in the middle of it: the work is given up.
+	owner := svc.documentOwner()
+	owner.releaseDocuments(memory.Budget{})
+	release()
+	require.NoError(t, <-prepared)
+	require.True(t, ready(), "searches answer from storage")
+	// It is prepared once, and lost: that does not show any more.
+	index.onBuild.Store(nil)
+	_, err := checkedRead(t.Context(), svc, store, index, false)
+	require.NoError(t, err)
+	require.True(t, ready())
+	owner.releaseDocuments(memory.Budget{})
+	svc.ExpectFulltextDocuments(index.scope(false))
+	require.True(t, ready())
+	entered, release = stopInPreparation(index)
+	t.Cleanup(release)
+	asked := make(chan error, 1)
+	go func() { _, err := checkedRead(t.Context(), svc, store, index, false); asked <- err }()
+	<-entered
+	require.True(t, ready(), "it is read anew, and a search waits for its right answer")
+	release()
+	require.NoError(t, <-asked)
+	// Memory stays short from the start on: nothing is prepared, and nobody waits.
+	next := &recordedIndex{name: index.name, labels: index.labels, properties: index.properties}
+	index.next.Store(next)
+	index = next
+	owner.cache.Close()
+	svc.ExpectFulltextDocuments(index.scope(false))
+	require.False(t, ready())
+	require.NoError(t, <-prepare())
+	require.True(t, ready())
+}
+
+// Several indexes are expected, and somebody gives up waiting for the one the service has
+// not come to: it is still expected. A first preparation that is released for want of
+// memory is not waited for any more, however long its end takes.
+func TestFulltextRecordedExpectedUntilItIsSettled(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	first := &recordedIndex{name: "nodes:first", labels: []string{"Doc"}, properties: []string{"text"}}
+	second := &recordedIndex{name: "nodes:second", labels: []string{"Doc"}, properties: []string{"text"}}
+	ready := func(index *recordedIndex) bool {
+		ready, _ := svc.FulltextDocumentsReady(index.scope(false))
+		return ready
+	}
+	svc.ExpectFulltextDocuments(first.scope(false), second.scope(false))
+	entered, release := stopInPreparation(first)
+	t.Cleanup(release)
+	prepared := make(chan error, 1)
+	go func() { prepared <- svc.PrepareFulltextDocuments(t.Context(), first.scope(false), first.build) }()
+	<-entered
+	secondEntered, secondRelease := stopInPreparation(second)
+	t.Cleanup(secondRelease)
+	ctx, giveUp := context.WithCancel(t.Context())
+	waited := make(chan error, 1)
+	go func() { waited <- svc.PrepareFulltextDocuments(ctx, second.scope(false), second.build) }()
+	<-secondEntered
+	giveUp()
+	require.ErrorIs(t, <-waited, context.Canceled)
+	require.False(t, ready(second), "the service goes on with it")
+	require.False(t, ready(first))
+	states, answers := svc.FulltextStateRevision(), svc.IndexRevision()
+	svc.documentOwner().releaseDocuments(memory.Budget{})
+	require.Greater(t, svc.FulltextStateRevision(), states, "a list of indexes that was kept ends")
+	require.Equal(t, answers, svc.IndexRevision(), "no search has another answer for it")
+	require.True(t, ready(first), "its reading has not come back, and is of no use")
+	require.True(t, ready(second))
+	release()
+	secondRelease()
+	require.NoError(t, <-prepared)
+	nothingHeld(t, store)
+}
+
+// A first preparation that fails tells whoever waits for it. Nothing prepares the index
+// then, so it is shown as ready: a search answers from storage or meets the same
+// failure, and the next one has it prepared again.
+func TestFulltextRecordedPreparationFails(t *testing.T) {
+	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	store := &failingStore{NamespacedEngine: storage.NewNamespacedEngine(base, "main")}
+	recordedNodes(t, store, 100)
+	svc := NewService(store, DefaultVectorDimensions, nil)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	svc.ExpectFulltextDocuments(index.scope(false))
+	store.fails.Store(true)
+	require.ErrorIs(t, svc.PrepareFulltextDocuments(t.Context(), index.scope(false), index.build), errStoreFails)
+	ready, _ := svc.FulltextDocumentsReady(index.scope(false))
+	require.True(t, ready)
+	nothingHeld(t, store)
+	store.fails.Store(false)
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 100)
+	require.EqualValues(t, 1, generationOf(svc, index.name))
+}
+
+var errStoreFails = errors.New("the store fails")
+
+// failingStore fails the scans of its snapshots while it is told to.
+type failingStore struct {
+	*storage.NamespacedEngine
+	fails atomic.Bool
+}
+
+func (s *failingStore) GetInnerEngine() storage.Engine { return s.NamespacedEngine }
+func (s *failingStore) PreservesEventView()            {}
+
+func (s *failingStore) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	view, err := s.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &failingSnapshot{PublishedEntitySnapshot: view.(storage.PublishedEntitySnapshot), store: s}, nil
+}
+
+type failingSnapshot struct {
+	storage.PublishedEntitySnapshot
+	store *failingStore
+}
+
+func (s *failingSnapshot) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	if s.store.fails.Load() {
+		return errStoreFails
+	}
+	return s.PublishedEntitySnapshot.StreamNodesWithOptions(ctx, opts, visit)
+}
+
+// What is told of an index, its copy, and all that works for it belong to one
+// declaration. When that is gone they are, whoever still asks for it, whether or not the
+// service is told, and also if the next declaration has the same name and definition.
+func TestFulltextRecordedLifeOfADeclaration(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		told, anew bool
+	}{{"dropped", true, false}, {"dropped untold", false, false}, {"declared anew", true, true}, {"declared anew untold", false, true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			_, store, svc := recordedFixture(t)
+			recordedNodes(t, store, 200)
+			old := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			anew := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			_, err := checkedRead(t.Context(), svc, store, old, false)
+			require.NoError(t, err)
+			owner := svc.documentOwner()
+			ready := func(index *recordedIndex) bool {
+				ready, _ := svc.FulltextDocumentsReady(index.scope(false))
+				return ready
+			}
+			require.True(t, ready(old))
+			write := func(name string) {
+				nodes := make([]*storage.Node, 2*fulltextFollowFrom)
+				for i := range nodes {
+					nodes[i] = &storage.Node{ID: storage.NodeID(fmt.Sprint(name, i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": name}}
+				}
+				require.NoError(t, store.BulkCreateNodes(t.Context(), nodes))
+			}
+			// The service follows the writes, and is in the middle of it.
+			following, release := stopInPreparation(old)
+			t.Cleanup(release)
+			write("first")
+			<-following
+			copied := copyOf(owner, old.name)
+			if scenario.anew {
+				old.next.Store(anew)
+			} else {
+				old.drop()
+			}
+			if scenario.told && scenario.anew {
+				svc.ExpectFulltextDocuments(anew.scope(false))
+				require.False(t, ready(anew), "its own copy is not there yet")
+			} else if scenario.told {
+				svc.ExpectFulltextDocuments()
+			}
+			release()
+			require.Eventually(t, func() bool {
+				owner.changes.Lock()
+				defer owner.changes.Unlock()
+				return !copied.following
+			}, 10*time.Second, time.Millisecond)
+			if scenario.told {
+				require.Less(t, old.built.Load(), int64(200+10), "the round under way ends too")
+			}
+			nothingHeld(t, store)
+			require.Nil(t, copyOf(owner, old.name))
+			// Nothing follows any more, and whoever still has the old declaration, as a
+			// transaction can, has its answer and leaves nothing behind.
+			old.onBuild.Store(nil)
+			old.built.Store(0)
+			write("second")
+			require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), old.scope(false), old.build))
+			require.Zero(t, old.built.Load())
+			documents := 0
+			require.NoError(t, svc.ReadFulltextDocuments(t.Context(), store, old.scope(false), old.build, func(_ context.Context, d FulltextDocuments) error { documents = d.Count(); return nil }))
+			require.Equal(t, 200+4*fulltextFollowFrom, documents)
+			nothingHeld(t, store)
+			if !scenario.anew {
+				return
+			}
+			require.Equal(t, !scenario.told, ready(anew), "the old one's question does not end the waiting for it")
+			require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), anew.scope(false), anew.build))
+			require.EqualValues(t, 200+4*fulltextFollowFrom, anew.built.Load(), "it is read for itself, although the definition is the same")
+			require.True(t, ready(anew))
 		})
 	}
 }

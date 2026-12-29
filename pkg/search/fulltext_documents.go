@@ -348,6 +348,7 @@ type fulltextDocumentOwner struct {
 	changes       sync.Mutex
 	registrations map[string]*fulltextRegistration
 	policyOrder   []string
+	stateRevision uint64 // FulltextStateRevision
 	// events counts the delivered storage events, and namespaceReset is the last
 	// one that emptied a namespace: a view from before it is of no use.
 	events           uint64
@@ -438,6 +439,7 @@ func (o *fulltextDocumentOwner) observeReset() {
 	for _, r := range o.registrations {
 		if r.projection != nil {
 			r.projection.cancelPreparation()
+			o.settleLocked(r)
 			o.followLocked(r.projection, true)
 		}
 	}

@@ -14,14 +14,39 @@ import (
 )
 
 // resultRests is what the result of a statement rests on besides its key: the other databases
-// that a part of it reads. The text of the statement cannot tell, because a statement can be a
-// parameter of another one. So it is noted where it is fetched (noteDatabase), for the statement
-// that fetches it and for all that run it, in the state before it is used.
+// that a part of it reads, and the states of full-text indexes that it shows. The text of the
+// statement cannot tell, because a statement can be a parameter of another one. So it is noted
+// where it is fetched (noteDatabase, noteFulltextStates), for the statement that fetches it and
+// for all that run it, in the state before it is used.
 //
 // The result is kept with its notes, and holds as long as each of them is the present state
 // (restsHold): first of all when the statement ends, and at every look-up.
 type resultRests struct {
-	databases []usedDatabase
+	databases      []usedDatabase
+	fulltextStates []usedFulltextStates
+}
+
+// none reports a result that rests on its key alone.
+func (r resultRests) none() bool { return len(r.databases)+len(r.fulltextStates) == 0 }
+
+// usedFulltextStates says that a part of a statement has shown whether full-text indexes of a
+// database are ready. It is no part of databaseState: nothing but a list of indexes shows it, and
+// every other answer holds when it changes, that of the search for which a copy is prepared too.
+type usedFulltextStates struct {
+	database           string // whose search it is (searchOf)
+	instance, revision uint64
+}
+
+func fulltextStatesOf(database string, searched *search.Service) usedFulltextStates {
+	return usedFulltextStates{database: database, instance: searched.Instance(), revision: searched.FulltextStateRevision()}
+}
+
+// noteFulltextStates is to be called before the state of a full-text index is read from searched,
+// the search of this executor.
+func (e *StorageExecutor) noteFulltextStates(ctx context.Context, searched *search.Service) {
+	keptStatements(ctx, func(notes *resultNotes) {
+		notes.take(resultRests{fulltextStates: []usedFulltextStates{fulltextStatesOf(e.searchDatabase, searched)}})
+	})
 }
 
 // databaseState is what an answer computed from a database rests on: the revisions of its graph
@@ -154,13 +179,23 @@ func (n *resultNotes) take(rests resultRests) {
 			n.rests.databases = append(n.rests.databases, used)
 		}
 	}
+	for _, used := range rests.fulltextStates {
+		if slices.Contains(n.rests.fulltextStates, used) {
+			continue
+		}
+		if slices.ContainsFunc(n.rests.fulltextStates, func(noted usedFulltextStates) bool { return noted.database == used.database }) {
+			n.cannotKeep()
+			return
+		}
+		n.rests.fulltextStates = append(n.rests.fulltextStates, used)
+	}
 }
 
 // taken returns the notes, and whether the result can be kept with them.
 func (n *resultNotes) taken() (rests resultRests, keeps bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return resultRests{databases: slices.Clip(n.rests.databases)}, n.wanted && !n.once.Load()
+	return resultRests{databases: slices.Clip(n.rests.databases), fulltextStates: slices.Clip(n.rests.fulltextStates)}, n.wanted && !n.once.Load()
 }
 
 // restsHold reports whether everything in rests is in the same state now, and can be asked now
@@ -171,6 +206,11 @@ func (e *StorageExecutor) restsHold(ctx context.Context, rests resultRests) bool
 			return false
 		}
 		if state, known := e.stateOfDatabase(ctx, used.database); !known || state != used.state {
+			return false
+		}
+	}
+	for _, used := range rests.fulltextStates {
+		if searched := e.searchOf(used.database); searched == nil || fulltextStatesOf(used.database, searched) != used {
 			return false
 		}
 	}

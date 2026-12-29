@@ -806,6 +806,7 @@ func (db *DB) startSearchIndexBuild(entry *dbSearchService, ctx context.Context)
 // returns its outcome to the build completion, records clustering state and
 // flushes writes queued while it ran. It runs only inside entry.build.
 func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Context) error {
+	cypher.ExpectFulltextIndexes(entry.svc)
 	err := entry.svc.BuildIndexes(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("search index build failed for database %s: %v", entry.dbName, err)
@@ -819,8 +820,9 @@ func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Con
 	}
 	if err == nil {
 		db.ensurePendingFlushAfterSuccessfulBuild(entry)
-		db.prepareFulltextIndexes(entry)
 	}
+	// The full-text indexes do not need the others, also when their build failed.
+	db.prepareFulltextIndexes(entry)
 	return err
 }
 

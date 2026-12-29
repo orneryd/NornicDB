@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -315,6 +316,9 @@ func TestProfileFulltextRetainedReadReusesAcquiredCorpus(t *testing.T) {
 		require.Empty(t, plan.Unobserved)
 		require.Nil(t, planOperatorOfType(plan.Root, profileKindNodeByLabelScan),
 			"the service's preparation is no read of the statement")
+		wait := requireFulltextProfileRead(t, plan, queryprofile.KindFulltextIndexWait, "")
+		require.Regexp(t, `^source_text: waited \d+ ms until the index was prepared$`, wait.Description)
+		require.Zero(t, wait.DBHits, "waiting is no read")
 		rows := requireFulltextProfileRead(t, plan, profileKindNodeByIdSeek, "")
 		require.Equal(t, int64(len(first.Rows)), rows.ActualRows)
 		require.Equal(t, int64(len(first.Rows)), rows.DBHits)
@@ -353,6 +357,7 @@ func TestProfileFulltextRetainedReadReusesAcquiredCorpus(t *testing.T) {
 			"every emitted retained row is hydrated exactly once (search.FulltextDocuments.Entity reads one entity per admitted hit)")
 
 		hot := executionPlanFromResult(t, second)
+		require.Nil(t, planOperatorOfType(hot.Root, queryprofile.KindFulltextIndexWait), "nothing to wait for")
 		require.True(t, hot.TotalDBHitsObserved)
 		require.Empty(t, hot.Unobserved)
 		require.Nil(t, planOperatorOfType(hot.Root, profileKindNodeByLabelScan),

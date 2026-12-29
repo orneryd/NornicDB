@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/jsontext"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -159,21 +160,27 @@ func fulltextCorpus(engine storage.Engine, target fulltextTarget) (search.Fullte
 // of its database that has none, one after the other. It returns when that is
 // done, with what failed. Where search prepares nothing ahead, the first question does.
 func PrepareFulltextIndexes(ctx context.Context, svc *search.Service) error {
-	engine := svc.StorageEngine()
-	schema := engine.GetSchema()
-	if schema == nil || storageHasDecayFiltering(engine) || !svc.PreparesAhead() {
+	if !svc.PreparesAhead() {
 		return nil
 	}
-	var failed error
-	for _, name := range schema.FulltextIndexNames() {
-		scope, build, exists := declaredFulltextCorpus(engine, schema, name)
-		if !exists {
-			continue
+	return prepareFulltextIndexes(ctx, svc, func(string) bool { return true })
+}
+
+// ExpectFulltextIndexes tells svc which indexes are declared now. The corpora of all
+// others end. Where indexes are prepared ahead (PreparesAhead), those that await their
+// first corpus are shown as POPULATING until PrepareFulltextIndexes is done with them.
+func ExpectFulltextIndexes(svc *search.Service) {
+	engine := svc.StorageEngine()
+	schema := engine.GetSchema()
+	var scopes []search.FulltextDocumentScope
+	if schema != nil && !storageHasDecayFiltering(engine) && svc.PreparesAhead() {
+		for _, name := range schema.FulltextIndexNames() {
+			if scope, _, exists := declaredFulltextCorpus(engine, schema, name); exists {
+				scopes = append(scopes, scope)
+			}
 		}
-		// One that fails does not keep the others from being prepared.
-		failed = errors.Join(failed, svc.PrepareFulltextDocuments(ctx, scope, build))
 	}
-	return failed
+	svc.ExpectFulltextDocuments(scopes...)
 }
 
 // declaredFulltextCorpus is the corpus of an index as the schema defines it now.
@@ -190,6 +197,82 @@ func declaredFulltextCorpus(engine storage.Engine, schema *storage.SchemaManager
 	return scope, build, true
 }
 
+// fulltextIndexState is what SHOW INDEXES and db.indexes say of a full-text index. It is the
+// only one that shows the state, so a kept result that rests on it is noted here.
+func (e *StorageExecutor) fulltextIndexState(ctx context.Context, name string) (state string, percent float64) {
+	if svc, schema := e.search(), e.storage.GetSchema(); svc != nil && schema != nil {
+		e.noteFulltextStates(ctx, svc)
+		if ready, percent := fulltextIndexReady(svc, schema, name); !ready {
+			return "POPULATING", percent
+		}
+	}
+	return "ONLINE", 100
+}
+
+func fulltextIndexReady(svc *search.Service, schema *storage.SchemaManager, name string) (ready bool, percent float64) {
+	if storageHasDecayFiltering(svc.StorageEngine()) {
+		return true, 100 // no copy is retained, every search reads what is visible now
+	}
+	scope, _, exists := declaredFulltextCorpus(svc.StorageEngine(), schema, name)
+	if !exists {
+		return true, 100
+	}
+	return svc.FulltextDocumentsReady(scope)
+}
+
+// awaitFulltextIndexes waits until the full-text index name, or every one if it is
+// empty, is ONLINE. An index that is declared anew meanwhile is waited for as well, and
+// one that is dropped is not there any more. In a transaction it waits for the indexes
+// that were there before; one that the transaction creates has no copy until it commits.
+func (e *StorageExecutor) awaitFulltextIndexes(ctx context.Context, name string, deadline time.Time) error {
+	svc := e.search()
+	if svc == nil {
+		return nil
+	}
+	waiting, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for pending := true; pending; {
+		pending = false
+		if err := prepareFulltextIndexes(waiting, svc, func(index string) bool {
+			if name != "" && index != name {
+				return false
+			}
+			ready, _ := fulltextIndexReady(svc, e.storage.GetSchema(), index)
+			pending = pending || !ready
+			return !ready
+		}); err != nil {
+			if ctx.Err() == nil && waiting.Err() != nil {
+				return newSemanticError("Neo.ClientError.Procedure.ProcedureCallFailed", "ProcedureCallFailed", "Expected index to come online within a reasonable time.")
+			}
+			return err
+		}
+	}
+	if name != "" {
+		if _, declared := e.storage.GetSchema().GetFulltextIndex(name); !declared {
+			return indexNotFoundError(name)
+		}
+	}
+	return nil
+}
+
+func prepareFulltextIndexes(ctx context.Context, svc *search.Service, wanted func(name string) bool) error {
+	engine := svc.StorageEngine()
+	schema := engine.GetSchema()
+	if schema == nil || storageHasDecayFiltering(engine) {
+		return nil
+	}
+	var failed error
+	for _, name := range schema.FulltextIndexNames() {
+		scope, build, exists := declaredFulltextCorpus(engine, schema, name)
+		if !exists || !wanted(name) {
+			continue
+		}
+		// One that fails does not keep the others from being prepared.
+		failed = errors.Join(failed, svc.PrepareFulltextDocuments(ctx, scope, build))
+	}
+	return failed
+}
+
 // followFulltextIndexes has the database's search service follow a change of the
 // declared full-text indexes once it is committed: it lets go of the corpora of those
 // that are gone, and prepares the new ones in the background. An executor without a
@@ -200,7 +283,7 @@ func (e *StorageExecutor) followFulltextIndexes(ctx context.Context) error {
 		return nil
 	}
 	return e.afterCommit(ctx, func(ctx context.Context) error {
-		svc.EndUndeclaredFulltextDocuments()
+		ExpectFulltextIndexes(svc)
 		svc.RunBackgroundTask(func() { _ = PrepareFulltextIndexes(svc.LifetimeContext(), svc) })
 		return nil
 	})

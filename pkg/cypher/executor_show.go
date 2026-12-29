@@ -198,6 +198,8 @@ func (e *StorageExecutor) executeShowIndexes(ctx context.Context, cypher string)
 			state, populationPercent, failureMessage := "ONLINE", 100.0, ""
 			if idxType == "VECTOR" {
 				state, populationPercent, failureMessage = e.vectorIndexShowState(ctx, name)
+			} else if idxType == "FULLTEXT" {
+				state, populationPercent = e.fulltextIndexState(ctx, name)
 			}
 			// NornicDB doesn't track index reads: lastRead, readCount and
 			// trackedSince are null, as Neo4j reports untracked reads.

@@ -3,10 +3,13 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -24,6 +27,9 @@ import (
 // every document of a corpus (tidy).
 
 const (
+	// fulltextPreparationStep is after how many entities a preparation tells how far
+	// it is.
+	fulltextPreparationStep = 1024
 	// fulltextReadAttempts is how often a read looks for a corpus: one that is there,
 	// one it waited for, and one more after a preparation that was retired.
 	fulltextReadAttempts = 3
@@ -55,12 +61,23 @@ type fulltextPreparation struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
+	// read counts the entities that were read, of about expected.
+	read, expected atomic.Int64
 }
 
 // retired reports whether the preparation, which has ended, was ended by its owner: its
 // copy was taken out (fulltextDocumentOwner.detachLocked), or is to be read anew.
 func (p *fulltextPreparation) retired() bool {
 	return errors.Is(p.err, errFulltextRetired) || errors.Is(p.err, context.Canceled)
+}
+
+// share is how much of the work is done, in per cent.
+func (p *fulltextPreparation) share() float64 {
+	read, expected := p.read.Load(), p.expected.Load()
+	if expected <= 0 {
+		return 0
+	}
+	return min(99, 100*float64(read)/float64(expected))
 }
 
 // fulltextCorpusScope is what a corpus is prepared from: the scope without the
@@ -103,8 +120,11 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 		if preparation == nil {
 			continue // the copy was taken out meanwhile, or the service stops
 		}
+		waiting := time.Now()
 		select {
 		case <-preparation.done:
+			index, _ := fulltextRetentionIdentity(scope.Name)
+			queryprofile.Access(ctx, queryprofile.KindFulltextIndexWait, fmt.Sprintf("%s: waited %d ms until the index was prepared", index, time.Since(waiting).Milliseconds())).Add(0, 0)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -117,6 +137,30 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 	// What was prepared was of no use any more each time. This read answers for
 	// itself, and the next one asks again.
 	return original()
+}
+
+// countCandidates is about how many entities a preparation reads. A count that fails
+// leaves the share of the work unknown, and nothing else.
+func countCandidates(ctx context.Context, engine storage.Engine, scope fulltextCorpusScope) (count int64) {
+	add := func(n int64, err error) {
+		if err == nil {
+			count += n
+		}
+	}
+	switch {
+	case scope.relationships: // all of them are read
+		add(engine.EdgeCount(ctx))
+	case len(scope.labels) == 0:
+		add(engine.NodeCount(ctx))
+	default:
+		counter, ok := engine.(storage.LabelStatsEngine)
+		for _, label := range scope.labels {
+			if ok {
+				add(counter.NodeCountByLabel(ctx, label))
+			}
+		}
+	}
+	return count
 }
 
 // StorageEngine is the storage of the database this service searches.
@@ -140,6 +184,15 @@ func (s *Service) PrepareFulltextDocuments(ctx context.Context, scope FulltextDo
 	if registration == nil {
 		return nil
 	}
+	defer func() {
+		// A caller that gives up has settled nothing: the service still comes to it.
+		if ctx.Err() == nil {
+			o.changes.Lock()
+			registration.expected = false
+			o.settleLocked(registration)
+			o.changes.Unlock()
+		}
+	}()
 	if !storage.KeepsPublishedChanges(s.engine) {
 		return nil
 	}
@@ -314,6 +367,7 @@ func (s *Service) prepareFulltextCorpus(o *fulltextDocumentOwner, projection *fu
 		o.changes.Lock()
 		if projection.preparing == preparation {
 			projection.preparing = nil
+			o.settleLocked(projection.registration)
 		}
 		o.changes.Unlock()
 		close(preparation.done)
@@ -323,6 +377,7 @@ func (s *Service) prepareFulltextCorpus(o *fulltextDocumentOwner, projection *fu
 		return nil
 	}
 	projection.preparing = preparation
+	o.settleLocked(projection.registration)
 	return preparation
 }
 
@@ -353,7 +408,8 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 	o.changes.Unlock()
 	view.resetDocuments(0, true)
 	view.orderDirty, view.prepared = true, true
-	if err := view.readWhole(ctx, scope); err != nil {
+	preparation.expected.Store(countCandidates(ctx, s.engine, scope))
+	if err := view.readWhole(ctx, scope, func(read int) { preparation.read.Store(int64(read)) }); err != nil {
 		return err
 	}
 	for range fulltextPreparationRounds {
@@ -383,6 +439,8 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 		}
 		projection.record, projection.preparing = history, nil
 		history.OnLost(func() { o.followSoon(projection) })
+		projection.registration.expected, projection.registration.served = false, true
+		o.settleLocked(projection.registration)
 	}
 	o.changes.Unlock()
 	if !installed {
@@ -394,14 +452,18 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 }
 
 // readWhole fills an empty view with the documents of one published cut.
-func (v *fulltextDocumentView) readWhole(ctx context.Context, scope fulltextCorpusScope) error {
+func (v *fulltextDocumentView) readWhole(ctx context.Context, scope fulltextCorpusScope, progress func(read int)) error {
 	snapshot, err := storage.OpenPublishedEntitySnapshot(ctx, v.engine, v.relationships)
 	if err != nil {
 		return err
 	}
 	defer snapshot.Close()
 	acquisition := fulltextAcquisition{snapshot: snapshot, relationships: v.relationships, nodeLabels: scope.labels, properties: scope.properties}
+	seen := 0
 	err = acquisition.each(ctx, func(node *storage.Node, edge *storage.Edge) error {
+		if seen++; seen%fulltextPreparationStep == 0 {
+			progress(seen)
+		}
 		id := ""
 		if node != nil {
 			id = string(node.ID)

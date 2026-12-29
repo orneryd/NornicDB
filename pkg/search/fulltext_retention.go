@@ -108,7 +108,9 @@ func (o *fulltextDocumentOwner) releaseDocuments(budget memory.Budget) {
 			report = o.queueTransition(*r.status, false) || report
 		}
 		// Do not touch projection.view: an active lease may still be evaluating
-		// it. Taking the copy out is the cache's complete retirement.
+		// it. Taking the copy out is the cache's complete retirement. A first
+		// preparation is not going to go on, so nobody waits for it.
+		r.expected = false
 		o.detachLocked(r)
 	}
 	o.changes.Unlock()

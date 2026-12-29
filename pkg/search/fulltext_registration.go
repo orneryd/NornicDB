@@ -3,6 +3,8 @@ package search
 import (
 	"errors"
 	"slices"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // The life of a full-text index's corpus has one owner, and this file is the only
@@ -10,7 +12,7 @@ import (
 //
 // A registration stands for one declaration of an index: not for its name, which the
 // next declaration can have too. The copy, its preparation, its record of changes, its
-// follower, and what is told of the index all belong to it. It ends
+// follower, and what is told of the index (ready, released) all belong to it. It ends
 // when the schema does not hold that declaration any more, and what has ended never
 // comes back: whoever still has it learns so, and nobody makes a copy for it.
 
@@ -29,6 +31,11 @@ type fulltextRegistration struct {
 	// The owner's changes protects the rest.
 	projection *fulltextDocumentProjection // the copy, if there is one or it is being made
 	status     *FulltextRetentionStatus    // what is told of the copy, once there was one
+	// expected says that the service is going to prepare the first copy, served that
+	// there was one.
+	expected, served bool
+	// populating is what was last told of the index (settleLocked).
+	populating bool
 }
 
 // present reports whether scope belongs to what the schema declares now.
@@ -47,6 +54,10 @@ func (o *fulltextDocumentOwner) register(scope *FulltextDocumentScope, name stri
 	o.changes.Lock()
 	defer o.changes.Unlock()
 	o.endUndeclaredLocked()
+	return o.registerLocked(scope, name)
+}
+
+func (o *fulltextDocumentOwner) registerLocked(scope *FulltextDocumentScope, name string) *fulltextRegistration {
 	if !scope.present() {
 		return nil
 	}
@@ -61,6 +72,22 @@ func (o *fulltextDocumentOwner) register(scope *FulltextDocumentScope, name stri
 		o.registrations[name] = r
 	}
 	return r
+}
+
+// populatingLocked reports whether the service prepares the first copy of r, or is about
+// to.
+func (r *fulltextRegistration) populatingLocked() bool {
+	return !r.served && (r.expected || r.projection != nil && r.projection.preparing != nil)
+}
+
+// settleLocked is called after each step that can change what is told of r. A list of
+// indexes that is kept ends then (FulltextStateRevision). Nothing else does: no search
+// has another answer for it.
+func (o *fulltextDocumentOwner) settleLocked(r *fulltextRegistration) {
+	if populating := r.populatingLocked(); populating != r.populating {
+		r.populating = populating
+		o.stateRevision++
+	}
 }
 
 func (o *fulltextDocumentOwner) endUndeclaredLocked() {
@@ -122,6 +149,7 @@ func (o *fulltextDocumentOwner) detachLocked(r *fulltextRegistration) {
 	}
 	r.projection = nil
 	projection.cancelPreparation()
+	o.settleLocked(r)
 	if projection.stopFollowing != nil {
 		projection.stopFollowing()
 	}
@@ -149,12 +177,61 @@ func (o *fulltextDocumentOwner) dropUnprepared(projection *fulltextDocumentProje
 	o.changes.Unlock()
 }
 
-// EndUndeclaredFulltextDocuments follows a change of the declared indexes: the corpora of
-// those that are gone end, without waiting for the next question.
-func (s *Service) EndUndeclaredFulltextDocuments() {
-	if o := s.knownDocumentOwner(); o != nil {
-		o.changes.Lock()
-		o.endUndeclaredLocked()
-		o.changes.Unlock()
+// ExpectFulltextDocuments follows a change of the declared indexes. The corpora of
+// those that are gone end, and the service is going to prepare those of scopes
+// (PrepareFulltextDocuments): until then they are not ready.
+func (s *Service) ExpectFulltextDocuments(scopes ...FulltextDocumentScope) {
+	if !storage.KeepsPublishedChanges(s.engine) {
+		scopes = nil
 	}
+	o := s.knownDocumentOwner()
+	if o == nil && len(scopes) > 0 {
+		o = s.documentOwner()
+	}
+	if o == nil {
+		return // there was no index, and there is none
+	}
+	o.changes.Lock()
+	defer o.changes.Unlock()
+	o.endUndeclaredLocked()
+	for i := range scopes {
+		if r := o.registerLocked(&scopes[i], scopes[i].Name); r != nil {
+			r.expected = !r.served
+			o.settleLocked(r)
+		}
+	}
+}
+
+// FulltextStateRevision is a number that advances whenever FulltextDocumentsReady begins
+// or ceases to call an index ready. Who keeps what it says reads this number first.
+func (s *Service) FulltextStateRevision() uint64 {
+	o := s.knownDocumentOwner()
+	if o == nil {
+		return 0
+	}
+	o.changes.Lock()
+	defer o.changes.Unlock()
+	return o.stateRevision
+}
+
+// FulltextDocumentsReady reports whether an index is ready, and otherwise how much of
+// it is, in per cent. It is not while the service prepares its first corpus, or is
+// about to. In every other state it is, because every search has its right answer: with
+// a corpus, while a corpus that was lost is read anew, and from storage where none is
+// kept, for want of memory or of a record of changes.
+func (s *Service) FulltextDocumentsReady(scope FulltextDocumentScope) (ready bool, percent float64) {
+	o := s.knownDocumentOwner()
+	if o == nil {
+		return true, 100
+	}
+	o.changes.Lock()
+	defer o.changes.Unlock()
+	r := o.registrations[scope.Name]
+	if r == nil || !r.of(&scope) || !r.populatingLocked() {
+		return true, 100
+	}
+	if r.projection != nil && r.projection.preparing != nil {
+		return false, r.projection.preparing.share()
+	}
+	return false, 0
 }

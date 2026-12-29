@@ -47,6 +47,12 @@ func TestFulltextIndexIsPreparedAheadOnlyWhereSearchIs(t *testing.T) {
 				}
 				return names
 			}
+			state := func() string {
+				return fmt.Sprint(run("SHOW INDEXES YIELD name, state WHERE name IN ['docs', 'titles'] RETURN state ORDER BY name"))
+			}
+			if !tc.ahead {
+				require.Equal(t, "[[ONLINE] [ONLINE]]", state(), "nobody is about to prepare them")
+			}
 			if tc.ahead {
 				require.Eventually(t, func() bool { return len(copies()) == 2 }, 10*time.Second, time.Millisecond)
 				return
@@ -57,6 +63,7 @@ func TestFulltextIndexIsPreparedAheadOnlyWhereSearchIs(t *testing.T) {
 			require.NoError(t, svc.EnsureWarm(t.Context()))
 			run("CREATE FULLTEXT INDEX both FOR (n:Doc) ON EACH [n.text, n.title]")
 			require.Never(t, func() bool { return len(copies()) > 1 }, 500*time.Millisecond, 10*time.Millisecond, "nobody has asked them")
+			require.Equal(t, "[[ONLINE] [ONLINE]]", state())
 			require.Equal(t, "[[500]]", fmt.Sprint(run("CALL db.index.fulltext.queryNodes('titles', 'title') YIELD node RETURN count(node)")))
 			require.Equal(t, []string{"docs", "titles"}, copies())
 		})
