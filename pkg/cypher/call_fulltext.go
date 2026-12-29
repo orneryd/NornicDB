@@ -179,7 +179,7 @@ func buildFulltextDoc(node *storage.Node, edge *storage.Edge, properties []strin
 // string supplies the searchable body. The node and edge builders differ only
 // in how they extract that content.
 func buildFulltextDocFromProperties(properties map[string]interface{}, indexed []string, content string) *ftDoc {
-	contentLower := lowerASCII(content)
+	contentLower := lowerFulltext(content)
 	// Forecast one field map; actual pressure still comes from the common
 	// runtime/application memory owner.
 	retainedSize := int64(256 + len(contentLower) + len(properties)*64)
@@ -201,7 +201,10 @@ func buildFulltextDocFromProperties(properties map[string]interface{}, indexed [
 			continue
 		}
 		key := k
-		lower := lowerASCII(raw)
+		lower := contentLower
+		if raw != content { // the only property of a text is its content
+			lower = lowerFulltext(raw)
+		}
 		if offset := strings.Index(contentLower, lower); offset >= 0 {
 			lower = contentLower[offset : offset+len(lower)]
 		} else {

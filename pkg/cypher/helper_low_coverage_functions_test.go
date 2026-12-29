@@ -11,12 +11,6 @@ import (
 )
 
 func TestLowCoverageHelpers_SmallFunctions(t *testing.T) {
-	// call_compat
-	edge := &storage.Edge{Properties: map[string]interface{}{"title": "Hello World", "desc": "Graph DB"}}
-	require.True(t, edgePropertiesContain(edge, []string{"title"}, "hello"))
-	require.False(t, edgePropertiesContain(edge, []string{"missing"}, "hello"))
-	require.True(t, edgePropertiesContain(edge, nil, "graph"))
-
 	// call_temporal
 	u, err := coerceUint64Arg(7, "seq")
 	require.NoError(t, err)

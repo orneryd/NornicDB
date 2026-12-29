@@ -203,6 +203,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
   `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
   `SKIP toInteger(rand() * 5)` the page could be too short.
+- **A full-text query reads words outside ASCII as Neo4j does (N152-1038).**
+  `db.index.fulltext.queryNodes` and `queryRelationships` cut a question inside letters such
+  as Р, х, à and Š, and compared all letters but A to Z with their case: `Рецепт` found every
+  Russian text, `über` did not find "Über uns". Every operator now reads letters, whatever
+  their case, and `~1` allows one letter instead of one byte. A regular expression still takes
+  letters that share a capital, such as σ and ς, for one; Neo4j tells them apart. No index
+  needs a rebuild.
 - `node.has_embedding` behind `db.retrieve` answered false for a node that was written
   with vectors but without a count of them, where `MATCH` answers true.
 - A paged search that was asked while its index was still being filled, such as
