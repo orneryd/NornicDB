@@ -4,8 +4,8 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"sort"
-	"strings"
 
 	"github.com/orneryd/nornicdb/internal/jsontext"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -21,13 +21,64 @@ type fulltextHit struct {
 	document *search.FulltextDocument
 }
 
+// fulltextTarget is what a full-text question of one kind reads through an index: the
+// labels or relationship types and the properties, as the schema declares them now.
+type fulltextTarget struct {
+	name               string
+	labels, properties []string
+	relationships      bool
+	// declaration is the index in the schema, nil for one that needs none.
+	declaration *storage.FulltextIndex
+}
+
+// defaultFulltextProperties are searched where a node index declares none.
+var defaultFulltextProperties = []string{"content", "text", "title", "name", "description", "body", "summary", "path", "workerRole", "requirements"}
+
+// askFulltextIndex looks the index up and answers a question of either procedure: with
+// ranked hits, or, where a query names no words, with the rows it puts into result. An
+// index that is dropped or declared anew while the question waits for its corpus is
+// looked up again, so that the answer is the one it would get now: that of the new
+// index, or that there is none.
+//
+// An index of the other kind, or one that needs no declaration, has no labels or types
+// for the question. It reads every node or relationship then.
+func (e *StorageExecutor) askFulltextIndex(ctx context.Context, name, query string, relationships bool, opts fulltextQueryOptions, result *ExecuteResult) ([]fulltextHit, error) {
+	wildcard := isFulltextWildcard(query)
+	presence, isPresence := fulltextFieldPresenceQuery(query)
+	for {
+		target := fulltextTarget{name: name, relationships: relationships}
+		index, declared := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), name)
+		if declared {
+			target.declaration, target.properties = index, index.Properties
+			if target.labels = index.Labels; relationships {
+				target.labels = index.RelationshipTypes
+			}
+		}
+		if err := requireFulltextIndex(name, declared && (relationships || len(target.properties) > 0)); err != nil {
+			return nil, err
+		}
+		if !relationships && len(target.properties) == 0 {
+			target.properties = defaultFulltextProperties
+		}
+		if fulltextPresenceOutsideIndex(isPresence, presence, target.properties) {
+			return nil, nil
+		}
+		if wildcard || isPresence {
+			return nil, e.fulltextUnrankedRows(ctx, target, wildcard, presence, opts, result)
+		}
+		if hits, err := e.fulltextHits(ctx, target, query, opts); !errors.Is(err, search.ErrFulltextIndexChanged) {
+			return hits, err
+		}
+	}
+}
+
 // withFulltextDocuments acquires one node/relationship corpus. The search
 // service owns retained documents and their body document frequencies; the
 // existing parser and evaluator remain the authority for the dialect's matching
 // and scores. read receives the service's accepted read context, and this
 // dialect forwards it to every document, entity and population read. entityRows
 // asks for the documents' nodes or relationships beside them.
-func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName string, labels, properties []string, relationships, ordered, entityRows bool, read func(context.Context, search.FulltextDocuments) error) error {
+func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, target fulltextTarget, ordered, entityRows bool, read func(context.Context, search.FulltextDocuments) error) error {
 	svc := e.search()
 	// A transaction reads its own snapshot and staged writes. Never install
 	// that view as the executor's long-lived search service. A resolver that
@@ -41,7 +92,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 		svc = e.newUnmanagedSearchService(search.DefaultVectorDimensions)
 	}
 	if ordered {
-		scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, e.storage) != nil, Relationships: relationships, Ordered: true}
+		scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, e.storage) != nil, Relationships: target.relationships, Ordered: true}
 		return svc.ReadFulltextDocuments(ctx, e.storage, scope, nil, read)
 	}
 	// Decay and REVEAL can change the visible corpus without a graph write.
@@ -51,7 +102,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 	var policyRequest *auth.FineGrainedRequest
 	var policySource storage.Engine
 	if request := e.fineGrainedGraph; request != nil {
-		if e.fineGrainedSource != nil && search.SharedCorpusVisible(request, e.executionDatabaseName(ctx), relationships) {
+		if e.fineGrainedSource != nil && search.SharedCorpusVisible(request, e.executionDatabaseName(ctx), target.relationships) {
 			engine = e.fineGrainedSource
 		} else if !requestLocal && e.fineGrainedSource != nil && request.Fingerprint != "" {
 			policyRequest, policySource = request, e.fineGrainedSource
@@ -62,22 +113,32 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 	if storageHasDecayFiltering(engine) {
 		fresh = true
 	}
+	scope, build := fulltextCorpus(svc.StorageEngine(), target)
+	scope.QueryNodes, scope.EntityRows = e.queryNodeReader(ctx, engine) != nil, entityRows
+	scope.Fresh = fresh
+	scope.PolicyRequest, scope.PolicySource = policyRequest, policySource
+	return svc.ReadFulltextDocuments(ctx, engine, scope, build, read)
+}
+
+// fulltextCorpus describes the corpus of an index. engine is the storage of the search
+// service, whose schema tells how long the index is declared.
+func fulltextCorpus(engine storage.Engine, target fulltextTarget) (search.FulltextDocumentScope, search.FulltextDocumentBuilder) {
 	// Schema identities use the same lossless string owner as catalog/schema
 	// persistence, including admitted unpaired UTF16 units. A normalized JSON
 	// replacement character cannot certify that two definitions are equal.
+	labels, properties := target.labels, target.properties
 	definition, _ := jsontext.Marshal([][]string{labels, properties})
-	name := "nodes:" + indexName
-	if relationships {
-		name = "relationships:" + indexName
+	name := "nodes:" + target.name
+	if target.relationships {
+		name = "relationships:" + target.name
 	}
-	retain := func(name string) bool {
-		name, _, _ = strings.Cut(name, "\x00fgac:")
-		_, index, _ := strings.Cut(name, ":")
-		if fulltextIndexNeedsNoDeclaration(index) {
-			return true
+	declared := func() any {
+		schema := engine.GetSchema()
+		if schema == nil {
+			return target.declaration
 		}
-		_, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), index)
-		return exists
+		index, _ := schema.GetFulltextIndex(target.name)
+		return index
 	}
 	candidate := func(node *storage.Node, edge *storage.Edge) bool { return fulltextIndexMember(node, edge, labels) }
 	build := func(node *storage.Node, edge *storage.Edge) *search.FulltextDocument {
@@ -90,8 +151,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 		}
 		return &search.FulltextDocument{Text: doc.contentLower, Tokens: doc.contentTokenN, Value: doc, MatchFields: doc.properties, RetainedBytes: doc.retainedSize}
 	}
-	scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, engine) != nil, NodeLabels: labels, Name: name, Definition: string(definition), Relationships: relationships, Fresh: fresh, Retain: retain, Candidate: candidate, EntityRows: entityRows, PolicyRequest: policyRequest, PolicySource: policySource}
-	return svc.ReadFulltextDocuments(ctx, engine, scope, build, read)
+	return search.FulltextDocumentScope{NodeLabels: labels, Properties: append([]string{}, properties...), Name: name, Definition: string(definition), Relationships: target.relationships, Candidate: candidate, Declaration: target.declaration, Declared: declared}, build
 }
 
 // fulltextIndexMember is the index's label or relationship-type membership, the
@@ -106,13 +166,14 @@ func fulltextIndexMember(node *storage.Node, edge *storage.Edge, labels []string
 
 // fulltextUnrankedRows evaluates the original raw-row predicates during
 // acquisition. Only accepted output rows are constructed, in release order.
-func (e *StorageExecutor) fulltextUnrankedRows(ctx context.Context, indexName string, labels, properties []string, relationships, wildcard bool, property string, opts fulltextQueryOptions, result *ExecuteResult) error {
+func (e *StorageExecutor) fulltextUnrankedRows(ctx context.Context, target fulltextTarget, wildcard bool, property string, opts fulltextQueryOptions, result *ExecuteResult) error {
 	if opts.limit == 0 {
 		return nil
 	}
+	labels, properties := target.labels, target.properties
 	page := fulltextRowPage{result: result, opts: opts}
-	return e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, true, true, func(readCtx context.Context, source search.FulltextDocuments) error {
-		if relationships {
+	return e.withFulltextDocuments(ctx, target, true, true, func(readCtx context.Context, source search.FulltextDocuments) error {
+		if target.relationships {
 			// VisitEdges checks readCtx before each relationship, as VisitNodes does.
 			return source.VisitEdges(readCtx, func(edge *storage.Edge) error {
 				if !fulltextIndexMember(nil, edge, labels) {
@@ -153,7 +214,7 @@ func (e *StorageExecutor) fulltextUnrankedRows(ctx context.Context, indexName st
 	})
 }
 
-func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query string, labels, properties []string, relationships bool, opts fulltextQueryOptions) ([]fulltextHit, error) {
+func (e *StorageExecutor) fulltextHits(ctx context.Context, target fulltextTarget, query string, opts fulltextQueryOptions) ([]fulltextHit, error) {
 	parsed, err := ParseFulltextQuery(query)
 	if err != nil {
 		return nil, err
@@ -162,8 +223,8 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		return nil, nil
 	}
 	var hits []fulltextHit
-	identities := !relationships && opts.demand.read == search.HitNodeIdentity
-	err = e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, false, !identities, func(readCtx context.Context, corpus search.FulltextDocuments) error {
+	identities := !target.relationships && opts.demand.read == search.HitNodeIdentity
+	err = e.withFulltextDocuments(ctx, target, false, !identities, func(readCtx context.Context, corpus search.FulltextDocuments) error {
 		hits = nil
 		// The service supplies exact complete-corpus body frequencies; candidate
 		// selection never substitutes final-match counts for those score inputs.
@@ -171,7 +232,7 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		if err != nil {
 			return err
 		}
-		evalCtx := &ftEvalCtx{DefaultFields: properties, avgDocLen: corpus.AverageLength(), totalDocs: corpus.Count(), docFreq: frequencies}
+		evalCtx := &ftEvalCtx{DefaultFields: target.properties, avgDocLen: corpus.AverageLength(), totalDocs: corpus.Count(), docFreq: frequencies}
 		if err := search.ReadFulltextCandidates(readCtx, corpus, parsed.root, fulltextLiteralReader{}, func(id string, document *search.FulltextDocument) error {
 			matched, score := parsed.Match(evalCtx, document.Value.(*ftDoc))
 			if !matched {
@@ -195,7 +256,7 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		if opts.limit >= 0 && opts.limit < len(hits) {
 			hits = hits[:opts.limit]
 		}
-		if !relationships {
+		if !target.relationships {
 			rows := make([]search.FulltextRow, len(hits))
 			for i := range hits {
 				rows[i] = search.FulltextRow{ID: hits[i].id, Document: hits[i].document}

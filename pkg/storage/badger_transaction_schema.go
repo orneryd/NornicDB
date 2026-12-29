@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 )
 
 // SchemaPurpose identifies the edits made through an isolated transaction schema.
@@ -51,6 +52,7 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 	if err := snapshot.ReplaceFromDefinition(context.Background(), tx.knowledgeSchemaDefinition); err != nil {
 		return err
 	}
+	snapshot.keepFulltextDeclarations(view.fulltextIndexes)
 	for name, index := range snapshot.compositeIndexes {
 		if staged := view.compositeIndexes[name]; staged != nil && reflect.DeepEqual(index.Properties, staged.Properties) {
 			staged.mu.RLock()
@@ -89,6 +91,18 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 	snapshot.temporalIndexIncompleteKeys = cloneTemporalIndexMarkSet(view.temporalIndexIncompleteKeys)
 	tx.schemaRuntime = snapshot
 	return nil
+}
+
+// keepFulltextDeclarations gives each full-text index of sm, which was built from a
+// definition, the identity of the declaration in prior that it is (GetFulltextIndex).
+// REQUIRES: the caller holds sm.mu or exclusively owns sm, and may read prior.
+func (sm *SchemaManager) keepFulltextDeclarations(prior map[string]*FulltextIndex) {
+	for name, index := range sm.fulltextIndexes {
+		if declared := prior[name]; declared != nil && slices.Equal(declared.Labels, index.Labels) &&
+			slices.Equal(declared.RelationshipTypes, index.RelationshipTypes) && slices.Equal(declared.Properties, index.Properties) {
+			sm.fulltextIndexes[name] = declared
+		}
+	}
 }
 
 // cloneTemporalIndexMarkSet copies one set of runtime temporal-index
@@ -130,6 +144,10 @@ func (sm *SchemaManager) installSchemaLocked(snapshot *SchemaManager, installati
 	sm.tokenSnapshot.Store(nil)
 	defer sm.publishTokenSnapshotLocked(nil, nil)
 	defer sm.schemaChangedLocked()
+	if installation == acceptedDefinitionInstallation {
+		// A transaction has already told which declarations are its own.
+		snapshot.keepFulltextDeclarations(sm.fulltextIndexes)
+	}
 	if installation == transactionSchemaInstallation {
 		for name, index := range snapshot.compositeIndexes {
 			if existing := sm.compositeIndexes[name]; existing != nil && existing.Label == index.Label && reflect.DeepEqual(existing.Properties, index.Properties) && existing.OwningConstraint == index.OwningConstraint {

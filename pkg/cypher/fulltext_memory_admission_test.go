@@ -68,15 +68,16 @@ type fulltextHydrationProbe struct {
 
 func (p *fulltextHydrationProbe) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
 	p.captures.Add(1)
-	view, err := p.NamespacedEngine.OpenReadSnapshot(ctx)
+	view, err := p.fulltextCountingStore.OpenReadSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &fulltextHydrationSnapshot{EntityReadSnapshot: view.(storage.EntityReadSnapshot), probe: p}, nil
+	return &fulltextHydrationSnapshot{PublishedEntitySnapshot: view.(storage.PublishedEntitySnapshot), probe: p}, nil
 }
 
+// fulltextHydrationSnapshot offers no selection of nodes, so every row is a point read.
 type fulltextHydrationSnapshot struct {
-	storage.EntityReadSnapshot
+	storage.PublishedEntitySnapshot
 	probe *fulltextHydrationProbe
 }
 
@@ -85,7 +86,15 @@ func (v *fulltextHydrationSnapshot) ReadNode(ctx context.Context, id storage.Nod
 	if v.probe.before != nil {
 		v.probe.before(string(id), false)
 	}
-	return v.EntityReadSnapshot.ReadNode(ctx, id)
+	return v.PublishedEntitySnapshot.ReadNode(ctx, id)
+}
+
+func (v *fulltextHydrationSnapshot) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	v.probe.nodeReads.Add(1)
+	if v.probe.before != nil {
+		v.probe.before(string(id), false)
+	}
+	return v.PublishedEntitySnapshot.GetQueryNode(ctx, id)
 }
 
 func (v *fulltextHydrationSnapshot) ReadEdge(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
@@ -93,7 +102,7 @@ func (v *fulltextHydrationSnapshot) ReadEdge(ctx context.Context, id storage.Edg
 	if v.probe.before != nil {
 		v.probe.before(string(id), true)
 	}
-	return v.EntityReadSnapshot.ReadEdge(ctx, id)
+	return v.PublishedEntitySnapshot.ReadEdge(ctx, id)
 }
 
 // This observes the public adapter's actual captured point reads. Each hot

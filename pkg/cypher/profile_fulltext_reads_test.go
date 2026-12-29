@@ -267,11 +267,10 @@ func TestProfileFulltextReadsReportAcquiredEntities(t *testing.T) {
 }
 
 // TestProfileFulltextRetainedReadReusesAcquiredCorpus pins the retained node
-// projection: the first PROFILE ranked read acquires the declared Source
-// population from storage and serves its rows from the images it captured; the
-// next identical call reuses the retained corpus, reads no entity from the
-// population again, and its request-local committed snapshot hydration of the
-// emitted rows is reported instead of hidden.
+// projection: at the first PROFILE ranked read the search service acquires the
+// declared Source population from storage. That is no read of the statement, and its
+// profile does not name it. The next identical call reuses the retained corpus. Both
+// report the hydration of the rows they emit from their own committed snapshot.
 func TestProfileFulltextRetainedReadReusesAcquiredCorpus(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
 		// Ten Source nodes (i%4 == 0) carry the text field; only the first
@@ -310,22 +309,15 @@ func TestProfileFulltextRetainedReadReusesAcquiredCorpus(t *testing.T) {
 		require.Len(t, first.Rows, 1)
 		require.Equal(t, "n000000", first.Rows[0][0],
 			"only the first fixture node carries the probe term")
-		require.Zero(t, probe.captures.Load(),
-			"a population read opens no point-read snapshot")
-		require.Zero(t, probe.nodeReads.Load()+probe.edgeReads.Load(),
-			"the population's captured images serve the emitted rows, so no point read happens")
-
 		plan := executionPlanFromResult(t, first)
 		require.True(t, plan.TotalDBHitsObserved,
 			"a reviewed fulltext registration reports its own reads instead of an opaque callback")
 		require.Empty(t, plan.Unobserved)
-		scan := requireFulltextProfileRead(t, plan, profileKindNodeByLabelScan, "Source")
-		require.Equal(t, int64(firstDocs), scan.ActualRows,
-			"the record counts the Source entries the reader delivered, not the emitted row")
-		require.Equal(t, int64(firstDocs), scan.DBHits)
-		require.GreaterOrEqual(t, plan.TotalDBHits, int64(firstDocs))
-		require.Nil(t, planOperatorOfType(plan.Root, profileKindNodeByIdSeek),
-			"the acquired population's images add no point read")
+		require.Nil(t, planOperatorOfType(plan.Root, profileKindNodeByLabelScan),
+			"the service's preparation is no read of the statement")
+		rows := requireFulltextProfileRead(t, plan, profileKindNodeByIdSeek, "")
+		require.Equal(t, int64(len(first.Rows)), rows.ActualRows)
+		require.Equal(t, int64(len(first.Rows)), rows.DBHits)
 		require.Equal(t, int64(len(first.Rows)), plan.TotalRows)
 
 		// The same statement without PROFILE, on an executor that populates
@@ -354,7 +346,7 @@ func TestProfileFulltextRetainedReadReusesAcquiredCorpus(t *testing.T) {
 			"the retained read returns the acquisition's rows and score bits")
 		require.Zero(t, probe.edgeReads.Load())
 		require.Equal(t, int64(1), probe.captures.Load(),
-			"the retained route hydrates through its request-local committed snapshot (search.ReadFulltextDocuments opens an EntityReadSnapshot when the view is unchanged)")
+			"the retained route hydrates through its request-local committed snapshot (search.ReadFulltextDocuments opens one snapshot for a read)")
 
 		hydrated := int64(len(second.Rows))
 		require.Equal(t, hydrated, probe.nodeReads.Load(),

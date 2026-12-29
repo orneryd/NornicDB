@@ -50,6 +50,10 @@ func (tx *BadgerTransaction) Schema(purpose SchemaPurpose) (*SchemaManager, erro
 	if err := view.ReplaceFromDefinition(context.Background(), definition); err != nil {
 		return nil, err
 	}
+	committed := tx.engine.GetSchemaForNamespace(tx.namespace)
+	committed.mu.RLock()
+	view.keepFulltextDeclarations(committed.fulltextIndexes)
+	committed.mu.RUnlock()
 	view.SetPersister(func(updated *SchemaDefinition) error {
 		tx.mu.Lock()
 		defer tx.mu.Unlock()

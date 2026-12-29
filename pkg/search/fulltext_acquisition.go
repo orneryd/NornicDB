@@ -20,9 +20,14 @@ type fulltextAcquisition struct {
 	relationships bool
 	queryNodes    bool
 	nodeLabels    []string
+	// properties, on a snapshot, are the only ones the nodes come with.
+	properties []string
 }
 
 func (a *fulltextAcquisition) visitNodes(ctx context.Context, visit func(*storage.Node) error) error {
+	if a.snapshot != nil {
+		return a.visitSnapshotNodes(ctx, visit)
+	}
 	if a.queryNodes || len(a.nodeLabels) > 0 {
 		options := storage.StreamNodesOptions{QueryNodes: a.queryNodes, WithEmbeddings: !a.queryNodes, ApplyDecayFilter: true}
 		if len(a.nodeLabels) == 0 {
@@ -58,7 +63,41 @@ func (a *fulltextAcquisition) visitNodes(ctx context.Context, visit func(*storag
 	return fulltextVisitResult(ctx, storage.StreamNodesWithFallback(ctx, a.engine, storage.StreamChunkSize, queryprofile.EntityVisitor(ctx, queryprofile.KindAllNodesScan, "", visit)))
 }
 
+// visitSnapshotNodes reads the nodes of a snapshot. With properties each label is
+// read through its index; whole nodes come from one pass over all of them.
+func (a *fulltextAcquisition) visitSnapshotNodes(ctx context.Context, visit func(*storage.Node) error) error {
+	if a.properties == nil {
+		return fulltextVisitResult(ctx, a.snapshot.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{QueryNodes: true, ApplyDecayFilter: true}, func(node *storage.Node) error {
+			if len(a.nodeLabels) > 0 && !slices.ContainsFunc(node.Labels, func(label string) bool { return slices.Contains(a.nodeLabels, label) }) {
+				return nil
+			}
+			return visit(node)
+		}))
+	}
+	options := storage.StreamNodesOptions{Projection: a.properties, Unordered: true, ApplyDecayFilter: true}
+	if len(a.nodeLabels) == 0 {
+		return fulltextVisitResult(ctx, a.snapshot.StreamNodesWithOptions(ctx, options, visit))
+	}
+	for index, label := range a.nodeLabels {
+		options.Label = label
+		if err := a.snapshot.StreamNodesWithOptions(ctx, options, func(node *storage.Node) error {
+			// A node with several of the labels comes with the first of them.
+			first := slices.IndexFunc(a.nodeLabels, func(wanted string) bool { return slices.Contains(node.Labels, wanted) })
+			if first != index {
+				return nil
+			}
+			return visit(node)
+		}); err != nil {
+			return fulltextVisitResult(ctx, err)
+		}
+	}
+	return ctx.Err()
+}
+
 func (a *fulltextAcquisition) visitEdges(ctx context.Context, visit func(*storage.Edge) error) error {
+	if a.snapshot != nil {
+		return fulltextVisitResult(ctx, a.snapshot.StreamEdges(ctx, visit))
+	}
 	return fulltextVisitResult(ctx, storage.StreamEdgesWithFallback(ctx, a.engine, storage.StreamChunkSize, queryprofile.EntityVisitor(ctx, queryprofile.KindAllRelationshipsScan, "", visit)))
 }
 
@@ -98,36 +137,16 @@ type fulltextDocumentChange struct {
 	edge *storage.Edge
 }
 
-// Read every changed value before constructing any replacement. The caller
-// certifies this bounded read interval before running the query/construction gate.
-func (v *fulltextDocumentView) acquireChanges(ctx context.Context, acquisition *fulltextAcquisition, nodes []storage.NodeID, edges []storage.EdgeID) ([]fulltextDocumentChange, error) {
-	if v.relationships {
-		return acquireByID(ctx, edges, queryprofile.KindRelationshipByIDSeek,
-			func(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
-				if acquisition.snapshot != nil {
-					return acquisition.snapshot.ReadEdge(ctx, id)
-				}
-				return acquisition.engine.GetEdge(ctx, id)
-			},
+// acquireChanges reads the changed entities at the acquisition's snapshot. The
+// builder reads properties, so stored vectors stay unread.
+func (a *fulltextAcquisition) acquireChanges(ctx context.Context, nodes []storage.NodeID, edges []storage.EdgeID) ([]fulltextDocumentChange, error) {
+	if a.relationships {
+		return acquireByID(ctx, edges, queryprofile.KindRelationshipByIDSeek, a.snapshot.ReadEdge,
 			func(id storage.EdgeID, edge *storage.Edge) fulltextDocumentChange {
 				return fulltextDocumentChange{id: string(id), edge: edge}
 			})
 	}
-	return acquireByID(ctx, nodes, queryprofile.KindNodeByIDSeek,
-		func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-			if acquisition.snapshot != nil {
-				if v.queryNodes {
-					return acquisition.snapshot.GetQueryNode(ctx, id)
-				}
-				return acquisition.snapshot.ReadNode(ctx, id)
-			}
-			if v.queryNodes {
-				if reader, ok := acquisition.engine.(storage.QueryNodeReader); ok {
-					return reader.GetQueryNode(ctx, id)
-				}
-			}
-			return acquisition.engine.GetNode(ctx, id)
-		},
+	return acquireByID(ctx, nodes, queryprofile.KindNodeByIDSeek, a.snapshot.GetQueryNode,
 		func(id storage.NodeID, node *storage.Node) fulltextDocumentChange {
 			return fulltextDocumentChange{id: string(id), node: node}
 		})

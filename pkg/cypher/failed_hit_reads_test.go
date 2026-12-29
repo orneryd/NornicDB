@@ -109,32 +109,32 @@ func (e *failingHitReads) OpenReadSnapshot(ctx context.Context) (storage.ReadSna
 	if err != nil {
 		return nil, err
 	}
-	return &failingHitSnapshot{EntityReadSnapshot: snapshot.(storage.EntityReadSnapshot), engine: e}, nil
+	return &failingHitSnapshot{PublishedEntitySnapshot: snapshot.(storage.PublishedEntitySnapshot), engine: e}, nil
 }
 
 // failingHitSnapshot is the snapshot the fulltext procedures read their rows from.
 type failingHitSnapshot struct {
-	storage.EntityReadSnapshot
+	storage.PublishedEntitySnapshot
 	engine *failingHitReads
 }
 
 func (s *failingHitSnapshot) ReadNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	return readHitOnce(s.engine, "node", id, func() (*storage.Node, error) { return s.EntityReadSnapshot.ReadNode(ctx, id) })
+	return readHitOnce(s.engine, "node", id, func() (*storage.Node, error) { return s.PublishedEntitySnapshot.ReadNode(ctx, id) })
 }
 
 func (s *failingHitSnapshot) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
 	return readHitOnce(s.engine, "node", id, func() (*storage.Node, error) {
-		return s.EntityReadSnapshot.(storage.QueryNodeReader).GetQueryNode(ctx, id)
+		return s.PublishedEntitySnapshot.GetQueryNode(ctx, id)
 	})
 }
 
 func (s *failingHitSnapshot) ReadEdge(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
-	return readHitOnce(s.engine, "relationship", id, func() (*storage.Edge, error) { return s.EntityReadSnapshot.ReadEdge(ctx, id) })
+	return readHitOnce(s.engine, "relationship", id, func() (*storage.Edge, error) { return s.PublishedEntitySnapshot.ReadEdge(ctx, id) })
 }
 
 func (s *failingHitSnapshot) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
 	return s.engine.selection(selection, visit, func(visit func(int, *storage.Node) error) error {
-		return s.EntityReadSnapshot.(storage.NodeSelectionReader).ReadNodeSelection(ctx, selection, visit)
+		return s.PublishedEntitySnapshot.(storage.NodeSelectionReader).ReadNodeSelection(ctx, selection, visit)
 	})
 }
 

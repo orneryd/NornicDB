@@ -214,37 +214,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 		return result, nil
 	}
 
-	// Look up the index's declared scope. A missing index fails as for
-	// queryNodes (requireFulltextIndex); a built-in name, or a node-only index
-	// (no relationship_types declared), falls through to the unscoped scan.
-	var targetTypes []string
-	var targetProperties []string
-	declared := false
-	if ftIdx, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), indexName); exists {
-		targetTypes = ftIdx.RelationshipTypes
-		targetProperties = ftIdx.Properties
-		declared = true
-	}
-	if err := requireFulltextIndex(indexName, declared); err != nil {
-		return nil, err
-	}
-
-	wildcard := isFulltextWildcard(query)
-	presenceProp, isPresenceQuery := fulltextFieldPresenceQuery(query)
-
-	// If the query asks for `<prop>:*` against a field the index didn't
-	// declare, mirror Neo4j-Lucene: empty result set (no postings list).
-	if fulltextPresenceOutsideIndex(isPresenceQuery, presenceProp, targetProperties) {
-		return result, nil
-	}
-
-	if wildcard || isPresenceQuery {
-		if err := e.fulltextUnrankedRows(ctx, indexName, targetTypes, targetProperties, true, wildcard, presenceProp, opts, result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-	hits, err := e.fulltextHits(ctx, indexName, query, targetTypes, targetProperties, true, opts)
+	hits, err := e.askFulltextIndex(ctx, indexName, query, true, opts, result)
 	if err != nil {
 		return nil, err
 	}

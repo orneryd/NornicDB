@@ -23,9 +23,9 @@ func TestPublicationCoreHelpsEarlierOutOfOrderRegistration(t *testing.T) {
 	written := CopyNode(old)
 	written.Properties["u"] = "B"
 	taken := &Node{ID: "db:b", Labels: []string{"L"}, Properties: map[string]any{"u": "A"}}
-	freedKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, old.ID, old, written)
+	freedKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, old.ID, old, written, false)
 	require.NoError(t, keyErr)
-	takenKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, taken.ID, nil, taken)
+	takenKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, taken.ID, nil, taken, false)
 	require.NoError(t, keyErr)
 	for _, tc := range []struct {
 		name         string
@@ -73,9 +73,9 @@ func TestPublicationCoreDisjointKeysDoNotWait(t *testing.T) {
 	older := &Node{ID: "db:a", Labels: []string{"L"}, Properties: map[string]any{"u": "A"}}
 	newer := CopyNode(older)
 	newer.ID = "peer:b"
-	olderKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, older.ID, nil, older)
+	olderKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, older.ID, nil, older, false)
 	require.NoError(t, keyErr)
-	newerKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, newer.ID, nil, newer)
+	newerKeys, keyErr := appendNodePublicationKeys(t.Context(), nil, &constraints, newer.ID, nil, newer, false)
 	require.NoError(t, keyErr)
 	for _, tc := range []struct {
 		name         string
@@ -233,7 +233,7 @@ func TestPublicationCoreOrdersEntityFactsAsOneDependency(t *testing.T) {
 	id := NodeID("db:n")
 	old := &Node{ID: id, Labels: []string{"L", "M"}}
 	written := CopyNode(old)
-	keys, keyErr := appendNodePublicationKeys(t.Context(), nil, nil, id, old, written)
+	keys, keyErr := appendNodePublicationKeys(t.Context(), nil, nil, id, old, written, false)
 	require.NoError(t, keyErr)
 	require.Equal(t, id, keys[0], "the entity key precedes its facts")
 	var facts int

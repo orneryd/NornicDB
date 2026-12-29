@@ -92,7 +92,7 @@ func (b *BadgerEngine) createNodeWithWriteContext(ctx context.Context, node *Nod
 		}
 		publicationFrame = frame
 		capturePublicationOperations(notification, operations)
-		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, nil, image)
+		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, nil, image, true)
 	}
 	err = b.withPublishingUpdate(write.ctx, func(txn *badger.Txn) error {
 		version, err := b.allocateMVCCVersion(ctx, txn, namespaceForNodeID(node.ID), time.Now())
@@ -576,7 +576,7 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 		}
 		publicationFrame = frame
 		capturePublicationOperations(notification, operations)
-		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, existingNode, image)
+		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, existingNode, image, wasInsert)
 	}
 	err := b.withPublishingUpdate(write.ctx, func(txn *badger.Txn) error {
 		version, err := b.allocateMVCCVersion(ctx, txn, namespaceForNodeID(node.ID), time.Now())

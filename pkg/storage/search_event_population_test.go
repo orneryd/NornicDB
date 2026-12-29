@@ -272,6 +272,7 @@ var storageMutatorClassification = map[string]string{
 	"BadgerEngine.ConsumeCleanShutdownMarker":           "a startup marker; no entity state",
 	"BadgerEngine.GetSchema":                            "persists schema metadata; reads entities only",
 	"BadgerEngine.GetSchemaForNamespace":                "persists schema metadata; reads entities only",
+	"BadgerTransaction.Schema":                          "builds the transaction's own view of the schema and takes the identity of the full-text declarations from the committed one (GetSchemaForNamespace); its edits are staged and published by Commit; no entity state",
 	"BadgerTransaction.ReconcileNodeIndexCandidates":    "looks a key up in an index of the namespace's schema (GetSchemaForNamespace); reads entities only",
 	"BadgerEngine.GetTemporalNodeAsOfInNamespace":       "temporal history index; below the current version",
 	"BadgerEngine.IsCurrentTemporalNode":                "temporal history index; below the current version",

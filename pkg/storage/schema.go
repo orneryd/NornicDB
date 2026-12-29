@@ -2052,7 +2052,10 @@ func (sm *SchemaManager) GetVectorIndex(name string) (*VectorIndex, bool) {
 	return idx, exists
 }
 
-// GetFulltextIndex returns a fulltext index by name.
+// GetFulltextIndex returns a fulltext index by name. The pointer is the identity of the
+// declaration: it stays the same while the index is declared, whatever else changes in
+// the schema, and it is another one after the index was dropped and created again, even
+// with the same definition. The index must not be changed.
 func (sm *SchemaManager) GetFulltextIndex(name string) (*FulltextIndex, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

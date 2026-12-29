@@ -21,6 +21,9 @@ type fulltextPopulationProbe struct {
 	// crossing is armed only after fixture/warmup. It ensures a write occurs
 	// during EVERY population attempt, without depending on scheduler luck.
 	crossing func(context.Context) error
+	// published keeps the native publication cursor on the snapshots, from which
+	// the service prepares a corpus; the crossing then happens in that scan.
+	published bool
 }
 
 // GetInnerEngine returns the observed view, preserving its namespace boundary.
@@ -38,10 +41,28 @@ func (p *fulltextPopulationProbe) OpenReadSnapshot(ctx context.Context) (storage
 	if err != nil {
 		return nil, err
 	}
+	if p.published {
+		return &fulltextPublishedPopulationSnapshot{fulltextSnapshot: snapshot.(fulltextSnapshot), probe: p}, nil
+	}
 	if reader, ok := snapshot.(storage.EntityReadSnapshot); ok {
 		return &fulltextPopulationSnapshot{EntityReadSnapshot: reader}, nil
 	}
 	return snapshot, nil
+}
+
+type fulltextPublishedPopulationSnapshot struct {
+	fulltextSnapshot
+	probe *fulltextPopulationProbe
+}
+
+func (s *fulltextPublishedPopulationSnapshot) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	return s.probe.scanNodes(ctx, func(ctx context.Context, visit func(*storage.Node) error) error {
+		return s.fulltextSnapshot.StreamNodesWithOptions(ctx, opts, visit)
+	}, visit)
+}
+
+func (s *fulltextPublishedPopulationSnapshot) StreamEdges(ctx context.Context, visit func(*storage.Edge) error) error {
+	return s.probe.scanEdges(ctx, s.fulltextSnapshot.StreamEdges, visit)
 }
 
 func (p *fulltextPopulationProbe) cross(ctx context.Context) error {
@@ -316,7 +337,7 @@ func TestFulltextMaintainedPublicPopulationCancellation(t *testing.T) {
 	for _, relationships := range []bool{false, true} {
 		t.Run(fmt.Sprint(relationships), func(t *testing.T) {
 			_, counted := fulltextMaintainedFixture(t, 80)
-			probe := &fulltextPopulationProbe{NamespacedEngine: counted.NamespacedEngine}
+			probe := &fulltextPopulationProbe{NamespacedEngine: counted.NamespacedEngine, published: true}
 			first := NewStorageExecutor(probe, QueryCachePolicy{MaxEntries: 0})
 			_, err := first.Execute(context.Background(), "CREATE FULLTEXT INDEX other_text FOR (n:Unrelated) ON EACH [n.text]", nil)
 			require.NoError(t, err)
@@ -375,16 +396,15 @@ func TestFulltextMaintainedPublicPopulationCancellation(t *testing.T) {
 				otherFinished = true
 			case <-time.After(time.Second):
 			}
-			// The readers carry the statement context, so a cancelled
-			// population ends at its next read boundary and reports that
-			// cancellation when the reader returns.
+			// The population is the service's work: a cancelled statement ends its
+			// waiting at once, before the reader returns.
 			cancel()
-			close(release)
 			select {
 			case firstErr = <-firstDone:
 				firstFinished = true
 			case <-time.After(10 * time.Second):
 			}
+			close(release)
 			if !waitFinished {
 				waitErr = <-waitDone
 			}
@@ -398,7 +418,7 @@ func TestFulltextMaintainedPublicPopulationCancellation(t *testing.T) {
 			require.ErrorIs(t, waitErr, context.DeadlineExceeded)
 			require.True(t, otherFinished, "another projection waited for a blocked population")
 			require.NoError(t, otherErr)
-			require.True(t, firstFinished, "a cancelled population did not end when its reader returned")
+			require.True(t, firstFinished, "a cancelled statement waited for the population")
 			require.ErrorIs(t, firstErr, context.Canceled)
 		})
 	}

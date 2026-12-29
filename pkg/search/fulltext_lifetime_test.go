@@ -101,11 +101,12 @@ func TestFulltextCanceledFirstReadDoesNotPinAnEmptyProjection(t *testing.T) {
 	defer cancel()
 	// Cancel inside the real registration interval, after initial admission.
 	// Either select branch must retire the new projection when no view exists.
-	err := svc.ReadFulltextDocuments(ctx, store, FulltextDocumentScope{Name: "canceled", Retain: func(string) bool { cancel(); return true }}, build, consume)
+	err := svc.ReadFulltextDocuments(ctx, store, FulltextDocumentScope{Name: "canceled", Declared: func() any { cancel(); return nil }}, build, consume)
 	require.ErrorIs(t, err, context.Canceled)
 	owner := svc.documentOwner()
 	owner.changes.Lock()
-	_, pinned := owner.views["canceled"]
+	r := owner.registrations["canceled"]
+	pinned := r != nil && r.projection != nil
 	owner.changes.Unlock()
 	require.False(t, pinned, "an uninitialized canceled projection must not pin journal history")
 }

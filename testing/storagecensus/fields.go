@@ -100,17 +100,27 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
 	// The projection cursor and history certify which published snapshot can
 	// reuse indexed documents. Writers and readers hold the registry lock.
-	"pkg/storage.PublishedEntityChanges.through": {class: "publication-order", owners: []string{"pkg/storage.PublishedEntityChanges.Advance"}, readers: []string{"pkg/storage.publishedEntityLog.record"}},
+	"pkg/storage.PublishedEntityChanges.through": {class: "publication-order", owners: []string{"pkg/storage.PublishedEntityChanges.Advance"}, readers: []string{
+		"pkg/storage.publishedEntityLog.oldestReader", "pkg/storage.publishedEntityLog.record"}},
 	"pkg/storage.publishedEntityLog.bytes": {class: "publication-order", owners: []string{
-		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"}},
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.empty"},
+		readers: []string{"pkg/storage.publishedEntityLog.full", "pkg/storage.PublishedChangesHeldForTesting"}},
 	"pkg/storage.publishedEntityLog.changed": {class: "publication-order", owners: []string{
-		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"},
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.empty"},
 		readers: []string{"pkg/storage.PublishedEntityChanges.Between"}},
-	"pkg/storage.publishedEntityLog.floor": {class: "publication-order", owners: []string{
-		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"},
-		readers: []string{"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.record"}},
+	"pkg/storage.publishedEntityLog.floor": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}, readers: []string{
+		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.PublishedEntityChanges.WaitCovered",
+		"pkg/storage.publishedEntityLog.oldestReader", "pkg/storage.publishedEntityLog.record"}},
 	"pkg/storage.publishedEntityLog.newest": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.record"}, readers: []string{
 		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}},
+	// Reports of commits that wait behind one with a lower version, for a record that
+	// begins now: what they take, the last version that is not among them, and the
+	// published version they were last cleared up to. The registry lock orders them.
+	"pkg/storage.unpublished.bytes": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep", "pkg/storage.unpublished.drop"},
+		readers: []string{"pkg/storage.PublishedChangesHeldForTesting"}},
+	"pkg/storage.unpublished.missed": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep", "pkg/storage.unpublished.drop"},
+		readers: []string{"pkg/storage.nodePresences.addPublished"}},
+	"pkg/storage.unpublished.visible": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep"}},
 	// Counts bytes in one encrypted restore preflight stream before any live
 	// database replacement. It is owned by that request's temporary stage.
 	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
@@ -601,6 +611,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.nodeSelectionWorker":          "one goroutine's cursor and buffers of a node selection read",
 	"pkg/storage.helperPool":                   "how many goroutines help the process's selection reads now",
 	"pkg/storage.selectedNodeRecord":           "one node selection read's scratch state",
+	"pkg/storage.reportGathering":              "the entities of one commit while its report is made (local value)",
 	"pkg/storage.NodePresence":                 "a search's retained memory of nodes seen to exist, with the versions of their last changes",
 	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
 	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",

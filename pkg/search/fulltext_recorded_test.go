@@ -1,0 +1,875 @@
+package search
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/memory"
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+// recordedIndex is one full-text index of these tests: the documents of the nodes
+// with one of its labels, or the relationships with one of its types, made of its
+// properties. built counts the documents it makes.
+type recordedIndex struct {
+	name          string
+	relationships bool
+	labels        []string
+	properties    []string
+	built         atomic.Int64
+	onBuild       atomic.Pointer[func()]
+	// next is what the schema holds instead of this index, once it is dropped or
+	// declared anew.
+	next atomic.Pointer[recordedIndex]
+}
+
+// drop takes the index out of the schema. Nobody is told.
+func (x *recordedIndex) drop() { x.next.Store(&recordedIndex{}) }
+
+func (x *recordedIndex) declared() any {
+	if next := x.next.Load(); next != nil {
+		return next
+	}
+	return x
+}
+
+func (x *recordedIndex) member(node *storage.Node, edge *storage.Edge) bool {
+	if x.relationships {
+		return edge != nil && slices.Contains(x.labels, edge.Type)
+	}
+	return node != nil && slices.ContainsFunc(node.Labels, func(label string) bool { return slices.Contains(x.labels, label) })
+}
+
+func (x *recordedIndex) document(node *storage.Node, edge *storage.Edge) *FulltextDocument {
+	if !x.member(node, edge) {
+		return nil
+	}
+	properties := map[string]any(nil)
+	if node != nil {
+		properties = node.Properties
+	} else {
+		properties = edge.Properties
+	}
+	var words []string
+	for _, name := range x.properties {
+		if value, ok := properties[name]; ok {
+			words = append(words, fmt.Sprint(name, "=", value))
+		}
+	}
+	if len(words) == 0 {
+		return nil
+	}
+	return &FulltextDocument{Text: strings.Join(words, " "), Tokens: len(words)}
+}
+
+func (x *recordedIndex) build(node *storage.Node, edge *storage.Edge) *FulltextDocument {
+	x.built.Add(1)
+	if hook := x.onBuild.Load(); hook != nil {
+		(*hook)()
+	}
+	return x.document(node, edge)
+}
+
+func (x *recordedIndex) scope(rows bool) FulltextDocumentScope {
+	return FulltextDocumentScope{Name: x.name, Definition: x.name, Relationships: x.relationships, NodeLabels: x.labels, Properties: x.properties, EntityRows: rows, QueryNodes: true, Candidate: x.member, Declaration: x, Declared: x.declared}
+}
+
+func recordedFixture(t *testing.T) (*storage.MemoryEngine, storage.Engine, *Service) {
+	t.Helper()
+	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	store := storage.NewNamespacedEngine(base, "main")
+	svc := NewService(store, DefaultVectorDimensions, nil)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	return base, store, svc
+}
+
+func recordedNodes(t *testing.T, store storage.Engine, count int) {
+	t.Helper()
+	nodes := make([]*storage.Node, count)
+	for i := range nodes {
+		nodes[i] = &storage.Node{ID: storage.NodeID(fmt.Sprintf("n%05d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": fmt.Sprint("text-", i), "unindexed": int64(0)}}
+	}
+	require.NoError(t, store.BulkCreateNodes(t.Context(), nodes))
+}
+
+// wholeAt reads the corpus of index whole from snapshot, from whole nodes.
+func wholeAt(ctx context.Context, snapshot storage.PublishedEntitySnapshot, index *recordedIndex) (map[string]string, error) {
+	want := map[string]string{}
+	add := func(id string, document *FulltextDocument) {
+		if document != nil {
+			want[id] = document.Text
+		}
+	}
+	if index.relationships {
+		return want, snapshot.StreamEdges(ctx, func(edge *storage.Edge) error { add(string(edge.ID), index.document(nil, edge)); return nil })
+	}
+	return want, snapshot.IterateNodes(func(node *storage.Node) bool { add(string(node.ID), index.document(node, nil)); return true })
+}
+
+// checkedRead asks index and holds its documents, their count and their length
+// against a whole read at the snapshot the answer was made at.
+func checkedRead(ctx context.Context, svc *Service, store storage.Engine, index *recordedIndex, rows bool) (map[string]string, error) {
+	var got map[string]string
+	err := svc.ReadFulltextDocuments(ctx, store, index.scope(rows), index.build, func(ctx context.Context, d FulltextDocuments) error {
+		got = map[string]string{}
+		tokens := 0
+		if err := d.Each(ctx, func(id string, document *FulltextDocument) error {
+			got[id] = document.Text
+			tokens += document.Tokens
+			return nil
+		}); err != nil {
+			return err
+		}
+		snapshot, ok := d.snapshot.(storage.PublishedEntitySnapshot)
+		if !ok {
+			return errors.New("the read has no snapshot")
+		}
+		want, err := wholeAt(ctx, snapshot, index)
+		if err != nil {
+			return err
+		}
+		if fmt.Sprint(want) != fmt.Sprint(got) || d.Count() != len(want) || d.view.tokens != int64(tokens) {
+			return fmt.Errorf("%s at %+v: %d documents, a whole read has %d", index.name, snapshot.PublishedCut(), len(got), len(want))
+		}
+		if rows {
+			for id := range got {
+				node, edge, err := d.Entity(ctx, id, d.view.documents[id])
+				if err != nil {
+					return err
+				}
+				if document := index.document(node, edge); document == nil || document.Text != got[id] {
+					return fmt.Errorf("%s: the row of %s is not the one its document was made of", index.name, id)
+				}
+			}
+		}
+		return nil
+	})
+	return got, err
+}
+
+func generationOf(svc *Service, name string) uint64 {
+	owner := svc.documentOwner()
+	owner.changes.Lock()
+	defer owner.changes.Unlock()
+	if r := owner.registrations[name]; r != nil && r.projection != nil {
+		return r.projection.generation
+	}
+	return 0
+}
+
+// copyOf is the copy the service has of an index, or nil.
+func copyOf(owner *fulltextDocumentOwner, name string) *fulltextDocumentProjection {
+	owner.changes.Lock()
+	defer owner.changes.Unlock()
+	if r := owner.registrations[name]; r != nil {
+		return r.projection
+	}
+	return nil
+}
+
+// nothingHeld waits until no record of changes is kept for any copy.
+func nothingHeld(t *testing.T, store storage.Engine) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		readers, bytes := storage.PublishedChangesHeldForTesting(store)
+		return readers == 0 && bytes == 0
+	}, 10*time.Second, time.Millisecond, "the record of changes is freed")
+}
+
+// Whatever is written beside them, answers are those of a whole read at the same
+// moment, on node and relationship indexes that share labels, and each corpus is
+// prepared once.
+func TestFulltextRecordedEqualsAWholeReadBesideWriters(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 300)
+	for i := range 100 {
+		require.NoError(t, store.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("e%03d", i)), StartNode: "n00000", EndNode: storage.NodeID(fmt.Sprintf("n%05d", i)), Type: "SAYS", Properties: map[string]any{"text": "said"}}))
+	}
+	indexes := []*recordedIndex{
+		{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}},
+		{name: "nodes:both", labels: []string{"Note", "Doc"}, properties: []string{"title", "text"}},
+		{name: "relationships:said", relationships: true, labels: []string{"SAYS", "TELLS"}, properties: []string{"text"}},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	var writing, reading sync.WaitGroup
+	stop := make(chan struct{})
+	for writer := range 3 {
+		writing.Go(func() {
+			random := rand.New(rand.NewPCG(uint64(writer), 1448))
+			for round := 0; ; round++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// Each writer has nodes of its own, so no commit conflicts.
+				id := storage.NodeID(fmt.Sprintf("w%d-%03d", writer, random.IntN(80)))
+				labels := [][]string{{"Doc"}, {"Note"}, {"Doc", "Note"}, {"Other"}, nil}[random.IntN(5)]
+				node, err := store.GetNode(ctx, id)
+				switch {
+				case errors.Is(err, storage.ErrNotFound):
+					_, err = store.CreateNode(ctx, &storage.Node{ID: id, Labels: labels, Properties: map[string]any{"text": fmt.Sprint(round)}})
+					if err == nil && random.IntN(3) == 0 {
+						err = store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("w%d-%d", writer, round)), StartNode: id, EndNode: "n00000", Type: []string{"SAYS", "TELLS", "LINKS"}[random.IntN(3)], Properties: map[string]any{"text": fmt.Sprint(round)}})
+					}
+				case err != nil:
+				case random.IntN(5) == 0:
+					err = store.DeleteNode(ctx, id)
+				default:
+					switch random.IntN(4) {
+					case 0:
+						node.Labels = labels
+					case 1:
+						node.Properties["title"] = fmt.Sprint("title", round)
+					case 2:
+						delete(node.Properties, "text")
+					default:
+						node.Properties["unindexed"] = int64(round)
+					}
+					err = store.UpdateNode(ctx, storage.NodeUpdateRequest{After: node})
+				}
+				if err != nil {
+					t.Errorf("writer %d: %v", writer, err)
+					return
+				}
+			}
+		})
+	}
+	for reader := range 2 {
+		for _, index := range indexes {
+			reading.Go(func() {
+				for round := range 60 {
+					if _, err := checkedRead(ctx, svc, store, index, (reader+round)%2 == 0); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+	}
+	reading.Wait()
+	close(stop)
+	writing.Wait()
+	for _, index := range indexes {
+		require.EqualValues(t, 1, generationOf(svc, index.name), "%s is prepared once", index.name)
+		_, err := checkedRead(ctx, svc, store, index, true)
+		require.NoError(t, err)
+	}
+}
+
+// heldCommit publishes a commit of work and keeps it from ending: its writes are
+// visible, and its notifications are not delivered, until release is called.
+func heldCommit(t *testing.T, base *storage.MemoryEngine, work func(tx *storage.BadgerTransaction)) (release func()) {
+	t.Helper()
+	tx, err := base.BeginTransaction(t.Context(), storage.OrdinaryBegin)
+	require.NoError(t, err)
+	work(tx)
+	published, let, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		finished <- tx.PublishCommit(context.Background(), storage.CommitPublication{AfterPublication: func() { close(published); <-let }})
+	}()
+	select {
+	case <-published:
+	case err := <-finished:
+		t.Fatalf("the commit ended before its publication: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the commit was not published")
+	}
+	release = sync.OnceFunc(func() { close(let); require.NoError(t, <-finished) })
+	t.Cleanup(release)
+	return release
+}
+
+// A commit under way costs no corpus, for a question that reads rows and for one
+// that does not, after a preparation and after a refresh, and whichever of them the
+// commit was under way for.
+func TestFulltextRecordedKeepsTheCorpusWithACommitUnderWay(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rows=%v", rows), func(t *testing.T) {
+			base, store, svc := recordedFixture(t)
+			// Another consumer keeps the event queue in use, as on a server.
+			require.NoError(t, storage.SubscribeEvents(base, storage.EventHandlers{NodeWritten: func(storage.NodeWriteNotice) {}}))
+			recordedNodes(t, store, 200)
+			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			create := func(id, label string) func(tx *storage.BadgerTransaction) {
+				return func(tx *storage.BadgerTransaction) {
+					_, err := tx.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID("main:" + id), Labels: []string{label}, Properties: map[string]any{"text": id}})
+					require.NoError(t, err)
+				}
+			}
+			ask := func(step string, documents, built int) {
+				t.Helper()
+				index.built.Store(0)
+				got, err := checkedRead(t.Context(), svc, store, index, rows)
+				require.NoError(t, err, step)
+				require.Len(t, got, documents, step)
+				require.EqualValues(t, built, index.built.Load(), "%s: documents that were made", step)
+			}
+			release := heldCommit(t, base, create("a", "Doc"))
+			ask("prepared while a commit is under way", 201, 201)
+			ask("again, the commit still under way", 201, 0)
+			release()
+			ask("the commit has ended", 201, 0)
+			release = heldCommit(t, base, create("b", "Doc"))
+			ask("refreshed while a commit is under way", 202, 1)
+			release()
+			release = heldCommit(t, base, create("c", "Other"))
+			ask("asked beside a commit that does not concern the index", 202, 0)
+			release()
+			_, err := store.CreateNode(t.Context(), &storage.Node{ID: "d", Labels: []string{"Doc"}, Properties: map[string]any{"text": "d"}})
+			require.NoError(t, err)
+			ask("refreshed in a quiet moment", 203, 1)
+			release = heldCommit(t, base, create("e", "Doc"))
+			ask("refreshed beside a commit after a quiet refresh", 204, 1)
+			release()
+			require.EqualValues(t, 1, generationOf(svc, index.name))
+		})
+	}
+}
+
+// Writes during the preparation belong to the next cut. They do not cost it.
+func TestFulltextRecordedPreparationSurvivesWrites(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 500)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	writes := 0
+	write := func() {
+		if writes++; writes > 400 {
+			return
+		}
+		_, err := store.CreateNode(context.Background(), &storage.Node{ID: storage.NodeID(fmt.Sprintf("late-%03d", writes)), Labels: []string{"Doc"}, Properties: map[string]any{"text": "late"}})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	index.onBuild.Store(&write)
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 900, "what was written meanwhile is in the first answer")
+	index.onBuild.Store(nil)
+	index.built.Store(0)
+	_, err = checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Zero(t, index.built.Load())
+	require.EqualValues(t, 1, generationOf(svc, index.name))
+}
+
+// stopInPreparation starts a preparation and holds it at its first document.
+func stopInPreparation(index *recordedIndex) (entered <-chan struct{}, release func()) {
+	in, out := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(in) })
+	hold := func() { enter(); <-out }
+	index.onBuild.Store(&hold)
+	return in, sync.OnceFunc(func() { close(out) })
+}
+
+// A client that gives up ends its waiting and nothing else.
+func TestFulltextRecordedPreparationOutlivesTheClient(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	entered, release := stopInPreparation(index)
+	t.Cleanup(release)
+	ctx, giveUp := context.WithCancel(t.Context())
+	asked := make(chan error, 1)
+	go func() {
+		_, err := checkedRead(ctx, svc, store, index, true)
+		asked <- err
+	}()
+	<-entered
+	giveUp()
+	select {
+	case err := <-asked:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client waits for the preparation although it gave up")
+	}
+	release()
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 200)
+	require.EqualValues(t, 200, index.built.Load(), "the work of the first client's question is used")
+}
+
+// A client that gives up while it reads the changes leaves the corpus whole.
+func TestFulltextRecordedGivenUpRefreshLosesNothing(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 3000)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	_, err := checkedRead(t.Context(), svc, store, index, false)
+	require.NoError(t, err)
+	for i := range 3000 {
+		if i%10 == 0 {
+			require.NoError(t, store.DeleteNode(t.Context(), storage.NodeID(fmt.Sprintf("n%05d", i))))
+			continue
+		}
+		node, err := store.GetNode(t.Context(), storage.NodeID(fmt.Sprintf("n%05d", i)))
+		require.NoError(t, err)
+		node.Properties["text"] = "changed"
+		require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: node}))
+	}
+	ctx, giveUp := context.WithCancel(t.Context())
+	made := 0
+	stop := func() {
+		if made++; made == 1500 {
+			giveUp()
+		}
+	}
+	index.onBuild.Store(&stop)
+	_, err = checkedRead(ctx, svc, store, index, false)
+	require.ErrorIs(t, err, context.Canceled)
+	index.onBuild.Store(nil)
+	got, err := checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 2700)
+	require.EqualValues(t, 1, generationOf(svc, index.name))
+}
+
+// The service stops in the middle of a preparation: it joins it, and every client
+// that waits is told.
+func TestFulltextRecordedCloseDuringPreparation(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 200)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	entered, release := stopInPreparation(index)
+	t.Cleanup(release)
+	asked := make(chan error, 3)
+	for range cap(asked) {
+		go func() {
+			_, err := checkedRead(t.Context(), svc, store, index, true)
+			asked <- err
+		}()
+	}
+	<-entered
+	closed := make(chan error, 1)
+	go func() { closed <- svc.Close() }()
+	for range cap(asked) {
+		select {
+		case err := <-asked:
+			// One that asks after the stop began finds the service closed.
+			if !errors.Is(err, storage.ErrStorageClosed) {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a client waits in a service that stops")
+		}
+	}
+	select {
+	case <-closed:
+		t.Fatal("the service was released while its preparation ran")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	require.NoError(t, <-closed)
+	require.Less(t, index.built.Load(), int64(200), "the preparation stopped")
+}
+
+// Copies are released, the index is dropped, or its definition changes while the
+// corpus is prepared: the preparation ends, and nothing of it stays or comes back,
+// although the question that waited goes on. That question answers from storage, or
+// learns that its index is gone.
+func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
+	retire := map[string]func(*Service, *recordedIndex){
+		"released": func(svc *Service, _ *recordedIndex) { svc.documentOwner().releaseDocuments(memory.Budget{}) },
+		"dropped":  func(svc *Service, index *recordedIndex) { index.drop(); endUndeclared(svc) },
+		// No statement tells the service: a question for another index finds it out, or
+		// the preparation itself.
+		"dropped untold": func(_ *Service, index *recordedIndex) { index.drop() },
+	}
+	for name, act := range retire {
+		t.Run(name, func(t *testing.T) {
+			_, store, svc := recordedFixture(t)
+			recordedNodes(t, store, 3000)
+			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+			entered, release := stopInPreparation(index)
+			t.Cleanup(release)
+			var got int
+			asked := make(chan error, 1)
+			go func() {
+				asked <- svc.ReadFulltextDocuments(t.Context(), store, index.scope(false), index.build, func(_ context.Context, d FulltextDocuments) error { got = d.Count(); return nil })
+			}()
+			<-entered
+			act(svc, index)
+			release()
+			if name == "released" {
+				require.NoError(t, <-asked)
+				require.Equal(t, 3000, got)
+			} else {
+				require.ErrorIs(t, <-asked, ErrFulltextIndexChanged)
+			}
+			require.Zero(t, generationOf(svc, index.name), "the question that waited makes no copy again")
+			require.Nil(t, copyOf(svc.documentOwner(), index.name))
+			nothingHeld(t, store)
+		})
+	}
+	t.Run("defined anew", func(t *testing.T) {
+		_, store, svc := recordedFixture(t)
+		recordedNodes(t, store, 3000)
+		old := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+		entered, release := stopInPreparation(old)
+		t.Cleanup(release)
+		asked := make(chan error, 1)
+		go func() {
+			asked <- svc.ReadFulltextDocuments(t.Context(), store, old.scope(false), old.build, func(context.Context, FulltextDocuments) error { return nil })
+		}()
+		<-entered
+		current := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"unindexed"}}
+		old.next.Store(current)
+		scope := current.scope(false)
+		require.NoError(t, svc.ReadFulltextDocuments(t.Context(), store, scope, current.build, func(ctx context.Context, d FulltextDocuments) error {
+			return d.Each(ctx, func(_ string, document *FulltextDocument) error {
+				if document.Text != "unindexed=0" {
+					return errors.New("a document of the old definition: " + document.Text)
+				}
+				return nil
+			})
+		}))
+		release()
+		require.ErrorIs(t, <-asked, ErrFulltextIndexChanged)
+		require.EqualValues(t, 1, generationOf(svc, "nodes:docs"), "the copy of the new index")
+		readers, _ := storage.PublishedChangesHeldForTesting(store)
+		require.Equal(t, 1, readers, "only the new index has a record of changes")
+	})
+}
+
+// endUndeclared is what a statement that changes the declared indexes does.
+func endUndeclared(svc *Service) {
+	owner := svc.documentOwner()
+	owner.changes.Lock()
+	owner.endUndeclaredLocked()
+	owner.changes.Unlock()
+}
+
+// blockedStore holds the scans of its snapshots until their context ends.
+type blockedStore struct {
+	*storage.NamespacedEngine
+	blocked atomic.Bool
+	entered chan struct{}
+}
+
+func (s *blockedStore) GetInnerEngine() storage.Engine { return s.NamespacedEngine }
+func (s *blockedStore) PreservesEventView()            {}
+
+func (s *blockedStore) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	view, err := s.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &blockedSnapshot{PublishedEntitySnapshot: view.(storage.PublishedEntitySnapshot), store: s}, nil
+}
+
+type blockedSnapshot struct {
+	storage.PublishedEntitySnapshot
+	store *blockedStore
+}
+
+func (s *blockedSnapshot) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	if s.store.blocked.Load() {
+		s.store.entered <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.PublishedEntitySnapshot.StreamNodesWithOptions(ctx, opts, visit)
+}
+
+// Taking an index's corpus out and ending its preparation is one step, whatever the
+// reason and wherever the preparation is held: behind a commit that does not end, or in
+// a read that does not come back. Nobody lets it go by hand. Its record of changes is
+// freed, also when the client that waited goes on after it: with its answer, or knowing
+// that its index is gone.
+func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
+	index := func() *recordedIndex {
+		return &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	}
+	reasons := map[string]func(*Service, *recordedIndex){
+		"memory":  func(svc *Service, _ *recordedIndex) { svc.documentOwner().releaseDocuments(memory.Budget{}) },
+		"dropped": func(svc *Service, index *recordedIndex) { index.drop(); endUndeclared(svc) },
+		"emptied": func(svc *Service, _ *recordedIndex) { svc.documentOwner().observeReset() },
+		"closed":  nil,
+	}
+	for reason, retire := range reasons {
+		for _, place := range []string{"behind a commit", "in a read"} {
+			t.Run(reason+" "+place, func(t *testing.T) {
+				base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+				t.Cleanup(func() { require.NoError(t, base.Close()) })
+				store := &blockedStore{NamespacedEngine: storage.NewNamespacedEngine(base, "main"), entered: make(chan struct{}, 8)}
+				recordedNodes(t, store, 100)
+				svc := NewService(store, DefaultVectorDimensions, nil)
+				t.Cleanup(func() { require.NoError(t, svc.Close()) })
+				documents, release := 100, func() {}
+				if place == "in a read" {
+					store.blocked.Store(true)
+				} else {
+					// The first record of a store waits for a commit that has reported
+					// before it and waits itself behind one that does not end.
+					hold, err := storage.HoldPublicationForTesting(store)
+					require.NoError(t, err)
+					created := make(chan error, 1)
+					go func() {
+						_, err := store.CreateNode(context.Background(), &storage.Node{ID: "late", Labels: []string{"Doc"}, Properties: map[string]any{"text": "late"}})
+						created <- err
+					}()
+					release = sync.OnceFunc(func() { hold(); require.NoError(t, <-created) })
+					t.Cleanup(release)
+					ended, cancel := context.WithCancel(t.Context())
+					cancel()
+					require.Eventually(t, func() bool {
+						record, err := storage.NewPublishedEntityChanges(store, false)
+						require.NoError(t, err)
+						defer record.Close()
+						return record.WaitCovered(ended) != nil
+					}, 10*time.Second, time.Millisecond)
+				}
+				docs := index()
+				got := 0
+				asked := make(chan error, 1)
+				go func() {
+					asked <- svc.ReadFulltextDocuments(t.Context(), store, docs.scope(false), docs.build, func(_ context.Context, d FulltextDocuments) error { got = d.Count(); return nil })
+				}()
+				owner := svc.documentOwner()
+				running := func() *fulltextPreparation {
+					owner.changes.Lock()
+					defer owner.changes.Unlock()
+					if r := owner.registrations[docs.name]; r != nil && r.projection != nil {
+						return r.projection.preparing
+					}
+					return nil
+				}
+				if place == "in a read" {
+					<-store.entered
+				}
+				var held *fulltextPreparation
+				require.Eventually(t, func() bool { held = running(); return held != nil }, 10*time.Second, time.Millisecond)
+				store.blocked.Store(false)
+				if retire == nil {
+					closed := make(chan error, 1)
+					go func() { closed <- svc.Close() }()
+					// The stop reaches the preparation before the client that waits for it,
+					// who may still read the answer from storage in between.
+					if err := <-asked; err == nil {
+						require.Equal(t, 100, got, "the client that waited has its answer")
+					} else {
+						require.ErrorIs(t, err, context.Canceled)
+					}
+					select {
+					case err := <-closed:
+						require.NoError(t, err)
+					case <-time.After(10 * time.Second):
+						t.Fatal("the service waits for a preparation that is held")
+					}
+				} else {
+					retire(svc, docs)
+					select {
+					case <-held.done:
+					case <-time.After(10 * time.Second):
+						t.Fatal("the preparation outlives the entry it was for")
+					}
+					require.True(t, held.retired(), "%v", held.err)
+					if place != "in a read" {
+						documents++
+					}
+					release()
+					if err := <-asked; reason == "dropped" {
+						require.ErrorIs(t, err, ErrFulltextIndexChanged)
+					} else {
+						require.NoError(t, err)
+						answers := []int{documents}
+						if reason == "memory" && place != "in a read" {
+							// It answers from storage at once, before or after that commit.
+							answers = append(answers, documents-1)
+						}
+						require.Contains(t, answers, got, "the client that waited has its answer")
+					}
+					if reason == "emptied" {
+						// The index still wants a copy, so the client had it read anew.
+						require.EqualValues(t, 1, generationOf(svc, docs.name))
+						docs.drop()
+						endUndeclared(svc)
+					}
+					require.Zero(t, generationOf(svc, docs.name))
+				}
+				nothingHeld(t, store)
+			})
+		}
+	}
+}
+
+// A burst of writes larger than the corpus, with a commit that arrives in the middle of
+// catching up with it, and one larger than the corpus while the corpus is prepared:
+// every question has its answer from its own snapshot, and nothing is read whole again.
+func TestFulltextRecordedBurstsLargerThanTheCorpus(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 50)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	burst := func(name string, count int) {
+		nodes := make([]*storage.Node, count)
+		for i := range nodes {
+			nodes[i] = &storage.Node{ID: storage.NodeID(fmt.Sprintf("%s%05d", name, i)), Labels: []string{"Doc"}, Properties: map[string]any{"text": name}}
+		}
+		if err := store.BulkCreateNodes(context.Background(), nodes); err != nil {
+			t.Error(err)
+		}
+	}
+	during := func(work func()) { once := sync.OnceFunc(work); index.onBuild.Store(&once) }
+	during(func() { burst("prepared", 10000) })
+	got, err := checkedRead(t.Context(), svc, store, index, false)
+	require.NoError(t, err)
+	require.Len(t, got, 10050, "the burst during the preparation is in the first answer")
+	burst("later", 12000)
+	burst("more", 9000)
+	during(func() { burst("meanwhile", 10) })
+	index.built.Store(0)
+	got, err = checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 31050, "the commit in the middle belongs to the next answer")
+	require.EqualValues(t, 21000, index.built.Load(), "only what changed is read")
+	got, err = checkedRead(t.Context(), svc, store, index, true)
+	require.NoError(t, err)
+	require.Len(t, got, 31060)
+	require.EqualValues(t, 1, generationOf(svc, index.name))
+}
+
+// A corpus the record does not reach back to is read again as a whole, once.
+func TestFulltextRecordedPassedRecordReadsAnew(t *testing.T) {
+	_, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 50)
+	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	_, err := checkedRead(t.Context(), svc, store, index, false)
+	require.NoError(t, err)
+	projection := copyOf(svc.documentOwner(), index.name)
+	projection.lease <- struct{}{}
+	projection.view.publication = storage.PublishedEntityCut{}
+	<-projection.lease
+	for range 2 {
+		got, err := checkedRead(t.Context(), svc, store, index, false)
+		require.NoError(t, err)
+		require.Len(t, got, 50)
+		require.EqualValues(t, 2, generationOf(svc, index.name))
+	}
+}
+
+// Twelve writers with short and with long transactions, and never a moment without a
+// commit that is still being written: the first question is answered while one is, and
+// after it nothing is read whole again, whatever the form of the question.
+func TestFulltextRecordedNeedsNoQuietMoment(t *testing.T) {
+	base, store, svc := recordedFixture(t)
+	recordedNodes(t, store, 2000)
+	docs := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
+	// Few nodes of the label have what this index is made of. All the writes still
+	// concern it, so its corpus is much smaller than what changes beside it.
+	rare := &recordedIndex{name: "nodes:rare", labels: []string{"Doc"}, properties: []string{"title"}}
+	for i := range 100 {
+		_, err := store.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID(fmt.Sprintf("titled%d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"title": fmt.Sprint(i)}})
+		require.NoError(t, err)
+	}
+	said := &recordedIndex{name: "relationships:said", relationships: true, labels: []string{"SAYS"}, properties: []string{"text"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	// The store has an index in use. The first one of all would wait for the commits
+	// that report before it.
+	_, err := checkedRead(ctx, svc, store, &recordedIndex{name: "nodes:other", labels: []string{"Other"}, properties: []string{"text"}}, false)
+	require.NoError(t, err)
+	release, err := storage.HoldPublicationForTesting(store)
+	require.NoError(t, err)
+	stop := make(chan struct{})
+	stopped := func() bool {
+		select {
+		case <-stop:
+			return true
+		default:
+			return false
+		}
+	}
+	var commits atomic.Int64
+	var writing, holding sync.WaitGroup
+	for writer := range 12 {
+		writing.Go(func() {
+			random := rand.New(rand.NewPCG(uint64(writer), 12))
+			for round := 0; !stopped(); round++ {
+				// A writer has a hundred nodes of its own. Every tenth transaction
+				// makes a thousand more, or takes them away.
+				tx, err := base.BeginTransaction(ctx, storage.OrdinaryBegin)
+				node := func(name string) *storage.Node {
+					return &storage.Node{ID: storage.NodeID("main:" + name), Labels: []string{"Doc"}, Properties: map[string]any{"text": fmt.Sprint("round ", round/3), "unindexed": int64(round)}}
+				}
+				if writer < 2 && round%10 == 0 {
+					for i := 0; err == nil && i < 1000; i++ {
+						if name := fmt.Sprintf("many%d-%d", writer, i); round%20 == 0 {
+							_, err = tx.CreateNode(ctx, node(name))
+						} else {
+							err = tx.DeleteGraphNode(ctx, storage.NodeID("main:"+name), storage.CascadeEdges)
+						}
+					}
+				} else {
+					for range random.IntN(5) + 1 {
+						if err == nil {
+							err = tx.UpdateGraphNode(ctx, storage.NodeUpdateRequest{After: node(fmt.Sprintf("n%05d", writer*100+random.IntN(100)))})
+						}
+					}
+					link := storage.EdgeID(fmt.Sprintf("main:link%d", writer))
+					switch {
+					case err != nil:
+					case round%2 == 0:
+						err = tx.CreateEdge(ctx, &storage.Edge{ID: link, StartNode: storage.NodeID(fmt.Sprintf("main:n%05d", writer*100)), EndNode: "main:n01999", Type: "SAYS", Properties: map[string]any{"text": fmt.Sprint(round)}})
+					}
+				}
+				time.Sleep(time.Duration(random.IntN(4)) * time.Millisecond)
+				if err == nil {
+					err = tx.Commit()
+				}
+				if err == nil && round%2 == 0 && !(writer < 2 && round%10 == 0) {
+					err = store.DeleteEdge(ctx, storage.EdgeID(fmt.Sprintf("link%d", writer)))
+				}
+				if err != nil {
+					t.Errorf("writer %d, round %d: %v", writer, round, err)
+					return
+				}
+				commits.Add(1)
+			}
+		})
+	}
+	defer func() { close(stop); release(); holding.Wait(); writing.Wait() }()
+	// All writers wait behind the held commit, and it does not end before the first
+	// questions are answered.
+	for _, index := range []*recordedIndex{docs, rare, said} {
+		_, err := checkedRead(ctx, svc, store, index, false)
+		require.NoError(t, err)
+	}
+	require.Zero(t, commits.Load())
+	held := release
+	release = func() {}
+	holding.Go(func() {
+		for !stopped() {
+			time.Sleep(20 * time.Millisecond)
+			next, err := storage.HoldPublicationForTesting(store)
+			if err != nil {
+				t.Error(err)
+				break
+			}
+			held()
+			held = next
+		}
+		held()
+	})
+	for round := range 60 {
+		for _, index := range []*recordedIndex{docs, rare, said} {
+			_, err := checkedRead(ctx, svc, store, index, round%2 == 0)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, generationOf(svc, index.name), "round %d: read whole again", round)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.Greater(t, commits.Load(), int64(100))
+}

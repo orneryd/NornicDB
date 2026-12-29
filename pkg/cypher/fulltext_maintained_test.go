@@ -35,6 +35,39 @@ func (s *fulltextCountingStore) StreamNodesWithOptions(ctx context.Context, opts
 	return s.NamespacedEngine.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error { s.nodeDocs.Add(1); return visit(node) })
 }
 
+// OpenReadSnapshot counts the scans of a snapshot like those of the store.
+func (s *fulltextCountingStore) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	view, err := s.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, ok := view.(fulltextSnapshot)
+	if !ok {
+		return view, nil
+	}
+	return &fulltextCountingSnapshot{fulltextSnapshot: snapshot, scanned: func() { s.scans.Add(1) }, visited: func() { s.nodeDocs.Add(1) }}, nil
+}
+
+type fulltextSnapshot interface {
+	storage.PublishedEntitySnapshot
+	storage.NodeSelectionReader
+}
+
+type fulltextCountingSnapshot struct {
+	fulltextSnapshot
+	scanned, visited func()
+}
+
+func (s *fulltextCountingSnapshot) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	s.scanned()
+	return s.fulltextSnapshot.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error { s.visited(); return visit(node) })
+}
+
+func (s *fulltextCountingSnapshot) StreamEdges(ctx context.Context, visit func(*storage.Edge) error) error {
+	s.scanned()
+	return s.fulltextSnapshot.StreamEdges(ctx, visit)
+}
+
 func (s *fulltextCountingStore) StreamEdges(ctx context.Context, visit func(*storage.Edge) error) error {
 	s.scans.Add(1)
 	return s.NamespacedEngine.StreamEdges(ctx, visit)
