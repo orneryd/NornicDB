@@ -164,6 +164,8 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			tx.engine.writeBehind.order.unlockMixed(&stripes, &deletions)
 		}
 	}()
+	// Both prepared and ordinary buffered commits validate while these
+	// stripes are held and before either journal can hold the commit.
 	if err := tx.revalidateEndpointsLocked(preparationContext); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return err

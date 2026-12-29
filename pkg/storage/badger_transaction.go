@@ -40,10 +40,7 @@ type BadgerTransaction struct {
 	// capture is the commit's change-capture decision (changeCaptureLocked):
 	// made once, then used by its store-limit check, its application and every
 	// retry of that application (NOR-412).
-	capture changeCaptureDecision
-	// endpointsDecided records a prepared commit's one buffered-aware endpoint
-	// check, taken before its durable decision; publication does not repeat it.
-	endpointsDecided               bool
+	capture                        changeCaptureDecision
 	clientDetached                 atomic.Bool
 	commitLogicalID                string
 	commitReleaseAcceptedAuthority func()

@@ -374,13 +374,10 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			// Its completion is independent of request and engine-stop cancellation.
 			return context.Background(), nil
 		}
-		// Direct commits already validated endpoints under their retained
-		// exclusive ordering lease above. Only buffered admission needs the
-		// mixed stripe decision here; reacquiring direct stripes would deadlock.
+		// commitBufferedLocked validates endpoints under its mixed stripes,
+		// before the prepared handoff. Direct commits already validated
+		// under their retained exclusive ordering lease above.
 		if bufferedCommit {
-			if err := tx.revalidateEndpointsBeforeDecisionLocked(ctx); err != nil {
-				return tx.abortCommitLocked(err)
-			}
 			preparedContinuation = continuePrepared
 		} else {
 			completed, err := continuePrepared(ctx)
