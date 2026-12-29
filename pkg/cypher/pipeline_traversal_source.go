@@ -59,19 +59,19 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	}
 	pathVariable := extractPathAssignmentVariable(pattern)
 	store := e.getStorage(ctx)
-	// A terminal grouping sorts its own output. A native type scan can
-	// batch endpoints when the planner proves the projection and the scan
-	// costs less work than expanding from a broad label.
+	// A terminal grouping sorts its own output. A native traversal can
+	// batch projected endpoints while keeping a selective label seed.
+	// A broad label can still use a type scan when that costs less work.
 	metadata, readOnly := statementReadsMetadata(ctx)
 	nativeGroup := (groupedReturn || groupedWith) && metadata && readOnly && storage.SupportsQueryNodeSelection(store)
-	broadLabel := nativeGroup && initialPlan.access == traversalLabelScan && memoryScopeFromContext(ctx) == nil &&
-		broadGroupingTypeScan(ctx, store, shape)
+	labelGroup := nativeGroup && initialPlan.access == traversalLabelScan && memoryScopeFromContext(ctx) == nil
+	broadLabel := labelGroup && broadGroupingTypeScan(ctx, store, shape)
 	batchable := false
-	if nativeGroup && (initialPlan.access == traversalTypeScan || broadLabel) {
+	if nativeGroup && (initialPlan.access == traversalTypeScan || labelGroup) {
 		startDemand := traversalSourceProperties(ctx, shape.StartNode, where, hint.readTail, pathVariable)
 		endDemand := traversalSourceProperties(ctx, shape.EndNode, where, hint.readTail, pathVariable)
 		headersOnly := startDemand != nil && len(startDemand) == 0 && endDemand != nil && len(endDemand) == 0
-		batchable = headersOnly || broadLabel && startDemand != nil && endDemand != nil &&
+		batchable = headersOnly || labelGroup && startDemand != nil && endDemand != nil &&
 			!containsString(startDemand, "has_embedding") && !containsString(endDemand, "has_embedding")
 	}
 	broadLabel = broadLabel && batchable
@@ -197,7 +197,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 			}
 			// A short window shares a native read view without holding user
 			// property values from a whole traversal.
-			batchable := batchable && plan.access == traversalTypeScan
+			batchable := batchable && (plan.access == traversalTypeScan || plan.access == traversalLabelScan)
 			const maxBatchBytes = 512 << 10
 			maxBatchEdges := 2048
 			var batchProperties []string

@@ -220,3 +220,39 @@ func TestChainFrontierDropsPreloadedAdjacencyAfterPublish(t *testing.T) {
 	require.Contains(t, match.pinnedByStart, root.Identity())
 	require.Empty(t, match.pinnedByStart[root.Identity()])
 }
+
+func TestLabelSeededGroupingBatchesEndpoints(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := &groupedTraversalSelectionProbe{NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t).BadgerEngine, "test")}
+		exec := NewStorageExecutor(store)
+		seed, err := exec.Execute(ctx, "CREATE (a:Source {key:'a'}), (b:Visible {key:'b'}), (c:Hidden {key:'c'}), (a)-[:R {qty:2}]->(b), (a)-[:R {qty:3}]->(c) RETURN c", nil)
+		require.NoError(t, err)
+		require.Len(t, seed.Rows, 1)
+		hidden := seed.Rows[0][0].(*storage.Node).ID
+
+		const outgoing = "MATCH (a:Source)-[r:R]->(b) RETURN a.key AS key, sum(r.qty) AS qty, count(b) AS n ORDER BY key"
+		const incoming = "MATCH (b:Visible)<-[r:R]-(a:Source) RETURN b.key AS key, sum(r.qty) AS qty, count(a) AS n ORDER BY key"
+		for _, tc := range []struct {
+			query string
+			row   []any
+		}{
+			{outgoing, []any{"a", int64(5), int64(2)}},
+			{incoming, []any{"b", int64(2), int64(1)}},
+		} {
+			store.selections, store.typeScans = 0, nil
+			got, err := exec.Execute(ctx, tc.query, nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{tc.row}, got.Rows)
+			require.Positive(t, store.selections, "a selective label seed should feed a projected endpoint batch")
+			require.Empty(t, store.typeScans, "the label seed should still own candidate selection")
+		}
+
+		store.selections = 0
+		policy := &groupedTraversalPolicyProbe{groupedTraversalSelectionProbe: store, hidden: hidden}
+		got, err := NewStorageExecutor(policy).Execute(ctx, outgoing, nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{"a", int64(2), int64(1)}}, got.Rows)
+		require.Zero(t, store.selections, "the wrapper's policy must decide endpoint visibility")
+	})
+}
