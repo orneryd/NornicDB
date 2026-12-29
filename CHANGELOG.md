@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Texts that wait for their embedding start no walk over all nodes any more (N152-1402).** While
+  the queue looked for its next text it could meet one that waited for its next attempt or was in
+  work. It then read every node of the store with all its vectors, and held its lock for that
+  time: `apoc.embedding.status()`, `/metrics` and all embedding workers waited, for every
+  database of the server. The queue now relies on its index of waiting texts, which it has just
+  searched. If another worker removes the mark of a change made after the vector was saved,
+  the queue restores it when the claim ends.
 - **A finished HTTP request no longer stays in memory (N152-1438).** The server keeps short
   texts of a request, such as its statement in a cache, a name of a property or an open
   transaction. Each of them held the whole request, with every large parameter in it: 200

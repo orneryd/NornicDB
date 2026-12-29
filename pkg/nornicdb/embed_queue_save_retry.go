@@ -379,7 +379,8 @@ func (ew *EmbedWorker) clearNodeEmbeddingRetriesLocked() {
 func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (next storage.NodeID, _ error) {
 	// MAIN is the storage pending index. A body update restores a DLQ ID to
 	// that index; detect it even when the update did not call Enqueue.
-	blockedMain := false
+	blockedMain, searchedAll := false, false
+	ew.searchEndedEarly = false
 	var unreadable error
 	var skipped storage.NodeID
 	var written []storage.NodeID // passed over
@@ -399,12 +400,16 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (next s
 		}
 		if pending == nil {
 			maps.DeleteFunc(ew.writtenMeanwhile, func(id storage.NodeID, _ bool) bool { return !slices.Contains(written, id) }) // they wait no more
+			searchedAll = true
 			break
 		}
 		if pending.ID == skipped {
 			blockedMain = true
 			break
 		} // Index deletion did not advance.
+		if attempt := ew.claimedNodes[string(pending.ID)]; attempt != nil {
+			attempt.markTaken = true
+		}
 		if waited, again := ew.writtenMeanwhile[pending.ID]; again && (!waited || !mainOnly && due() != "") {
 			ew.writtenMeanwhile[pending.ID] = true
 			written = append(written, pending.ID)
@@ -435,10 +440,15 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (next s
 		skipped = pending.ID
 		ew.markNodeEmbedded(pending.ID)
 	}
+	// A mark that could not be removed, or that others put back meanwhile, can hide a node behind it.
+	searches := storage.SearchesPendingEmbeddings(ew.storage)
+	ew.searchEndedEarly = searches && !searchedAll
 	// Engines without a mutable pending index cannot advance past a DLQ
 	// candidate by removing its marker. Use their generic node stream and the
 	// same storage eligibility predicate, excluding the retry owner's IDs.
-	if _, indexed := ew.storage.(EmbeddingIndexManager); (blockedMain || !indexed) && len(ew.nodeRetries)+len(ew.claimedNodes) > 0 {
+	// A store whose pending index was searched above has nothing more to offer: the
+	// walk would read every node with its vectors while claimMu is held (N152-1402).
+	if _, indexed := ew.storage.(EmbeddingIndexManager); (blockedMain || !indexed) && !searches && len(ew.nodeRetries)+len(ew.claimedNodes) > 0 {
 		var fresh storage.NodeID
 		scanErr := ew.storage.StreamNodesWithOptions(ew.ctx, storage.StreamNodesOptions{WithEmbeddings: true}, func(node *storage.Node) error {
 			if _, claimed := ew.claimedNodes[string(node.ID)]; claimed || slices.Contains(written, node.ID) || ew.decide(node.ID, node) != embeddingSend {
@@ -492,6 +502,9 @@ func (ew *EmbedWorker) nodeEmbeddingRetryDelay(delay time.Duration) time.Duratio
 	ew.claimMu.Lock()
 	defer ew.claimMu.Unlock()
 	ew.applyNodeUpdatesLocked()
+	if ew.searchEndedEarly {
+		delay = min(delay, time.Second)
+	}
 	for id, state := range ew.nodeRetries {
 		if _, claimed := ew.claimedNodes[string(id)]; claimed || ew.decide(id, nil) != embeddingSend {
 			continue

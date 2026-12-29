@@ -144,3 +144,20 @@ func (c *CompositeEngine) readPendingEmbeddingCount(ctx context.Context, access 
 	})
 	return total, err
 }
+
+// SearchesPendingEmbeddings reports whether FindAdmittedEmbeddingCandidate searches a pending
+// index of engine, so that nothing else has to look for waiting nodes. An engine that offers this
+// search has to let marks be removed as well: that is how the search gets past a node.
+func SearchesPendingEmbeddings(engine Engine) bool {
+	switch e := ConcreteEngine(engine).(type) {
+	case *BadgerEngine, *MemoryEngine:
+		return true
+	case *WALEngine:
+		return SearchesPendingEmbeddings(e.engine)
+	case interface {
+		FindAdmittedEmbeddingCandidate(context.Context, func(NodeID) bool) (*Node, error)
+	}:
+		return true
+	}
+	return false
+}
