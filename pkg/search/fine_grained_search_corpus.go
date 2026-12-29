@@ -183,18 +183,17 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 				properties = node.Properties
 			}
-			index.mu.RLock()
-			provenance, exists := index.fieldDocuments[id]
-			index.mu.RUnlock()
-			if !exists {
+			document, exists := index.document(id)
+			if !exists || document.whole() {
 				return nil, errMissingFieldProvenance
 			}
 			docNum := uint32(start + offset)
 			var length uint32
-			for field, part := range provenance.Fields {
-				allowed := strings.HasPrefix(part.Name, "\x00label:")
-				if strings.HasPrefix(part.Name, "\x01property:") {
-					_, allowed = properties[strings.TrimPrefix(part.Name, "\x01property:")]
+			for field, part := range document {
+				name := part.name.Value()
+				allowed := strings.HasPrefix(name, "\x00label:")
+				if strings.HasPrefix(name, "\x01property:") {
+					_, allowed = properties[strings.TrimPrefix(name, "\x01property:")]
 				}
 				if !allowed {
 					continue
@@ -215,7 +214,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 					}
 					words[word] |= uint64(1) << uint(field%64)
 				}
-				length += part.Length
+				length += part.length
 			}
 			if length > 0 {
 				view.docCount++

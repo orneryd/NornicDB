@@ -80,7 +80,8 @@ at once and built anew, which is about as fast. The compressed index is trained 
 once more than one eighth of its vectors changed, which is looked at after the
 comparison; its file is removed then.
 
-A part that cannot be used, such as a damaged vector file, is rebuilt while the other
+A part that cannot be used, such as a damaged vector file or a keyword index in the
+file format of another version, is rebuilt while the other
 is compared. Restart rebuilds everything, and logs why, when no complete set of files was
 saved, their settings are unknown or changed, no vectors were saved, one of the two
 indexes is off, or an index memory limit is set.

@@ -65,7 +65,7 @@ func TestCheckpointPopulationCancellationAfterVectorPublication(t *testing.T) {
 	require.NoError(t, restored.BuildIndexes(t.Context()))
 	require.Equal(t, 2, restored.fulltext().Count())
 	require.Equal(t, 2, restored.EmbeddingCount())
-	_, exists := restored.fulltext().GetDocument("nornic:c")
+	_, exists := indexedWords(restored.fulltext(), "nornic:c")
 	require.False(t, exists)
 	response, err := restored.Search(t.Context(), "charlie", nil, &SearchOptions{Limit: 5})
 	require.NoError(t, err)

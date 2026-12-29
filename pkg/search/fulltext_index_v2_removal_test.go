@@ -81,23 +81,23 @@ func BenchmarkFulltextIndexV2RemoveSharedTerm(b *testing.B) {
 
 func TestFulltextIndexV2SnapshotDropsRemovedPostings(t *testing.T) {
 	index := NewFulltextIndexV2WithAnalyzer(nil)
-	index.applyV2Snapshot(bm25V2Snapshot{
-		Documents:  map[string]string{"live": "kept"},
+	kept := &bm25TermState{Word: "kept", Postings: []bm25Posting{{DocNum: 0, TF: 1}, {DocNum: 1, TF: 1}}}
+	gone := &bm25TermState{Word: "gone", Postings: []bm25Posting{{DocNum: 0, TF: 1}}}
+	stray := &bm25TermState{Word: "stray", Postings: []bm25Posting{{DocNum: 9, TF: 1}}}
+	index.applyV2Snapshot(&bm25V2Snapshot{
+		Records:    map[string]bm25Document{"live": {{name: bm25NoName, length: 1, words: packPartWords([]uint32{2})}}},
 		DocIDToNum: map[string]uint32{"live": 1},
 		DocNumToID: []string{"", "live"},
 		DocLengths: []uint32{0, 1},
-		TermIndex: map[string]*bm25TermState{
-			"kept":  {Postings: []bm25Posting{{DocNum: 0, TF: 1}, {DocNum: 1, TF: 1}}},
-			"gone":  {Postings: []bm25Posting{{DocNum: 0, TF: 1}}},
-			"stray": {Postings: []bm25Posting{{DocNum: 9, TF: 1}}},
-			"empty": nil,
-		},
-		DocCount: 1,
+		Vocabulary: []*bm25TermState{gone, nil, kept, stray},
+		termIndex:  map[string]*bm25TermState{"kept": kept, "gone": gone, "stray": stray},
+		DocCount:   1,
 	})
 	index.mu.RLock()
 	defer index.mu.RUnlock()
 	require.Len(t, index.termIndex, 1)
 	require.Equal(t, []bm25Posting{{DocNum: 1, TF: 1}}, index.termIndex["kept"].Postings)
+	require.Equal(t, []uint32{0, 1, 3}, index.freeNumbers)
 }
 
 // Replacements allocate a fresh document slot. Multiple fields may visit the

@@ -3,8 +3,6 @@ package search
 import (
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -22,69 +20,44 @@ type indexCapacityUsage struct {
 // nodeFulltext is the BM25 text one IndexNode call writes for a node,
 // extracted once and shared by the capacity check and the index update.
 type nodeFulltext struct {
-	fieldTermCount int              // positive when counts are merged from field provenance
-	index          bool             // the call updates BM25 for this node
-	text           bm25TextView     // the searchable bytes admitted for this revision
-	unchanged      bool             // the index already holds exactly this text for the node
-	terms          []string         // analyzed once for both capacity and the index write
-	frequency      map[string]int   // ordinary counts, or excess counts for saturated field postings
-	sortedFor      *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
-	previousText   bm25TextView
-	previous       bm25FieldDocument
-	provenance     *bm25FieldDocument
+	index     bool           // the call updates BM25 for this node
+	parts     []preparedPart // the node's labels and properties the index reads
+	size      int            // the bytes of the text they are
+	unchanged bool           // the index already holds exactly these parts for the node
 }
 
-// A budgeted write admits the complete document before constructing provenance.
-func (s *Service) canPrepareFieldCounts(index *FulltextIndexV2) bool {
-	return s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0 &&
-		usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer)) && usesUnstemmedTokenizer(index.analyzer)
+// prepare analyzes the text once for capacity admission and installation. What the
+// index holds already is analyzed again only for a memory limit, which counts it.
+func (f *nodeFulltext) prepare(s *Service, id string) {
+	index := s.fulltext()
+	var held bm25Document
+	if !s.indexMemoryBudgetConfigured() {
+		held, _ = index.document(id)
+	}
+	f.parts = index.analyzeParts(f.parts, held)
 }
 
-// prepare analyzes the searchable text once for capacity admission and installation.
-func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
-	analyzer := normalizeAnalyzer(s.bm25Analyzer)
-	index, ok := s.fulltext().(*FulltextIndexV2)
-	// A configured budget admits the document before field provenance is built.
-	fieldCounts := ok && s.canPrepareFieldCounts(index)
-	if ok && !f.unchanged {
-		// Pair the text with the field counts from the same index revision.
-		index.mu.RLock()
-		f.previous = index.fieldDocuments[string(node.ID)]
-		if fieldCounts && len(f.previous.Fields) != 0 && f.previous.Fields[0].fromDocumentAnalysis {
-			f.previousText, _ = index.documentViewLocked(string(node.ID))
+// usage is what the analyzed text takes of the memory limits: resident for the record
+// of the document, metadata for its postings and their words. The record is charged
+// with no more than the bytes of the text, which were charged while the index kept it:
+// nodes that fitted a limit then still fit it, whatever their properties are.
+func (f *nodeFulltext) usage(id string) (resident, metadata int64) {
+	resident, metadata = bm25RecordBytes, int64(len(id)+16)
+	words := make(map[string]int)
+	for i := range f.parts {
+		resident += bm25PartBytes
+		for _, word := range f.parts[i].words {
+			last, seen := words[word]
+			if !seen {
+				metadata += int64(len(word) + 8)
+			}
+			if !seen || last != i {
+				words[word] = i
+				resident += bm25PartWordBytes
+			}
 		}
-		index.mu.RUnlock()
 	}
-	if fieldCounts && f.text.size() >= 1024 && f.prepareFieldCounts(s, node, index) {
-		return
-	}
-	f.text = bm25TextView{base: f.text.flat()}
-	f.terms = analyzer.Analyze(f.text.base)
-	if len(f.terms) == 0 {
-		return
-	}
-	if fieldCounts {
-		// Field validation consumes token order before the final document sort.
-		fields := s.searchableFieldTexts(node, s.FulltextProperties())
-		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true, f.previous)
-		slices.Sort(f.terms)
-		f.sortedFor = index
-		return
-	}
-	f.frequency = termFrequencies(f.terms)
-}
-
-// counts supplies admission and posting installation with the same counts.
-func (f *nodeFulltext) counts(yield func(string, int) bool) {
-	if f.fieldTermCount > 0 {
-		f.mergeFieldCounts(yield)
-		return
-	}
-	if f.sortedFor != nil {
-		visitSortedTermCounts(f.terms, yield)
-		return
-	}
-	maps.All(f.frequency)(yield)
+	return min(resident, int64(f.size)), metadata
 }
 
 // nodeIndexUsageLocked is the BM25 and vector memory indexing node takes:
@@ -101,13 +74,8 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 		usage.bm25Resident = previous.bm25Resident
 		usage.bm25Metadata = previous.bm25Metadata
 	} else if measured {
-		size := fulltext.text.size()
-		usage.bm25Resident = int64(size)
-		if size > 0 {
-			usage.bm25Metadata = int64(len(nodeID) + 16)
-			for term := range fulltext.counts {
-				usage.bm25Metadata += int64(len(term) + 8)
-			}
+		if fulltext.size > 0 {
+			usage.bm25Resident, usage.bm25Metadata = fulltext.usage(nodeID)
 		}
 	}
 	if vectorOn {

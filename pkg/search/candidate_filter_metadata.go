@@ -108,7 +108,7 @@ func (s *Service) nodeIndexedLocked(id string) bool {
 	if index == nil {
 		return false
 	}
-	_, found := index.GetDocument(id)
+	_, found := index.document(id)
 	return found
 }
 

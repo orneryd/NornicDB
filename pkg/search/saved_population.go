@@ -297,8 +297,8 @@ func (s *Service) nodeIndexedAsStoredLocked(node *storage.Node) bool {
 	if !s.nodeVectorStateUnchangedLocked(node) {
 		return false
 	}
-	text, found, unchanged := s.nodeTextStateLocked(node)
-	return unchanged || !found && text.size() == 0
+	text, found := s.nodeTextStateLocked(node)
+	return text.unchanged || !found && text.size == 0
 }
 
 // loadSavedGraph reads the saved graph and completes it for the loaded vectors.

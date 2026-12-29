@@ -1992,41 +1992,6 @@ func TestFulltextIndex_Remove(t *testing.T) {
 	assert.Equal(t, 2, idx.Count())
 }
 
-// TestFulltextIndex_GetDocument tests document retrieval.
-func TestFulltextIndex_GetDocument(t *testing.T) {
-	idx := NewFulltextIndexV2WithAnalyzer(nil)
-
-	// Add a document
-	idx.Index("doc1", "quick brown fox", nil, nil, false)
-
-	// Get the document
-	content, exists := idx.GetDocument("doc1")
-	assert.True(t, exists)
-	assert.Equal(t, "quick brown fox", content)
-
-	// Get non-existent document
-	_, exists = idx.GetDocument("nonexistent")
-	assert.False(t, exists)
-}
-
-func TestBM25PhraseSearch(t *testing.T) {
-	idx := NewFulltextIndexV2WithAnalyzer(nil)
-	for i, text := range []string{"the quick brown fox jumps over lazy dog", "quick brown bread is delicious", "the lazy brown cat sleeps"} {
-		idx.Index(fmt.Sprintf("doc%d", i+1), text, nil, nil, false)
-	}
-	results := idx.PhraseSearch("quick brown", 10)
-	ids := make([]string, len(results))
-	for i, result := range results {
-		ids[i] = result.ID
-	}
-	require.ElementsMatch(t, []string{"doc1", "doc2"}, ids)
-	again := idx.PhraseSearch("quick brown", 10)
-	require.Len(t, again, len(results))
-	for i := range results {
-		require.Equal(t, results[i].ID, again[i].ID)
-	}
-}
-
 // TestBM25SaveLoadRoundTrip verifies Save/Load persistence. The load must
 // succeed, the reloaded document count must equal the saved count, and
 // "learning" must return exactly the two learning documents.
@@ -2133,11 +2098,11 @@ func TestFulltextIndex_IndexBatch(t *testing.T) {
 			{ID: "first", Text: ""},
 		})
 		require.Equal(t, 1, index.Count())
-		_, exists := index.GetDocument("first")
+		_, exists := indexedWords(index, "first")
 		require.False(t, exists)
-		text, exists := index.GetDocument("second")
+		text, exists := indexedWords(index, "second")
 		require.True(t, exists)
-		require.Equal(t, "oranges and grapes", text)
+		require.Equal(t, "and grapes oranges", text)
 		require.True(t, index.IsDirty())
 	})
 	t.Run("single and batch edge cases", func(t *testing.T) {
@@ -2152,9 +2117,9 @@ func TestFulltextIndex_IndexBatch(t *testing.T) {
 			{ID: "doc-2", Text: "alpha beta beta"},
 		})
 		require.Equal(t, 1, idx.Count())
-		_, ok := idx.GetDocument("doc-1")
+		_, ok := indexedWords(idx, "doc-1")
 		require.False(t, ok)
-		text, ok := idx.GetDocument("doc-2")
+		text, ok := indexedWords(idx, "doc-2")
 		require.True(t, ok)
 		require.Equal(t, "alpha beta beta", text)
 	})
@@ -2615,27 +2580,27 @@ func TestSearchHelpers_BM25SeedAndSettingsEquivalence(t *testing.T) {
 	assert.False(t, vectorIDInSeedNodeSet("b", map[string]struct{}{"a": {}}))
 
 	defaultAnalyzerSettings := analyzerFingerprint(nil).BuildSettings()
-	current := "schema=3;format=" + bm25V2FormatVersion + ";" + defaultAnalyzerSettings + ";props=title,text"
-	assert.True(t, bm25SettingsEquivalent(current, current, bm25V2FormatVersion))
+	current := "schema=3;format=" + bm25TextVersion + ";" + defaultAnalyzerSettings + ";props=title,text"
+	assert.True(t, bm25SettingsEquivalent(current, current, bm25TextVersion))
 	assert.True(t, bm25SettingsEquivalent(
-		"schema=3;format="+bm25V2FormatVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=old-build;props=title,text",
-		"schema=3;format="+bm25V2FormatVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=new-build;props=title,text",
-		bm25V2FormatVersion,
+		"schema=3;format="+bm25TextVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=old-build;props=title,text",
+		"schema=3;format="+bm25TextVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=new-build;props=title,text",
+		bm25TextVersion,
 	), "plugin binary identity must not invalidate equivalent tokenization")
 	assert.False(t, bm25SettingsEquivalent(
-		"schema=3;format="+bm25V2FormatVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.0;stemmer_sha256=same;props=title,text",
-		"schema=3;format="+bm25V2FormatVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=same;props=title,text",
-		bm25V2FormatVersion,
+		"schema=3;format="+bm25TextVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.0;stemmer_sha256=same;props=title,text",
+		"schema=3;format="+bm25TextVersion+";tokenizer=unicode-nfkc-casefold-v1;stemmer=snowball.russian;stemmer_api=1;stemmer_version=3.1.1;stemmer_sha256=same;props=title,text",
+		bm25TextVersion,
 	), "stemmer source-version changes must invalidate the index")
 	assert.False(t, bm25SettingsEquivalent(
 		"schema=3;format=1.0.0;"+defaultAnalyzerSettings+";props=title,text",
 		current,
-		bm25V2FormatVersion,
+		bm25TextVersion,
 	))
 	assert.False(t, bm25SettingsEquivalent(
 		"bad-format",
 		current,
-		bm25V2FormatVersion,
+		bm25TextVersion,
 	))
 
 }
@@ -3168,7 +3133,6 @@ func TestFulltextIndex_LoadMissingOrCorrupt(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, msgpack.NewEncoder(f).Encode(&bm25V2Snapshot{
 			Version:    "9.0.0",
-			Documents:  map[string]string{"doc1": "hello world"},
 			DocLengths: []uint32{2},
 			DocCount:   1,
 		}))

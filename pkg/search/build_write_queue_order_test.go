@@ -528,7 +528,7 @@ var (
 func buildReplayState(svc *Service) string {
 	var lines []string
 	for _, id := range buildReplayIDs {
-		if text, ok := svc.fulltext().GetDocument(id); ok {
+		if text, ok := indexedRecord(svc.fulltext(), id); ok {
 			lines = append(lines, "bm25 "+id+" "+text)
 		}
 	}
@@ -565,7 +565,7 @@ func buildReplayState(svc *Service) string {
 			lines = append(lines, "rel "+id)
 		}
 		for _, id := range buildReplayEdgeIDs {
-			if text, ok := rs.fulltext.GetDocument(id); ok {
+			if text, ok := indexedRecord(rs.fulltext, id); ok {
 				lines = append(lines, "reltext "+id+" "+text)
 			}
 		}
@@ -709,8 +709,8 @@ func TestRelationshipLoaderLeavesLiveUpdatesInPlace(t *testing.T) {
 		t.Fatal("the relationship loader did not finish")
 	}
 	rs.mu.Lock()
-	text, _ := rs.fulltext.GetDocument(string(updated.ID))
-	_, removedPresent := rs.fulltext.GetDocument(string(removed.ID))
+	text, _ := indexedWords(rs.fulltext, string(updated.ID))
+	_, removedPresent := indexedWords(rs.fulltext, string(removed.ID))
 	rs.mu.Unlock()
 	require.Contains(t, text, "newrelterm", "the loader's older copy replaced a live update")
 	require.False(t, removedPresent, "the loader resurrected a relationship removed while it ran")
@@ -736,7 +736,7 @@ func TestBuildRelationshipUpdateFollowsAQueuedSetting(t *testing.T) {
 	require.NoError(t, <-built)
 	rs := svc.relationshipSearch()
 	rs.mu.Lock()
-	text, _ := rs.fulltext.GetDocument("nornic:r")
+	text, _ := indexedWords(rs.fulltext, "nornic:r")
 	rs.mu.Unlock()
 	require.Contains(t, text, "reltitleterm")
 	require.NotContains(t, text, "relnoteterm", "the relationship was indexed under the setting in force before the queued one")

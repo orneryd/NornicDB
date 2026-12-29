@@ -279,7 +279,7 @@ func TestListSettingReadsInOneWay(t *testing.T) {
 		svc.SetFulltextProperties(names)
 		written := svc.composeBM25BuildSettings()
 		for other, list := range seen {
-			require.False(t, bm25SettingsEquivalent(other, written, bm25V2FormatVersion), "%q and %q", list, names)
+			require.False(t, bm25SettingsEquivalent(other, written, bm25TextVersion), "%q and %q", list, names)
 		}
 		seen[written] = names
 	}

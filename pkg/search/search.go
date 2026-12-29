@@ -161,8 +161,13 @@ type bm25Index interface {
 	// SearchAllowed is Search over the documents allowed accepts; a
 	// rejected document is never scored (#938).
 	SearchAllowed(query string, limit int, allowed func(docID string) bool) []indexResult
-	PhraseSearch(query string, limit int) []indexResult
-	GetDocument(id string) (string, bool)
+	// document is what the index holds of a document, documentWords how often it
+	// has each word, analyzeParts and install the two halves of indexing one.
+	document(id string) (bm25Document, bool)
+	documentWords(id string) map[string]float64
+	analyzeParts(parts []preparedPart, held bm25Document) []preparedPart
+	install(id string, parts []preparedPart)
+	IndexFields(id, text string, fields []FulltextField)
 	LexicalSeedDocIDs(maxTerms, perTerm int) []string
 	LexicalSeedHints(maxTerms, perTerm int) []LexicalSeedHint
 	Clear()
@@ -196,8 +201,13 @@ func (disabledBM25Index) Search(string, int) []indexResult                     {
 func (disabledBM25Index) SearchAllowed(string, int, func(string) bool) []indexResult {
 	return nil
 }
-func (disabledBM25Index) PhraseSearch(string, int) []indexResult      { return nil }
-func (disabledBM25Index) GetDocument(string) (string, bool)           { return "", false }
+func (disabledBM25Index) document(string) (bm25Document, bool)    { return nil, false }
+func (disabledBM25Index) documentWords(string) map[string]float64 { return nil }
+func (disabledBM25Index) analyzeParts(parts []preparedPart, _ bm25Document) []preparedPart {
+	return parts
+}
+func (disabledBM25Index) install(string, []preparedPart)              {}
+func (disabledBM25Index) IndexFields(string, string, []FulltextField) {}
 func (disabledBM25Index) LexicalSeedDocIDs(int, int) []string         { return nil }
 func (disabledBM25Index) LexicalSeedHints(int, int) []LexicalSeedHint { return nil }
 func (disabledBM25Index) Clear()                                      {}
@@ -3499,14 +3509,12 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	nodeIDStr := string(node.ID)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
-		fulltext.index = s.bm25Enabled.Load()
-		var unchanged bool
-		fulltext.text, _, unchanged = s.nodeTextStateLocked(node)
+		fulltext, _ = s.nodeTextStateLocked(node)
 		// The text of a node that is not to be indexed goes, unchanged or not.
-		fulltext.unchanged = unchanged && shouldIndex
+		fulltext.unchanged = fulltext.unchanged && shouldIndex
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
-		if fulltext.text.size() != 0 && (!fulltext.unchanged || (s.indexMemoryBudgetConfigured() && !recorded)) {
-			fulltext.prepare(s, node)
+		if fulltext.size != 0 && (!fulltext.unchanged || (s.indexMemoryBudgetConfigured() && !recorded)) {
+			fulltext.prepare(s, nodeIDStr)
 		}
 	}
 	// The full usage is admitted, metadata included, whether or not the
@@ -3534,7 +3542,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// The V2 backend removes old postings and installs the complete new
 	// text and provenance under one lock. Leave it the old entry to replace.
 	_, atomicTextIndex := s.fulltext().(*FulltextIndexV2)
-	replaceText := atomicTextIndex && shouldIndex && !fulltext.unchanged && fulltext.text.size() != 0
+	replaceText := atomicTextIndex && shouldIndex && !fulltext.unchanged && fulltext.size != 0
 	removeText := !fulltext.unchanged && !replaceText
 	if nodeIDStr != "" && !skipFulltext {
 		// CRITICAL: IndexNode is called for both creates and updates.
@@ -3638,75 +3646,26 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	}
 
 	// Add to fulltext index (skipped when BuildIndexes batches fulltext via IndexBatch)
-	if !skipFulltext && !fulltext.unchanged && fulltext.text.size() != 0 {
-		s.installNodeFulltext(node, &fulltext)
+	if !skipFulltext && !fulltext.unchanged && fulltext.size != 0 {
+		s.fulltext().install(nodeIDStr, fulltext.parts)
 	}
 	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, capacityUsage)
 
 	return errors.Join(indexErr, refused)
 }
 
-type preparedFieldIndexer interface {
-	IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
-}
-
-func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext) {
-	nodeIDStr := string(node.ID)
-	index := s.fulltext()
-	if owner := fulltext.sortedFor; owner != nil {
-		if owner == index {
-			owner.installPreparedFields(nodeIDStr, fulltext.text, max(len(fulltext.terms), fulltext.fieldTermCount), fulltext.counts, fulltext.provenance)
-			return
-		}
-		// A replaced backend receives its ordinary ordered prepared inputs.
-		fulltext.text = bm25TextView{base: fulltext.text.flat()}
-		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text.base)
-		fulltext.frequency = termFrequencies(fulltext.terms)
+// nodeTextStateLocked is the text the full-text index would hold of node, not yet
+// analyzed, and whether that is exactly what it holds, the parts included. found
+// reports whether it holds a text of the node at all. Caller holds indexMu.
+func (s *Service) nodeTextStateLocked(node *storage.Node) (text nodeFulltext, found bool) {
+	text = nodeFulltext{index: true, parts: prepareParts(s.searchableFieldTexts(node, s.FulltextProperties()))}
+	text.size = joinedSize(text.parts)
+	if index := s.fulltext(); index != nil && node.ID != "" {
+		var held bm25Document
+		held, found = index.document(string(node.ID))
+		text.unchanged = found && held.holds(text.parts)
 	}
-	text := fulltext.text.flat()
-	if fieldIndex, ok := index.(preparedFieldIndexer); ok {
-		fields := s.searchableFieldTexts(node, s.FulltextProperties())
-		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
-			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
-			v2.indexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency, ownsTerms, fulltext.previous)
-		} else {
-			fieldIndex.IndexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency)
-		}
-	} else {
-		index.Index(string(node.ID), text, fulltext.terms, fulltext.frequency, true)
-	}
-}
-
-// nodeTextStateLocked is the text the full-text index would hold of node. found
-// reports whether the index holds a text of the node, and unchanged whether that
-// is exactly this one, the fields it comes from included. Caller holds indexMu.
-func (s *Service) nodeTextStateLocked(node *storage.Node) (text bm25TextView, found, unchanged bool) {
-	id, properties := string(node.ID), s.FulltextProperties()
-	parts := s.searchableParts(node, properties)
-	index := s.fulltext()
-	var held bm25TextView
-	owner, isV2 := index.(*FulltextIndexV2)
-	switch {
-	case index == nil || id == "":
-	case isV2:
-		owner.mu.RLock()
-		held, found = owner.documentViewLocked(id)
-		owner.mu.RUnlock()
-	default:
-		held.base, found = index.GetDocument(id)
-	}
-	if found && isV2 && s.canPrepareFieldCounts(owner) {
-		text = composeBM25Text(held.base, parts)
-	} else {
-		text.base = strings.Join(parts, " ")
-	}
-	if !found || !held.equal(text) {
-		return text, found, false
-	}
-	if _, tracksFields := index.(preparedFieldIndexer); tracksFields {
-		return text, true, isV2 && owner.canKeepFieldProvenance(id, s.searchableFieldTexts(node, properties))
-	}
-	return text, true, true
+	return text, found
 }
 
 // nodeVectorStateUnchangedLocked reports whether re-indexing node would produce
@@ -4672,7 +4631,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	if savedSettings != nil {
 		forceFulltextRebuild = savedSettings.BM25 != currentSettings.BM25
-		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25V2FormatVersion) {
+		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25TextVersion) {
 			forceFulltextRebuild = false
 		}
 		forceVectorRebuild = savedSettings.Vector != currentSettings.Vector
@@ -4710,7 +4669,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	// Files saved under settings nobody knows are neither taken nor compared. The
 	// settings file is replaced by itself, so the record has to name them as well.
-	settingsKnown := savedSettings != nil && bm25SettingsEquivalent(savedRecord.TextSettings, currentSettings.BM25, bm25V2FormatVersion)
+	settingsKnown := savedSettings != nil && bm25SettingsEquivalent(savedRecord.TextSettings, currentSettings.BM25, bm25TextVersion)
 	if savedRecord.GraphSettings != ivfHNSWGenerationSettings() {
 		forceHNSWRebuild, forceRoutingRebuild = true, true
 	}
@@ -6397,16 +6356,16 @@ func (s *Service) adaptiveBM25Search(
 			return index.SearchAllowed(query, limit, s.indexedTypeAdmitter(opts.Types))
 		}
 	}
-	var documents map[string]string
+	var documents map[string]bm25Document
 	if scope != nil && !scopedScoring {
 		observation = nil
 		reader, ok := index.(interface {
-			searchDocuments(string, int, func(uint32) bool, map[string]string) []indexResult
+			searchDocuments(string, int, func(uint32) bool, map[string]bm25Document) []indexResult
 		})
 		if !ok {
 			return nil, vectorOverfetchStats{exhausted: true}, nil
 		}
-		documents = make(map[string]string)
+		documents = make(map[string]bm25Document)
 		search = func(query string, limit int) []indexResult {
 			clear(documents)
 			s.indexMu.RLock()
@@ -6437,7 +6396,7 @@ func (s *Service) adaptiveBM25Search(
 					if err != nil {
 						return nil, err
 					}
-					if node != nil && document == s.extractSearchableText(node) {
+					if node != nil && document.readsAs(s.searchableFieldTexts(node, s.FulltextProperties())) {
 						admitted = append(admitted, hit)
 					}
 				}
@@ -8128,7 +8087,7 @@ func (s *Service) searchableFieldTexts(node *storage.Node, properties []string) 
 	if !s.fulltextLabelAllowed(node) {
 		return nil
 	}
-	var fields []FulltextField
+	fields := make([]FulltextField, 0, len(node.Labels)+len(node.Properties))
 	if len(properties) == 0 {
 		for index, label := range node.Labels {
 			fields = append(fields, FulltextField{Name: "\x00label:" + strconv.Itoa(index), Text: label})

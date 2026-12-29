@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"unique"
 
 	"github.com/orneryd/nornicdb/pkg/search/stemmer"
 	"github.com/stretchr/testify/require"
@@ -25,10 +26,10 @@ func TestFulltextIndexV2PreparedCustomAnalyzerDoesNotGuessFieldOwnership(t *test
 	})
 	index := NewFulltextIndexV2WithAnalyzer(analyzer)
 	text := "public secret"
-	terms := analyzer.Analyze(text)
-	index.IndexFieldsPrepared("doc", text, []FulltextField{
-		{Name: "public", Text: "public"}, {Name: "secret", Text: "secret"},
-	}, terms, termFrequencies(terms))
+	fields := []FulltextField{{Name: "public", Text: "public"}, {Name: "secret", Text: "secret"}}
+	index.install("doc", index.analyzeParts(prepareParts(fields), nil))
+	require.False(t, func() bool { _, found := index.FieldProvenance("doc"); return found }())
+	index.IndexFields("doc", text, fields)
 	_, found := index.FieldProvenance("doc")
 	require.False(t, found, "term order across fields cannot be inferred from prepared custom tokens")
 	hits := index.Search("public", 1)
@@ -69,13 +70,12 @@ func TestFulltextIndexV2IndexFieldsKeepsUnrestrictedSearch(t *testing.T) {
 	}
 	allowed := func(id string) bool { return id != "doc-2" }
 	require.Equal(t, plain.SearchAllowed("omega", 10, allowed), fielded.SearchAllowed("omega", 10, allowed))
-	require.Equal(t, plain.PhraseSearch("omega beta", 10), fielded.PhraseSearch("omega beta", 10))
 	require.Equal(t, plain.TermIDF("omega"), fielded.TermIDF("omega"))
 	require.Equal(t, plain.LexicalSeedHints(4, 2), fielded.LexicalSeedHints(4, 2))
 	require.Equal(t, plain.LexicalSeedDocIDs(4, 2), fielded.LexicalSeedDocIDs(4, 2))
 	for _, document := range corpus {
-		plainText, plainFound := plain.GetDocument(document.id)
-		fieldedText, fieldedFound := fielded.GetDocument(document.id)
+		plainText, plainFound := indexedWords(plain, document.id)
+		fieldedText, fieldedFound := indexedWords(fielded, document.id)
 		require.Equal(t, plainText, fieldedText)
 		require.Equal(t, plainFound, fieldedFound)
 	}
@@ -278,8 +278,8 @@ func TestFulltextIndexV2IndexFieldsSaveLoadRoundTrip(t *testing.T) {
 
 	written := readBM25Checkpoint(t, path)
 	require.Equal(t, bm25V2FormatVersion, written.Version, "field provenance has its own checkpoint format version")
-	require.Contains(t, written.FieldDocuments, "fielded")
-	require.NotContains(t, written.FieldDocuments, "plain")
+	require.Len(t, written.Records["fielded"], 2)
+	require.True(t, written.Records["plain"].whole())
 
 	loaded := NewFulltextIndexV2WithAnalyzer(nil)
 	require.NoError(t, loaded.Load(path))
@@ -302,13 +302,12 @@ func TestFulltextIndexV2IndexFieldsSaveLoadRoundTrip(t *testing.T) {
 	require.Equal(t, expected, noCopyProvenance)
 	require.Equal(t, index.Search("omega", 10), noCopyLoaded.Search("omega", 10))
 
-	// A corpus indexed only through Index persists no provenance section at
-	// all, and still loads.
+	// A corpus indexed only through Index has records without fields.
 	fieldless := NewFulltextIndexV2WithAnalyzer(nil)
 	fieldless.Index("plain", "kappa lambda", nil, nil, false)
 	fieldlessPath := filepath.Join(t.TempDir(), "bm25-fieldless.v2")
 	require.NoError(t, fieldless.Save(fieldlessPath))
-	require.Empty(t, readBM25Checkpoint(t, fieldlessPath).FieldDocuments)
+	require.True(t, readBM25Checkpoint(t, fieldlessPath).Records["plain"].whole())
 	fieldlessLoaded := NewFulltextIndexV2WithAnalyzer(nil)
 	require.NoError(t, fieldlessLoaded.Load(fieldlessPath))
 	require.Equal(t, fieldless.Search("kappa", 10), fieldlessLoaded.Search("kappa", 10))
@@ -320,7 +319,6 @@ func TestFulltextIndexV2IndexFieldsCheckpointAdmission(t *testing.T) {
 	t.Run("previous checkpoint format is rebuilt", func(t *testing.T) {
 		snapshot := indexFieldsCheckpoint()
 		snapshot.Version = "2.2.0"
-		snapshot.FieldDocuments = nil
 		index := NewFulltextIndexV2WithAnalyzer(nil)
 		index.Index("stale", "stale text", nil, nil, false)
 		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, snapshot)))
@@ -349,37 +347,12 @@ func TestFulltextIndexV2IndexFieldsCheckpointAdmission(t *testing.T) {
 		}, stored)
 	})
 
-	t.Run("provenance that does not account for the document is rebuilt", func(t *testing.T) {
+	t.Run("a record that does not account for the document is rebuilt", func(t *testing.T) {
 		snapshot := indexFieldsCheckpoint()
-		document := snapshot.FieldDocuments["doc"]
-		document.Fields[1] = bm25Field{Name: "body"}
-		snapshot.FieldDocuments["doc"] = document
+		snapshot.Records["doc"][1] = bm25Part{name: unique.Make("body")}
 		index := NewFulltextIndexV2WithAnalyzer(nil)
 		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, snapshot)))
 		require.Equal(t, 0, index.Count())
-	})
-
-	t.Run("provenance for a document the corpus lacks is rebuilt", func(t *testing.T) {
-		snapshot := indexFieldsCheckpoint()
-		snapshot.FieldDocuments["absent"] = snapshot.FieldDocuments["doc"]
-		index := NewFulltextIndexV2WithAnalyzer(nil)
-		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, snapshot)))
-		require.Equal(t, 0, index.Count())
-	})
-
-	t.Run("unsorted field terms are rebuilt", func(t *testing.T) {
-		snapshot := indexFieldsCheckpoint()
-		document := snapshot.FieldDocuments["doc"]
-		document.Fields[0] = bm25Field{
-			Name:   "title",
-			Length: 2,
-			Terms:  plainTerms([]bm25FieldFrequency{{Term: "omega", Frequency: 1}, {Term: "alpha", Frequency: 1}}),
-		}
-		document.Fields[1] = bm25Field{Name: "body"}
-		snapshot.FieldDocuments["doc"] = document
-		index := NewFulltextIndexV2WithAnalyzer(nil)
-		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, snapshot)))
-		require.Equal(t, 0, index.Count(), "field terms must be sorted and distinct")
 	})
 }
 
@@ -440,26 +413,22 @@ func requireProvenanceFieldNames(t *testing.T, index *FulltextIndexV2, id string
 // indexFieldsCheckpoint is one admitted two-field document whose provenance
 // accounts for the two terms its single posting list describes.
 func indexFieldsCheckpoint() bm25V2Snapshot {
+	part := func(name, text string, numbers ...uint32) bm25Part {
+		return bm25Part{name: unique.Make(name), digest: digestText(text), length: uint32(len(numbers)), words: packPartWords(numbers)}
+	}
 	return bm25V2Snapshot{
 		Version:    bm25V2FormatVersion,
-		Documents:  map[string]string{"doc": "alpha beta"},
 		DocIDToNum: map[string]uint32{"doc": 0},
 		DocNumToID: []string{"doc"},
 		DocLengths: []uint32{2},
-		TermIndex: map[string]*bm25TermState{
-			"alpha": {Postings: []bm25Posting{{DocNum: 0, TF: 1}}},
-			"beta":  {Postings: []bm25Posting{{DocNum: 0, TF: 1}}},
+		Vocabulary: []*bm25TermState{
+			{Word: "alpha", Postings: []bm25Posting{{DocNum: 0, TF: 1}}},
+			{Word: "beta", Postings: []bm25Posting{{DocNum: 0, TF: 1}}},
 		},
-		Lexicon:        []string{"alpha", "beta"},
 		AvgDocLength:   2,
 		DocCount:       1,
 		TotalDocLength: 2,
-		FieldDocuments: map[string]bm25FieldDocument{
-			"doc": {Fields: []bm25Field{
-				{Name: "title", Length: 1, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: 1}})},
-				{Name: "body", Length: 1, Terms: plainTerms([]bm25FieldFrequency{{Term: "beta", Frequency: 1}})},
-			}},
-		},
+		Records:        map[string]bm25Document{"doc": {part("title", "alpha", 0), part("body", "beta", 1)}},
 	}
 }
 
@@ -487,131 +456,53 @@ func readBM25Checkpoint(t *testing.T, path string) bm25V2Snapshot {
 	return snapshot
 }
 
-// validV2Snapshot is the admission owner for stored provenance. Every rule it
-// enforces rejects a snapshot the caller rebuilds instead of trusting field
-// data that does not describe the document the snapshot claims.
+// validV2Snapshot is the admission owner for the records. Every rule it enforces
+// rejects a snapshot the caller rebuilds instead of trusting parts that do not
+// describe the document the snapshot claims.
 func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(*bm25V2Snapshot)
+	for name, testCase := range map[string]struct {
+		mutate func(*bm25V2Snapshot, bm25Document)
 		admit  bool
 	}{
-		{
-			name:   "provenance that partitions the document",
-			mutate: func(*bm25V2Snapshot) {},
-			admit:  true,
-		},
-		{
-			name: "empty field holding the document's remaining length",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: 2}})}
-				document.Fields[1] = bm25Field{Name: "body"}
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: true,
-		},
-		{
-			name: "no fields",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				snapshot.FieldDocuments["doc"] = bm25FieldDocument{}
-			},
-			admit: false,
-		},
-		{
-			name: "unnamed field",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Name = ""
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "duplicate field names",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[1].Name = document.Fields[0].Name
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "empty term",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms.entries()[0].Term = ""
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "zero frequency",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms.entries()[0].Frequency = 0
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "unsorted terms",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: plainTerms([]bm25FieldFrequency{
-					{Term: "omega", Frequency: 1},
-					{Term: "alpha", Frequency: 1},
-				})}
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "frequency above the field length",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms.entries()[0].Frequency = 2
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "field lengths above the document length",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				document := snapshot.FieldDocuments["doc"]
-				document.Fields[1].Length = 2
-				document.Fields[1].Terms.entries()[0].Frequency = 2
-				snapshot.FieldDocuments["doc"] = document
-			},
-			admit: false,
-		},
-		{
-			name: "provenance for a document the corpus lacks",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				snapshot.FieldDocuments["absent"] = snapshot.FieldDocuments["doc"]
-			},
-			admit: false,
-		},
-		{
-			name: "provenance for a removed document",
-			mutate: func(snapshot *bm25V2Snapshot) {
-				snapshot.DocLengths[0] = 0
-			},
-			admit: false,
-		},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
+		"parts that partition the document": {func(*bm25V2Snapshot, bm25Document) {}, true},
+		"empty part beside one with all words": {func(_ *bm25V2Snapshot, d bm25Document) {
+			d[0].length, d[0].words = 2, packPartWords([]uint32{0, 1})
+			d[1].length, d[1].words = 0, ""
+		}, true},
+		"one part without a name": {func(s *bm25V2Snapshot, _ bm25Document) {
+			s.Records["doc"] = bm25Document{{name: bm25NoName, length: 2, words: packPartWords([]uint32{0, 1})}}
+		}, true},
+		"no parts":                   {func(s *bm25V2Snapshot, _ bm25Document) { s.Records["doc"] = bm25Document{} }, false},
+		"part without a name of two": {func(_ *bm25V2Snapshot, d bm25Document) { d[0].name = bm25NoName }, false},
+		"two parts of one name":      {func(_ *bm25V2Snapshot, d bm25Document) { d[1].name = d[0].name }, false},
+		"word beyond the vocabulary": {func(_ *bm25V2Snapshot, d bm25Document) { d[0].words = packPartWords([]uint32{2}) }, false},
+		"word whose number is free": {func(s *bm25V2Snapshot, d bm25Document) {
+			s.Vocabulary = append(s.Vocabulary, nil)
+			d[0].words = packPartWords([]uint32{2})
+		}, false},
+		"word twice":                   {func(_ *bm25V2Snapshot, d bm25Document) { d[0].length, d[0].words = 2, "\x11\x00\x00\x01\x01" }, false},
+		"count of zero":                {func(_ *bm25V2Snapshot, d bm25Document) { d[0].words = "\x11\x00\x00" }, false},
+		"widths of zero":               {func(_ *bm25V2Snapshot, d bm25Document) { d[0].words = "\x00\x00\x01" }, false},
+		"cut list":                     {func(_ *bm25V2Snapshot, d bm25Document) { d[0].words = d[0].words[:2] }, false},
+		"more words than the part has": {func(_ *bm25V2Snapshot, d bm25Document) { d[0].words = packPartWords([]uint32{0, 0}) }, false},
+		"more words than the document has": {func(_ *bm25V2Snapshot, d bm25Document) {
+			d[1].length, d[1].words = 2, packPartWords([]uint32{1, 1})
+		}, false},
+		"record of a document that is not there": {func(s *bm25V2Snapshot, d bm25Document) { s.Records["absent"] = d }, false},
+		"record of a removed document":           {func(s *bm25V2Snapshot, _ bm25Document) { s.DocLengths[0] = 0 }, false},
+		"vocabulary with a word twice":           {func(s *bm25V2Snapshot, _ bm25Document) { s.Vocabulary[1].Word = "alpha" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			snapshot := indexFieldsCheckpoint()
-			testCase.mutate(&snapshot)
-			require.Equal(t, testCase.admit, NewFulltextIndexV2WithAnalyzer(nil).validV2Snapshot(snapshot))
+			testCase.mutate(&snapshot, snapshot.Records["doc"])
+			require.Equal(t, testCase.admit, NewFulltextIndexV2WithAnalyzer(nil).validV2Snapshot(&snapshot))
 		})
 	}
 
-	// A field frequency saturates at the uint16 ceiling the postings use, so a
-	// longer field stays admissible while its sum can no longer be exact.
-	capped := bm25Field{Name: "body", Length: 70_000, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: ^uint16(0)}})}
-	require.True(t, validBM25Field(capped))
-	capped.Length = 1
-	require.False(t, validBM25Field(capped))
+	// A count stops at the ceiling of a posting, so a longer part stays admissible
+	// while its sum can no longer be exact.
+	capped := packPartWords(make([]uint32, 70_000))
+	vocabulary := []*bm25TermState{{Word: "alpha"}}
+	require.True(t, capped.valid(vocabulary, 70_000))
+	require.False(t, capped.valid(vocabulary, 1))
 }
