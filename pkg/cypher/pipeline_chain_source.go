@@ -6,6 +6,13 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// chainGroupingTail binds an admitted prefix once and consumes each final
+// typed hop synchronously. Its row is owned by the grouping source.
+type chainGroupingTail struct {
+	bind func(PathResult)
+	emit func(*storage.Node, *storage.Edge) bool
+}
+
 // pipelineChainedGroupingSource feeds complete fixed chains to the existing
 // grouping operator without collecting path results and converting them through
 // a second table of bindings. Selective, correlated and path-valued MATCH
@@ -62,7 +69,7 @@ func (e *StorageExecutor) pipelineChainedGroupingSource(ctx context.Context, inp
 
 			bound := make(pipelineRow, len(row)+len(names.variables))
 			keepGoing := true
-			e.traverseChainedGraphYield(rowCtx, match, nil, func(path PathResult) bool {
+			bind := func(path PathResult) {
 				clear(bound)
 				for name, value := range row {
 					bound[name] = value
@@ -70,22 +77,39 @@ func (e *StorageExecutor) pipelineChainedGroupingSource(ctx context.Context, inp
 				if name := match.StartNode.variable; name != "" {
 					bound[name] = path.Nodes[0]
 				}
-				for index, segment := range match.Segments {
-					if name := segment.ToNode.variable; name != "" {
-						bound[name] = path.Nodes[index+1]
-					}
-					if name := segment.Relationship.Variable; name != "" {
-						bound[name] = path.Relationships[index]
-					}
+				for index, edge := range path.Relationships {
+					bindChainGroupingHop(bound, &match.Segments[index], path.Nodes[index+1], edge)
 				}
+			}
+			emit := func() bool {
 				keepGoing = yield(bound)
 				return keepGoing
+			}
+			if borrowProperties {
+				last := &match.Segments[len(match.Segments)-1]
+				match.groupingTail = &chainGroupingTail{bind: bind, emit: func(node *storage.Node, edge *storage.Edge) bool {
+					bindChainGroupingHop(bound, last, node, edge)
+					return emit()
+				}}
+			}
+			e.traverseChainedGraphYield(rowCtx, match, nil, func(path PathResult) bool {
+				bind(path)
+				return emit()
 			})
 			valid = getExpressionFailure(rowCtx) == nil && ctx.Err() == nil
 			return valid && keepGoing
 		})
 		return valid
 	}, true, nil
+}
+
+func bindChainGroupingHop(row pipelineRow, segment *TraversalSegment, node *storage.Node, edge *storage.Edge) {
+	if name := segment.ToNode.variable; name != "" {
+		row[name] = node
+	}
+	if name := segment.Relationship.Variable; name != "" {
+		row[name] = edge
+	}
 }
 
 // groupedReturnConsumesEdgeProperties proves a terminal projection reads the

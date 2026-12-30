@@ -389,3 +389,46 @@ func TestGroupedReturnBorrowsOnlyTemporaryRelationshipProperties(t *testing.T) {
 		})
 	}
 }
+
+// Grouping consumes projected endpoints and relationships before advancing its
+// window. Direct transactions keep their read cut, and write-behind transactions
+// follow the current committed graph.
+func TestGroupedChainProjectionAcrossPeerCommit(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		for _, mode := range []struct {
+			name        string
+			writeBehind bool
+		}{{name: "direct"}, {name: "write-behind", writeBehind: true}} {
+			t.Run(mode.name, func(t *testing.T) {
+				ctx := t.Context()
+				store := newCDCSnapshotStore(t, mode.writeBehind)
+				reader, peer := NewStorageExecutor(store), NewStorageExecutor(store)
+				const query = "MATCH (a:Root)-[:A]->(m:Mid)-[r:B]->(:Leaf) RETURN a.bucket AS bucket, sum(m.cost * r.units) AS total, count(*) AS paths ORDER BY bucket"
+				execute := func(exec *StorageExecutor, text string) [][]any {
+					result, err := exec.Execute(ctx, text, nil)
+					require.NoError(t, err, text)
+					return result.Rows
+				}
+				execute(peer, "UNWIND range(1, 128) AS i CREATE (:Root {bucket:i % 2})-[:A]->(:Mid {cost:2})-[:B {units:3}]->(:Leaf {key:i})")
+				before := [][]any{{int64(0), int64(384), int64(64)}, {int64(1), int64(384), int64(64)}}
+				require.Equal(t, before, execute(peer, query))
+
+				execute(reader, "BEGIN")
+				t.Cleanup(func() {
+					_, _ = reader.Execute(context.Background(), "ROLLBACK", nil)
+				})
+				execute(peer, "MATCH (m:Mid)-[r:B]->(l:Leaf) WHERE l.key <= 64 SET m.cost = 7, r.units = 5")
+				execute(peer, "MATCH (l:Leaf) WHERE l.key > 96 DETACH DELETE l")
+
+				after := [][]any{{int64(0), int64(1216), int64(48)}, {int64(1), int64(1216), int64(48)}}
+				want := before
+				if mode.writeBehind {
+					want = after
+				}
+				require.Equal(t, want, execute(reader, query))
+				execute(reader, "ROLLBACK")
+				require.Equal(t, after, execute(peer, query))
+			})
+		}
+	})
+}

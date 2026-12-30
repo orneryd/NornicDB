@@ -39,6 +39,7 @@ func (e *StorageExecutor) traverseFromNodeWithContext(traversalCtx context.Conte
 		ctx.limit, ctx.resultCount, ctx.deepest = 0, 0, 0
 	}
 	ctx.pathYield = yield
+	ctx.hopYield = match.hopYield
 	ctx.edgeWhere = match.edgeWhere
 	ctx.endNodeID = walkEndNodeID(match, startNode)
 	// Single-segment traversals (including each segment of a chain) share the

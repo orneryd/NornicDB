@@ -43,7 +43,9 @@ type TraversalContext struct {
 	edgeEndpoints map[storage.NodeID]*storage.Edge
 	probeFirst    bool
 	// pathYield consumes complete paths and returns false to stop expansion.
-	pathYield        func(PathResult) bool
+	pathYield func(PathResult) bool
+	// hopYield consumes one accepted endpoint of a fixed, terminal grouping hop.
+	hopYield         func(*storage.Node, *storage.Edge) bool
 	startNode        *storage.Node
 	endNode          *storage.Node
 	relTypes         []string // Allowed relationship types (empty = any)
@@ -1067,6 +1069,8 @@ type TraversalMatch struct {
 	endpointMemo         *traversalEndpointMemo
 	endpointBatch        map[storage.NodeID]*storage.Node
 	streamLastSegment    bool
+	groupingTail         *chainGroupingTail
+	hopYield             func(*storage.Node, *storage.Edge) bool
 	borrowEdgeProperties bool
 	endpointProperties   []string
 	// IntermediateNode marks a chained segment whose end node is an
@@ -1811,6 +1815,18 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 		}
 		windowEnd := 0
 		var windowTraversal *TraversalContext
+		tail := match.groupingTail
+		var prefix PathResult
+		stopped := false
+		if tail != nil && segIdx == len(match.Segments)-1 && repeats == nil && prune == nil && !repeatableElements(ctx) {
+			segMatch.hopYield = func(node *storage.Node, edge *storage.Edge) bool {
+				if pathResultsReuseRelationship(prefix, PathResult{Relationships: []*storage.Edge{edge}}) {
+					return true
+				}
+				stopped = !tail.emit(node, edge)
+				return !stopped
+			}
+		}
 		for index, path := range currentPaths {
 			if frontier != nil && index == windowEnd {
 				loaded, valid := frontier.load(currentPaths[index:])
@@ -1824,53 +1840,60 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 			}
 			lastNode := path.Nodes[len(path.Nodes)-1]
 
-			stopped := false
-			join := func(segPath PathResult) bool {
-				if !repeatableElements(ctx) && pathResultsReuseRelationship(path, segPath) {
-					return true
-				}
-				// Create extended path
-				extended := PathResult{
-					Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
-					Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
-					Length:         path.Length + segPath.Length,
-					SegmentLengths: make([]int, len(path.SegmentLengths)+1),
-				}
-
-				copy(extended.SegmentLengths, path.SegmentLengths)
-				extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
-
-				// Add all nodes from current path
-				extended.Nodes = append(extended.Nodes, path.Nodes...)
-
-				// Add nodes from segment path (skip first node as it's the same as last node of current)
-				if len(segPath.Nodes) > 1 {
-					extended.Nodes = append(extended.Nodes, segPath.Nodes[1:]...)
-				}
-
-				// Add all relationships
-				extended.Relationships = append(extended.Relationships, path.Relationships...)
-				extended.Relationships = append(extended.Relationships, segPath.Relationships...)
-
-				if !repeats.consistent(extended, segIdx+1) {
-					return true
-				}
-				if yield != nil && !match.streamLastSegment && segIdx < len(match.Segments)-1 {
-					e.extendChainedGraph(ctx, match, []PathResult{extended}, func(path PathResult) bool {
-						stopped = !yield(path)
-						return !stopped
-					}, repeats, prune, segIdx+1)
-					return !stopped
-				}
-				if yield != nil && segIdx == len(match.Segments)-1 {
-					if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+			stopped = false
+			if segMatch.hopYield != nil {
+				prefix = path
+				tail.bind(path)
+			}
+			var join func(PathResult) bool
+			if segMatch.hopYield == nil {
+				join = func(segPath PathResult) bool {
+					if !repeatableElements(ctx) && pathResultsReuseRelationship(path, segPath) {
 						return true
 					}
-					stopped = !yield(extended)
-					return !stopped
+					// Create extended path
+					extended := PathResult{
+						Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
+						Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
+						Length:         path.Length + segPath.Length,
+						SegmentLengths: make([]int, len(path.SegmentLengths)+1),
+					}
+
+					copy(extended.SegmentLengths, path.SegmentLengths)
+					extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
+
+					// Add all nodes from current path
+					extended.Nodes = append(extended.Nodes, path.Nodes...)
+
+					// Add nodes from segment path (skip first node as it's the same as last node of current)
+					if len(segPath.Nodes) > 1 {
+						extended.Nodes = append(extended.Nodes, segPath.Nodes[1:]...)
+					}
+
+					// Add all relationships
+					extended.Relationships = append(extended.Relationships, path.Relationships...)
+					extended.Relationships = append(extended.Relationships, segPath.Relationships...)
+
+					if !repeats.consistent(extended, segIdx+1) {
+						return true
+					}
+					if yield != nil && !match.streamLastSegment && segIdx < len(match.Segments)-1 {
+						e.extendChainedGraph(ctx, match, []PathResult{extended}, func(path PathResult) bool {
+							stopped = !yield(path)
+							return !stopped
+						}, repeats, prune, segIdx+1)
+						return !stopped
+					}
+					if yield != nil && segIdx == len(match.Segments)-1 {
+						if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+							return true
+						}
+						stopped = !yield(extended)
+						return !stopped
+					}
+					extendedPaths = append(extendedPaths, extended)
+					return true
 				}
-				extendedPaths = append(extendedPaths, extended)
-				return true
 			}
 			if segMatch.pinnedByStart != nil && segMatch.endpointBatch != nil {
 				if windowTraversal == nil {
@@ -2152,6 +2175,18 @@ func (e *StorageExecutor) findPaths(
 
 		nextNode, ok := e.loadTraversalEndpointNode(ctx, nextNodeID)
 		if !ok {
+			continue
+		}
+
+		// The terminal fixed hop hands its typed values to grouping while the
+		// projected endpoint and relationship are still valid in this window.
+		if ctx.hopYield != nil {
+			if ctx.traversalCancelled() {
+				return results
+			}
+			if e.matchesEndPattern(nextNode, endPattern) && !ctx.hopYield(nextNode, edge) {
+				return results
+			}
 			continue
 		}
 
