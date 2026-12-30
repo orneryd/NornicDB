@@ -963,6 +963,69 @@ func TestTxReads_BulkCreateEdges_Success(t *testing.T) {
 	require.NoError(t, tx.BulkCreateEdges(t.Context(), []*Edge{}))
 }
 
+func TestTxReads_BulkEdgeReservationPreservesStagedWrites(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		buffered bool
+	}{
+		{name: "direct"},
+		{name: "write-behind", buffered: true},
+	} {
+		for _, batch := range []struct {
+			name           string
+			withProperties bool
+		}{
+			{name: "immediate", withProperties: true},
+			{name: "deferred"},
+		} {
+			t.Run(mode.name+"/"+batch.name, func(t *testing.T) {
+				ctx := t.Context()
+				engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{synchronous: !mode.buffered})
+				createEdgeEndpoints(t, engine)
+				require.NoError(t, engine.FlushWriteBehind(ctx))
+				tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				require.NoError(t, tx.SetImplicit(true))
+				prior := &Node{ID: "test:prior", Properties: map[string]any{"value": int64(7)}}
+				_, err = tx.CreateNode(ctx, prior)
+				require.NoError(t, err)
+
+				const edgeCount = 128
+				edges := make([]*Edge, edgeCount)
+				for i := range edges {
+					edges[i] = &Edge{ID: EdgeID("test:reserved-" + strconv.Itoa(i)), StartNode: prior.ID, EndNode: "test:b", Type: "RESERVED"}
+					if batch.withProperties {
+						edges[i].Properties = map[string]any{"position": int64(i)}
+					}
+				}
+				require.NoError(t, tx.BulkCreateEdges(ctx, edges))
+				require.NoError(t, tx.Commit())
+				require.NoError(t, engine.FlushWriteBehind(ctx))
+
+				got, err := engine.GetNode(ctx, prior.ID)
+				require.NoError(t, err)
+				require.Equal(t, prior.Properties, got.Properties)
+				indexed, err := engine.ReadAdjacentEdges(ctx, AdjacentEdgeRead{Node: prior.ID, Direction: AdjacentOutgoing})
+				require.NoError(t, err)
+				require.Len(t, indexed, edgeCount)
+				for _, want := range edges {
+					stored, err := engine.GetEdge(ctx, want.ID)
+					require.NoError(t, err)
+					require.Equal(t, want.StartNode, stored.StartNode)
+					require.Equal(t, want.EndNode, stored.EndNode)
+					require.Equal(t, want.Type, stored.Type)
+					if batch.withProperties {
+						require.Equal(t, want.Properties, stored.Properties)
+					} else {
+						require.Empty(t, stored.Properties)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestTxReads_BulkCreateEdges_FailsOnMissingEndpoint(t *testing.T) {
 	engine := txReadFixture(t)
 	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)

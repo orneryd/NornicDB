@@ -1662,16 +1662,21 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 		batch = make(map[EdgeID]bool, len(edges))
 		noOps = make([]bool, len(edges))
 	}
+	var immediateWrites int
 	for i, edge := range edges {
 		noOp, err := tx.validateNewEdgeLocked(ctx, edge, resolve, batch, minted)
 		if err != nil {
 			return err
 		}
 		noOps[i] = noOp
+		if !noOp && len(edge.Properties) > 0 {
+			immediateWrites++
+		}
 		if batch != nil {
 			batch[edge.ID] = !noOp
 		}
 	}
+	tx.reserveEdgeWrites(immediateWrites)
 	for i, edge := range edges {
 		if noOps[i] {
 			tx.stageHiddenEdgeCreateLocked(edge)

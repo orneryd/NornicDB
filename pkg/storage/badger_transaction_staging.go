@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -84,10 +85,23 @@ func (tx *BadgerTransaction) materializeDeferredEdgeLocked(identifier EdgeID) er
 	return nil
 }
 
+// reserveEdgeWrites anticipates the known shape of a relationship batch.
+// New edges ordinarily add the body, five index entries and two dictionary
+// entries. Cap the reservation and copy only when the existing map is small.
+func (tx *BadgerTransaction) reserveEdgeWrites(edges int) {
+	if edges < 128 || len(tx.pendingWrites) > edges {
+		return
+	}
+	staged := make(map[string][]byte, len(tx.pendingWrites)+8*min(edges, 16*1024))
+	maps.Copy(staged, tx.pendingWrites)
+	tx.pendingWrites = staged
+}
+
 func (tx *BadgerTransaction) materializeDeferredEdgesLocked(ctx context.Context) error {
 	if len(tx.deferredEdgeWrites) == 0 {
 		return nil
 	}
+	tx.reserveEdgeWrites(len(tx.deferredEdgeWrites))
 	for _, operation := range tx.operations {
 		if err := ctx.Err(); err != nil {
 			return err
