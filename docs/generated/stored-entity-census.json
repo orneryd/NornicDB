@@ -373,7 +373,7 @@
     },
     {
       "name": "pkg/storage.managedBadgerDB.rollbackSince",
-      "reason": "undoes a large commit's own batches (every key written after its intent): when the commit fails, under the exclusive commit gate it holds; when the store is opened after a crash interrupted one (recoverInterruptedLargeCommit), before any engine, write-behind buffer or writer exists"
+      "reason": "undoes a large commit's own batches (every key written after its intent): when the commit fails, in its own block of timestamps and while it still holds its entities and the turn of large commits; when the store is opened after a crash interrupted one (recoverInterruptedLargeCommit), before any engine, write-behind buffer or writer exists"
     },
     {
       "name": "pkg/storage.migratePrefixToMsgpack",

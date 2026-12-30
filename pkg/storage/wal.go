@@ -1243,6 +1243,7 @@ func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
 		}
 	}
 
+	runDurableSyncHook("journal")
 	w.totalSyncs.Add(1)
 	w.lastSyncTime.Store(time.Now().UnixNano())
 	return nil
@@ -1267,6 +1268,7 @@ func (w *WAL) syncLocked() error {
 		if err != nil {
 			return fmt.Errorf("wal: sync failed: %w", err)
 		}
+		runDurableSyncHook("journal")
 	}
 
 	w.totalSyncs.Add(1)

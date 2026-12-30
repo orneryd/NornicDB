@@ -203,7 +203,7 @@ func TestLargeCommitFinalBatchSelectionAfterIntentDeleteSpill(t *testing.T) {
 	actions, stopActions := recordFinalScopeActions(t, b)
 	batches, stopBatches := recordFinalScopeBatches(t, b, actions, "test:spill")
 
-	lc, err := b.db.beginLargeCommitContext(ctx)
+	lc, err := b.db.beginLargeCommitContext(ctx, largeCommitOptions{})
 	require.NoError(t, err)
 	w := &batchWriter{txn: lc.openBatch(), to: lc}
 	defer w.discard()
@@ -472,7 +472,7 @@ func TestLargeCommitWithoutScopeProviderStillInvalidatesOnEveryBatch(t *testing.
 
 	actions, stopActions := recordFinalScopeActions(t, b)
 	batches, stopBatches := recordFinalScopeBatches(t, b, actions, finalScopeKeepA())
-	lc, err := b.db.beginLargeCommitContext(ctx)
+	lc, err := b.db.beginLargeCommitContext(ctx, largeCommitOptions{})
 	require.NoError(t, err)
 	require.Nil(t, lc.cacheScope, "the fixture must keep the commit without a scope provider")
 	w := &batchWriter{txn: lc.openBatch(), to: lc}

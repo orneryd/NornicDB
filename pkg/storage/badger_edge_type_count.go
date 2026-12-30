@@ -264,7 +264,7 @@ func (b *BadgerEngine) readNodeLabelsIfPresentInTxn(txn *badger.Txn, id NodeID) 
 }
 
 func (b *BadgerEngine) rebuildEdgeTypeCountsSnapshot(ctx context.Context, snap *edgeTypeCountSnapshot) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		prefixes := [][]byte{edgeTypeCountPrefix(), edgeTypeStartLabelCountPrefix(), edgeTypeEndLabelCountPrefix()}
 		for _, prefix := range prefixes {
 			it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
@@ -794,6 +794,9 @@ func (d *positionalDeltas) addEdge(namespace, edgeType string, startLabels, endL
 func (cw *commitWriter) stagePositionalCounts(d positionalDeltas) error {
 	if len(d) == 0 {
 		return nil
+	}
+	if err := cw.takeLargeTurn(cw.ctx); err != nil {
+		return err
 	}
 	if err := cw.engine.edgeTypeCountWriteMu.LockContext(cw.ctx); err != nil {
 		return err

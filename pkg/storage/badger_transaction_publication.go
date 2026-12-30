@@ -472,9 +472,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// It starts in tx.badgerTx, which carries the transaction's conflict-
 	// tracked reads; when a write does not fit there, the commit becomes a
 	// large commit whose batches stay invisible until the last one is
-	// written (#703). Each new batch becomes tx.badgerTx. Before the commit
-	// turns large it takes the count locks publication needs, ahead of the
-	// exclusive commit gate.
+	// written (#703). Each new batch becomes tx.badgerTx.
 	// Nothing below reads at the transaction's snapshot, so it stops counting
 	// as an active snapshot reader before the commit's writes. A superseded
 	// version is then archived for other readers (mustArchiveForHistory), not
@@ -539,8 +537,8 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if len(operations) > 0 || tx.knowledgeSchemaDirty {
 		schema := engine.GetSchemaForNamespace(namespace)
 		// The constraint metadata is captured before the physical commit
-		// below can turn large and take the commit gate exclusively: late
-		// key derivation then reads only this immutable view.
+		// below can turn large and take the turn of large commits: late key
+		// derivation then reads only this immutable view.
 		constraints, err := capturePublicationConstraintView(ctx, schema)
 		if err != nil {
 			return tx.abortCommitLocked(err)
@@ -578,7 +576,23 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 
 		}
 	}
-	cw.beforeLarge = tx.acquireCommitPublicationLocked
+	// The entity and endpoint authority taken above is held until the end.
+	cw.besideLarge = true
+	// The commit holds the count lock before it is large only when its very last
+	// writes make it so. Nothing of it is counted yet: it can give the lock back.
+	countsTaken := false
+	cw.beforeLarge = func(context.Context) error {
+		countsTaken = tx.commitCountsHeld
+		tx.releaseEdgeTypeCountLockLocked()
+		tx.commitCountsHeld = false
+		return nil
+	}
+	cw.afterLarge = func(ctx context.Context) error {
+		if !countsTaken {
+			return nil
+		}
+		return tx.acquireCommitPublicationLocked(ctx)
+	}
 	cw.onBatch = func(next *badger.Txn) { tx.badgerTx = next }
 	tx.commitW = cw
 	// A schema-dirty commit publishes a schema definition into the namespace
@@ -647,8 +661,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	tx.countersWriter = tx.badgerTx
 
 	// From here to the end of the tail the derived counts this commit
-	// changes stay locked; see acquireCommitPublicationLocked. A large
-	// commit acquired them before its first batch. Taken only after the write, the
+	// changes stay locked; see acquireCommitPublicationLocked. A large commit has
+	// written its other batches by now; a rebuild reads at the published timestamp
+	// and sees none of them. Taken only after the write, the
 	// lock would let a rebuild of the counts run in between: it would count this
 	// commit's relationships, and the commit would add them a second time.
 	if err := tx.acquireCommitPublicationLocked(ctx); err != nil {

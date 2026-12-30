@@ -382,6 +382,11 @@ func TestEveryPublicationReportsBeforeItIsVisible(t *testing.T) {
 				held = publication.written(engine) && waiting()
 			}
 			require.True(t, held, "written, and the report waits")
+			if !publication.physical {
+				// A large commit makes the names of new properties durable before, in a
+				// commit of their own.
+				before = engine.db.oracle.published.Load()
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			meanwhile, err := OpenEntityReadSnapshot(ctx, database, false)
@@ -479,9 +484,8 @@ func TestNodePresenceAcrossARestore(t *testing.T) {
 func TestEveryPublicationReportsItsNodes(t *testing.T) {
 	elsewhere := map[string]string{
 		"managedBadgerDB.commitDurableWrite":      "the physical write all of them share",
-		"managedBadgerDB.beginLargeCommitContext": "writes the intent record, no node",
-		"largeCommit.commitBatch":                 "is not published before largeCommit.finish, which reports the whole commit",
-		"restoreBatches.commitBatch":              "restores the state before a commit no view has seen",
+		"largeCommit.write":                             "writes the intent record, the batches and the rollback; nothing is published before largeCommit.finish, which reports the whole commit",
+		"managedBadgerDB.recoverInterruptedLargeCommit": "restores the state before a commit no view has seen",
 	}
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)

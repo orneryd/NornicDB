@@ -386,17 +386,11 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 	return nil
 }
 
-// persistReplayTxnCounters makes one generation's property-key tokens
-// durable through the generation's commit writer: through the large commit
-// once it has turned large (the flusher holds the commit gate exclusively
-// and must not re-enter it), and through ordinary commits otherwise,
-// mirroring the sync commit path's finish.
+// persistReplayTxnCounters makes one generation's property-key tokens durable
+// in ordinary commits of their own, as the sync commit path does
+// (commitWriter.commitTokens).
 func (b *BadgerEngine) persistReplayTxnCounters(cw *commitWriter, drain propKeyTxnDrain) error {
-	var to batchTarget = b.db
-	if cw.large != nil {
-		to = cw.large
-	}
-	return b.propKeyDict.persistTxnCounters(cw.ctx, to, drain)
+	return b.propKeyDict.persistTxnCounters(cw.ctx, b.db, drain)
 }
 
 // replayWriteBehind replays one drained generation into Badger. It marks
@@ -448,6 +442,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 	// writer, token persistence and required post-durable count tail.
 	accepted := context.Background()
 	cw := b.newCommitWriter(accepted, b.db, txn)
+	defer cw.releaseLargeTurn()
 	// A recovered commit without a version reserves one in this writer; it
 	// is published with the replay, or abandoned with it.
 	defer b.mvccReservations.publishTxn(txn)
@@ -508,6 +503,8 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 		if countsHeld {
 			return
 		}
+		// accepted never ends, so the turn is always taken.
+		_ = cw.takeLargeTurn(accepted)
 		if holdLabel {
 			b.labelCountWriteMu.Lock()
 		}
@@ -531,10 +528,9 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 	}()
 	abort := func(err error) error {
 		// Mirror the sync commit's abort: if the generation's writes turned
-		// the commit large, beginLargeCommit holds the commit gate
-		// exclusively and lc.abort rolls the batches back and releases it.
-		// Leaking the gate here would park every later commit (shared and
-		// exclusive) forever. The open batch belongs to the writer and is
+		// the commit large, it has the turn of large commits, and lc.abort
+		// rolls the batches back and gives it back. Leaking the turn here
+		// would park every later large commit forever. The open batch belongs to the writer and is
 		// discarded without committing.
 		// Entries the replay resolved stay pending (discardTxnCounters).
 		b.idDict.discardTxnCounters(cw.txn)
@@ -566,7 +562,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 	}
 
 	// Capture constraint metadata before any write can promote the physical
-	// writer to the exclusive commit gate. Recovered operation images are
+	// writer to a large commit. Recovered operation images are
 	// hydrated below; their late key derivation reads only these snapshots.
 	schemas := make(map[string]*SchemaManager, 1)
 	constraints := make(map[string]*publicationConstraintView, 1)
@@ -622,11 +618,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 			}
 		}
 		// Property-key tokens persist out-of-transaction, exactly as the
-		// normal commit path does (they never enter the user txn). When
-		// the generation has turned into a large commit the flusher holds
-		// the commit gate exclusively, so the token batches must ride the
-		// large commit: a db-targeted writer would re-enter the gate's
-		// RLock and deadlock against this goroutine's own Lock.
+		// normal commit path does (they never enter the user txn).
 		if err := b.persistReplayTxnCounters(cw, c.propKeyDrain); err != nil {
 			return abort(err)
 		}
@@ -872,7 +864,7 @@ func (b *BadgerEngine) applyWriteBehindCountDeltasLocked(ctx context.Context, la
 	if len(label) == 0 && len(edgeType) == 0 && len(edgeTypeLabel) == 0 {
 		return nil
 	}
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		for key, delta := range label {
 			if err := b.adjustLabelCountInTxn(txn, key.namespace, key.label, delta); err != nil {
 				return err

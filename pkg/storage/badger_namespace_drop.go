@@ -83,14 +83,16 @@ const (
 )
 
 // transitionPending is the only pending-map/count writer. Its caller owns the
-// destructive lifecycle; installation/replacement additionally hold commitGate.
+// destructive lifecycle; installation/replacement additionally hold the store (lockStore).
 func (b *BadgerEngine) transitionPending(action namespaceDropTransition, namespace string, intents []*namespaceDropIntent) {
 	drops := &b.prefixDrops
 	// Installation/replacement owns the physical cut against all metadata and
 	// entity writers; every caller already owns destructive lifecycle admission.
 	if action == namespaceDropInstall || action == namespaceDropReplace {
-		b.db.commitGate.Lock()
-		defer b.db.commitGate.Unlock()
+		// The background context never ends, so the lock is always taken.
+		if unlock, err := b.db.lockStore(context.Background()); err == nil {
+			defer unlock()
+		}
 	}
 	drops.mu.Lock()
 	defer drops.mu.Unlock()

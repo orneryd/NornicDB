@@ -604,7 +604,7 @@ func (d *idDictionary) persistCounters(db badgerKV, nodeMax, edgeMax uint64) {
 	}
 	update := db.Update
 	if managed, ok := db.(*managedBadgerDB); ok {
-		update = managed.updateMetadata
+		update = managed.updateCounters
 	}
 	_ = update(func(txn *badger.Txn) error {
 		if nodeMax > 0 {

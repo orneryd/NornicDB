@@ -27,7 +27,9 @@ func TestDirectPositionalCountsJoinAtPublication(t *testing.T) {
 	}
 	waiting := make(chan struct{}, len(edges))
 	t.Cleanup(setAdmissionWaitObserver(func(owner any, _ context.Context) {
-		if owner == &b.edgeTypeCountWriteMu {
+		// The first one waits for the count lock and holds the turn of large
+		// commits, which it takes before; the others wait for that turn.
+		if owner == &b.edgeTypeCountWriteMu || owner == &b.db.largeTurn {
 			select {
 			case waiting <- struct{}{}:
 			default:
