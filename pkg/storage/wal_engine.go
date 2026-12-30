@@ -438,6 +438,7 @@ func (w *WALEngine) CreateRecoveryBaseline(ctx context.Context, snapshotDir stri
 	if err := os.MkdirAll(snapshotDir, 0755); err != nil {
 		return fmt.Errorf("wal: create recovery baseline directory: %w", err)
 	}
+	defer BeginStartStep(w.logger(), "writing a recovery snapshot of the store", nil, "folder", snapshotDir).End()
 	return w.createSnapshotAndCompactAt(ctx, saveCompactionSnapshot, snapshotDir, true)
 }
 

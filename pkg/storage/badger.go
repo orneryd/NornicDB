@@ -1178,7 +1178,13 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		badgerOpts = badgerOpts.WithCompression(badgeroptions.NornicColumnar).
 			WithColumnarValueLayout(experimentalColumnLayout)
 	}
+	stepLog := storageLog
+	if opts.InMemory {
+		stepLog = nil // there is nothing to read
+	}
+	step := BeginStartStep(stepLog, "opening the store and checking its files", nil, storeFileSize(opts.DataDir, ".sst", ".vlog")...)
 	db, err := openManagedBadger(badgerOpts)
+	step.End()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open BadgerDB: %w", err)
 	}
@@ -1258,7 +1264,10 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.idDict = newIDDictionary()
 	engine.idDict.setFreelistTTL(opts.EngineOptions.IDFreelistTTL)
 	engine.lockWait = opts.EngineOptions.LockWait
-	if err := engine.idDict.loadFromBadger(db); err != nil {
+	step = BeginStartStep(stepLog, "loading the IDs", nil, "store", opts.DataDir)
+	err = engine.idDict.loadFromBadger(db)
+	step.End()
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to load id dictionary: %w", err)
 	}

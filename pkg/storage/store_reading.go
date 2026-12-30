@@ -45,6 +45,10 @@ type storeReading struct {
 	nodes, edges storedCounts
 	versions     map[string]*namespaceVersions
 	damage       *relationshipDamage
+
+	// How far the reading is, for the log.
+	reads       atomic.Pointer[string]
+	parts, done atomic.Int64
 }
 
 type loadedSchema struct {
@@ -135,6 +139,12 @@ func (b *BadgerEngine) readStore(ctx context.Context, schemas []loadedSchema, re
 		}
 		r.relationships.declare(loaded)
 	}
+	stepLog := b.log
+	if b.inMemory {
+		stepLog = nil
+	}
+	step := BeginStartStep(stepLog, "reading the stored nodes and relationships", r.progress, "store", b.dataDir, "readers", readers.mostReaders())
+	defer step.End()
 	err := b.db.viewHeld(func(txn *badger.Txn) error {
 		r.readTs, r.tables = txn.ReadTs(), b.db.Tables()
 		if err := r.readNodes(ctx); err != nil {
@@ -154,6 +164,14 @@ func (b *BadgerEngine) readStore(ctx context.Context, schemas []loadedSchema, re
 		}
 	}
 	return r, nil
+}
+
+func (r *storeReading) progress() []any {
+	what := r.reads.Load()
+	if what == nil {
+		return nil
+	}
+	return []any{"reading", *what, "parts_done", r.done.Load(), "parts", r.parts.Load()}
 }
 
 // publish hands the counts, the versions and the relationship indexes to the engine.
@@ -873,7 +891,11 @@ var storeReadingPartHook atomic.Pointer[func(what string, part int)]
 // readInOrderOf is readInOrder for parts of the store's keys. Every reader has a
 // transaction of its own at the time of the reading.
 func readInOrderOf[T any](ctx context.Context, r *storeReading, what string, parts []storedKeyPart, read func(ctx context.Context, txn *badger.Txn, part storedKeyPart, out *partOutput[T]) error, apply func(part int, chunk T) error) error {
+	r.done.Store(0)
+	r.parts.Store(int64(len(parts)))
+	r.reads.Store(&what)
 	return readInOrder(ctx, r.readers, len(parts), func(ctx context.Context, part int, out *partOutput[T]) error {
+		defer r.done.Add(1)
 		if hook := storeReadingPartHook.Load(); hook != nil {
 			(*hook)(what, part)
 		}
