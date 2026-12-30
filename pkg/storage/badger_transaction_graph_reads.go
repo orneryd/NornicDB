@@ -99,6 +99,12 @@ func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context
 		return tx.getNodeFromBadgerSnapshotProjectedLocked(nodeID, projection.properties)
 	}
 	node, err := readEntityAtWithView(ctx, tx.engine, nodeID, tx.readTS, projection, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeProjectedAtInTxn)
+	if err == nil && node != nil && len(projection.properties) != 0 && !tx.engine.writeBehindEnabled() {
+		// Reuse the pinned labels for relationship validation. The cache
+		// owns a copy. Keep this admission on direct writes, where it
+		// avoids rereads without adding pressure to buffered ingestion.
+		tx.cacheCommittedNodeLabelsLocked(node)
+	}
 	if err == ErrNotVisibleAtSnapshot {
 		if tx.readsLiveWriteBehindLocked() {
 			if fresh, freshErr := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility); freshErr == nil {
