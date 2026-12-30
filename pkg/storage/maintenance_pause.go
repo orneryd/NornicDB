@@ -8,6 +8,7 @@ const (
 	pausePendingMarkers      = "pending-markers"       // a write of pending markers read its nodes, before its commit
 	pauseTemporalRebuildNode = "temporal-rebuild-node" // the temporal rebuild read a node, before indexing it
 	pauseIDRepairRestore     = "id-repair-restore"     // the ID repair identified an entity, before restoring it
+	pauseHeadRepair          = "head-repair"           // the repair of version heads has a batch, before looking at it
 )
 
 // maintenancePauseHook lets storage tests stop a maintenance pass at a named

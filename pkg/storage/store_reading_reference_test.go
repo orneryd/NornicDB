@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/stretchr/testify/require"
@@ -272,6 +274,193 @@ func (b *BadgerEngine) referenceRelationshipIndex(t testing.TB, key relationship
 
 // rebuildUniqueConstraintValues fills the indexes of one schema by the reading of the store.
 func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *SchemaManager) error {
-	_, err := b.readStore(b.work.Context(), []loadedSchema{{namespace: namespace, schema: sm}}, storeReaders())
+	_, err := b.readStore(b.work.Context(), []loadedSchema{{namespace: namespace, schema: sm}}, storeReaders(), storeChecks{})
 	return err
+}
+
+// referenceLabelCounts counts the labels of the nodes as an opening after a kill did.
+func (b *BadgerEngine) referenceLabelCounts(t testing.TB) map[string]int64 {
+	t.Helper()
+	counts := make(map[string]int64)
+	require.NoError(t, b.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixNode}))
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			nodeID := NodeID(it.Item().KeyCopy(nil)[1:])
+			namespace, _, ok := ParseDatabasePrefix(string(nodeID))
+			if !ok {
+				continue
+			}
+			if err := it.Item().Value(func(body []byte) error {
+				labels, err := decodeStoredNodeLabels(body)
+				for _, label := range uniqueLabels(labels) {
+					counts[namespace+"\x00"+label]++
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	return counts
+}
+
+// referenceTypeCounts counts the relationships as an opening after a kill did.
+func (b *BadgerEngine) referenceTypeCounts(t testing.TB) *edgeTypeCountSnapshot {
+	t.Helper()
+	counts := newEdgeTypeCountSnapshot()
+	require.NoError(t, b.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixEdge}))
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			id := EdgeID(it.Item().KeyCopy(nil)[1:])
+			namespace, _, ok := ParseDatabasePrefix(string(id))
+			if !ok {
+				continue
+			}
+			if err := it.Item().Value(func(body []byte) error {
+				edge, err := b.decodeEdgeBodyWithID(txn, namespace, body, id)
+				if err != nil || edge.Type == "" {
+					return nil // not counted
+				}
+				counts.types[namespaceEdgeType{namespace: namespace, edgeType: edge.Type}]++
+				for _, end := range []struct {
+					id     NodeID
+					counts map[namespaceEdgeTypeLabel]int64
+				}{{edge.StartNode, counts.startLabels}, {edge.EndNode, counts.endLabels}} {
+					labels, err := b.readNodeLabelsIfPresentInTxn(txn, end.id)
+					if err != nil {
+						return err
+					}
+					for _, label := range uniqueLabels(labels) {
+						end.counts[namespaceEdgeTypeLabel{namespace: namespace, label: label, edgeType: edge.Type}]++
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	return counts
+}
+
+// referenceRebuildHeads does what every start after a kill did: it takes all heads away,
+// writes one for everything that has version records, that of the newest one, and gives
+// everything stored that then has none, or a deleted one, a new version.
+func (b *BadgerEngine) referenceRebuildHeads(t testing.TB) error {
+	t.Helper()
+	ctx := context.Background()
+	for kind := range headKinds {
+		if err := b.clearBadgerPrefix(ctx, kind.heads()); err != nil {
+			return err
+		}
+	}
+	type rebuilt struct {
+		id   string
+		head MVCCHead
+	}
+	for kind := range headKinds {
+		var heads []rebuilt
+		if err := b.db.View(func(txn *badger.Txn) error {
+			it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{kind.records()}))
+			defer it.Close()
+			for it.Rewind(); it.Valid(); it.Next() {
+				key := it.Item().KeyCopy(nil)
+				id, known, err := kind.recordID(b, key)
+				if err != nil {
+					return err
+				}
+				if !known {
+					continue
+				}
+				version, err := extractMVCCVersionFromKey(key)
+				if err != nil {
+					return err
+				}
+				record, err := kind.newest(b, txn, id, false, key)
+				if err != nil {
+					return err
+				}
+				if n := len(heads); n > 0 && heads[n-1].id == id {
+					heads[n-1].head.Version, heads[n-1].head.Tombstoned = version, record.deleted
+					continue
+				}
+				heads = append(heads, rebuilt{id, MVCCHead{Version: version, Tombstoned: record.deleted, FloorVersion: version}})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		write := func(id string, head MVCCHead) error {
+			return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+				key, err := kind.headKey(b, txn, id)
+				if err != nil {
+					return err
+				}
+				encoded, err := encodeMVCCHead(head)
+				if err != nil {
+					return err
+				}
+				return txn.Set(key, encoded)
+			})
+		}
+		written := make(map[string]MVCCHead)
+		for _, rebuilt := range heads {
+			if err := write(rebuilt.id, rebuilt.head); err != nil {
+				return err
+			}
+			written[rebuilt.id] = rebuilt.head
+		}
+		type stored struct {
+			id string
+			at time.Time
+		}
+		var bodies []stored
+		if err := b.db.View(func(txn *badger.Txn) error {
+			it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{kind.bodies()}))
+			defer it.Close()
+			for it.Rewind(); it.Valid(); it.Next() {
+				id := string(it.Item().KeyCopy(nil)[1:])
+				at, err := kind.lastChanged(b, txn, id, it.Item())
+				if err != nil {
+					return err
+				}
+				if at.IsZero() {
+					at = time.Now()
+				}
+				bodies = append(bodies, stored{id, at})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, body := range bodies {
+			head, some := written[body.id]
+			if some && !head.Tombstoned {
+				continue
+			}
+			if err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+				version, err := b.allocateHistoricalMVCCVersion(ctx, txn, namespaceForNodeID(NodeID(body.id)), body.at)
+				if err != nil {
+					return err
+				}
+				next := MVCCHead{Version: version, FloorVersion: head.FloorVersion}
+				key, err := kind.headKey(b, txn, body.id)
+				if err != nil {
+					return err
+				}
+				encoded, err := encodeMVCCHead(next)
+				if err != nil {
+					return err
+				}
+				return txn.Set(key, encoded)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

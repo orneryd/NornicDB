@@ -302,10 +302,14 @@ func (b *BadgerEngine) completeRecoveredCounts(ctx context.Context, recoveryErr 
 	// observe committed entities without their counts.
 	// Completed batches remain durable if a later record fails. Repair their
 	// counts as well, while preserving the original recovery failure.
-	if countErr := b.ensureLabelCounts(ctx); countErr != nil {
+	read, readErr := b.checkStore(ctx, storeChecks{labels: true, types: true})
+	if readErr != nil {
+		return errors.Join(recoveryErr, fmt.Errorf("wal: recount after recovery: %w", readErr))
+	}
+	if countErr := b.ensureStartupLabelCounts(ctx, false, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild label counts after recovery: %w", countErr))
 	}
-	if countErr := b.ensureEdgeTypeCounts(ctx); countErr != nil {
+	if countErr := b.ensureEdgeTypeCountsOnOpen(ctx, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild edge-type counts after recovery: %w", countErr))
 	}
 	return recoveryErr

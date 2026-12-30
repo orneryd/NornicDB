@@ -15,8 +15,14 @@ import (
 //   - schema load errors fail fast (instead of silently disabling constraints)
 //   - NamespacedEngine.GetSchema() can be error-free while still returning the correct schema
 func (b *BadgerEngine) loadPersistedSchemas() error {
+	_, err := b.loadPersistedSchemasAndCheck(storeChecks{})
+	return err
+}
+
+// loadPersistedSchemasAndCheck also returns the reading, with what the checks have found.
+func (b *BadgerEngine) loadPersistedSchemasAndCheck(checks storeChecks) (*storeReading, error) {
 	if err := b.ensureOpen(false); err != nil {
-		return err
+		return nil, err
 	}
 
 	b.resetRelationshipUniqueIndexes()
@@ -65,16 +71,16 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 		}
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Derived values are read from the stored nodes and relationships before the engine
 	// serves queries. This keeps CreateNode() fast (in-memory uniqueness checks), ensures
 	// constraints enforce correctly immediately after restart, and spares the first lookup
 	// by a relationship index a type-wide scan.
-	reading, err := b.readStore(b.work.Context(), loadedSchemas, storeReaders())
+	reading, err := b.readStore(b.work.Context(), loadedSchemas, storeReaders(), checks)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	loadedMap := make(map[string]*SchemaManager, len(loadedSchemas))
 	for _, ls := range loadedSchemas {
@@ -82,7 +88,7 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 	}
 	b.transitionNamespaceSchema("", schemaNamespaceReplace, loadedMap)
 	reading.publish()
-	return nil
+	return reading, nil
 }
 
 func parseSchemaNamespaceFromKey(key []byte) (string, bool) {

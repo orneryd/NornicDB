@@ -1325,6 +1325,23 @@ func setEdgeEntryInTxn(txn kvWriter, id EdgeID, num uint64) error {
 	return txn.Set(append([]byte{prefixIDDictEdgeReverse}, numBytes[:]...), []byte(id))
 }
 
+// numberRanges returns the highest numbers of nodes and relationships, for lists that have
+// a place for each. One wrong number in a damaged store must not decide how much memory
+// they take, so a range is limited by how many names there are.
+func (d *idDictionary) numberRanges() (nodes, edges uint64) {
+	return min(d.nextNode.Load(), numberRangeLimit(&d.nodes)), min(d.nextEdge.Load(), numberRangeLimit(&d.edges))
+}
+
+func numberRangeLimit[ID ~string](shards *[nodeDictShards]idDictShard[ID]) uint64 {
+	names := uint64(0)
+	for i := range shards {
+		shards[i].mu.RLock()
+		names += uint64(len(shards[i].forward))
+		shards[i].mu.RUnlock()
+	}
+	return 1<<20 + 16*names
+}
+
 // CounterUsage returns the current node/edge counters. Metrics consumers
 // and tests use this to observe how far the monotonic counter has
 // advanced. Values here don't decrease even as numIDs cycle via the

@@ -236,7 +236,8 @@ func persistDerivedAfterStorageBoundary(ctx context.Context, engine storage.Engi
 }
 
 // prepareDerivedIndexes consumes the one-use clean-shutdown marker before
-// traffic can start. Missing or invalid state conservatively rebuilds.
+// traffic can start. After any other stop, the temporal indexes are built again where a
+// temporal constraint exists, and the MVCC heads that are wrong are repaired.
 func prepareDerivedIndexes(ctx context.Context, engine storage.Engine) bool {
 	if state, ok := engine.(storage.StartupMaintenanceStateEngine); ok {
 		clean, err := state.ConsumeCleanShutdownMarker(ctx)
@@ -250,16 +251,16 @@ func prepareDerivedIndexes(ctx context.Context, engine storage.Engine) bool {
 
 	healthy := true
 	if maint, ok := engine.(storage.TemporalMaintenanceEngine); ok {
-		log.Printf("🕰️ Rebuilding temporal indexes before serving traffic...")
+		log.Printf("🕰️ The last stop was not a clean shutdown; rebuilding the temporal indexes of temporal constraints before serving traffic...")
 		if err := maint.RebuildTemporalIndexes(ctx); err != nil && !errors.Is(err, storage.ErrNotImplemented) {
 			log.Printf("⚠️  Temporal index rebuild failed: %v", err)
 			healthy = false
 		}
 	}
 	if maint, ok := engine.(storage.MVCCMaintenanceEngine); ok {
-		log.Printf("🧾 Rebuilding MVCC heads before serving traffic...")
+		log.Printf("🧾 Checking MVCC heads before serving traffic...")
 		if err := maint.RebuildMVCCHeads(ctx); err != nil && !errors.Is(err, storage.ErrNotImplemented) {
-			log.Printf("⚠️  MVCC head rebuild failed: %v", err)
+			log.Printf("⚠️  MVCC head check failed: %v", err)
 			healthy = false
 		}
 	}

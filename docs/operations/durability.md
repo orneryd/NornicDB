@@ -80,7 +80,7 @@ The formats retain typed recovery payloads and completion markers. Authenticatio
 
 1. Startup validates WAL format before opening or migrating storage. Supported historical formats require an authorized storage upgrade; unknown future formats fail validation.
 2. With usable Badger storage, startup replays accepted semantic transactions and buffered commits before traffic. Persisted transaction identities prevent already applied commands from being applied as new writes.
-3. A valid one-use clean-shutdown marker permits reuse of temporal indexes and MVCC heads. It is consumed before service resumes. An unclean start uses conservative reconstruction.
+3. A valid one-use clean-shutdown marker permits reuse of label and relationship counts and temporal indexes. It is consumed before service resumes. Every start reads the stored nodes and relationships once. In the same reading it compares each MVCC head with what is stored and with the version records from the head's own version on. Of older records it passes over the keys of at most 128 for each node or relationship and then goes to the place directly; what they contain is not decoded. After an unclean stop it also compares the counts and the label index. Only what is wrong is written again: a store without damage keeps every version number. Temporal indexes are built again after an unclean stop, in databases that have a temporal constraint.
 4. A qualifying Badger corruption/open failure can trigger reconstruction from a valid snapshot and subsequent WAL entries, or sufficient WAL-only history. This is separate from ordinary accepted-commit replay.
 5. Search services load compatible checkpoints or rebuild indexes. Graph recovery does not imply semantic search is warm.
 

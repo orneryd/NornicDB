@@ -414,7 +414,7 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemas": {
+  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemasAndCheck": {
     "read_domain": "schema",
     "contract": "Engine startup and native restore read persisted schemas through the sole version-aware schema codec.",
     "calls": {

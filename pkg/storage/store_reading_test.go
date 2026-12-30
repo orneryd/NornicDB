@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/dgraph-io/badger/v4"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
@@ -174,6 +176,7 @@ func TestStoreReadingFindsWhatThePassesFound(t *testing.T) {
 			reference := s.schemas(t)
 			nodes, edges, err := s.referenceCounts()
 			require.NoError(t, err)
+			labels, types := s.referenceLabelCounts(t), s.referenceTypeCounts(t)
 			for _, loaded := range reference {
 				require.NoError(t, s.referenceUniqueValues(loaded.namespace, loaded.schema))
 			}
@@ -181,7 +184,7 @@ func TestStoreReadingFindsWhatThePassesFound(t *testing.T) {
 				previous := runtime.GOMAXPROCS(readers)
 				pool := newStoreReaderPool(readers, storeReadingBytes)
 				loaded := s.schemas(t)
-				r, err := s.readStore(t.Context(), loaded, pool)
+				r, err := s.readStore(t.Context(), loaded, pool, storeChecks{labels: true, labelIndex: true, types: true, heads: true})
 				runtime.GOMAXPROCS(previous)
 				require.NoError(t, err)
 				if tc.parts && readers > 1 {
@@ -189,6 +192,11 @@ func TestStoreReadingFindsWhatThePassesFound(t *testing.T) {
 				}
 				require.Equal(t, nodes, r.nodes)
 				require.Equal(t, edges, r.edges)
+				require.Nil(t, r.labels.fault)
+				require.Equal(t, labels, r.labels.counts)
+				require.Equal(t, r.labels.labels, r.labels.entries)
+				require.Equal(t, types, r.types)
+				require.Empty(t, wrongHeads(t, s.BadgerEngine, r.heads))
 				for i, want := range reference {
 					for name, idx := range want.schema.compositeIndexes {
 						require.Equal(t, readingTestIndexOf(idx), readingTestIndexOf(loaded[i].schema.compositeIndexes[name]), "%s in %s with %d readers", name, want.namespace, readers)
@@ -252,7 +260,7 @@ func TestStoreReadingRefusesDamageAsThePassesDid(t *testing.T) {
 	previous := runtime.GOMAXPROCS(8)
 	defer runtime.GOMAXPROCS(previous)
 	read := func(ctx context.Context, pool *storeReaderPool) error {
-		_, err := s.readStore(ctx, s.schemas(t), pool)
+		_, err := s.readStore(ctx, s.schemas(t), pool, storeChecks{})
 		require.Zero(t, pool.bytes)
 		require.Zero(t, pool.readers)
 		return err
@@ -492,7 +500,7 @@ func TestStoreReadingHoldsItsMemoryWithLargeRecords(t *testing.T) {
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddPropertyIndex("by_key", "Big", []string{"key"}))
 	pool := newStoreReaderPool(8, storeReadingBytes)
-	r, err := b.readStore(t.Context(), []loadedSchema{{namespace: "big", schema: sm}}, pool)
+	r, err := b.readStore(t.Context(), []loadedSchema{{namespace: "big", schema: sm}}, pool, storeChecks{})
 	require.NoError(t, err)
 	require.EqualValues(t, 40, r.nodes.total)
 	require.GreaterOrEqual(t, pool.peak, int64(size))
@@ -538,6 +546,77 @@ func liveBytes(function string) (live int64) {
 	return live
 }
 
+// What a reader counts by the name of a database, by labels or by a relationship type has one
+// copy of each name, which the reading owns. Nothing of an ID or a record stays in memory
+// with it, however long that is.
+func TestCountsKeepNothingOfTheRecords(t *testing.T) {
+	const records, size = 4000, 16 << 10
+	b := startKilledTestStore(t, t.TempDir(), 0)
+	profileEveryAllocation(t)
+	reading := func() *storeReading {
+		r := &storeReading{b: b, checks: storeChecks{labels: true, types: true}, types: newEdgeTypeCountSnapshot()}
+		r.nodes.namespaces, r.labels.counts = make(map[string]int64), make(map[string]int64)
+		r.labelSets = newLabelSets(records, &r.names)
+		return r
+	}
+	long := strings.Repeat("x", size)
+
+	t.Run("IDs", func(t *testing.T) {
+		r := reading()
+		counter, check := storedKeyCounter{r: r, into: &r.nodes}, r.newNodeCheck()
+		for i := range records {
+			key := nodeKey(NodeID(fmt.Sprintf("a:%s%d", long, i)))
+			counter.count(key)
+			check.id = NodeID(key[1:])
+			database, named := counter.database(key)
+			require.True(t, named)
+			check.labelled(database, []string{fmt.Sprint("L", i)}, nil)
+		}
+		held := liveBytes(".TestCountsKeepNothingOfTheRecords")
+		require.Len(t, check.counts, records)
+		database := r.names.own("a:")
+		for counted := range check.counts {
+			require.Same(t, unsafe.StringData(database), unsafe.StringData(counted.namespace))
+		}
+		t.Logf("held %d KiB of %d MiB", held>>10, records*size>>20)
+		require.Greater(t, held, int64(records*20), "it was measured")
+		require.Less(t, held, int64(4<<20))
+		counter.settle()
+		check.settle()
+		require.Equal(t, map[string]int64{"a:": records}, r.nodes.namespaces)
+		require.Len(t, r.labels.counts, records)
+		runtime.KeepAlive(r)
+	})
+	t.Run("relationship types", func(t *testing.T) {
+		r := reading()
+		check := r.newRelationshipCheck(nil)
+		for i := range records {
+			r.labelSets.put(uint64(i), check.labels.set([]string{fmt.Sprint("L", i%500)}))
+		}
+		for i := range records {
+			edge := &Edge{ID: EdgeID(fmt.Sprintf("a:%s%d", long, i)), StartNode: "a:s", EndNode: "a:e", Type: fmt.Sprint("T", i%2, long)}
+			var body [adjacentHeaderFixedWidth]byte
+			binary.BigEndian.PutUint64(body[2:], uint64(i))
+			binary.BigEndian.PutUint64(body[10:], uint64(i))
+			start, end := compactEdgeEndpoints(body[:])
+			require.EqualValues(t, i, start)
+			require.EqualValues(t, i, end)
+			require.NoError(t, check.count("a", edge, body[:]))
+		}
+		held := liveBytes(".TestCountsKeepNothingOfTheRecords")
+		require.Len(t, check.counts, 2+2*500)
+		for counted := range check.counts {
+			require.Same(t, unsafe.StringData(r.names.own(counted.edgeType)), unsafe.StringData(counted.edgeType))
+		}
+		t.Logf("held %d KiB of %d MiB", held>>10, records*size>>20)
+		require.Greater(t, held, int64(2*size), "it was measured")
+		require.Less(t, held, int64(1<<20))
+		check.settle()
+		require.Len(t, r.types.types, 2)
+		runtime.KeepAlive(r)
+	})
+}
+
 // While the first part has not been put in, everything that the others have read is held.
 // It must not take more than the pool has given out, measured in the heap and not by its
 // own count: IDs, values and lists of an index. What is only counted takes no room there, and
@@ -562,8 +641,33 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 		what   string // is read while the first part of it stands still
 		fill   func(t *testing.T, b *BadgerEngine)
 		schema func(t *testing.T) []loadedSchema
+		checks storeChecks
 		most   int64
 	}{
+		// What is only counted takes no part in the limit: it must keep nothing of the records.
+		{"long IDs, counted", "nodes", func(t *testing.T, b *BadgerEngine) {
+			for from := 0; from < 3000; from += 250 {
+				var made []*Node
+				for i := from; i < from+250; i++ {
+					made = append(made, &Node{ID: NodeID(fmt.Sprintf("a:%06d %s", i, veryLong)), Labels: []string{fmt.Sprint("L", i)}})
+				}
+				require.NoError(t, b.BulkCreateNodes(t.Context(), made))
+			}
+		}, nil, storeChecks{labels: true, heads: true}, 4 << 20},
+		{"long relationship types, counted", "relationships", func(t *testing.T, b *BadgerEngine) {
+			var made []*Node
+			for i := range 1500 {
+				made = append(made, &Node{ID: NodeID(fmt.Sprintf("a:n%d", i)), Labels: []string{fmt.Sprint("L", i)}})
+			}
+			require.NoError(t, b.BulkCreateNodes(t.Context(), made))
+			for from := 0; from < 3000; from += 100 {
+				var edges []*Edge
+				for i := from; i < from+100; i++ {
+					edges = append(edges, &Edge{ID: EdgeID(fmt.Sprintf("a:%06d %s", i, veryLong[:2000])), StartNode: made[i%1500].ID, EndNode: made[i*7%1500].ID, Type: fmt.Sprint("T", i%4, veryLong[:5000])})
+				}
+				require.NoError(t, b.BulkCreateEdges(t.Context(), edges))
+			}
+		}, nil, storeChecks{labels: true, types: true, heads: true}, 4 << 20},
 		{"long IDs, of an index", "nodes", func(t *testing.T, b *BadgerEngine) {
 			for from := 0; from < 3000; from += 250 {
 				var made []*Node
@@ -572,7 +676,7 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 				}
 				require.NoError(t, b.BulkCreateNodes(t.Context(), made))
 			}
-		}, index("n"), queued},
+		}, index("n"), storeChecks{labels: true}, queued},
 		{"many databases", "nodes", func(t *testing.T, b *BadgerEngine) {
 			wb := b.db.NewWriteBatch(t.Context())
 			defer wb.Cancel()
@@ -580,7 +684,7 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 				require.NoError(t, wb.Set(nodeKey(NodeID(fmt.Sprintf("database%06d:n", i))), []byte(long)))
 			}
 			require.NoError(t, wb.Flush())
-		}, nil, 200_000 * 300}, // that is the result: each name once, and its count
+		}, nil, storeChecks{}, 200_000 * 300}, // that is the result: each name once, and its count
 		{"lists, of an index", "nodes", func(t *testing.T, b *BadgerEngine) {
 			for from := 0; from < 40_000; from += 2000 {
 				var made []*Node
@@ -589,7 +693,7 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 				}
 				require.NoError(t, b.BulkCreateNodes(t.Context(), made))
 			}
-		}, index("list", "when"), queued},
+		}, index("list", "when"), storeChecks{}, queued},
 		{"values of an index", "nodes", func(t *testing.T, b *BadgerEngine) {
 			for from := 0; from < 80_000; from += 2000 {
 				var made []*Node
@@ -604,7 +708,7 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 			require.NoError(t, sm.AddPropertyIndex("n", "L", []string{"n"}))
 			require.NoError(t, sm.AddCompositeIndex("both", "L", []string{"n", "text"}))
 			return []loadedSchema{{namespace: "a", schema: sm}}
-		}, queued},
+		}, storeChecks{labels: true}, queued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -621,7 +725,7 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 			}
 			pool := newStoreReaderPool(4, limit)
 			loaded := schemas()
-			var held, counted int64
+			var held, counted, parts int64
 			hook := func(what string, part int) {
 				if what != tc.what || part != 0 {
 					return
@@ -644,9 +748,11 @@ func TestStoreReadingHoldsNoMoreThanItCounts(t *testing.T) {
 			profileEveryAllocation(t)
 			storeReadingPartHook.Store(&hook)
 			defer storeReadingPartHook.Store(nil)
-			_, err := b.readStore(t.Context(), loaded, pool)
+			r, err := b.readStore(t.Context(), loaded, pool, tc.checks)
 			require.NoError(t, err)
-			t.Logf("held %d KiB, counted %d KiB, limit %d KiB", held>>10, counted>>10, int64(limit)>>10)
+			parts = r.parts.Load()
+			t.Logf("held %d KiB, counted %d KiB, limit %d KiB, %d parts", held>>10, counted>>10, int64(limit)>>10, parts)
+			require.Greater(t, parts, int64(1))
 			if tc.most == queued {
 				require.Greater(t, counted, int64(limit)/2, "the others have run into the limit")
 				require.Greater(t, held, counted/2, "what they hold was measured")

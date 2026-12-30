@@ -176,6 +176,11 @@ func decodeEdgeCompactHeaderInto(data []byte, expectedFormat byte, edge *Edge) (
 
 var errEdgeFormatMismatch = fmt.Errorf("compact edge: format byte mismatch")
 
+// compactEdgeEndpoints are the numbers of the two nodes of a body that has been decoded.
+func compactEdgeEndpoints(data []byte) (start, end uint64) {
+	return binary.BigEndian.Uint64(data[2:]), binary.BigEndian.Uint64(data[10:])
+}
+
 // decodeEdgeCompactV1 parses a V1 compact body. Used only by V1→V2
 // migration code — the engine's hot path never calls this once the
 // storage version is V2.
@@ -224,7 +229,7 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 			return nil, startNum, endNum, nil
 		}
 		include, exclude, scan = selection.Include, selection.Exclude, selection.scan
-		if include != nil && len(include) == 0 {
+		if include != nil && len(include) == 0 && (scan == nil || !scan.checked) {
 			return edge, startNum, endNum, nil
 		}
 	}

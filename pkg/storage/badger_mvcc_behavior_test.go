@@ -333,12 +333,9 @@ func TestBadgerEngine_RebuildAndPruneMVCC(t *testing.T) {
 	require.NoError(t, engine.RebuildMVCCHeads(context.Background()))
 	afterHead, err := engine.GetNodeCurrentHead(context.Background(), nodeID)
 	require.NoError(t, err)
-	// Post head-only refactor the head key stores the current version
-	// stamp; when that key is deleted, rebuild can recover a version
-	// that's <= the original (the last version that left a trace in
-	// the version keyspace). The critical invariant is that reads
-	// still resolve to the current live body via the primary key.
-	require.LessOrEqual(t, afterHead.Version.Compare(beforeHead.Version), 0)
+	// The newest version record is the difference from the version that is
+	// stored and names it, so the lost head comes back as it was.
+	require.Equal(t, beforeHead, afterHead)
 	require.EqualValues(t, 3, mustReadNode(t, engine.GetNodeLatestVisible, nodeID).Properties["version"])
 
 	_, err = engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 1})
@@ -358,7 +355,7 @@ func TestBadgerEngine_RebuildAndPruneMVCC(t *testing.T) {
 
 func TestBadgerEngine_RebuildMVCCHeads_BatchesLargeDataset(t *testing.T) {
 	engine := createMVCCBadgerEngine(t)
-	const total = 650 // Crosses mvccRebuildScanBatchSize (512) to exercise chunked rebuild.
+	const total = 650 // More than one headRepairBatch (512).
 
 	for i := 0; i < total; i++ {
 		id := NodeID(prefixTestID(fmt.Sprintf("mvcc-batch-node-%d", i)))

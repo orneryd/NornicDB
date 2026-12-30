@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 func (b *BadgerEngine) migrateV2ToV3() error {
@@ -14,7 +15,7 @@ func (b *BadgerEngine) migrateV2ToV3() error {
 	ctx := b.work.Context()
 	start := []byte{prefixEdge}
 	for {
-		edges, lastScanned, reachedEnd, err := collectMVCCBootstrapBatch[*Edge, EdgeID, edgeMVCCBootstrapKind](b, ctx, start, mvccRebuildScanBatchSize)
+		edges, lastScanned, reachedEnd, err := b.collectStoredEdges(ctx, start, mvccRebuildScanBatchSize)
 		if err != nil {
 			return fmt.Errorf("scan edges: %w", err)
 		}
@@ -50,6 +51,49 @@ func (b *BadgerEngine) migrateV2ToV3() error {
 		return err
 	}
 	return b.writeSchemaVersion(storageVersionEdgeAdjacencyV3)
+}
+
+// collectStoredEdges reads up to limit relationships from the key start on, and says where
+// it stopped and whether there are no more.
+func (b *BadgerEngine) collectStoredEdges(ctx context.Context, start []byte, limit int) ([]*Edge, []byte, bool, error) {
+	edges := make([]*Edge, 0, util.SafePreallocCap(limit))
+	var lastScanned []byte
+	reachedEnd := true
+	err := b.withView(func(txn *badger.Txn) error {
+		prefix := []byte{prefixEdge}
+		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+		for it.Seek(start); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			key := it.Item().KeyCopy(nil)
+			if len(key) <= 1 {
+				continue
+			}
+			lastScanned = key
+			id := EdgeID(key[1:])
+			var edge *Edge
+			if err := it.Item().Value(func(value []byte) error {
+				var err error
+				edge, err = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), value, id)
+				return err
+			}); err != nil {
+				return err
+			}
+			if edge == nil {
+				continue
+			}
+			edge.ID = id
+			edges = append(edges, edge)
+			if len(edges) >= limit {
+				reachedEnd = false
+				break
+			}
+		}
+		return nil
+	})
+	return edges, lastScanned, reachedEnd, err
 }
 
 type archivedEdgeAdjacency struct {

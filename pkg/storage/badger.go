@@ -200,6 +200,13 @@ type BadgerEngine struct {
 	durableCaches                durableCacheState
 	nodeIndexHistory             nodeIndexHistory
 	nodePresences                nodePresences
+
+	// headsAtOpening is what the reading at the opening found out about the version heads,
+	// until the start asks how the last stop was; headsToRepair, from then until they are
+	// repaired. The journal is applied between the reading and the repair, and needs the
+	// heads as they are.
+	headsAtOpening, headsToRepair atomic.Pointer[headFindings]
+
 	// Author: NOR-288 lane (Codex), 2026-10-26. One native application owner
 	// per live accepted logical command; terminal publication retires the entry.
 	acceptedApplications map[acceptedApplicationKey]*acceptedEntityApplication // guarded by mu
@@ -1338,9 +1345,15 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		return nil, fmt.Errorf("failed to load mvcc prune floors: %w", err)
 	}
 
+	checks, err := engine.startupChecks(opts.VerifyNodeIndexes)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to check clean shutdown: %w", err)
+	}
 	// Now bodies are guaranteed v2. Schema load + the reading of the
 	// store can decode them.
-	if err := engine.loadPersistedSchemas(); err != nil {
+	reading, err := engine.loadPersistedSchemasAndCheck(checks)
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to load persisted schema: %w", err)
 	}
@@ -1358,17 +1371,26 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.startupCleanShutdownChecked = true
 
 	verifyIndexes := opts.VerifyNodeIndexes && (!clean || !engine.startupNodeIndexesVerified)
-	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes); err != nil {
+	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes, reading); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize label counts: %w", err)
 	}
 
 	// Per-type edge counts (issue #638): marker-gated verify/rebuild pass
 	// over the edge-type index, same shape as the label counts above.
-	if err := engine.ensureEdgeTypeCountsOnOpen(engine.work.Context(), clean); err != nil {
+	if err := engine.ensureEdgeTypeCountsOnOpen(engine.work.Context(), clean, reading); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize edge-type counts: %w", err)
 	}
+	if heads := reading.heads; heads != nil {
+		if err := engine.removeUnreadableHeads(engine.work.Context(), heads); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("remove unreadable version heads: %w", err)
+		}
+		heads.release()
+		engine.headsAtOpening.Store(heads)
+	}
+	reading = nil
 	engine.countBaseFolded.Store(true)
 	if err := engine.ensureEmbeddingFailureIndex(engine.work.Context()); err != nil {
 		db.Close()

@@ -29,9 +29,13 @@ import (
 // record only the properties that an index names are decoded, but a record that the
 // decoder of whole records refuses ends the reading with the same error (the checked mode
 // of projectedNodeDecoder).
+//
+// After a kill the same reading also finds out which of the stored counts, label entries
+// and version heads are wrong (storeChecks).
 type storeReading struct {
 	b       *BadgerEngine
 	readers *storeReaderPool
+	checks  storeChecks
 	readTs  uint64
 	tables  []badger.TableInfo
 
@@ -45,6 +49,12 @@ type storeReading struct {
 	nodes, edges storedCounts
 	versions     map[string]*namespaceVersions
 	damage       *relationshipDamage
+	labels       labelRecount
+	types        *edgeTypeCountSnapshot
+
+	// What the checks need and find.
+	labelSets *labelSets
+	heads     *headFindings
 
 	// How far the reading is, for the log.
 	reads       atomic.Pointer[string]
@@ -64,7 +74,7 @@ type storedCounts struct {
 	namespaces map[string]int64
 }
 
-// ownedNames has each name of a database once, as a copy of
+// ownedNames has each name of a database, a label or a relationship type once, as a copy of
 // its own. Everything that a reading counts by a name has it from here. A name that was cut
 // out of a record or an ID would keep all of this in memory.
 type ownedNames struct {
@@ -118,6 +128,14 @@ func (c *storedKeyCounter) count(key []byte) {
 	}
 }
 
+// database is that of the key at hand, if its ID goes on behind the colon.
+func (c *storedKeyCounter) database(key []byte) (string, bool) {
+	if c.namespace == "" || len(key)-1 == len(c.namespace) {
+		return "", false
+	}
+	return c.namespace[:len(c.namespace)-1], true
+}
+
 func (c *storedKeyCounter) settle() {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
@@ -130,32 +148,15 @@ func (c *storedKeyCounter) settle() {
 
 // readStore reads the store for these schemas, whose indexes it fills. It publishes
 // nothing else. A loader: it reads past a restore's hold (viewHeld).
-func (b *BadgerEngine) readStore(ctx context.Context, schemas []loadedSchema, readers *storeReaderPool) (*storeReading, error) {
-	r := &storeReading{b: b, readers: readers, versions: make(map[string]*namespaceVersions)}
-	r.nodes.namespaces, r.edges.namespaces = make(map[string]int64), make(map[string]int64)
+func (b *BadgerEngine) readStore(ctx context.Context, schemas []loadedSchema, readers *storeReaderPool, checks storeChecks) (*storeReading, error) {
+	r := &storeReading{b: b, readers: readers, checks: checks}
 	for _, loaded := range schemas {
 		if reading := newNodeIndexReading(loaded); reading != nil {
 			r.nodeIndexes = append(r.nodeIndexes, reading)
 		}
 		r.relationships.declare(loaded)
 	}
-	stepLog := b.log
-	if b.inMemory {
-		stepLog = nil
-	}
-	step := BeginStartStep(stepLog, "reading the stored nodes and relationships", r.progress, "store", b.dataDir, "readers", readers.mostReaders())
-	defer step.End()
-	err := b.db.viewHeld(func(txn *badger.Txn) error {
-		r.readTs, r.tables = txn.ReadTs(), b.db.Tables()
-		if err := r.readNodes(ctx); err != nil {
-			return err
-		}
-		if err := r.readRelationships(ctx); err != nil {
-			return err
-		}
-		return r.readVersions(ctx)
-	})
-	if err != nil {
+	if err := r.read(ctx, b.db.viewHeld); err != nil {
 		return nil, err
 	}
 	for _, reading := range r.nodeIndexes {
@@ -164,6 +165,46 @@ func (b *BadgerEngine) readStore(ctx context.Context, schemas []loadedSchema, re
 		}
 	}
 	return r, nil
+}
+
+func (r *storeReading) read(ctx context.Context, view func(func(txn *badger.Txn) error) error) error {
+	b := r.b
+	stepLog := b.log
+	if b.inMemory {
+		stepLog = nil
+	}
+	name := "reading the stored nodes and relationships"
+	if r.checks.any() {
+		name = "reading the stored nodes and relationships, and comparing counts and versions with them"
+	}
+	step := BeginStartStep(stepLog, name, r.progress, "store", b.dataDir, "readers", r.readers.mostReaders())
+	defer step.End()
+	return view(func(txn *badger.Txn) error {
+		r.readTs, r.tables = txn.ReadTs(), b.db.Tables()
+		r.nodes.namespaces, r.edges.namespaces = make(map[string]int64), make(map[string]int64)
+		r.versions = make(map[string]*namespaceVersions)
+		if r.checks.readLabels() {
+			highest, _ := b.idDict.numberRanges()
+			r.labelSets = newLabelSets(highest, &r.names)
+			r.labels.counts = make(map[string]int64)
+			r.types = newEdgeTypeCountSnapshot()
+		}
+		if r.checks.heads {
+			r.heads = newHeadFindings(b.idDict)
+		}
+		if err := r.readNodes(ctx); err != nil {
+			return err
+		}
+		if r.checks.labelIndex && r.labels.fault == nil {
+			if err := r.readLabelIndex(ctx); err != nil {
+				return err
+			}
+		}
+		if err := r.readRelationships(ctx); err != nil {
+			return err
+		}
+		return r.readVersions(ctx)
+	})
 }
 
 func (r *storeReading) progress() []any {
@@ -445,31 +486,49 @@ func (r *storeReading) nodeParts() []storedKeyPart {
 
 func (r *storeReading) readNodePart(ctx context.Context, txn *badger.Txn, part storedKeyPart, out *partOutput[indexChunk]) error {
 	counter := storedKeyCounter{r: r, into: &r.nodes}
-	indexes := part.nodeIndexes
-	if indexes == nil {
-		if err := r.visitStoredKeys(ctx, txn, part, func(item *badger.Item) error {
-			counter.count(item.Key())
-			return nil
-		}); err != nil {
-			return err
-		}
-		counter.settle()
-		return nil
+	var decoder *projectedNodeDecoder
+	var check *nodeCheck
+	indexes, readLabels := part.nodeIndexes, r.checks.readLabels()
+	if indexes != nil {
+		decoder = &projectedNodeDecoder{b: r.b, txn: txn, include: indexes.include, checked: true,
+			namespace: indexes.namespace, bindings: make(map[uint64]projectedProperty)}
 	}
-	decoder := &projectedNodeDecoder{b: r.b, txn: txn, include: indexes.include, checked: true,
-		namespace: indexes.namespace, bindings: make(map[uint64]projectedProperty)}
-	chunk := newIndexChunk(len(indexes.indexes))
+	if r.checks.any() {
+		check = r.newNodeCheck()
+	}
+	var chunk indexChunk
+	if indexes != nil {
+		chunk = newIndexChunk(len(indexes.indexes))
+	}
 	if err := r.visitStoredKeys(ctx, txn, part, func(item *badger.Item) error {
-		counter.count(item.Key())
+		key := item.Key()
+		counter.count(key)
+		if check != nil {
+			check.begin(key)
+		}
+		if indexes == nil && !readLabels {
+			return nil
+		}
+		database, named := counter.database(key)
 		if body := item.ValueSize(); body >= storeReadingLargeBody {
 			if err := out.hold(body); err != nil {
 				return err
 			}
 		}
 		if err := item.Value(func(body []byte) error {
+			if indexes == nil {
+				if named {
+					labels, err := decodeStoredNodeLabels(body)
+					check.labelled(database, labels, err)
+				}
+				return nil
+			}
 			node, err := r.b.decodeStoredNodeProjection(txn, indexes.namespace, body, indexes.include, nil, nil, decoder)
 			if err != nil {
 				return fmt.Errorf("schema: rebuild unique values: decode node: %w", err)
+			}
+			if readLabels && named {
+				check.labelled(database, node.Labels, nil)
 			}
 			for _, label := range node.Labels {
 				for _, i := range indexes.byLabel[label] {
@@ -495,6 +554,9 @@ func (r *storeReading) readNodePart(ctx context.Context, txn *badger.Txn, part s
 		return err
 	}
 	counter.settle()
+	if readLabels {
+		check.settle()
+	}
 	if chunk.entries == 0 {
 		return nil
 	}
@@ -614,24 +676,28 @@ func earlierDamage(a, b *relationshipDamage) *relationshipDamage {
 }
 
 func (r *storeReading) readRelationshipPart(ctx context.Context, txn *badger.Txn, part storedKeyPart, out *partOutput[indexChunk]) error {
-	declared := &r.relationships
+	declared, types := &r.relationships, r.checks.types
 	counter := storedKeyCounter{r: r, into: &r.edges}
-	if len(declared.indexes) == 0 {
-		if err := r.visitStoredKeys(ctx, txn, part, func(item *badger.Item) error {
-			counter.count(item.Key())
-			return nil
-		}); err != nil {
-			return err
-		}
-		counter.settle()
-		return nil
+	var check *relationshipCheck
+	if r.checks.any() {
+		check = r.newRelationshipCheck(txn)
 	}
-	selection := compactEdgeProjection{AnyEndpoints: true, Include: declared.include,
-		scan: &projectedNodeDecoder{b: r.b, txn: txn, include: declared.include, checked: true}}
+	include := declared.include
+	if include == nil {
+		include = map[string]struct{}{}
+	}
+	selection := compactEdgeProjection{AnyEndpoints: true, Include: include,
+		scan: &projectedNodeDecoder{b: r.b, txn: txn, include: include, checked: true}}
 	chunk := newIndexChunk(len(declared.indexes))
 	if err := r.visitStoredKeys(ctx, txn, part, func(item *badger.Item) error {
 		key := item.Key()
 		counter.count(key)
+		if check != nil {
+			check.begin(key)
+		}
+		if len(declared.indexes) == 0 && !types {
+			return nil
+		}
 		if body := item.ValueSize(); body >= storeReadingLargeBody {
 			if err := out.hold(body); err != nil {
 				return err
@@ -640,18 +706,27 @@ func (r *storeReading) readRelationshipPart(ctx context.Context, txn *badger.Txn
 		if err := item.Value(func(body []byte) error {
 			relType, readable := adjacencyEntryTypeBytes(body)
 			indexes := declared.byType[string(relType)]
-			if readable && len(indexes) == 0 {
+			indexed := len(declared.indexes) > 0 && (!readable || len(indexes) > 0)
+			if !indexed && !types {
 				return nil
 			}
 			id := EdgeID(key[1:])
 			selection.scan.useNamespace(key[1:])
 			edge, err := r.b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), body, id, selection)
+			if err != nil && !indexed {
+				return nil // not counted, as it cannot be read
+			}
 			if err != nil {
 				damage, damageErr := r.relationshipDamage(txn, id, err)
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				r.damage = earlierDamage(r.damage, damage)
 				return damageErr
+			}
+			if database, named := counter.database(key); types && named {
+				if err := check.count(database, edge, body); err != nil {
+					return err
+				}
 			}
 			for _, i := range indexes {
 				idx := declared.indexes[i]
@@ -679,6 +754,9 @@ func (r *storeReading) readRelationshipPart(ctx context.Context, txn *badger.Txn
 		return err
 	}
 	counter.settle()
+	if types {
+		check.settle()
+	}
 	if chunk.entries == 0 {
 		return nil
 	}
@@ -808,18 +886,46 @@ func (r *storeReading) addVersions(part map[string]*namespaceVersions) {
 // read keeps its database closed, not the store, and only if what it belongs to exists.
 func (r *storeReading) readVersions(ctx context.Context) error {
 	var parts []storedKeyPart
-	for _, prefix := range []byte{prefixMVCCNodeHead, prefixMVCCEdgeHead} {
-		parts = append(parts, r.storedKeyParts(storedKeyPart{prefix: []byte{prefix}, from: []byte{prefix}})...)
+	for kind := range headKinds {
+		// The version records are read together with the heads, and there can be many more of
+		// them. So the parts are divided by the tables of both, each at a whole number.
+		keys := []byte{kind.heads()}
+		if r.checks.heads {
+			keys = append(keys, kind.records())
+		}
+		var ends []uint64
+		for _, prefix := range keys {
+			for _, part := range r.storedKeyParts(storedKeyPart{prefix: []byte{prefix}, from: []byte{prefix}}) {
+				if part.to != nil {
+					var number [8]byte
+					copy(number[:], part.to[1:])
+					ends = append(ends, binary.BigEndian.Uint64(number[:]))
+				}
+			}
+		}
+		slices.Sort(ends)
+		rest := storedKeyPart{prefix: keys[:1:1], from: keys[:1:1]}
+		for _, end := range slices.Compact(ends) {
+			part := rest
+			part.to = kind.head(end)
+			parts = append(parts, part)
+			rest.from = part.to
+		}
+		parts = append(parts, rest)
 	}
 	return r.readParts(ctx, "versions", parts, r.readVersionPart)
 }
 
 func (r *storeReading) readVersionPart(ctx context.Context, txn *badger.Txn, part storedKeyPart) error {
 	b, found := r.b, make(map[string]*namespaceVersions)
-	nodes := part.prefix[0] == prefixMVCCNodeHead
-	history := prefixMVCCEdge
-	if nodes {
-		history = prefixMVCCNode
+	kind := nodeHeads
+	if part.prefix[0] == prefixMVCCEdgeHead {
+		kind = relationshipHeads
+	}
+	var compared *headComparison
+	if r.checks.heads {
+		compared = r.newHeadComparison(txn, kind, part)
+		defer compared.close()
 	}
 	// The database of the record before: neighbours are often of the same.
 	var namespace string
@@ -830,19 +936,28 @@ func (r *storeReading) readVersionPart(ctx context.Context, txn *badger.Txn, par
 			return nil
 		}
 		number := binary.BigEndian.Uint64(key[1:])
-		var id string
-		var known bool
-		if nodes {
-			var node NodeID
-			node, known = b.idDict.lookupNodeIDByNum(number)
-			id = string(node)
-		} else {
-			var edge EdgeID
-			edge, known = b.idDict.lookupEdgeIDByNum(number)
-			id = string(edge)
+		id, known := kind.idOf(b.idDict, number)
+		if !known {
+			return nil
+		}
+		var head MVCCHead
+		err := item.Value(func(value []byte) error {
+			var err error
+			head, err = decodeMVCCHead(value)
+			return err
+		})
+		if compared != nil {
+			state := headRead
+			if err != nil {
+				state = headUnreadable
+				compared.found.cannotRead(number)
+			}
+			if compareErr := compared.head(ctx, number, head, state); compareErr != nil || state == headUnreadable {
+				return compareErr
+			}
 		}
 		prefix, ok := namespacePrefixFromID(id)
-		if !known || !ok {
+		if !ok {
 			return nil
 		}
 		if prefix != namespace {
@@ -857,21 +972,11 @@ func (r *storeReading) readVersionPart(ctx context.Context, txn *badger.Txn, par
 				found[strings.TrimSuffix(r.names.own(prefix), ":")] = versions
 			}
 		}
-		var head MVCCHead
-		err := item.Value(func(value []byte) error {
-			var err error
-			head, err = decodeMVCCHead(value)
-			return err
-		})
-		if err == nil && b.hasMVCCFloor(history, number) {
-			err = b.applyMVCCPruneFloorInTxn(txn, append([]byte{history}, key[1:]...), &head)
+		if err == nil && b.hasMVCCFloor(kind.records(), number) {
+			err = b.applyMVCCPruneFloorInTxn(txn, append([]byte{kind.records()}, key[1:]...), &head)
 		}
 		if err != nil {
-			body := edgeKey(EdgeID(id))
-			if nodes {
-				body = nodeKey(NodeID(id))
-			}
-			if _, bodyErr := txn.Get(body); bodyErr == nil {
+			if _, bodyErr := txn.Get(kind.body(id)); bodyErr == nil {
 				versions.fail(string(key), err)
 			}
 			return nil
@@ -880,6 +985,11 @@ func (r *storeReading) readVersionPart(ctx context.Context, txn *badger.Txn, par
 		return nil
 	}); err != nil {
 		return err
+	}
+	if compared != nil {
+		if err := compared.rest(ctx); err != nil {
+			return err
+		}
 	}
 	r.addVersions(found)
 	return nil

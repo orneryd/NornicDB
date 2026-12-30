@@ -95,6 +95,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Kept versions outlive a kill and a restore (N152-1239).** With version history on, the first
+  start after the server was killed, and every restore of a backup, set everything that had been
+  changed back to an older version. `db.temporal.asOf` then returned no rows for the earlier
+  states and the present values for the last replaced one, without an error. A start now leaves
+  every right version as it is, with its number and its time, and repairs only wrong ones. What
+  an earlier start or restore has set back can be read again after the first start with this
+  version, if nothing has written it since. The store itself tells that, not the time of the
+  last change. If it was written since, nobody knows which version is stored: its earlier
+  states are lost, and a question for the time before that first start gets no rows instead of
+  the present values. The same holds if its last change was part of a very large transaction
+  (from about 5 MB or 50,000 written keys on). The log says how many of each that start has
+  found, and names those whose earlier states are lost. What an older version has written again
+  after the kill can have lost them without being named: see
+  [Startup and Recovery Behavior](docs/user-guides/historical-reads-mvcc-retention.md#startup-and-recovery-behavior).
+- A relationship or node with a deleted version beside its stored content is repaired by every
+  start, no longer only by one that follows a crash (N152-1031). A version entry that cannot be
+  read no longer keeps the store closed.
 - **A statement may hold the same writing clause more than once again (N152-1454).** Since
   the changes of this version for derived values, a statement was refused with "Cannot
   establish the statement scope and result columns" when the same `SET` stood twice in it and
@@ -514,6 +531,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **A start reads the store once (N152-1037, N152-843).** The counts, the newest version of each
+  database, the uniqueness rules, the node indexes and each index of relationships used to read
+  all nodes or relationships for themselves, one after the other. Now up to eight goroutines
+  read them once for all of these, and decode only the properties that a rule or index names.
+  In our measurement (100,000 nodes, 200,000 relationships, a slow disk) a store was ready
+  after 38 seconds instead of 56, and after a kill instead of 136.
+- **After a kill nothing is rebuilt that is right (N152-843, N152-1102).** The same reading
+  compares the counts, the label index and the versions with what is stored. Temporal indexes
+  are built again only in databases that have a temporal constraint. The first start after
+  `nornicdb-admin database restore` gains as well.
+- The long steps of opening a store say in the log that they are under way when they take longer
+  than a second, again every ten seconds, and at the end how long they took: opening the files,
+  loading the IDs, the one reading, reading the journal, looking for commits that the store
+  lacks, the recovery snapshot, the temporal indexes and the repair of versions. The one reading,
+  the commits and the repair also say how far they are.
 - With vectors in files, the search service no longer keeps a second copy of its
   tables of labels and vector names in memory (N152-1168): about 476 bytes for each
   vector with one name in our measurement. A save makes one copy to write from, no longer two. A database with
