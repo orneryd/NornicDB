@@ -219,4 +219,27 @@ theorem scratchKeepsDecodedResults (lookup : Nat → Version) (keys : List Nat) 
   | nil => rfl
   | cons key rest ih => simp [decodeWithScratch, decodeInOrder] at ih ⊢; exact ih
 
+-- Attempts to notify the policy on a stripe that accepts this many touches.
+-- GC and queue saturation can drop pending or complete batches.
+def fullBatches (touches capacity : Nat) : Nat := touches / capacity
+
+theorem fourfoldBatchBound (touches : Nat) :
+    4 * fullBatches touches 256 ≤ fullBatches touches 64 := by
+  unfold fullBatches
+  omega
+
+def readCached {α : Type} (resident : Option α) (load : α) : α :=
+  resident.getD load
+
+-- Cache frequency policy may change whether a block is resident. The lookup
+-- still returns the same block if a cached image matches the live table and
+-- index and is pinned for the caller, or if it falls through to storage.
+theorem residencyPreservesRead {α : Type} (resident : Option α) (load : α)
+    (valid : ∀ cached, resident = some cached → cached = load) :
+    readCached resident load = load := by
+  cases resident with
+  | none => rfl
+  | some value => exact valid value rfl
+
+
 end HBDBObservedPaths

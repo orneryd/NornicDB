@@ -60,6 +60,14 @@ owned. The model checks when a retained block or an already detached SST result
 can supply the same bytes. The Go implementation must establish the ownership
 premise when it decodes, caches, evicts, or releases a block.
 
+For the SST data-block cache, the batch theorem bounds calls to the cache
+policy from a stripe that accumulates all its touches. With 256 samples per
+batch, it can send at most one quarter as many full batches as with 64. The
+cache may drop pending touches or lose stripes during garbage collection.
+The residency theorem checks identical returned bytes under the existing
+table identity, offset, and reference-ownership rules. Hit rate, memory,
+and scheduling need workload measurements.
+
 The write model checks bounded reservation, distinct-key staging, and replay of
 complete transaction groups. The compaction publication theorem assumes the
 replacement has already been verified to produce the same read result. File
