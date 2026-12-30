@@ -2618,16 +2618,18 @@ func TestEmbedQueueDebounceAndHelpers(t *testing.T) {
 		require.Equal(t, storage.NodeID("fallback-node"), n.ID)
 	})
 
-	t.Run("refreshEmbeddingIndex manager and fallback branches", func(t *testing.T) {
+	t.Run("scanStores manager and fallback branches", func(t *testing.T) {
 		base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 		engine := storage.NewNamespacedEngine(base, "test")
 
 		qe := &queueBranchEngine{Engine: engine, refreshCount: 7}
-		ew := &EmbedWorker{storage: qe}
-		require.Equal(t, 7, ew.refreshEmbeddingIndex())
+		ew := &EmbedWorker{storage: qe, config: &EmbedWorkerConfig{}, ctx: t.Context()}
+		added, _ := ew.scanStores(scanWhenEmpty)
+		require.Equal(t, 7, added)
 
-		ew.storage = &engineOnlyWrapper{Engine: engine}
-		require.Equal(t, 0, ew.refreshEmbeddingIndex())
+		ew = &EmbedWorker{storage: &engineOnlyWrapper{Engine: engine}, config: &EmbedWorkerConfig{}, ctx: t.Context()}
+		added, _ = ew.scanStores(scanWhenEmpty)
+		require.Zero(t, added)
 	})
 }
 

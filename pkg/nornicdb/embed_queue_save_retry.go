@@ -243,7 +243,7 @@ func (ew *EmbedWorker) storeReplaced(in func(id string) bool) {
 	ew.applyNodeDeletionsLocked()
 	ew.forgetNodesLocked(embeddingNodes{in: in})
 	ew.claimMu.Unlock()
-	ew.pendingScanRequested.Store(true)
+	ew.turns.ask()
 }
 
 // embeddingNodes are the nodes that something has happened to: one, or all that in names.

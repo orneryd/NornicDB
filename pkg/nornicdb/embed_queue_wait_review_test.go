@@ -102,7 +102,7 @@ func TestEmbedWorkerDrainContinuesAfterDeletedCandidate(t *testing.T) {
 			worker.config.TriggerDebounceDelay = 0
 			// Match an already-started pool: an opportunistic refresh must not
 			// accidentally rescue a drainer that stopped on the deleted item.
-			worker.lastRefreshAt = time.Now()
+			worker.turns.asked, worker.turns.ended = false, time.Now()
 			idleTestCreate(t, store, "a")
 			idleTestCreate(t, store, "b")
 			if when == "discovery" {
@@ -128,19 +128,9 @@ func TestEmbedWorkerModelArrivalWakesEveryWorker(t *testing.T) {
 	worker, store := idleTestWorker(t, poolSize)
 	worker.SetEmbedder(nil)
 	worker.config.EmbedBatchSize = 1
-	first, waiting := make(chan struct{}, poolSize), make(chan struct{}, poolSize)
-	initialChecks := make(chan struct{})
+	// Each worker asks before its work and before its sleep, one at a time.
 	var probes atomic.Int32
-	worker.SetShouldYield(func() bool {
-		call := probes.Add(1)
-		if call <= poolSize {
-			first <- struct{}{}
-			<-initialChecks
-		} else if call <= 2*poolSize {
-			waiting <- struct{}{}
-		}
-		return false
-	})
+	worker.SetShouldYield(func() bool { probes.Add(1); return false })
 	// Discard setup-only notifications before starting; no worker is waiting yet.
 	select {
 	case <-worker.trigger:
@@ -151,25 +141,8 @@ func TestEmbedWorkerModelArrivalWakesEveryWorker(t *testing.T) {
 	}
 	provider := &blockingStructuredEmbedder{started: make(chan struct{}, poolSize), release: make(chan struct{})}
 	t.Cleanup(func() { close(provider.release) })
-	var initialOnce sync.Once
-	unblockInitial := func() { initialOnce.Do(func() { close(initialChecks) }) }
-	t.Cleanup(unblockInitial)
 	worker.StartWorkers()
-	for range poolSize {
-		select {
-		case <-first:
-		case <-time.After(3 * time.Second):
-			t.Fatal("not all workers reached their first readiness check")
-		}
-	}
-	unblockInitial()
-	for range poolSize {
-		select {
-		case <-waiting:
-		case <-time.After(3 * time.Second):
-			t.Fatal("not all workers reached the nil-model wait")
-		}
-	}
+	require.Eventually(t, func() bool { return probes.Load() == 2*poolSize }, 20*time.Second, time.Millisecond, "not all workers reached the nil-model wait")
 	worker.SetEmbedder(provider)
 	for range poolSize {
 		select {

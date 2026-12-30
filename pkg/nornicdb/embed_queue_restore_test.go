@@ -84,7 +84,7 @@ func TestEmbedWorkerHoldForRestore(t *testing.T) {
 	require.Empty(t, engine.marked, "nothing is read while held")
 
 	release()
-	require.Zero(t, worker.restoreHolds.Load())
+	require.False(t, worker.turns.held())
 	require.Len(t, worker.trigger, 1, "the release starts a new pass")
 	worker.processNextBatch()
 	require.Equal(t, []storage.NodeID{"nornic:a"}, engine.marked, "it reads again once released")
@@ -97,6 +97,6 @@ func TestEmbedWorkerHoldForRestoreStopsWaiting(t *testing.T) {
 	start := time.Now()
 	release := worker.holdForRestore(20 * time.Millisecond)
 	require.Less(t, time.Since(start), time.Second)
-	require.Equal(t, int32(1), worker.restoreHolds.Load())
+	require.True(t, worker.turns.held())
 	release()
 }

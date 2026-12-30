@@ -1968,7 +1968,7 @@ func TestRestore(t *testing.T) {
 		}()
 
 		require.NoError(t, db.Restore(ctx, backupPath))
-		require.Zero(t, worker.restoreHolds.Load(), "the hold is released")
+		require.False(t, worker.turns.held(), "the hold is released")
 		require.Len(t, worker.trigger, 1, "the worker scans the restored store")
 	})
 

@@ -105,7 +105,7 @@ func (ew *EmbedWorker) refusalLocked(subject embeddingSubject) (embeddingRefusal
 	switch {
 	case !subject.inWork():
 		return embeddingRefusal{cause: storage.ErrEmbeddingSourceChanged}, true
-	case ew.restoreHolds.Load() > 0:
+	case ew.turns.held():
 		return embeddingRefusal{decision: embeddingPaused}, true // its store is being replaced
 	}
 	switch err := subject.unchanged(); {

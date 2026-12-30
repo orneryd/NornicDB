@@ -69,11 +69,10 @@ type EmbedWorker struct {
 	failed    atomic.Int64
 	parked    atomic.Int64
 	inFlight  atomic.Int64
-	// restoreHolds counts the restores holding the worker (holdForRestore);
-	// while one does, it claims no nodes and doesn't scan the store.
-	restoreHolds         atomic.Int32
-	pendingScanRequested atomic.Bool
-	embeddingAdmission   atomic.Pointer[func(storage.NodeID, *storage.Node) embeddingDecision] // DB.decideNodeEmbedding
+
+	turns embeddingTurns // whether the workers may run, and when they scan
+
+	embeddingAdmission atomic.Pointer[func(storage.NodeID, *storage.Node) embeddingDecision] // DB.decideNodeEmbedding
 
 	// Recently processed node IDs to prevent re-processing before DB commit is visible
 	// This prevents the same node being processed multiple times in quick succession
@@ -123,25 +122,10 @@ type EmbedWorker struct {
 	// workersStarted is true once StartWorkers() has been called (used when DeferWorkerStart is true).
 	workersStarted bool
 
-	// initialScanDone ensures startup refresh/index scan runs once for the whole worker pool,
-	// not once per worker goroutine.
-	initialScanDone bool
-	// No worker may claim during the startup refresh: it could otherwise
-	// re-add an in-flight node's marker and hide later candidates behind it.
-	initialScanMu sync.Mutex
-
-	// refreshMu/lastRefreshAt throttle full pending-index refresh scans, which are
-	// potentially expensive on large datasets and can contend with write traffic.
-	refreshMu     sync.Mutex
-	lastRefreshAt time.Time
-	refreshFailed bool // the last scan; its request is still open
-
 	// shouldYield reports whether foreground request pressure is high enough that
 	// background embedding should pause. This keeps tx/commit hot path prioritized.
 	shouldYield func() bool
 }
-
-const minRefreshOnEmptyInterval = 30 * time.Second
 
 // EmbedWorkerConfig holds configuration for the embedding worker.
 type EmbedWorkerConfig struct {
@@ -237,6 +221,7 @@ func NewEmbedWorker(embedder embed.Embedder, storage storage.Engine, config *Emb
 		loggedSkip:        make(map[string]bool),
 		claimedNodes:      make(map[string]*nodeEmbeddingAttempt),
 	}
+	ew.turns.ask() // a scan, for what was written before the start
 	// Every worker generation runs under the worker's own owner, which Close
 	// seals and joins: no generation outlives the worker.
 	gen := lifecycle.NewWorkLifetime(ew.work.Context())
@@ -338,7 +323,8 @@ func (ew *EmbedWorker) SetOnQueueEmpty(fn func(processedCount int)) {
 }
 
 // SetShouldYield configures an optional pressure probe used to pause background
-// embedding while foreground request traffic is active.
+// embedding while foreground request traffic is active. The workers ask it under the lock of
+// their state (embeddingTurns), so it reads a value, waits for nothing and does not call back.
 func (ew *EmbedWorker) SetShouldYield(fn func() bool) {
 	ew.mu.Lock()
 	ew.shouldYield = fn
@@ -685,10 +671,10 @@ func (ew *EmbedWorker) Reset() {
 
 	// Reset state under lock
 	ew.mu.Lock()
-	ew.initialScanDone = false
 	ew.recentlyProcessed = make(map[string]recentNodeEmbedding)
 	ew.loggedSkip = make(map[string]bool)
 	ew.mu.Unlock()
+	ew.turns.reset()
 	ew.claimMu.Lock()
 	ew.claimedNodes = make(map[string]*nodeEmbeddingAttempt)
 	ew.clearNodeEmbeddingRetriesLocked()
@@ -870,60 +856,35 @@ func (ew *EmbedWorker) worker(gen *lifecycle.WorkLifetime) {
 		return
 	}
 
-	recoveryInterval := ew.config.ScanInterval
-	if recoveryInterval < minRefreshOnEmptyInterval {
-		recoveryInterval = minRefreshOnEmptyInterval
-	}
 	for {
 		readiness := ew.readinessNotification()
 		if ew.work.Closing() || ew.ctx.Err() != nil {
 			return
 		}
-		// An administrator's pause does not keep the index from being refreshed:
-		// the nodes found count as waiting.
-		yielded := ew.mustYield()
-		paused := yielded
-		if ew.currentEmbedder() != nil && !paused {
-			// Refresh the pending embeddings index on startup to catch any nodes
-			// that need embedding (e.g., after restart, bulk import, or cleared embeddings).
-			// Run this once for the whole worker pool to avoid duplicate startup scans/logs.
-			ew.initialScanMu.Lock()
-			ew.mu.Lock()
-			requestedScan := ew.takeScanRequest()
-			doInitialScan := !ew.initialScanDone || requestedScan
-			if doInitialScan {
-				ew.initialScanDone = true
-			}
-			ew.mu.Unlock()
-			if doInitialScan {
-				fmt.Println("🔍 Initial scan for nodes needing embeddings...")
-				// Refresh index to clean up stale entries from deleted nodes
-				ew.refreshEmbeddingIndexIfDue(true)
-				if _, err := ew.ParkedEmbeddingFailures(ew.ctx, 1); err != nil {
-					fmt.Printf("⚠️  Failed to restore parked embedding count: %s\n", compactWorkerError(err, 300))
+		turnedAway := false
+		if turn := ew.turn(); turn > turnPaused {
+			turnedAway = true
+		} else if ew.currentEmbedder() != nil {
+			if _, others := ew.scanStores(scanBeforeWork); others != nil {
+				select {
+				case <-ew.ctx.Done():
+				case <-others:
 				}
+				continue
 			}
-			ew.initialScanMu.Unlock()
-
-			paused = ew.processUntilEmpty() == embedBatchPaused
+			turnedAway = ew.processUntilEmpty() == embedBatchPaused
 		}
 
-		// Only the foreground-pressure callback needs a readiness recheck: its
-		// owner can change the answer without sending a notification. This does
-		// not read storage. Model loading, restore release, the end of an
-		// administrator's pause and writes signal us.
-		// A pass that observed pressure must retain its bounded readiness retry
-		// even if the pressure clears before this final sample.
-		// During an administrator's pause that is so only if the scan above had to wait.
-		paused = ew.embeddingPaused() || paused
-		delay := recoveryInterval
-		if ew.scanFailed() {
-			delay = minRefreshOnEmptyInterval
-		}
-		if paused && ew.restoreHolds.Load() == 0 && (yielded || !ew.pausedByAdministrator()) {
-			delay = time.Second
-		}
-		if !paused {
+		// Model loading, the end of a restore or of an administrator's pause, requests for a
+		// scan and writes signal us. Only pressure ends without a signal. A worker that has met
+		// it, or could not read, looks again after a while, whatever it finds now.
+		turn, delay := ew.rest()
+		switch {
+		case ew.currentEmbedder() == nil:
+			delay = untilTold
+		case turn == turnFree && turnedAway:
+			delay = pressureLook
+		case turn == turnFree:
 			delay = ew.nodeEmbeddingRetryDelay(delay)
 		}
 		timer := time.NewTimer(delay)
@@ -939,11 +900,6 @@ func (ew *EmbedWorker) worker(gen *lifecycle.WorkLifetime) {
 			// Every worker rechecks model/pause readiness after a broadcast.
 
 		case <-timer.C:
-			if delay == recoveryInterval && ew.currentEmbedder() != nil && !ew.embeddingPaused() {
-				// Catch writes/imports that bypass Enqueue, including missing
-				// pending-index entries. Never scan on a short empty-queue tick.
-				ew.refreshEmbeddingIndexIfDue(false)
-			}
 		}
 		timer.Stop()
 	}
@@ -964,18 +920,7 @@ func (ew *EmbedWorker) waitForWorkDelay(delay time.Duration) bool {
 // claim nodes while a restore, foreground-pressure or administrator's pause
 // is active.
 func (ew *EmbedWorker) embeddingPaused() bool {
-	return ew.pausedByAdministrator() || ew.mustYield()
-}
-
-// mustYield reports whether a restore or foreground requests need the store.
-func (ew *EmbedWorker) mustYield() bool {
-	if ew.restoreHolds.Load() > 0 {
-		return true
-	}
-	ew.mu.Lock()
-	shouldYield := ew.shouldYield
-	ew.mu.Unlock()
-	return shouldYield != nil && shouldYield()
+	return ew.turn() != turnFree
 }
 
 // processUntilEmpty keeps processing nodes until no more need embeddings.
@@ -985,7 +930,7 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 	refreshed := false
 
 	for {
-		if ew.restoreHolds.Load() > 0 {
+		if ew.turns.held() {
 			ew.reconcileClusteringProgress(batchProcessed, false)
 			return embedBatchPaused // the release triggers a new pass
 		}
@@ -993,9 +938,7 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 			ew.reconcileClusteringProgress(batchProcessed, false)
 			return embedBatchIdle
 		}
-		if !ew.embeddingPaused() && ew.takeScanRequest() {
-			ew.refreshEmbeddingIndexIfDue(true)
-		}
+		ew.scanStores(scanDuringWork)
 		select {
 		case <-ew.ctx.Done():
 			ew.reconcileClusteringProgress(batchProcessed, false)
@@ -1009,7 +952,7 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 						result = embedBatchPaused
 					} else {
 						refreshed = true
-						if ew.refreshEmbeddingIndexIfDue(false) > 0 {
+						if added, _ := ew.scanStores(scanWhenEmpty); added > 0 {
 							continue
 						}
 					}
@@ -1040,20 +983,19 @@ func nodeGone(node *storage.Node, err error) bool {
 }
 
 // holdForRestore keeps the worker from claiming nodes or scanning the store
-// while a restore replaces it, and waits up to wait for the nodes it is
-// embedding to finish, so none is read from a store being replaced (#1020).
+// while a restore replaces it. It waits for the claims and questions that began
+// before, and up to wait for the nodes it is embedding to finish, so none is
+// read from a store being replaced (#1020).
 // The returned release lets it work again and starts a scan of the restored
 // store.
 func (ew *EmbedWorker) holdForRestore(wait time.Duration) (release func()) {
-	ew.restoreHolds.Add(1)
+	ew.turns.hold()
+	ew.awaitQuestions()
 	for deadline := time.Now().Add(wait); ew.inFlight.Load() > 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return func() {
-		ew.restoreHolds.Add(-1)
-		ew.refreshMu.Lock()
-		ew.lastRefreshAt = time.Time{}
-		ew.refreshMu.Unlock()
+		ew.turns.release()
 		ew.signalAllWorkers()
 	}
 }
@@ -1363,8 +1305,9 @@ func (ew *EmbedWorker) claimNextNodeResultFrom(mainOnly bool, selections ...embe
 	ew.claimMu.Lock()
 	defer ew.claimMu.Unlock()
 	ew.applyNodeUpdatesLocked()
-	// The pause is asked for each claim: it can come while a batch is filled.
-	if selection.generation != ew.embeddingEpoch.Load() || ew.pausedByAdministrator() {
+	// Both are asked for each claim: they can come while a batch is filled, or while this one
+	// has waited for the lock.
+	if selection.generation != ew.embeddingEpoch.Load() || ew.turns.held() || ew.pausedByAdministrator() {
 		return nil, false, nil
 	}
 
@@ -1511,59 +1454,6 @@ func (ew *EmbedWorker) findNodeWithoutEmbedding(ctx context.Context) (*storage.N
 	return storage.FindAdmittedEmbeddingCandidate(ctx, ew.storage, func(id storage.NodeID) bool {
 		return !ew.decide(id, nil).passedOver()
 	})
-}
-
-// takeScanRequest takes the request for a scan of the pending index, if one is open. The
-// request of a failed scan is taken again after the interval of the other scans, so a
-// lasting failure does not make the worker scan all the time.
-func (ew *EmbedWorker) takeScanRequest() bool {
-	ew.refreshMu.Lock()
-	defer ew.refreshMu.Unlock()
-	if ew.refreshFailed && time.Since(ew.lastRefreshAt) < minRefreshOnEmptyInterval {
-		return false
-	}
-	return ew.pendingScanRequested.Swap(false)
-}
-
-func (ew *EmbedWorker) scanFailed() bool {
-	ew.refreshMu.Lock()
-	defer ew.refreshMu.Unlock()
-	return ew.refreshFailed
-}
-
-// refreshEmbeddingIndex refreshes the pending embeddings index
-// to catch any nodes that were added during processing.
-// Returns the number of entries added. If it fails, nodes can be missing in the index,
-// so the scan is still asked for.
-func (ew *EmbedWorker) refreshEmbeddingIndex() int {
-	if _, indexed := ew.storage.(EmbeddingIndexManager); !indexed {
-		return 0
-	}
-	added, err := storage.RefreshPendingEmbeddings(ew.ctx, ew.storage)
-	ew.refreshMu.Lock()
-	ew.refreshFailed = err != nil
-	ew.refreshMu.Unlock()
-	if err != nil {
-		ew.pendingScanRequested.Store(true)
-		if ew.ctx.Err() == nil {
-			fmt.Printf("⚠️  Scan for nodes needing embeddings failed, it will be repeated: %s\n", compactWorkerError(err, 300))
-		}
-	}
-	return added
-}
-
-// refreshEmbeddingIndexIfDue runs a full pending-index refresh at most once per
-// minRefreshOnEmptyInterval unless forced. This avoids repeated full scans when
-// the worker is repeatedly triggered by bursty writes.
-func (ew *EmbedWorker) refreshEmbeddingIndexIfDue(force bool) int {
-	ew.refreshMu.Lock()
-	if !force && !ew.lastRefreshAt.IsZero() && time.Since(ew.lastRefreshAt) < minRefreshOnEmptyInterval {
-		ew.refreshMu.Unlock()
-		return 0
-	}
-	ew.lastRefreshAt = time.Now()
-	ew.refreshMu.Unlock()
-	return ew.refreshEmbeddingIndex()
 }
 
 // markNodeEmbedded removes a node from the pending embeddings index.

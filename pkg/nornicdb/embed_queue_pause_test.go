@@ -441,16 +441,16 @@ func TestEmbedWorkerRepeatsAFailedScan(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	require.EqualValues(t, 1, store.scans.Load())
-	require.True(t, worker.pendingScanRequested.Load())
+	requireScan(t, worker, true)
 	require.Zero(t, worker.Stats().Processed)
 
 	store.fail.Store(false)
-	worker.refreshMu.Lock()
-	worker.lastRefreshAt = time.Now().Add(-minRefreshOnEmptyInterval) // the interval is over
-	worker.refreshMu.Unlock()
+	worker.turns.mu.Lock()
+	worker.turns.ended = time.Now().Add(-minScanInterval) // the interval is over
+	worker.turns.mu.Unlock()
 	worker.TriggerImmediate()
 	require.Eventually(t, func() bool { return worker.Stats().Processed == 1 }, 5*time.Second, time.Millisecond)
-	require.False(t, worker.pendingScanRequested.Load())
+	requireScan(t, worker, false)
 }
 
 // unreadableQueue is a store in which a waiting node can't be read for a while.
@@ -499,8 +499,7 @@ func TestEmbedWorkerGoesOnBesideAnUnreadableNode(t *testing.T) {
 	require.Equal(t, embedBatchIdle, worker.processUntilEmpty())
 	require.True(t, embedded("docs:failed"))
 	require.False(t, embedded("docs:unreadable"))
-	require.True(t, worker.scanFailed())
-	require.True(t, worker.pendingScanRequested.Load())
+	requireScan(t, worker, true)
 	require.Equal(t, 1, worker.PendingEmbeddingsCount())
 	queue.unreadable.Store(false)
 	require.Equal(t, embedBatchIdle, worker.processUntilEmpty())

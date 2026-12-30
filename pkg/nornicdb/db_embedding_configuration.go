@@ -153,7 +153,7 @@ func (db *DB) SetDatabaseEmbeddingsEnabled(database string, enabled bool) {
 	db.mu.RUnlock()
 	if queue != nil && changed {
 		if enabled {
-			queue.pendingScanRequested.Store(true)
+			queue.turns.ask()
 		} else {
 			queue.awaitQuestions()
 		}

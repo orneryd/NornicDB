@@ -331,6 +331,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A node that could not be read lost its place among the nodes that wait for an embedding,
   or held up all others behind it. It now keeps its place, the others go on, the failure is
   logged, and it is tried again after growing breaks.
+- **Scans for nodes without an embedding never run two at a time, and none begins while a
+  restore replaces the store (N152-914).** A request that comes during a scan is served after it.
+  Each end of a restore asks for one, also if the restore failed. The next one by the clock, and
+  the repetition of one that failed, are timed from the end of the last scan.
 - Labels that are excluded for the whole server were embedded in a database after its
   `db.nornic.embedding.enabled` had been switched off and on again.
 - **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
