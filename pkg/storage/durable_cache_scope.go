@@ -482,3 +482,39 @@ func setDurableCacheHook(run func(uint64)) func() {
 		durableCacheHook.Unlock()
 	}
 }
+
+// bodyCandidatesAfterCut limits the prepared writer's point checks to bodies
+// whose physical version may have moved. The writer has already acquired its
+// identity authority and opened the reading view. Unclassified writes and
+// retained-scope loss leave every key eligible for the ordinary version check.
+func (state *durableCacheState) bodyCandidatesAfterCut(ctx context.Context, keys []uniqueConstraintLockKey, cut uint64) ([]uniqueConstraintLockKey, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if cut < max(state.indexUncertainThrough, state.indexPrunedThrough) {
+		return keys, ctx.Err()
+	}
+	if max(state.indexNodesLatest, state.indexEdgesLatest) <= cut {
+		return nil, ctx.Err()
+	}
+	var candidates []uniqueConstraintLockKey
+	var cancellation bulkReadCancellation
+	for _, key := range keys {
+		if err := cancellation.check(ctx); err != nil {
+			return nil, err
+		}
+		if key.shared {
+			continue
+		}
+		var version uint64
+		switch key.entityKind {
+		case 1:
+			version = state.indexNodes[NodeID(key.entityID)]
+		case 2:
+			version = state.indexEdges[EdgeID(key.entityID)]
+		}
+		if version > cut {
+			candidates = append(candidates, key)
+		}
+	}
+	return candidates, ctx.Err()
+}

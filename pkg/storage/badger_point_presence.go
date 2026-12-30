@@ -85,19 +85,32 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 		return len(missing) == 0, nil
 	}
 	return b.withReadView(ctx, nil, func(txn *badger.Txn) error {
+		var point badger.PointReader
+		var noEmbeddings bool
+		if len(missing) >= snapshotEmbeddingAbsenceProbeReads {
+			var err error
+			noEmbeddings, err = embeddingRecordsAbsentAt(ctx, txn, "")
+			if err != nil {
+				return err
+			}
+		}
 		for _, id := range missing {
 			if err := cancel.check(ctx); err != nil {
 				return err
 			}
-			item, err := txn.Get(nodeKey(id))
+			item, err := point.Get(txn, nodeKey(id))
 			if err == badger.ErrKeyNotFound {
 				return ErrNotFound
 			}
 			if err != nil {
 				return err
 			}
-			if _, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, false, nil); err != nil {
+			valueSize := item.ValueSize()
+			if _, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil); err != nil {
 				return err
+			}
+			if valueSize > 1<<20 {
+				point = badger.PointReader{}
 			}
 		}
 		return ctx.Err()

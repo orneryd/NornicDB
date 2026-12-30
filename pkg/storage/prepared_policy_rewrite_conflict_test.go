@@ -5,10 +5,48 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgraph-io/badger/v4"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPreparedBodyCheckRetainsUnknownPhysicalWrites(t *testing.T) {
+	b := newTestEngine(t)
+	ctx := t.Context()
+	id, err := b.CreateNode(ctx, &Node{ID: "test:n", Properties: map[string]any{"text": "original"}})
+	require.NoError(t, err)
+	writer := nor160BeginPinned(t, b, "test")
+	before, err := writer.GetNode(ctx, id)
+	require.NoError(t, err)
+	after := copyNode(before)
+	after.Properties["text"] = "staged"
+	require.NoError(t, writer.UpdateGraphNode(ctx, NodeUpdateRequest{Before: before, After: after}))
+
+	// The unclassified writer changes only the physical version. A live
+	// logical head cannot tell preparation that the body was rewritten.
+	require.NoError(t, b.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
+		key := nodeKey(id)
+		item, err := txn.Get(key)
+		if err != nil {
+			return err
+		}
+		value, err := item.ValueCopy(nil)
+		if err != nil {
+			return err
+		}
+		return txn.Set(key, value)
+	}))
+	prepared, err := writer.PrepareEntityCommit(ctx, EntityCommitRequest{LogicalID: writer.ID})
+	if prepared != nil {
+		defer prepared.Abort()
+	}
+	require.ErrorIs(t, err, ErrConflict)
+	require.Nil(t, prepared)
+	current, err := b.GetNode(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "original", current.Properties["text"])
+}
 
 func TestPreparedPolicyRewriteConflictBeforeAcceptance(t *testing.T) {
 	for _, buffered := range []bool{false, true} {

@@ -209,7 +209,7 @@ func TestPinnedSnapshotEmbeddingAbsenceHonorsCancellation(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	tx.mu.Lock()
-	_, err := tx.readPinnedSnapshotNodeLocked(canceled, last, false, visibleRead)
+	_, err := tx.readPinnedSnapshotNodeLocked(canceled, last, false, visibleRead, nil)
 	tx.mu.Unlock()
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, tx.embeddingAbsence.proved, "a canceled read never keeps a proof")

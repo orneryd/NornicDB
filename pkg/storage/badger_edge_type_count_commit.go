@@ -188,10 +188,26 @@ func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Conte
 		exists bool
 	}
 	stored := make(map[NodeID]storedLabels, len(labelChanges))
+	// The commit holds authority for every affected endpoint. If the
+	// pinned read's label image still describes the current body, it does
+	// not need to be decoded again. Buffered publications are not covered
+	// by the physical change scope.
+	pinnedLabels := tx.engine.writeBehind == nil && tx.readsPinnedSnapshotBodyLocked()
 	storedLabelsOf := func(id NodeID) (storedLabels, error) {
 		if imported := tx.offlineImport; imported != nil {
 			labels, exists := imported.nodes[id]
 			return storedLabels{labels: labels, exists: exists}, nil
+		}
+		if pinnedLabels {
+			if labels, ok := tx.snapshotNodeLabels[id]; ok {
+				state := &tx.engine.durableCaches
+				state.mu.Lock()
+				floor := max(state.indexPrunedThrough, state.indexUncertainThrough, state.indexNodes[id])
+				state.mu.Unlock()
+				if floor <= tx.badgerReadTs {
+					return storedLabels{labels: labels, exists: true}, nil
+				}
+			}
 		}
 		if known, ok := stored[id]; ok {
 			return known, nil

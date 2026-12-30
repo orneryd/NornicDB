@@ -133,9 +133,14 @@ func (tx *BadgerTransaction) validateOperationConflicts(ctx context.Context, end
 // bodies cannot change again between this check and accepted publication.
 func (tx *BadgerTransaction) validatePreparedBodyConflictsLocked(ctx context.Context, keys []uniqueConstraintLockKey) error {
 	return tx.engine.withView(func(view *badger.Txn) error {
+		cut := tx.badgerTx.ReadTs()
+		candidates, err := tx.engine.durableCaches.bodyCandidatesAfterCut(ctx, keys, cut)
+		if err != nil {
+			return err
+		}
 		// The version is consumed before the next lookup; no item escapes the view.
 		var reader badger.PointReader
-		for _, key := range keys {
+		for _, key := range candidates {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -165,7 +170,7 @@ func (tx *BadgerTransaction) validatePreparedBodyConflictsLocked(ctx context.Con
 			if err != nil {
 				return &CommitFailureError{Cause: err}
 			}
-			if item.Version() > tx.badgerTx.ReadTs() {
+			if item.Version() > cut {
 				if key.entityKind == 1 {
 					return localizedError(localization.StorageTransactionNodeChanged(key.entityID), ErrConflict)
 				}

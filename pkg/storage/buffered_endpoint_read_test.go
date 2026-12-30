@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -73,4 +74,27 @@ func TestBufferedRelationshipAcceptanceDoesNotFillColdEndpointCache(t *testing.T
 	actual, err := engine.GetStoredEdge(ctx, edge.ID)
 	require.NoError(t, err)
 	require.Equal(t, edge.ID, actual.ID)
+}
+
+func TestBulkStoredEndpointValidationRetainsDecodeAndSidecarChecks(t *testing.T) {
+	engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	ctx := t.Context()
+	ids := make([]NodeID, snapshotEmbeddingAbsenceProbeReads+1)
+	for i := range ids {
+		ids[i] = NodeID(fmt.Sprintf("test:n%d", i))
+		_, err := engine.CreateNode(ctx, &Node{ID: ids[i], Properties: map[string]any{"value": i}})
+		require.NoError(t, err)
+		engine.cacheDeleteNode(ids[i], nodeCacheAllForms)
+	}
+	require.NoError(t, engine.requireStoredNodeBodies(ctx, ids))
+	last := ids[len(ids)-1]
+	require.NoError(t, engine.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
+		return txn.Set(embeddingMetaKey(last), []byte{0xff, 0xff})
+	}))
+	_, want := engine.GetStoredNode(ctx, last)
+	require.Error(t, want)
+	engine.cacheDeleteNode(last, nodeCacheAllForms)
+	got := engine.requireStoredNodeBodies(ctx, ids)
+	require.Error(t, got)
+	require.EqualError(t, got, want.Error())
 }
