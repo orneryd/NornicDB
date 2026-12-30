@@ -409,9 +409,12 @@ type BadgerEngine struct {
 	// to max(persisted-per-ns, legacy-global) so no namespace can
 	// regress past versions previously emitted under the global
 	// counter. See loadPersistedMVCCSequence and namespaceMVCC().
-	mvccByNamespaceMu    sync.RWMutex
-	mvccByNamespace      map[string]*namespaceMVCCState
-	mvccNamespaceLoads   map[string]*namespaceMVCCLoad
+	mvccByNamespaceMu  sync.RWMutex
+	mvccByNamespace    map[string]*namespaceMVCCState
+	mvccNamespaceLoads map[string]*namespaceMVCCLoad
+	// mvccReadVersions are the newest versions that the reading of the store has
+	// found, until each database takes its own (recoverNamespaceMVCCFloor).
+	mvccReadVersions     map[string]*namespaceVersions
 	mvccLegacyGlobalSeed uint64
 	// mvccReservations lists the versions reserved by writes that have not
 	// published yet; a transaction's cut copies it (mvccReservations).
@@ -1286,16 +1289,10 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		db.Close()
 		return nil, fmt.Errorf("recover namespace DROP: %w", err)
 	}
-	// Initialize cached counts by scanning existing data (one-time cost)
-	// This enables O(1) stats lookups instead of O(N) scans on every request
-	if err := engine.initializeCounts(); err != nil {
-		db.Close() // Clean up on error
-		return nil, fmt.Errorf("failed to initialize counts: %w", err)
-	}
 
-	// Run migrations BEFORE loadPersistedSchemas. The schema loader's
-	// rebuildUniqueConstraintValues phase decodes every node body to
-	// populate per-namespace unique-value caches; it can only succeed
+	// Run migrations BEFORE loadPersistedSchemas. The schema loader reads
+	// the stored bodies to populate per-namespace unique-value caches, the
+	// counts and the newest versions (readStore); it can only succeed
 	// once bodies are in the current (v2) format. Pre-migration this
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
@@ -1332,8 +1329,8 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		return nil, fmt.Errorf("failed to load mvcc prune floors: %w", err)
 	}
 
-	// Now bodies are guaranteed v2. Schema load + unique-value rebuild
-	// can decode them.
+	// Now bodies are guaranteed v2. Schema load + the reading of the
+	// store can decode them.
 	if err := engine.loadPersistedSchemas(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to load persisted schema: %w", err)
@@ -1425,7 +1422,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 //
 // The state we restore is everything that was loaded BEFORE migrations
 // ran in NewBadgerEngineWithOptions: id dictionary, property-key
-// dictionary, MVCC sequence, cached counts. Schema load is intentionally
+// dictionary, MVCC sequence. Schema load, with the cached counts, is
 // deferred to the caller — it decodes node bodies, so it has to run
 // after migrations + reopen, not from inside this helper.
 func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Options) (*managedBadgerDB, error) {
@@ -1447,8 +1444,7 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 		newDB.Close()
 		return nil, fmt.Errorf("reload property-key dictionary: %w", err)
 	}
-	// initializeMVCCSequence + initializeCounts read off b.db, so swap
-	// it before calling them.
+	// initializeMVCCSequence reads off b.db, so swap it before calling it.
 	b.db = newDB
 	newDB.cacheOwner = b
 	if err := b.initializeWALPropertyIdentity(b.work.Context(), newDB, false, false); err != nil {
@@ -1458,10 +1454,6 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 	if err := b.initializeMVCCSequence(); err != nil {
 		newDB.Close()
 		return nil, fmt.Errorf("reinitialize mvcc sequence: %w", err)
-	}
-	if err := b.initializeCounts(); err != nil {
-		newDB.Close()
-		return nil, fmt.Errorf("reinitialize counts: %w", err)
 	}
 	if b.log != nil {
 		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen complete")

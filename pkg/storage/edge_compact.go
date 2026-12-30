@@ -201,6 +201,8 @@ type compactEdgeProjection struct {
 	Start, End       uint64
 	Include, Exclude map[string]struct{}
 	AnyEndpoints     bool
+	// scan, for a reader of many bodies, keeps what the bodies share.
+	scan *projectedNodeDecoder
 }
 
 // decodeEdgeCompactV2 parses a V2 compact body and resolves tokenized
@@ -215,18 +217,19 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 	}
 	var props map[string]any
 	var include, exclude map[string]struct{}
+	var scan *projectedNodeDecoder
 	if len(projection) != 0 {
 		selection := projection[0]
 		if !selection.AnyEndpoints && (startNum != selection.Start || endNum != selection.End) {
 			return nil, startNum, endNum, nil
 		}
-		include, exclude = selection.Include, selection.Exclude
+		include, exclude, scan = selection.Include, selection.Exclude, selection.scan
 		if include != nil && len(include) == 0 {
 			return edge, startNum, endNum, nil
 		}
 	}
 	if offset < len(data) {
-		props, err = b.decodeSelectedProperties(txn, namespace, data[offset:], include, exclude, nil)
+		props, err = b.decodeStoredPropertySelection(txn, namespace, data[offset:], include, exclude, scan.reused(), nil, scan)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}

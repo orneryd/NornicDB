@@ -7,7 +7,9 @@ import (
 	"github.com/dgraph-io/badger/v4"
 )
 
-// loadPersistedSchemas loads all persisted schema definitions from Badger into memory.
+// loadPersistedSchemas loads all persisted schema definitions from Badger into memory, and
+// with them everything the engine keeps of the stored nodes and relationships: the values
+// of their indexes and uniqueness rules, the counts and the newest versions (readStore).
 //
 // This is run during engine startup so:
 //   - schema load errors fail fast (instead of silently disabling constraints)
@@ -19,12 +21,7 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 
 	b.resetRelationshipUniqueIndexes()
 
-	type loaded struct {
-		namespace  string
-		schema     *SchemaManager
-		definition *SchemaDefinition
-	}
-	var loadedSchemas []loaded
+	var loadedSchemas []loadedSchema
 
 	// Phase 1: read + decode schema definitions. A loader: it reads past a
 	// restore's hold (viewHeld).
@@ -64,39 +61,27 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 			}
 			b.bindNamespaceSchema(namespace, sm)
 
-			loadedSchemas = append(loadedSchemas, loaded{namespace: namespace, schema: sm, definition: &def})
+			loadedSchemas = append(loadedSchemas, loadedSchema{namespace: namespace, schema: sm, definition: &def})
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	// Rebuild derived unique-constraint value caches from stored nodes.
-	// This keeps CreateNode() fast (in-memory uniqueness checks) and ensures constraints
-	// enforce correctly immediately after restart.
-	for _, ls := range loadedSchemas {
-		if err := b.rebuildUniqueConstraintValues(ls.namespace, ls.schema); err != nil {
-			return err
-		}
+	// Derived values are read from the stored nodes and relationships before the engine
+	// serves queries. This keeps CreateNode() fast (in-memory uniqueness checks), ensures
+	// constraints enforce correctly immediately after restart, and spares the first lookup
+	// by a relationship index a type-wide scan.
+	reading, err := b.readStore(b.work.Context(), loadedSchemas, storeReaders())
+	if err != nil {
+		return err
 	}
 	loadedMap := make(map[string]*SchemaManager, len(loadedSchemas))
 	for _, ls := range loadedSchemas {
 		loadedMap[ls.namespace] = ls.schema
 	}
 	b.transitionNamespaceSchema("", schemaNamespaceReplace, loadedMap)
-	// A declared relationship equality index is derived data, just like the
-	// node unique caches above. Rebuild the bounded retained set before the
-	// engine serves queries, so its first lookup does not pay a type-wide scan.
-	// Constraint-owned declarations take priority when the retention bound is
-	// reached; further definitions keep the complete-scan fallback.
-	for _, ls := range loadedSchemas {
-		for _, declaration := range declaredRelationshipEqualityIndexes(ls.namespace, ls.definition) {
-			if err := b.buildRelationshipPropertyEqualityIndex(b.work.Context(), ls.namespace, declaration.key.relType, declaration.properties, true); err != nil {
-				return fmt.Errorf("schema: rebuild relationship equality index %q in %q: %w", declaration.key.relType, ls.namespace, err)
-			}
-		}
-	}
-
+	reading.publish()
 	return nil
 }
 
@@ -168,120 +153,6 @@ func (b *BadgerEngine) persistSchemaDefinition(sm *SchemaManager, namespace stri
 		return err
 	}
 	b.pruneRelationshipUniqueIndexes(namespace, def)
-	return nil
-}
-
-func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *SchemaManager) error {
-	if namespace == "" || sm == nil {
-		return nil
-	}
-
-	// Fast skip: if there are no derived schema caches, there's nothing to rebuild.
-	sm.mu.RLock()
-	hasUnique := len(sm.uniqueConstraints) > 0
-	hasCompositeIndexes := len(sm.compositeIndexes) > 0
-	compositeIndexes := make([]*CompositeIndex, 0, len(sm.compositeIndexes))
-	for _, idx := range sm.compositeIndexes {
-		compositeIndexes = append(compositeIndexes, idx)
-	}
-	sm.mu.RUnlock()
-	if !hasUnique && !hasCompositeIndexes {
-		return nil
-	}
-
-	// Reset all in-memory derived caches first.
-	for _, idx := range compositeIndexes {
-		idx.mu.Lock()
-		idx.values = make(map[interface{}][]NodeID)
-		idx.uniqueValuesComplete.Store(false)
-		idx.unfilled.Store(true)
-		idx.incompleteValues = nil
-		idx.sharedValues, idx.sharedFull, idx.sharedPrefixes = nil, nil, nil
-		idx.sortedNonNilKeys = nil
-		idx.keysDirty = true
-		idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil // a running build holds old keys
-		idx.orderedRevision++
-		idx.fullIndex = make(map[string][]NodeID)
-		idx.prefixIndex = make(map[string][]NodeID)
-		idx.mu.Unlock()
-	}
-
-	prefix := make([]byte, 0, 1+len(namespace)+1)
-	prefix = append(prefix, prefixNode)
-	prefix = append(prefix, []byte(namespace)...)
-	prefix = append(prefix, ':')
-	sharedNamed := make(map[nodePropertyKey]bool)
-
-	// Called by loadPersistedSchemas, a loader: it reads past a restore's
-	// hold (viewHeld).
-	if err := b.db.viewHeld(func(txn *badger.Txn) error {
-		opts := badgerIteratorOptions()
-		opts.Prefix = prefix
-		it := txn.NewIterator(opts)
-		defer it.Close()
-
-		for it.Rewind(); it.Valid(); it.Next() {
-			item := it.Item()
-			var raw []byte
-			if err := item.Value(func(val []byte) error {
-				raw = append([]byte(nil), val...)
-				return nil
-			}); err != nil {
-				return err
-			}
-
-			node, err := b.decodeNodeProjected(txn, namespace, raw, nil)
-			if err != nil {
-				return fmt.Errorf("schema: rebuild unique values: decode node: %w", err)
-			}
-
-			if hasUnique {
-				for _, label := range node.Labels {
-					for propName, propValue := range node.Properties {
-						if err := sm.CheckUniqueConstraint(b.work.Context(), label, propName, propValue, node.ID); err != nil {
-							if ctxErr := b.work.Context().Err(); ctxErr != nil {
-								return fmt.Errorf("schema: rebuild unique values: namespace=%q: %w", namespace, ctxErr)
-							}
-							// Both nodes and the constraint were accepted when they were written, so
-							// they do not keep the store closed. Both are filed as holders of the
-							// value below: any other write of it is refused until none is left.
-							if key := (nodePropertyKey{label: label, property: propName}); !sharedNamed[key] {
-								sharedNamed[key] = true
-								holder, _, _, _, _ := sm.LookupUniqueConstraintValue(b.work.Context(), label, propName, propValue)
-								b.log.Warn("stored nodes share a value under a UNIQUE constraint; the constraint applies to new writes. This is the first such pair",
-									"namespace", namespace, "label", label, "property", propName, "node", holder, "other_node", node.ID)
-							}
-						}
-					}
-				}
-			}
-
-			if hasCompositeIndexes {
-				for _, label := range node.Labels {
-					for _, idx := range sm.GetCompositeIndexesForLabel(label) {
-						if idx == nil {
-							continue
-						}
-						// IndexNode files arity-1 under values and arity-N
-						// under full/prefix, so one pass fills every index. A
-						// rebuild carries no request: its keys have the rebuild's
-						// own lifetime.
-						if err := idx.IndexNode(b.work.Context(), node.ID, node.Properties); err != nil {
-							return fmt.Errorf("schema: rebuild composite indexes: namespace=%q index=%q: %w", namespace, idx.Name, err)
-						}
-					}
-				}
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	for _, idx := range compositeIndexes {
-		idx.markFilled()
-	}
-
 	return nil
 }
 

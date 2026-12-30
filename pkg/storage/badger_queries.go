@@ -1075,24 +1075,10 @@ func (b *BadgerEngine) GetStoredEdgesByType(ctx context.Context, edgeType string
 }
 
 func (b *BadgerEngine) getEdgesByType(ctx context.Context, edgeType string, v readVisibility) ([]*Edge, error) {
-	return b.scanEdgesByType(ctx, edgeType, v, false)
-}
-
-// getStoredEdgesByTypeHeld is for schema loaders at startup and during native
-// restore, where the caller already owns the read hold. It uses the same type
-// scan kernel as ordinary integrity reads without trying to reacquire the hold.
-func (b *BadgerEngine) getStoredEdgesByTypeHeld(ctx context.Context, edgeType string) ([]*Edge, error) {
-	return b.scanEdgesByType(ctx, edgeType, storedRead, true)
-}
-
-func (b *BadgerEngine) scanEdgesByType(ctx context.Context, edgeType string, v readVisibility, held bool) ([]*Edge, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if edgeType == "" {
-		if held {
-			return nil, fmt.Errorf("held relationship type scan requires a type: %w", ErrInvalidData)
-		}
 		if v == storedRead {
 			return b.allEdges(ctx, storedRead)
 		}
@@ -1101,7 +1087,7 @@ func (b *BadgerEngine) scanEdgesByType(ctx context.Context, edgeType string, v r
 
 	// With write-behind active, buffered edges are not in the whole-type
 	// cache, so a cached result would miss them; bypass it.
-	useCache := !held && b.writeBehind == nil && v == visibleRead
+	useCache := b.writeBehind == nil && v == visibleRead
 	if useCache {
 		// A whole-type result spans every database, and the type cache retains
 		// unrelated prefixes' results across a DROP, so a cached body is not
@@ -1192,18 +1178,8 @@ func (b *BadgerEngine) scanEdgesByType(ctx context.Context, edgeType string, v r
 
 		return nil
 	}
-	var err error
-	if held {
-		err = b.db.viewHeld(read)
-	} else {
-		err = b.withReadView(ctx, capture, read)
-	}
-
-	if err != nil {
+	if err := b.withReadView(ctx, capture, read); err != nil {
 		return nil, err
-	}
-	if held {
-		return edges, nil
 	}
 
 	if b.writeBehind != nil {

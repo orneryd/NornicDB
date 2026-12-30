@@ -354,9 +354,6 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	}
 
 	b.invalidateCachesAfterRestore()
-	if err := b.initializeCounts(); err != nil {
-		return localizedError(localization.StorageClientBackupFailed(err), err)
-	}
 	b.invalidateManagedEntityUsage()
 	return nil
 

@@ -127,7 +127,7 @@ func TestBadgerStats_UnexpectedClosedDBErrorBranches(t *testing.T) {
 	// Close only the underlying DB to exercise error returns where ensureOpen still passes.
 	require.NoError(t, engine.db.Close())
 
-	require.Error(t, engine.initializeCounts())
+	require.Error(t, engine.loadPersistedSchemas())
 
 	_, _ = engine.NodeCountByPrefix(context.Background(), "test:")
 	_, _ = engine.EdgeCountByPrefix(context.Background(), "test:")
