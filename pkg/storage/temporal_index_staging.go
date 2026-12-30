@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/orneryd/hbdb"
 )
 
 // A temporal constraint's history index becomes complete when the entries of
@@ -178,5 +180,14 @@ func (tx *BadgerTransaction) temporalRebuildCurrentPointer(key []byte) (NodeID, 
 	if tx.pendingDeletes[string(key)] {
 		return "", false, nil
 	}
-	return readTemporalCurrentPointer(tx.badgerTx, key)
+	id, found, err := readTemporalCurrentPointer(tx.badgerTx, key)
+	if err != nil {
+		return "", false, err
+	}
+	if found {
+		tx.noteWriterReadLocked(key, nil)
+	} else {
+		tx.noteWriterReadLocked(key, badger.ErrKeyNotFound)
+	}
+	return id, found, nil
 }

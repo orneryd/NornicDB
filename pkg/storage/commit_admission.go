@@ -156,7 +156,7 @@ func (tx *BadgerTransaction) storeValueLimitErrorLocked(ctx context.Context) err
 		return err
 	}
 	measure := &storeValueMeasure{txn: tx.badgerTx, limit: limit, what: "a history record of this commit"}
-	if err := b.measureSupersededHistory(ctx, tx.badgerTx, measure, operations, states); err != nil {
+	if err := b.measureSupersededHistory(ctx, tx.badgerTx, measure, operations, states, tx.incidentEdgeBodyLocked); err != nil {
 		return err
 	}
 	mode, err := tx.changeCaptureLocked(ctx)

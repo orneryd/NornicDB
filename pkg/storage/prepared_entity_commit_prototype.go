@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+
+	"github.com/orneryd/hbdb"
 )
 
 // EntityCommitSubmitter is discovered before unwrapping a storage wrapper.
@@ -207,6 +209,7 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 		if observation.present {
 			return true, nil
 		}
+		tx.noteWriterReadLocked(observation.key, badger.ErrKeyNotFound)
 		tx.bufferSet(observation.key, []byte{1})
 		if walOwner == nil {
 			walOwner = tx.walCommitOwner

@@ -1464,6 +1464,7 @@ func (tx *BadgerTransaction) getCommittedEdgeReadLocked(ctx context.Context, edg
 	}
 	if tx.readTS.IsZero() {
 		key := edgeKey(edgeID)
+		tx.writerReadsIncompleteLocked()
 		item, err := tx.badgerTx.Get(key)
 		if err == badger.ErrKeyNotFound {
 			return nil, ErrNotFound

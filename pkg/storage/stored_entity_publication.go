@@ -211,8 +211,8 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		// have filled: a value byte-identical to the one it keeps under that
 		// chunk key's hash is not decoded again.
 		decodes := &tx.chunkDecodes
-		before = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, decodes: decodes}, acknowledged: b.writeBehind, boundaries: b.storedEntityObservers.Load()}
-		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes, chunkMode: takeFinalChunk}}
+		before = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, decodes: decodes, note: tx.noteWriterReadLocked}, acknowledged: b.writeBehind, boundaries: b.storedEntityObservers.Load()}
+		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes, chunkMode: takeFinalChunk, note: tx.noteWriterReadLocked}}
 		// An update or a delete already read its predecessor from this exact
 		// pinned Badger snapshot. A complete capture copies that private image
 		// only while the logical and physical snapshots coincide; a rebase or

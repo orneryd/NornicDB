@@ -186,6 +186,7 @@ func (s *stagedKV) Delete(key []byte) error {
 // NewIterator iterates the transaction's Badger transaction. Staged writes
 // are not visible to it.
 func (s *stagedKV) NewIterator(opt badger.IteratorOptions) *badger.Iterator {
+	(*BadgerTransaction)(s).writerReadsIncompleteLocked()
 	return (*BadgerTransaction)(s).badgerTx.NewIterator(opt)
 }
 
@@ -226,6 +227,9 @@ func kvHas(w kvWriter, key []byte) (bool, error) {
 		txn = w.(*badger.Txn)
 	}
 	_, err := txn.Get(key)
+	if s, ok := w.(*stagedKV); ok && (err == nil || errors.Is(err, badger.ErrKeyNotFound)) {
+		(*BadgerTransaction)(s).noteWriterReadLocked(key, err)
+	}
 	if errors.Is(err, badger.ErrKeyNotFound) {
 		return false, nil
 	}

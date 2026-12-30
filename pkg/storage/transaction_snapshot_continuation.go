@@ -109,6 +109,7 @@ func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserve
 	tx.badgerReadTs = badgerReadTs
 	tx.badgerReadHeld = true
 	tx.badgerTx = nextWriter
+	tx.beginWriterReadsLocked()
 	tx.lifecycleSeq = lifecycleSeq
 	tx.bufferEpoch = bufferEpoch
 	tx.beginSnapshot = beginSnapshot

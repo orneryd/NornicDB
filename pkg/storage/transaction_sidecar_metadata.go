@@ -17,6 +17,7 @@ func (tx *BadgerTransaction) retainedSidecarMetadataLocked(node *Node) (map[stri
 	if err != nil && err != badger.ErrKeyNotFound {
 		return nil, false, fmt.Errorf("tracking embedding metadata: %w", err)
 	}
+	tx.noteWriterReadLocked(key, err)
 	if tx.pendingDeletes[string(key)] {
 		return nil, false, nil
 	}
