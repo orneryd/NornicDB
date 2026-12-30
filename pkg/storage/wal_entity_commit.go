@@ -190,9 +190,12 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		// admission measures are within the store's value limit (NOR-412,
 		// commit_admission.go). A refusal is returned as the frame refusal
 		// is (walRecordRejection): nothing of the commit is journaled.
-		_, err := w.wal.appendWithDatabase(OpEntityCommit, record, prepared.Namespace(), func() error {
+		sequence, err := w.wal.appendWithDatabase(OpEntityCommit, record, prepared.Namespace(), func() error {
 			return prepared.storeValueLimitError(ctx)
 		}, scratch)
+		if err == nil && sequence != 0 {
+			prepared.journaledWAL.Store(w.wal)
+		}
 		return err
 	})
 	if err != nil {

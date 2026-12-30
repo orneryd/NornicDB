@@ -297,6 +297,12 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			return tx.abortCommitLocked(err)
 		}
 	}
+	// The prepared handoff may have appended a complete semantic record to
+	// this WAL. Its flush still gates the ACK when the physical record is omitted.
+	if prepared := tx.preparedEntityCommit; admitted && journaled && prepared != nil &&
+		prepared.journaledWAL.Load() == tx.engine.bufferedCommitWAL {
+		omitRecord = true
+	}
 	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(completionContext, c.ops, false)
 	if err != nil {
 		return tx.abortCommitLocked(err)
