@@ -303,6 +303,8 @@ github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd h1:JlNNi+Q7R0Vz
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd/go.mod h1:RthGEXzQqswFJ7+diFa5fDOZTLzPQXbFpIcfJWFzlwA=
 github.com/orneryd/hbdb/v4 v4.0.0-20261230012458-06f553314617 h1:AMmJeMoGSi1ycwtUK9QLj1JlI7UmGmDHqmWzOkBVFvo=
 github.com/orneryd/hbdb/v4 v4.0.0-20261230012458-06f553314617/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
+github.com/orneryd/hbdb/v4 v4.0.0-20261230184748-10b4f36df765 h1:rA8/xxODvQ8BPLncDq83S7sc56HYTyid26GNRKIZUgw=
+github.com/orneryd/hbdb/v4 v4.0.0-20261230184748-10b4f36df765/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261226131016-f8c9217a5cb2 h1:MCR49GrelGALtx3pIqaL2QKDMrClLHEr2BvfnmGt7LM=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261226131016-f8c9217a5cb2/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261226234022-554f670dd2fb h1:GZKvahfFQ+cJ2w7LOphIxGYIPpagC9bJdv/ReYYxehI=

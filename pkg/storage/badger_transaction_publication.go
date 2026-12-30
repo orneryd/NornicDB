@@ -580,6 +580,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
 	if hasWrites {
+		cw.txn.ReserveWrites(min(len(tx.pendingWrites)+len(tx.pendingDeletes), maxStagedWriteReservation))
 		// The commit materializes the frame it writes: the logical frame it
 		// prepared once, unless a cancelled relationship write left the physical
 		// operations without operations the logical ones name.
