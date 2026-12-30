@@ -418,7 +418,7 @@ func (w *nodeSelectionWorker) readRecords(ctx context.Context, records []selecte
 // deliver answers with what the selection asked of one stored record, unless the
 // visibility policy hides its node.
 func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *badger.Item) error {
-	filtered := w.engine.visibilityFiltered()
+	filtered := w.visibility == visibleRead && w.engine.visibilityFiltered()
 	w.itemBytes = 0
 	if w.presence && !filtered {
 		return w.answer(position, nil)
@@ -440,7 +440,7 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 		node, err = w.engine.readNodeItemInTxn(w.txn, item, id, hydration, admission, false, nil)
 		if err == nil {
 			w.markKept(w.txn, item, id)
-			if w.engine.filterEntityByDecay(visibleRead, node, w.now) {
+			if w.engine.filterEntityByDecay(w.visibility, node, w.now) {
 				return nil
 			}
 			node = w.selected(node)

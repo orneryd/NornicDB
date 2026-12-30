@@ -227,6 +227,10 @@ const (
 // ReadNodeSelection implements NodeSelectionReader. Acknowledged writes that
 // are still buffered answer for their nodes before the stored records do.
 func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSelection, visit func(position int, node *Node) error) error {
+	return b.readNodeSelection(ctx, selection, visit, visibleRead)
+}
+
+func (b *BadgerEngine) readNodeSelection(ctx context.Context, selection NodeSelection, visit func(position int, node *Node) error, visibility readVisibility) error {
 	if visit == nil {
 		return ErrInvalidData
 	}
@@ -242,7 +246,10 @@ func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSele
 	start := time.Now()
 	defer b.observeStorageOp(start, b.opDurScan)
 	read := newNodeSelectionRead(b, selection, visit)
-	read.keepBodies()
+	read.visibility = visibility
+	if visibility == visibleRead {
+		read.keepBodies()
+	}
 	view, err := b.captureReadView(ctx, func(w *WriteBehindBuffer) { read.capture(ctx, w) }, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: selection.IDs})
 	if err != nil {
 		return err
@@ -260,6 +267,7 @@ func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSele
 type nodeSelectionRead struct {
 	engine     *BadgerEngine
 	selection  NodeSelection
+	visibility readVisibility
 	ids        []NodeID
 	presence   bool
 	properties []string
@@ -296,7 +304,7 @@ type nodeSelectionRead struct {
 func newNodeSelectionRead(b *BadgerEngine, selection NodeSelection, visit func(position int, node *Node) error) *nodeSelectionRead {
 	seen := selection.Presence && selection.Seen != nil && selection.Seen.engine == b && selection.Recheck != nil && len(selection.Numbers) == len(selection.IDs)
 	return &nodeSelectionRead{
-		engine: b, selection: selection, ids: selection.IDs, presence: selection.Presence, seen: seen,
+		engine: b, selection: selection, visibility: visibleRead, ids: selection.IDs, presence: selection.Presence, seen: seen,
 		properties: selection.Properties, include: propertyProjectionSet(selection.Properties),
 		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(max(len(selection.IDs), selection.EstimatedPopulation))),
 	}
@@ -327,7 +335,7 @@ func (r *nodeSelectionRead) visitKept(ctx context.Context, txn *badger.Txn, reco
 	if !r.keep {
 		return records, nil
 	}
-	filtered := r.engine.visibilityFiltered()
+	filtered := r.visibility == visibleRead && r.engine.visibilityFiltered()
 	properties, access := r.properties, nodeBodyDetached
 	if filtered {
 		properties, access = nil, nodeBodyBorrowed
@@ -344,7 +352,7 @@ func (r *nodeSelectionRead) visitKept(ctx context.Context, txn *badger.Txn, reco
 		}
 		node := read.node
 		if filtered {
-			if r.engine.filterEntityByDecay(visibleRead, node, r.now) {
+			if r.engine.filterEntityByDecay(r.visibility, node, r.now) {
 				continue
 			}
 			node = r.selected(node)
@@ -372,7 +380,7 @@ func (r *nodeSelectionRead) capture(ctx context.Context, w *WriteBehindBuffer) {
 		if r.captureErr = r.cancel.check(ctx); r.captureErr != nil {
 			return
 		}
-		if state := w.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: r.engine, visibility: visibleRead}); state.found {
+		if state := w.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: r.engine, visibility: r.visibility}); state.found {
 			if r.buffered == nil {
 				r.buffered = make(map[int]bufferedEntityState)
 			}

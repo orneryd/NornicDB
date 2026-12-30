@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -138,4 +139,59 @@ func TestDirectNodeWritesDrainOnlyChangedLabelIncidence(t *testing.T) {
 			require.Equal(t, true, stored.Properties["changed"])
 		})
 	}
+}
+
+// Exercise more than one group of positional endpoint reads against both
+// persisted and acknowledged nodes, plus a node created in the same commit.
+func TestBufferedPositionalCountsKeepAuthoritativeEndpointLabels(t *testing.T) {
+	b := newWriteBehindTestEngine(t, time.Hour)
+	ctx := t.Context()
+	const storedTargets = 140
+
+	_, err := b.CreateNode(ctx, &Node{ID: "test:start", Labels: []string{"Start"}})
+	require.NoError(t, err)
+	edges := make([]*Edge, 0, storedTargets+1)
+	for i := 0; i < storedTargets; i++ {
+		end := NodeID(fmt.Sprintf("test:end-%03d", i))
+		_, err = b.CreateNode(ctx, &Node{ID: end, Labels: []string{"Old"}})
+		require.NoError(t, err)
+		edges = append(edges, &Edge{ID: EdgeID(fmt.Sprintf("test:link-%03d", i)), StartNode: "test:start", EndNode: end, Type: "LINK"})
+	}
+	require.NoError(t, b.FlushWriteBehind(ctx))
+
+	buffered, err := implicitWrite(b, func(tx *BadgerTransaction) error {
+		for _, index := range []int{0, storedTargets - 1} {
+			node, err := tx.GetNode(ctx, edges[index].EndNode)
+			if err != nil {
+				return err
+			}
+			node.Labels = []string{"Relabelled"}
+			if err := tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, buffered)
+
+	buffered, err = implicitWrite(b, func(tx *BadgerTransaction) error {
+		if _, err := tx.CreateNode(ctx, &Node{ID: "test:fresh", Labels: []string{"Own"}}); err != nil {
+			return err
+		}
+		edges = append(edges, &Edge{ID: "test:link-fresh", StartNode: "test:start", EndNode: "test:fresh", Type: "LINK"})
+		return tx.BulkCreateEdges(ctx, edges)
+	})
+	require.NoError(t, err)
+	require.True(t, buffered)
+	require.NoError(t, b.FlushWriteBehind(ctx))
+
+	for label, want := range map[string]int64{"Old": storedTargets - 2, "Relabelled": 2, "Own": 1} {
+		got, err := b.EdgeCountByEndLabelInNamespace(ctx, "test", label, "LINK")
+		require.NoError(t, err)
+		require.Equal(t, want, got, "label %s", label)
+	}
+	total, err := b.EdgeCountByStartLabelInNamespace(ctx, "test", "Start", "LINK")
+	require.NoError(t, err)
+	require.Equal(t, int64(storedTargets+1), total)
 }

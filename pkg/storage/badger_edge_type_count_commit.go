@@ -188,6 +188,59 @@ func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Conte
 		exists bool
 	}
 	stored := make(map[NodeID]storedLabels, len(labelChanges))
+	// Authority stabilizes the endpoints for this commit. Use a bounded
+	// coherent read of the acknowledged heads, retaining labels only.
+	if tx.engine.writeBehind != nil && tx.offlineImport == nil && len(nets) >= 128 {
+		const step = 128
+		var scratch [step]NodeID
+		batch := scratch[:0]
+		read := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			err := tx.engine.readNodeSelection(ctx, NodeSelection{IDs: batch, Properties: []string{}}, func(position int, node *Node) error {
+				stored[batch[position]] = storedLabels{labels: node.Labels, exists: true}
+				return nil
+			}, storedRead)
+			batch = batch[:0]
+			return err
+		}
+		queue := func(id NodeID) error {
+			if _, seen := stored[id]; seen {
+				return nil
+			}
+			stored[id] = storedLabels{}
+			batch = append(batch, id)
+			if len(batch) < cap(batch) {
+				return nil
+			}
+			return read()
+		}
+		var cancel bulkReadCancellation
+		for id := range labelChanges {
+			if err := cancel.check(ctx); err != nil {
+				return nil, err
+			}
+			if _, pending := tx.pendingNodes[id]; pending {
+				if err := queue(id); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for key, net := range nets {
+			if err := cancel.check(ctx); err != nil {
+				return nil, err
+			}
+			if _, pending := tx.pendingNodes[key.node]; !pending && net != 0 {
+				if err := queue(key.node); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := read(); err != nil {
+			return nil, err
+		}
+	}
 	// The commit holds authority for every affected endpoint. If the
 	// pinned read's label image still describes the current body, it does
 	// not need to be decoded again. Buffered publications are not covered
