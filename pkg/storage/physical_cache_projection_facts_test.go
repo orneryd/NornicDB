@@ -70,10 +70,13 @@ func TestPhysicalCacheProjectionEmissionValuesAndOrder(t *testing.T) {
 	}
 
 	var projection physicalCacheProjection
+	var immutableProjection physicalCacheProjection
 	for _, entry := range entries {
 		projection.add(fixture.engine, entry.key, entry.value)
+		addPhysicalCacheKey(&immutableProjection, fixture.engine, string(entry.key), entry.value)
 	}
 	require.False(t, projection.unknown, "every staged key belongs to a classified family")
+	require.Equal(t, projection, immutableProjection)
 
 	var got []AffectedFact
 	projection.VisitAffectedFacts(func(fact AffectedFact) { got = append(got, fact) })
@@ -142,11 +145,14 @@ func TestPhysicalCacheProjectionUnknownAndIgnoredKeys(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var projection physicalCacheProjection
+			engine := fixture.engine
 			if tc.nilEngine {
-				projection.add(nil, tc.key, tc.value)
-			} else {
-				projection.add(fixture.engine, tc.key, tc.value)
+				engine = nil
 			}
+			projection.add(engine, tc.key, tc.value)
+			var immutableProjection physicalCacheProjection
+			addPhysicalCacheKey(&immutableProjection, engine, string(tc.key), tc.value)
+			require.Equal(t, projection, immutableProjection)
 			var got []AffectedFact
 			projection.VisitAffectedFacts(func(fact AffectedFact) { got = append(got, fact) })
 			require.Empty(t, got)

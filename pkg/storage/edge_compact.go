@@ -271,9 +271,18 @@ func (b *BadgerEngine) encodeEdgeCompactV2(txn *badger.Txn, namespace string, ed
 	return frame.data, err
 }
 
-func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edge *Edge, startNum, endNum uint64, measure bool) (encodedEntityFrame, error) {
+// encodedEdgeFrame carries the endpoint numbers and header span that were
+// used to encode the body. A staged create can write both adjacency entries
+// without decoding its own record.
+type encodedEdgeFrame struct {
+	encodedEntityFrame
+	startNum, endNum uint64
+	headerEnd        int
+}
+
+func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edge *Edge, startNum, endNum uint64, measure bool) (encodedEdgeFrame, error) {
 	if err := validatePropertiesForStorage(edge.Properties); err != nil {
-		return encodedEntityFrame{}, fmt.Errorf("invalid edge properties: %w", err)
+		return encodedEdgeFrame{}, fmt.Errorf("invalid edge properties: %w", err)
 	}
 	props := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: true}
 	if !measure {
@@ -281,14 +290,19 @@ func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edg
 		defer props.releaseFrameBuffer()
 	}
 	if _, err := b.writeTokenizedProperties(txn, namespace, edge.Properties, false, &props); err != nil {
-		return encodedEntityFrame{}, err
+		return encodedEdgeFrame{}, err
 	}
 	capacity := 0
 	if !measure {
 		capacity = props.Len()
 	}
 	header := encodeEdgeCompactHeader(edgeFormatCompactV2, edge, startNum, endNum, capacity)
-	frame := encodedEntityFrame{size: len(header) + props.Len()}
+	frame := encodedEdgeFrame{
+		encodedEntityFrame: encodedEntityFrame{size: len(header) + props.Len()},
+		startNum:           startNum,
+		endNum:             endNum,
+		headerEnd:          len(header),
+	}
 	if !measure {
 		frame.data = append(header, props.buf.Bytes()...)
 	}
@@ -301,22 +315,23 @@ func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edg
 // per-namespace bucket.
 func (b *BadgerEngine) encodeEdgeInTxn(txn kvWriter, namespace string, edge *Edge) ([]byte, error) {
 	frame, err := b.edgeFrameInTxn(txn, namespace, edge, false)
-	if err == nil {
-		edge.virtual = false
-	}
 	return frame.data, err
 }
 
-func (b *BadgerEngine) edgeFrameInTxn(txn kvWriter, namespace string, edge *Edge, measure bool) (encodedEntityFrame, error) {
+func (b *BadgerEngine) edgeFrameInTxn(txn kvWriter, namespace string, edge *Edge, measure bool) (encodedEdgeFrame, error) {
 	startNum, err := resolveOrAllocateNumericIDInTxn(b.idDict, txn, NodeID(edge.StartNode))
 	if err != nil {
-		return encodedEntityFrame{}, fmt.Errorf("allocating start node numID: %w", err)
+		return encodedEdgeFrame{}, fmt.Errorf("allocating start node numID: %w", err)
 	}
 	endNum, err := resolveOrAllocateNumericIDInTxn(b.idDict, txn, NodeID(edge.EndNode))
 	if err != nil {
-		return encodedEntityFrame{}, fmt.Errorf("allocating end node numID: %w", err)
+		return encodedEdgeFrame{}, fmt.Errorf("allocating end node numID: %w", err)
 	}
-	return b.edgeCompactV2Frame(kvWriterTxn(txn), namespace, edge, startNum, endNum, measure)
+	frame, err := b.edgeCompactV2Frame(kvWriterTxn(txn), namespace, edge, startNum, endNum, measure)
+	if err == nil && !measure {
+		edge.virtual = false
+	}
+	return frame, err
 }
 
 // decodeEdgeItem materializes a detached body while the item's bytes are valid.

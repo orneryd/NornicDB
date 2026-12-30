@@ -873,13 +873,10 @@ func (tx *BadgerTransaction) flushBufferedWrites(ctx context.Context, w *batchWr
 		if tx.pendingDeletes[keyStr] {
 			continue
 		}
-		key := []byte(keyStr)
 		if tx.commitW != nil {
-			tx.commitW.rawCache.add(tx.engine, key, tx.pendingWrites[keyStr])
+			addPhysicalCacheKey(&tx.commitW.rawCache, tx.engine, keyStr, value)
 		}
-		if err := w.write(ctx, func(txn *badger.Txn) error {
-			return tx.engine.setKeyWithPendingHint(txn, key, value)
-		}); err != nil {
+		if err := w.writeStagedPut(ctx, tx.engine, keyStr, value); err != nil {
 			return fmt.Errorf("flushing write for key %s: %w", keyStr, err)
 		}
 	}
@@ -2000,11 +1997,11 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		}
 	}
 
-	record, err := tx.stageEdgeBodyLocked(edge)
+	frame, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	if err := tx.engine.setAdjacencyValuesInTxn(tx.staged(), edge, record); err != nil {
+	if err := tx.engine.setAdjacencyValuesInTxn(tx.staged(), edge, frame.data); err != nil {
 		return err
 	}
 

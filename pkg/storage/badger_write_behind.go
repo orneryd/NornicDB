@@ -655,10 +655,8 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 			if deletes[keyStr] {
 				continue
 			}
-			key := []byte(keyStr)
-			cw.rawCache.add(b, key, c.writes[keyStr])
-			val := value
-			if err := w.write(accepted, func(t *badger.Txn) error { return b.setKeyWithPendingHint(t, key, val) }); err != nil {
+			addPhysicalCacheKey(&cw.rawCache, b, keyStr, c.writes[keyStr])
+			if err := w.writeStagedPut(accepted, b, keyStr, value); err != nil {
 				return abort(err)
 			}
 		}

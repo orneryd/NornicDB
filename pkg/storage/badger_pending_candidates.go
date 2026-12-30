@@ -160,14 +160,29 @@ func (b *BadgerEngine) setPendingEmbeddingInTxn(txn *badger.Txn, id NodeID) erro
 	return b.setKeyWithPendingHint(txn, pendingEmbedKey(id), []byte{})
 }
 
-// Both synchronous buffered keys and write-behind/replay keys pass here, so
-// there is one reader of the pending-marker key shape and one hint journal.
 func (b *BadgerEngine) setKeyWithPendingHint(txn *badger.Txn, key, value []byte) error {
 	if err := txn.Set(key, value); err != nil {
 		return err
 	}
-	if len(key) <= 1 || key[0] != prefixPendingEmbed {
+	recordPendingEmbeddingKey(b, txn, key)
+	return nil
+}
+
+func (w *batchWriter) writeStagedPut(ctx context.Context, b *BadgerEngine, key string, value []byte) error {
+	return w.write(ctx, func(txn *badger.Txn) error {
+		if err := txn.SetString(key, value); err != nil {
+			return err
+		}
+		recordPendingEmbeddingKey(b, txn, key)
 		return nil
+	})
+}
+
+// Byte and immutable string keys use the same pending marker recognition and
+// journal. Record a hint only after the Badger transaction accepts the write.
+func recordPendingEmbeddingKey[K ~string | ~[]byte](b *BadgerEngine, txn *badger.Txn, key K) {
+	if len(key) <= 1 || key[0] != prefixPendingEmbed {
+		return
 	}
 	id := NodeID(key[1:])
 	journal, ok := b.pendingEmbeddingAdds.Load(txn)
@@ -176,7 +191,6 @@ func (b *BadgerEngine) setKeyWithPendingHint(txn *badger.Txn, key, value []byte)
 		b.pendingEmbeddingAdds.Store(txn, journal)
 	}
 	journal.(map[NodeID]struct{})[id] = struct{}{}
-	return nil
 }
 
 func (cw *commitWriter) collectPendingEmbeddingAdds(txn *badger.Txn) {
