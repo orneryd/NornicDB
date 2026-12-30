@@ -403,7 +403,6 @@ func termMatches(ctx context.Context, node *storage.Node, fulltextProperties []s
 		return nil, nil
 	}
 	counts := make([]int, len(terms)) // no term contributes more than the cap
-	var buffer []byte
 	visitSearchableFields(node, fulltextProperties, func(key string, value any, _ bool) bool {
 		text, isString := value.(string)
 		if !isString {
@@ -413,7 +412,7 @@ func termMatches(ctx context.Context, node *storage.Node, fulltextProperties []s
 			return false
 		}
 		counted, runes := 0, 0 // code points in text[:counted]; occurrences come in order
-		buffer = located.locateIn(text, terms, buffer, func(term *queryTerm, start, end int) {
+		located.locateIn(text, terms, func(term *queryTerm, start, end int) {
 			if counts[term.index] == maxTermMatchesPerHit {
 				return
 			}

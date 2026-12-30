@@ -514,6 +514,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `db.nornic.memory.index.bm25.max` counts what is kept of a node's text, never more
   than the bytes of the text as before: nodes that fitted a limit still fit it, and long
   texts take less of it.
+- **A search says faster where the words of the question stand in its hits, and texts are
+  indexed faster.** For `matches` of `db.retrieve` and `db.rretrieve`, `POST
+  /nornicdb/search` and gRPC, each letter of a hit was normalized by itself and each word
+  stemmed again every time it came. Now both are looked up once and remembered. 300 hits
+  of 124,000 Cyrillic letters with a Russian stemmer take 1.2 s, no longer 6.2 s, and 20
+  such hits 71 ms, no longer 392 ms. The word index is built two to six times as fast from
+  texts with a stemmer or in other scripts than ASCII. The words and their places are the
+  same, so this change needs no new index. The remembered stems take at most 4 MiB for
+  each text that is indexed or searched at the same time.
+  A stemmer plugin that exports `Stem` and `StemTokens` is asked through `Stem` now. If
+  the two give different stems, package it again under a new version: see
+  [BM25 Stemmer Plugins](docs/user-guides/bm25-stemmers.md#runtime-contract).
 - `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
   every path.
 - `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the

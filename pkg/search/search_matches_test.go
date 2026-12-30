@@ -11,23 +11,47 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
+	"github.com/orneryd/nornicdb/pkg/search/stemmer"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
-// locate reads the same terms as Analyze, in order, for the default
-// analyzer and for stemmed ones, over texts NFKC and case folding change:
-// it is the general path term matches use, Analyze the indexing fast path.
+// stemEach is the StemTokens of a plugin that also has stem, as nornicdb-snowball writes it.
+func stemEach(stem func(string) string) func([]string) []string {
+	return func(tokens []string) []string {
+		for i, token := range tokens {
+			tokens[i] = stem(token)
+		}
+		return tokens
+	}
+}
+
+// placesOf returns every term an analyzer finds in text, with its place.
+func placesOf(analyzer textAnalyzer, text string) (located []locatedTerm) {
+	terms := matchQueryTerms(analyzer, text, nil)
+	analyzer.locateIn(text, terms, func(term *queryTerm, start, end int) {
+		located = append(located, locatedTerm{term: term.term, start: start, end: end})
+	})
+	return located
+}
+
+// The terms of a text are its words, normalized and folded as a whole by the library,
+// then stemmed. Analyze returns them, and the places are theirs, for the default
+// analyzer and for stemmed ones, over texts NFKC and case folding change.
 func TestLocateReadsAnalyzeTerms(t *testing.T) {
-	analyzers := map[string]textAnalyzer{
-		"default": DefaultTextAnalyzer().(textAnalyzer),
-		"stem": {stem: func(term string) string {
-			if term == "the" {
-				return ""
-			}
-			return strings.TrimSuffix(term, "s")
-		}},
-		"batch": {stemTokens: func(terms []string) []string {
+	stem := func(term string) string {
+		if term == "the" {
+			return ""
+		}
+		return strings.TrimSuffix(term, "s")
+	}
+	stemmers := map[string]stemmer.Registration{
+		"default": {},
+		"stem":    {Stem: stem},
+		"both":    {Stem: stem, StemTokens: stemEach(stem)},
+		"batch": {StemTokens: func(terms []string) []string {
 			out := make([]string, len(terms))
 			for index, term := range terms {
 				out[index] = term + "~"
@@ -51,9 +75,25 @@ func TestLocateReadsAnalyzeTerms(t *testing.T) {
 		}
 		corpus = append(corpus, string(runes))
 	}
-	for name, analyzer := range analyzers {
+	for name, reg := range stemmers {
+		analyzer := NewStemmedTextAnalyzer(reg).(textAnalyzer)
 		for _, text := range corpus {
-			located := analyzer.locate(text)
+			words := strings.FieldsFunc(cases.Fold().String(norm.NFKC.String(text)), isBM25WordSeparator)
+			want := make([]string, 0, len(words))
+			if reg.StemTokens != nil {
+				want = reg.StemTokens(words)
+			} else {
+				for _, word := range words {
+					if reg.Stem != nil {
+						word = reg.Stem(word)
+					}
+					if word != "" {
+						want = append(want, word)
+					}
+				}
+			}
+			require.Equal(t, want, append([]string{}, analyzer.Analyze(text)...), "%s %q", name, text)
+			located := placesOf(analyzer, text)
 			terms := make([]string, 0, len(located))
 			previous := 0
 			for _, term := range located {
@@ -61,12 +101,8 @@ func TestLocateReadsAnalyzeTerms(t *testing.T) {
 				previous = term.start
 				terms = append(terms, term.term)
 			}
-			want := analyzer.Analyze(text)
-			require.Equal(t, len(want), len(terms), "%s %q", name, text)
-			if len(want) > 0 {
-				require.Equal(t, want, terms, "%s %q", name, text)
-			}
-			// locateIn is locate filtered to the query terms (every other term).
+			require.Equal(t, want, terms, "%s %q", name, text)
+			// Only the terms asked for are reported (every other one).
 			query := map[string]*queryTerm{}
 			var filtered, got []locatedTerm
 			for index, term := range located {
@@ -79,15 +115,12 @@ func TestLocateReadsAnalyzeTerms(t *testing.T) {
 					filtered = append(filtered, term)
 				}
 			}
-			analyzer.locateIn(text, query, nil, func(term *queryTerm, start, end int) {
+			analyzer.locateIn(text, query, func(term *queryTerm, start, end int) {
 				got = append(got, locatedTerm{term: term.term, start: start, end: end})
 			})
 			require.Equal(t, filtered, got, "%s %q", name, text)
 		}
 	}
-	located := DefaultTextAnalyzer().(textAnalyzer).locate("Notices go to MÜLLER, Straße 1")
-	require.Equal(t, locatedTerm{term: "müller", start: 14, end: 21}, located[3])
-	require.Equal(t, locatedTerm{term: "strasse", start: 23, end: 30}, located[4])
 }
 
 func newMatchTestService(t *testing.T) (*Service, storage.Engine) {
@@ -290,9 +323,9 @@ type cancelingAnalyzer struct {
 	cancel context.CancelFunc
 }
 
-func (a cancelingAnalyzer) locateIn(text string, terms map[string]*queryTerm, buffer []byte, visit func(term *queryTerm, start, end int)) []byte {
+func (a cancelingAnalyzer) locateIn(text string, terms map[string]*queryTerm, visit func(term *queryTerm, start, end int)) {
 	a.cancel()
-	return a.textAnalyzer.locateIn(text, terms, buffer, visit)
+	a.textAnalyzer.locateIn(text, terms, visit)
 }
 
 // A statement that ends within the last text has no matches either, as it ends within any other.

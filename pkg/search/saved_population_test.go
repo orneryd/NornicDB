@@ -676,12 +676,12 @@ func storeWithoutVectorsStarts(t *testing.T, relationship any) {
 // stemmed text are found unchanged too, and a word that moved from one field to the
 // next is a change, although the text of the document is the same.
 func TestStartKeepsUnchangedTextOfEveryScript(t *testing.T) {
-	stem := textAnalyzer{stem: func(word string) string {
+	stem := newTextAnalyzer(AnalyzerFingerprint{}, func(word string) string {
 		if word == "the" {
 			return ""
 		}
 		return strings.TrimSuffix(word, "s")
-	}}
+	}, false)
 	for name, test := range map[string]struct {
 		analyzer Analyzer
 		text     string

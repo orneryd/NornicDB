@@ -2,14 +2,11 @@ package search
 
 import (
 	"fmt"
-	"iter"
-	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/orneryd/nornicdb/pkg/search/stemmer"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 const bm25TokenizerVersion = "unicode-nfkc-casefold-v1"
@@ -54,36 +51,43 @@ type Analyzer interface {
 
 type textAnalyzer struct {
 	fingerprint AnalyzerFingerprint
-	stem        func(string) string
-	stemTokens  func([]string) []string
+	stemTokens  func([]string) []string // of a stemmer without Stem
+	readers     *sync.Pool              // of *termReader, with Stem
 }
+
+func newTextAnalyzer(fingerprint AnalyzerFingerprint, stem func(string) string, keepsEmpty bool) textAnalyzer {
+	return textAnalyzer{fingerprint: fingerprint, readers: &sync.Pool{New: func() any {
+		return &termReader{stem: stem, keepsEmpty: keepsEmpty}
+	}}}
+}
+
+var defaultTextAnalyzer = newTextAnalyzer(AnalyzerFingerprint{
+	Tokenizer:         bm25TokenizerVersion,
+	StemmerID:         stemmer.NoneID,
+	StemmerAPIVersion: 0,
+	StemmerVersion:    stemmer.NoneID,
+	StemmerSHA256:     stemmer.NoneID,
+}, nil, false)
 
 // DefaultTextAnalyzer returns NornicDB's language-neutral BM25 analyzer.
-func DefaultTextAnalyzer() Analyzer {
-	return textAnalyzer{
-		fingerprint: AnalyzerFingerprint{
-			Tokenizer:         bm25TokenizerVersion,
-			StemmerID:         stemmer.NoneID,
-			StemmerAPIVersion: 0,
-			StemmerVersion:    stemmer.NoneID,
-			StemmerSHA256:     stemmer.NoneID,
-		},
-	}
-}
+func DefaultTextAnalyzer() Analyzer { return defaultTextAnalyzer }
 
-// NewStemmedTextAnalyzer returns a BM25 analyzer backed by a registered stemmer.
+// NewStemmedTextAnalyzer returns a BM25 analyzer backed by a registered stemmer. It
+// asks reg.Stem for a word once and remembers the answer for the texts that follow.
+// reg.StemTokens is used only without Stem. A stemmer that has it has empty stems in its
+// indexes, as StemTokens returns them; they stay, so that no index has to be built anew.
 func NewStemmedTextAnalyzer(reg stemmer.Registration) Analyzer {
-	return textAnalyzer{
-		fingerprint: AnalyzerFingerprint{
-			Tokenizer:         bm25TokenizerVersion,
-			StemmerID:         reg.ID,
-			StemmerAPIVersion: reg.APIVersion,
-			StemmerVersion:    reg.Version,
-			StemmerSHA256:     reg.Digest,
-		},
-		stem:       reg.Stem,
-		stemTokens: reg.StemTokens,
+	analyzer := newTextAnalyzer(AnalyzerFingerprint{
+		Tokenizer:         bm25TokenizerVersion,
+		StemmerID:         reg.ID,
+		StemmerAPIVersion: reg.APIVersion,
+		StemmerVersion:    reg.Version,
+		StemmerSHA256:     reg.Digest,
+	}, reg.Stem, reg.StemTokens != nil)
+	if reg.Stem == nil {
+		analyzer.stemTokens = reg.StemTokens
 	}
+	return analyzer
 }
 
 func normalizeAnalyzer(analyzer Analyzer) Analyzer {
@@ -110,14 +114,6 @@ func (a textAnalyzer) Fingerprint() AnalyzerFingerprint {
 	return fp
 }
 
-// ASCII is already NFKC and its case fold is exactly lowercase.
-func normalizeBM25Text(text string, ascii bool) string {
-	if ascii {
-		return strings.ToLower(text)
-	}
-	return cases.Fold().String(norm.NFKC.String(text))
-}
-
 func asciiBM25Word(c byte) bool {
 	letter := c | 0x20
 	return ('a' <= letter && letter <= 'z') || ('0' <= c && c <= '9')
@@ -130,61 +126,22 @@ func isBM25WordSeparator(c rune) bool {
 	return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
 }
 
-// Count ASCII word starts while checking the alphabet so indexed documents
-// allocate only the result slice. Unicode folding can change boundaries, so
-// those inputs split after normalization.
-func splitBM25Words(text string) []string {
-	count, ascii := countASCIIWords(text)
-	words := make([]string, 0, count)
-	for word := range bm25Words(normalizeBM25Text(text, ascii)) {
-		words = append(words, word)
+func (a textAnalyzer) Analyze(text string) []string {
+	words := make([]string, 0, countWords(text))
+	a.read(text, nil, func(term string, _, _ int) { words = append(words, term) })
+	if a.stemTokens != nil && len(words) > 0 {
+		return a.stemTokens(words)
 	}
 	return words
 }
 
-// bm25Words cuts a normalized text into its words: the one splitter, whether the
-// words are kept, indexed or counted. It is small enough to be inlined, which saves
-// its callers an allocation.
-func bm25Words(normalized string) iter.Seq[string] {
-	return strings.FieldsFuncSeq(normalized, isBM25WordSeparator)
-}
-
-func countASCIIWords(text string) (int, bool) {
-	count := 0
-	inWord := false
-	for i := 0; i < len(text); i++ {
-		if text[i] >= utf8.RuneSelf {
-			return 0, false
-		}
-		word := asciiBM25Word(text[i])
-		if word && !inWord {
-			count++
-		}
-		inWord = word
-	}
-	return count, true
-}
-
-func (a textAnalyzer) Analyze(text string) []string {
-	words := splitBM25Words(text)
-	if len(words) == 0 {
-		return words
-	}
-	if a.stemTokens != nil {
-		return a.stemTokens(words)
-	}
-	if a.stem == nil {
-		return words
-	}
-	out := words[:0]
-	for _, word := range words {
-		stemmed := a.stem(word)
-		if stemmed == "" {
-			continue
-		}
-		out = append(out, stemmed)
-	}
-	return out
+// read calls visit with each term of text that is wanted (nil: every one), in order, with
+// the bytes of text it was read from. A reader that a stemmer's panic has left halfway is
+// not used again.
+func (a textAnalyzer) read(text string, wanted map[string]*queryTerm, visit func(term string, start, end int)) {
+	reader := a.readers.Get().(*termReader)
+	reader.read(text, wanted, visit)
+	a.readers.Put(reader)
 }
 
 // locatedTerm is one BM25 term of a text with the [start, end) bytes of the
@@ -197,7 +154,7 @@ type locatedTerm struct {
 // locatingAnalyzer is an Analyzer that can also say where in a text each
 // of its terms was read, for a hit's term matches (#1060).
 type locatingAnalyzer interface {
-	locateIn(text string, terms map[string]*queryTerm, buffer []byte, visit func(term *queryTerm, start, end int)) []byte
+	locateIn(text string, terms map[string]*queryTerm, visit func(term *queryTerm, start, end int))
 }
 
 // queryTerm is one analyzed query term whose occurrences a search reports.
@@ -207,178 +164,30 @@ type queryTerm struct {
 	index int     // its position among the query's distinct terms
 }
 
-// locate returns the terms Analyze returns for text, in order, each with
-// the bytes of text it was read from (TestLocateReadsAnalyzeTerms).
-func (a textAnalyzer) locate(text string) []locatedTerm {
-	var words []locatedTerm
-	scanWords(text, nil, func(word []byte, start, end int) {
-		words = append(words, locatedTerm{term: string(word), start: start, end: end})
+// locateIn calls visit with each occurrence in text of a term in terms, in order, with
+// the bytes of text it was read from.
+func (a textAnalyzer) locateIn(text string, terms map[string]*queryTerm, visit func(term *queryTerm, start, end int)) {
+	if a.stemTokens == nil {
+		a.read(text, terms, func(term string, start, end int) { visit(terms[term], start, end) })
+		return
+	}
+	var words []string
+	var places []locatedTerm
+	a.read(text, nil, func(word string, start, end int) {
+		words, places = append(words, word), append(places, locatedTerm{start: start, end: end})
 	})
 	if len(words) == 0 {
-		return nil
+		return
 	}
-	if a.stemTokens != nil {
-		tokens := make([]string, len(words))
-		for index := range words {
-			tokens[index] = words[index].term
-		}
-		stemmed := a.stemTokens(tokens)
-		if len(stemmed) != len(words) {
-			return nil
-		}
-		for index := range words {
-			words[index].term = stemmed[index]
-		}
-		return words
+	stems := a.stemTokens(words)
+	if len(stems) != len(places) {
+		return // nobody can say where one of them was read
 	}
-	if a.stem == nil {
-		return words
-	}
-	out := words[:0]
-	for _, located := range words {
-		located.term = a.stem(located.term)
-		if located.term != "" {
-			out = append(out, located)
+	for i, stem := range stems {
+		if term, ok := terms[stem]; ok {
+			visit(term, places[i].start, places[i].end)
 		}
 	}
-	return out
-}
-
-// locateIn calls visit with each occurrence in text of a term in terms, in
-// order, with the bytes of text it was read from: locate's terms, filtered.
-// Without stemming a word is looked up as it is read, in buffer (returned
-// for reuse), so a long text costs one pass and no allocation per word.
-func (a textAnalyzer) locateIn(text string, terms map[string]*queryTerm, buffer []byte, visit func(term *queryTerm, start, end int)) []byte {
-	if a.stem != nil || a.stemTokens != nil {
-		for _, located := range a.locate(text) {
-			if term, ok := terms[located.term]; ok {
-				visit(term, located.start, located.end)
-			}
-		}
-		return buffer
-	}
-	return scanWords(text, buffer, func(word []byte, start, end int) {
-		if term, ok := terms[string(word)]; ok {
-			visit(term, start, end)
-		}
-	})
-}
-
-// scanWords calls emit with each of Analyze's words of text (before
-// stemming), case-folded and NFKC-normalized, in order, with the bytes of
-// text it was read from. The word is built in word's storage, reused between
-// calls and returned. Analyze normalizes the whole text before splitting
-// it; scanWords normalizes it segment by segment (norm.Iter, the same NFKC
-// result) so each word keeps its source bytes. ASCII, which NFKC leaves
-// alone and case folding lowercases, is read byte by byte. A word read from
-// a segment that NFKC splits ("½" is "1⁄2") gets that whole segment.
-func scanWords(text string, word []byte, emit func(word []byte, start, end int)) []byte {
-	word = word[:0]
-	start, end := -1, 0
-	if isASCII(text) {
-		for index := 0; index < len(text); index++ {
-			c := text[index]
-			if 'A' <= c && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			if !asciiBM25Word(c) {
-				if start >= 0 {
-					emit(word, start, end)
-					word, start = word[:0], -1
-				}
-				continue
-			}
-			if start < 0 {
-				start = index
-			}
-			word = append(word, c)
-			end = index + 1
-		}
-		if start >= 0 {
-			emit(word, start, end)
-		}
-		return word
-	}
-	fold := cases.Fold()
-	var folded [64]byte
-	var iter norm.Iter
-	iter.InitString(norm.NFKC, text)
-	// The iterator can return part of a segment's output before it moves
-	// past the segment ("½"): words read from it wait until it moves, and
-	// end there.
-	type waiting struct {
-		word  string
-		start int
-	}
-	var held []waiting
-	for !iter.Done() {
-		segmentStart := iter.Pos()
-		segment := iter.Next()
-		segmentEnd := iter.Pos()
-		var out []byte
-		if len(segment) == 1 && segment[0] < utf8.RuneSelf {
-			out = folded[:1]
-			out[0] = segment[0]
-			if 'A' <= out[0] && out[0] <= 'Z' {
-				out[0] += 'a' - 'A'
-			}
-		} else {
-			fold.Reset()
-			if n, _, err := fold.Transform(folded[:], segment, true); err == nil {
-				out = folded[:n]
-			} else {
-				out = []byte(fold.String(string(segment)))
-			}
-		}
-		advanced := segmentEnd > segmentStart
-		if advanced {
-			// What was held precedes this segment's words.
-			for _, h := range held {
-				emit([]byte(h.word), h.start, segmentEnd)
-			}
-			held = held[:0]
-			if start >= 0 && end < 0 {
-				end = segmentEnd
-			}
-		}
-		for index := 0; index < len(out); {
-			r, size := utf8.DecodeRune(out[index:])
-			index += size
-			if isBM25WordSeparator(r) {
-				if start >= 0 {
-					if end < 0 {
-						held = append(held, waiting{word: string(word), start: start})
-					} else {
-						emit(word, start, end)
-					}
-					word, start = word[:0], -1
-				}
-				continue
-			}
-			if start < 0 {
-				start = segmentStart
-			}
-			word = utf8.AppendRune(word, r)
-			if advanced {
-				end = segmentEnd
-			} else {
-				end = -1
-			}
-		}
-	}
-	if start >= 0 {
-		emit(word, start, end)
-	}
-	return word
-}
-
-func isASCII(text string) bool {
-	for index := 0; index < len(text); index++ {
-		if text[index] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
 }
 
 func analyzerFingerprint(analyzer Analyzer) AnalyzerFingerprint {
