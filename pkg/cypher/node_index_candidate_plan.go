@@ -409,7 +409,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		node, err := e.getQueryNode(ctx, store, id, req.projection)
+		node, err := e.readQueryNode(ctx, store, id, req.deliver != nil, req.projection)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				continue

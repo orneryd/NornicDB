@@ -63,25 +63,29 @@ const profileKindNodeByIdSeek = queryprofile.KindNodeByIDSeek
 // endpoint and the MERGE that reads its own pattern each report those reads
 // here, and never under the operator that named the node.
 func (e *StorageExecutor) getQueryNode(ctx context.Context, store storage.Engine, id storage.NodeID, projection ...[]string) (*storage.Node, error) {
+	return e.readQueryNode(ctx, store, id, false, projection...)
+}
+
+// A scalar reduction can prove that it never consumes a complete node even
+// when the general statement image policy selected full reads.
+func (e *StorageExecutor) readQueryNode(ctx context.Context, store storage.Engine, id storage.NodeID, reductionProjection bool, projection ...[]string) (*storage.Node, error) {
 	reader := e.queryNodeReader(ctx, store)
 	counter := queryprofile.Access(ctx, profileKindNodeByIdSeek, "")
-	var (
-		node *storage.Node
-		err  error
-	)
-	if reader != nil {
-		if len(projection) > 0 && projection[0] != nil {
-			if projected, ok := store.(storage.ProjectedNodeReader); ok {
-				node, err = projected.GetNodeProjected(ctx, id, projection[0])
-			} else {
-				node, err = reader.GetQueryNode(ctx, id)
-			}
-		} else {
-			node, err = reader.GetQueryNode(ctx, id)
-		}
-	} else {
+	var node *storage.Node
+	var err error
+	var projected storage.ProjectedNodeReader
+	if len(projection) > 0 && projection[0] != nil && (reductionProjection || reader != nil) {
+		projected, _ = store.(storage.ProjectedNodeReader)
+	}
+	switch {
+	case projected != nil:
+		node, err = projected.GetNodeProjected(ctx, id, projection[0])
+	case reader != nil:
+		node, err = reader.GetQueryNode(ctx, id)
+	default:
 		node, err = store.GetNode(ctx, id)
 	}
+
 	queryprofile.EntityReadResult(counter, node, err)
 	return node, err
 }

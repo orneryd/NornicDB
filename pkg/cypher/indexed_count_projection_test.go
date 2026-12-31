@@ -37,13 +37,14 @@ func TestIndexedCountReadsOnlyReductionProperties(t *testing.T) {
 		fields    []string
 	}{
 		{"MATCH (j:Job {state: 'waiting'}) RETURN count(j.ticket) AS n", 1, []string{"state", "ticket"}},
-		{"MATCH (j:Job) WHERE j.state IN ['waiting', 'waiting'] RETURN count(j) AS n", 2, []string{"state"}},
+		{"MATCH (j:Job) WHERE j.state IN ['waiting', 'waiting'] RETURN count(j.ticket) AS n", 1, []string{"state", "ticket"}},
 	} {
 		probe.projected = nil
-		result, err := exec.Execute(ctx, test.statement, nil)
+		reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+		result, err := exec.Execute(queryprofile.WithObserver(ctx, reads), test.statement, nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]interface{}{{test.count}}, result.Rows)
-		require.Len(t, probe.projected, 2)
+		require.Len(t, probe.projected, 2, "%s: point reads = %d, scanned rows = %d, operators = %v", test.statement, reads.sought(), reads.scanned(), reads.counters)
 		for _, fields := range probe.projected {
 			require.ElementsMatch(t, test.fields, fields)
 		}

@@ -32,7 +32,7 @@ func TestIndexedNodeCountDeclinesAnUnfinishedPublication(t *testing.T) {
 	publishing, resume := make(chan struct{}), make(chan struct{})
 	var resumeOnce sync.Once
 	unblock := func() { resumeOnce.Do(func() { close(resume) }) }
-	restore := setCommitTailHook(func() {
+	restore := setPublicationStageHook(func(uint64) {
 		select {
 		case <-publishing:
 		default:
