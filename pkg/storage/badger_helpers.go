@@ -1380,8 +1380,6 @@ type embeddingRecordReader struct {
 	// nil decodes every value directly.
 	decodes   *embeddingChunkDecodes
 	chunkMode chunkDecodeMode
-	// note, when set, is told about every key asked for in txn (writerReads).
-	note func(key []byte, err error)
 }
 
 type embeddingRecord struct {
@@ -1400,16 +1398,11 @@ func (r embeddingRecordReader) record(key []byte) (embeddingRecord, error) {
 	if data, ok := writes[string(key)]; ok {
 		return embeddingRecord{data: data}, nil
 	}
-	var item *badger.Item
-	var err error
 	if r.point != nil {
-		item, err = r.point.Get(r.txn, key)
-	} else {
-		item, err = r.txn.Get(key)
+		item, err := r.point.Get(r.txn, key)
+		return embeddingRecord{item: item}, err
 	}
-	if r.note != nil && (err == nil || errors.Is(err, badger.ErrKeyNotFound)) {
-		r.note(key, err)
-	}
+	item, err := r.txn.Get(key)
 	return embeddingRecord{item: item}, err
 }
 func (r embeddingRecord) value(visit func([]byte) error) error {

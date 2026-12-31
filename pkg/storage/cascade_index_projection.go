@@ -103,7 +103,7 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 	// Each item is decoded before the next lookup; keep physical-read scratch
 	// for this projection only, not for the open transaction lifetime.
 	var point badger.PointReader
-	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, point: &point, note: tx.noteWriterReadLocked}, acknowledged: tx.engine.writeBehind}
+	before := storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, point: &point}, acknowledged: tx.engine.writeBehind}
 	images := make(map[EdgeID]cascadeIndexPredecessor)
 	for _, op := range operations {
 		for position, id := range op.DeletedEdgeIDs {

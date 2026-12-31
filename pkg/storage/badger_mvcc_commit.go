@@ -514,7 +514,7 @@ func (h commitMVCCHeads) archiveSuperseded(txn *badger.Txn, to kvWriter, op *Ope
 // (mustArchiveForHistory), when the entity's head is missing or tombstoned,
 // or when the version is already archived; the measurement applies none of
 // these (NOR-412).
-func (b *BadgerEngine) measureSupersededHistory(ctx context.Context, txn *badger.Txn, measure *storeValueMeasure, operations []Operation, states commitStates, removed func(*badger.Txn, EdgeID, ...compactEdgeProjection) (*Edge, error)) error {
+func (b *BadgerEngine) measureSupersededHistory(ctx context.Context, txn *badger.Txn, measure *storeValueMeasure, operations []Operation, states commitStates) error {
 	heads := commitMVCCHeads{b: b, measuring: true}
 	// The commit's version is not known yet: the zero version stands in. An update record encodes it, so the written record's size can differ from the measured one.
 	var version MVCCVersion
@@ -532,7 +532,7 @@ func (b *BadgerEngine) measureSupersededHistory(ctx context.Context, txn *badger
 		for _, edgeID := range op.DeletedEdgeIDs {
 			// A relationship this commit created has no stored record, and
 			// the writer archives none for it.
-			edge, err := removed(txn, edgeID)
+			edge, err := b.loadEdgeForAdjacencyTombstoneInTxn(txn, edgeID)
 			if err == ErrNotFound {
 				continue
 			}

@@ -616,10 +616,6 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
-	defer cw.releaseLargeTurn()
-	if err := tx.settleWriterLocked(ctx, cw); err != nil {
-		return tx.abortCommitLocked(err)
-	}
 	if hasWrites {
 		cw.txn.ReserveWrites(min(len(tx.pendingWrites)+len(tx.pendingDeletes), maxStagedWriteReservation))
 		// The commit materializes the frame it writes: the logical frame it

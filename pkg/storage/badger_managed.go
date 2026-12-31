@@ -734,15 +734,16 @@ type largeCommit struct {
 	// exclusive: the commit holds the commit gate from its first batch to its
 	// end, and no other commit lands between its batches.
 	exclusive bool
+	// hasTurn: the owner of the commit took the turn and gives it back.
+	hasTurn bool
 	// onLand reserves the commit's notification when it is published.
 	onLand []func()
 }
 
 type largeCommitOptions struct {
 	exclusive bool
-	// hasTurn, hasRestGate: the caller has these already and hands them over.
-	hasTurn, hasRestGate bool
-	onLand               func()
+	hasTurn   bool
+	onLand    func()
 }
 
 // beginExclusiveLargeCommit is for a write of whole key ranges, which holds no
@@ -755,11 +756,11 @@ func (m *managedBadgerDB) beginExclusiveLargeCommit(ctx context.Context) (*large
 // beginLargeCommitContext waits for its turn and durably records the intent of
 // a large commit.
 func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, options largeCommitOptions) (*largeCommit, error) {
-	lc := &largeCommit{db: m, ctx: ctx, exclusive: options.exclusive}
+	lc := &largeCommit{db: m, ctx: ctx, exclusive: options.exclusive, hasTurn: options.hasTurn}
 	if options.onLand != nil {
 		lc.onLand = []func(){options.onLand}
 	}
-	if err := lc.lock(options); err != nil {
+	if err := lc.lock(); err != nil {
 		return nil, err
 	}
 	intentTs, err := m.oracle.openBlock()
@@ -789,28 +790,23 @@ func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, options l
 	return lc, nil
 }
 
-// lock takes what the caller does not have yet. After an error nothing is held.
-func (lc *largeCommit) lock(has largeCommitOptions) error {
+func (lc *largeCommit) lock() error {
 	m := lc.db
-	if !has.hasTurn {
+	if !lc.hasTurn {
 		if err := m.largeTurn.LockContext(lc.ctx); err != nil {
 			return err
 		}
 	}
-	if !has.hasRestGate {
-		if err := m.restGate.LockContext(lc.ctx); err != nil {
-			m.largeTurn.Unlock()
-			return err
-		}
-	}
-	if lc.exclusive {
-		if err := m.commitGate.LockContext(lc.ctx); err != nil {
+	err := m.restGate.LockContext(lc.ctx)
+	if err == nil && lc.exclusive {
+		if err = m.commitGate.LockContext(lc.ctx); err != nil {
 			m.restGate.Unlock()
-			m.largeTurn.Unlock()
-			return err
 		}
 	}
-	return nil
+	if err != nil && !lc.hasTurn {
+		m.largeTurn.Unlock()
+	}
+	return err
 }
 
 func (lc *largeCommit) unlock() {
@@ -818,7 +814,9 @@ func (lc *largeCommit) unlock() {
 		lc.db.commitGate.Unlock()
 	}
 	lc.db.restGate.Unlock()
-	lc.db.largeTurn.Unlock()
+	if !lc.hasTurn {
+		lc.db.largeTurn.Unlock()
+	}
 }
 
 // write writes one batch of the commit, or of its rollback. It holds the commit
@@ -1101,13 +1099,10 @@ type commitOracle struct {
 	// block is the first timestamp of the block a large commit writes in, 0
 	// without one, and blockNext the next free one in it.
 	block, blockNext uint64
-	// begun counts the commits and batches that got a timestamp. Timestamps don't
-	// tell: a large commit jumps over many.
-	begun     uint64
-	inflight  map[uint64]struct{}
-	readers   map[uint64]int
-	discardTs uint64
-	failed    error
+	inflight         map[uint64]struct{}
+	readers          map[uint64]int
+	discardTs        uint64
+	failed           error
 	// readsHeld turns new reads away while Restore replaces the store
 	// (holdReads); changed is broadcast when the last open read ends.
 	readsHeld bool
@@ -1231,7 +1226,6 @@ func (o *commitOracle) assign(onAssign ...func()) (uint64, error) {
 	}
 	ts := o.nextTs
 	o.nextTs++
-	o.begun++
 	o.inflight[ts] = struct{}{}
 	for _, reserve := range onAssign {
 		reserve()
@@ -1280,14 +1274,7 @@ func (o *commitOracle) nextInBlock() (uint64, error) {
 	}
 	ts := o.blockNext
 	o.blockNext++
-	o.begun++
 	return ts, nil
-}
-
-func (o *commitOracle) begunCommits() uint64 {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.begun
 }
 
 // landBlock moves the oracle above the open block. Everything in it is published

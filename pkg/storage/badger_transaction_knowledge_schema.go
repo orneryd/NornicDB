@@ -39,7 +39,6 @@ func (tx *BadgerTransaction) Schema(purpose SchemaPurpose) (*SchemaManager, erro
 	if err != nil && !errors.Is(err, badger.ErrKeyNotFound) {
 		return nil, err
 	}
-	tx.noteWriterReadLocked(schemaKey(tx.namespace), err)
 	if err == nil {
 		if err := item.Value(func(value []byte) error { return DecodeSchemaDefinition(value, definition) }); err != nil {
 			return nil, err

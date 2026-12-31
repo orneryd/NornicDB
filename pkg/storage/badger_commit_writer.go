@@ -69,11 +69,9 @@ type commitWriter struct {
 	prev *badger.Txn
 	// besideLarge: see commitPublication.besideLarge.
 	besideLarge bool
-	// hasLargeTurn: the writer has the turn of large commits before it is one
-	// (takeLargeTurn), and with hasRestGate it also keeps out the writes that wait
-	// for a large commit. When it becomes large both belong to that; otherwise it
-	// gives them back in releaseLargeTurn.
-	hasLargeTurn, hasRestGate bool
+	// hasLargeTurn: the writer took the turn of large commits itself, ahead of a
+	// count lock (takeLargeTurn). It keeps it until releaseLargeTurn.
+	hasLargeTurn bool
 	// beforeLarge, when set, runs once before the commit waits for the turn of
 	// large commits, afterLarge once it is one. A large commit takes the count
 	// lock at its end, so nobody may wait for the turn while holding that lock.
@@ -105,8 +103,7 @@ func (cw *commitWriter) commitBatch(ctx context.Context, txn *badger.Txn) error 
 				return err
 			}
 		}
-		lc, err := cw.db.beginLargeCommitContext(ctx, largeCommitOptions{hasTurn: cw.hasLargeTurn, hasRestGate: cw.hasRestGate, onLand: cw.reserveNotification})
-		cw.hasLargeTurn, cw.hasRestGate = false, false // begin took them over, also when it failed
+		lc, err := cw.db.beginLargeCommitContext(ctx, largeCommitOptions{hasTurn: cw.hasLargeTurn, onLand: cw.reserveNotification})
 		if err != nil {
 			return err
 		}
@@ -136,8 +133,8 @@ func (cw *commitWriter) openBatch() *badger.Txn {
 	return next
 }
 
-// takeLargeTurn is for a writer that may still become large and is about to take a
-// count lock, or knows that it will be.
+// takeLargeTurn is for a writer that is about to take a count lock and may
+// still become large.
 func (cw *commitWriter) takeLargeTurn(ctx context.Context) error {
 	if cw.hasLargeTurn || cw.large != nil {
 		return nil
@@ -149,20 +146,7 @@ func (cw *commitWriter) takeLargeTurn(ctx context.Context) error {
 	return nil
 }
 
-// takeRestGate needs the turn.
-func (cw *commitWriter) takeRestGate(ctx context.Context) error {
-	if err := cw.db.restGate.LockContext(ctx); err != nil {
-		return err
-	}
-	cw.hasRestGate = true
-	return nil
-}
-
 func (cw *commitWriter) releaseLargeTurn() {
-	if cw.hasRestGate {
-		cw.hasRestGate = false
-		cw.db.restGate.Unlock()
-	}
 	if cw.hasLargeTurn {
 		cw.hasLargeTurn = false
 		cw.db.largeTurn.Unlock()

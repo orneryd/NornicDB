@@ -182,8 +182,6 @@ type BadgerTransaction struct {
 	// snapshotTx read at; it is registered with the engine's commit oracle
 	// while badgerReadHeld, so compaction keeps every version they can see.
 	badgerReadTs   uint64
-	// writerReads is what was read through badgerTx.
-	writerReads writerReads
 	badgerReadHeld bool
 
 	// commitW is the commit writer while Commit writes (see commitWriter).
@@ -526,7 +524,6 @@ func (b *BadgerEngine) BeginTransaction(ctx context.Context, request BeginReques
 		Metadata:                        make(map[string]interface{}),
 		snapshotReaderInfo:              SnapshotReaderInfo{ReaderID: txID, SnapshotVersion: readTS, StartTime: startTime},
 	}
-	tx.beginWriterReadsLocked()
 	if lease != nil {
 		tx.commitLease = lease
 		lease = nil
@@ -1380,7 +1377,7 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 			if skip(edgeID) {
 				continue
 			}
-			edge, err := tx.incidentEdgeBodyLocked(bodies, edgeID, projection...)
+			edge, err := tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, edgeID, projection...)
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
@@ -1481,26 +1478,6 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 	return nil
 }
 
-// incidentEdgeBodyLocked reads a relationship of a deleted node through bodies, and
-// notes the read when that is the transaction's writer.
-func (tx *BadgerTransaction) incidentEdgeBodyLocked(bodies *badger.Txn, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
-	if bodies != tx.badgerTx {
-		return tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, id, projection...)
-	}
-	key := edgeKey(id)
-	item, err := bodies.Get(key)
-	if errors.Is(err, badger.ErrKeyNotFound) {
-		// Its history is read instead.
-		tx.writerReadsIncompleteLocked()
-		return tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, id, projection...)
-	}
-	if err != nil {
-		return nil, err
-	}
-	tx.noteWriterReadLocked(key, nil)
-	return tx.engine.decodeStoredEdge(bodies, item, id, projection...)
-}
-
 // enrollCommittedWriteLocked adds key, the primary key of a committed node or
 // relationship this transaction updates or deletes, to Badger's conflict
 // set. Snapshot body reads use a separate view, so without it a peer that
@@ -1520,11 +1497,9 @@ func (tx *BadgerTransaction) enrollCommittedWriteLocked(key []byte, kind string)
 			return nil
 		}
 	}
-	_, err := tx.readBodyItemLocked(tx.badgerTx, key)
-	if err != nil && err != badger.ErrKeyNotFound {
+	if _, err := tx.readBodyItemLocked(tx.badgerTx, key); err != nil && err != badger.ErrKeyNotFound {
 		return fmt.Errorf("tracking %s write conflict: %w", kind, err)
 	}
-	tx.noteWriterReadLocked(key, err)
 	return nil
 }
 
@@ -2455,7 +2430,6 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	tx.badgerReadTs = badgerReadTs
 	tx.badgerReadHeld = true
 	tx.badgerTx = next
-	tx.beginWriterReadsLocked()
 	tx.clearSnapshotCachesLocked()
 	return tx.validateSnapshotIsolationConflictsWithHeadMemo(ctx, true)
 }

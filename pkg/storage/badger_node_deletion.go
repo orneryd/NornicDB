@@ -77,9 +77,6 @@ func (b *BadgerEngine) executeNodeDeletion(ctx context.Context, w kvWriter, id N
 	}
 	r.node = old
 	if r.node == nil {
-		if isStaged {
-			tx.writerReadsIncompleteLocked()
-		}
 		item, e := raw.Get(nodeKey(id))
 		if errors.Is(e, badger.ErrKeyNotFound) {
 			_ = w.Delete(pendingEmbedKey(id))

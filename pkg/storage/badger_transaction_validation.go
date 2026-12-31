@@ -146,7 +146,7 @@ func (tx *BadgerTransaction) validateOperationConflicts(ctx context.Context, end
 // bodies cannot change again between this check and accepted publication.
 func (tx *BadgerTransaction) validatePreparedBodyConflictsLocked(ctx context.Context, keys []uniqueConstraintLockKey) error {
 	return tx.engine.withView(func(view *badger.Txn) error {
-		cut := tx.badgerReadTs
+		cut := tx.badgerTx.ReadTs()
 		candidates, err := tx.engine.durableCaches.bodyCandidatesAfterCut(ctx, keys, cut)
 		if err != nil {
 			return err

@@ -348,23 +348,18 @@ func (b *BadgerEngine) writeEdgeAdjacencyDeltaInTxn(txn *badger.Txn, oldEdge, ne
 	return nil
 }
 
-func (b *BadgerEngine) decodeStoredEdge(txn *badger.Txn, item *badger.Item, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
-	var edge *Edge
-	err := item.Value(func(val []byte) error {
-		var decodeErr error
-		edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), val, id, projection...)
-		return decodeErr
-	})
-	if err != nil {
-		return nil, err
-	}
-	return edge, nil
-}
-
 func (b *BadgerEngine) loadEdgeForAdjacencyTombstoneInTxn(txn *badger.Txn, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
 	item, err := txn.Get(edgeKey(id))
 	if err == nil {
-		return b.decodeStoredEdge(txn, item, id, projection...)
+		var edge *Edge
+		if err := item.Value(func(val []byte) error {
+			var decodeErr error
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), val, id, projection...)
+			return decodeErr
+		}); err != nil {
+			return nil, err
+		}
+		return edge, nil
 	}
 	if err != badger.ErrKeyNotFound {
 		return nil, err
