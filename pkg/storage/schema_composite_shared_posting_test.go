@@ -11,27 +11,29 @@ import (
 
 // indexPosting is one list of nodes of an index, read anew at every call.
 type indexPosting struct {
-	name string
-	ids  func() []NodeID
+	name      string
+	ids       func() []NodeID
+	positions *postingPositions
 }
 
 func indexPostings(idx *CompositeIndex) (postings []indexPosting) {
 	for key := range idx.values {
-		postings = append(postings, indexPosting{"single property", func() []NodeID { return idx.values[key] }})
+		postings = append(postings, indexPosting{"single property", func() []NodeID { return idx.values[key] }, idx.sharedValues[key]})
 	}
 	for hash := range idx.fullIndex {
-		postings = append(postings, indexPosting{"full key", func() []NodeID { return idx.fullIndex[hash] }})
+		postings = append(postings, indexPosting{"full key", func() []NodeID { return idx.fullIndex[hash] }, idx.sharedFull[hash]})
 	}
 	for hash := range idx.prefixIndex {
-		postings = append(postings, indexPosting{"leading part", func() []NodeID { return idx.prefixIndex[hash] }})
+		postings = append(postings, indexPosting{"leading part", func() []NodeID { return idx.prefixIndex[hash] }, idx.sharedPrefixes[hash]})
 	}
 	return postings
 }
 
 // TestFilingANodeDoesNotCompareEveryNodeWithItsKey counts the entries of a long
-// posting that filing one more node looks at. For each entry in turn, the test
-// puts the ID of the node to be filed in the entry's place: only a filing that
-// compares the node with that entry takes the node for one already filed.
+// posting that filing one more node looks at. The test uses a node whose home
+// slot is empty, so the membership table can reject it without inspecting IDs.
+// For each entry in turn, the test puts the new ID in the entry's place. A
+// filing that scans the ordered list would mistake it for an existing member.
 func TestFilingANodeDoesNotCompareEveryNodeWithItsKey(t *testing.T) {
 	const nodes = 4 * sharedPostingThreshold
 	for _, properties := range [][]string{{"state"}, {"state", "kind"}, {"state", "kind", "owner"}} {
@@ -46,9 +48,19 @@ func TestFilingANodeDoesNotCompareEveryNodeWithItsKey(t *testing.T) {
 			}
 			for _, posting := range indexPostings(idx) {
 				require.Len(t, posting.ids(), nodes)
+				require.NotNil(t, posting.positions)
+				var id NodeID
+				for probe := range nodes * 4 {
+					candidate := NodeID(fmt.Sprintf("test:probe%d", probe))
+					if posting.positions.slots[posting.positions.home(candidate)] == 0 {
+						id = candidate
+						break
+					}
+				}
+				require.NotEmpty(t, id, "could not find an empty home slot")
 				compared := 0
 				for i := range nodes {
-					id := NodeID(fmt.Sprintf("test:probe%d", i))
+					require.Zero(t, posting.positions.slots[posting.positions.home(id)])
 					entry := posting.ids()[i]
 					posting.ids()[i] = id
 					require.NoError(t, idx.ReplaceNode(t.Context(), id, nil, common))
