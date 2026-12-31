@@ -43,7 +43,13 @@ func TestSharedPostingMaintainsOrderAndRepairsGaps(t *testing.T) {
 		t.Helper()
 		return checkedIndexRead[[]NodeID](t)(idx.LookupFull(ctx, value))
 	}
-	require.Len(t, idx.sharedValues["same"], len(ids))
+	positions := idx.sharedValues["same"]
+	require.NotEmpty(t, positions)
+	for i, id := range ids {
+		slot, found := positions.find(idx.values["same"], id)
+		require.Equal(t, i, found)
+		require.Equal(t, uint32(i+1), positions.slots[slot])
+	}
 	for i := len(ids) - 1; i >= 0; i-- {
 		require.NoError(t, idx.ReplaceNode(ctx, ids[i], common, common))
 	}
@@ -95,5 +101,69 @@ func BenchmarkSharedPostingPromotion(b *testing.B) {
 		if err := idx.ReplaceNode(b.Context(), ids[0], value, value); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// A large posting may retain compact offsets for membership, while its ordered
+// IDs remain the only copies of node identities.
+func TestSharedPostingKeepsOneOrderedNodeIdentity(t *testing.T) {
+	ctx := t.Context()
+	index := &CompositeIndex{Label: "Doc", Properties: []string{"kind"}}
+	properties := map[string]any{"kind": "same"}
+	const count = 4096
+	ids := make([]NodeID, count)
+	for i := range ids {
+		ids[i] = NodeID("doc:" + strconv.Itoa(i))
+		require.NoError(t, index.IndexNode(ctx, ids[i], properties))
+	}
+	positions := index.sharedValues["same"]
+	require.NotNil(t, positions)
+	require.LessOrEqual(t, cap(positions.slots)*4, count*8)
+	// Move every fourth member to the end without changing the visible value.
+	// Repeat enough times to exhaust the append-ordinal space and rebuild it.
+	const rounds = 5
+	want := make([]NodeID, 0, count)
+	for i, id := range ids {
+		if i%4 != 0 {
+			want = append(want, id)
+		}
+	}
+	for i := 0; i < len(ids); i += 4 {
+		want = append(want, ids[i])
+	}
+	for range rounds {
+		for i := 0; i < len(ids); i += 4 {
+			index.RemoveNode(ids[i], properties)
+		}
+		for _, id := range ids {
+			require.NoError(t, index.IndexNode(ctx, id, properties))
+		}
+		require.Equal(t, want, checkedIndexRead[[]NodeID](t)(index.LookupFull(ctx, "same")))
+	}
+	require.Same(t, positions, index.sharedValues["same"], "exhausted ordinals should rebuild without replacing the large table")
+	require.Less(t, int(positions.lastOrdinal), count+rounds*count/4)
+	require.LessOrEqual(t, cap(positions.slots)*4+cap(positions.deletedWords)*8+cap(positions.deletedTree)*4, count*9)
+}
+
+func BenchmarkSharedPostingRemoveAndReinsert(b *testing.B) {
+	for _, count := range []int{8, 2000, 64000} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			idx := &CompositeIndex{Label: "Doc", Properties: []string{"kind"}}
+			value := map[string]any{"kind": "same"}
+			ids := make([]NodeID, count)
+			for i := range ids {
+				ids[i] = NodeID("doc:" + strconv.Itoa(i))
+				require.NoError(b, idx.IndexNode(b.Context(), ids[i], value))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				id := ids[i%count]
+				idx.RemoveNode(id, value)
+				if err := idx.IndexNode(b.Context(), id, value); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
