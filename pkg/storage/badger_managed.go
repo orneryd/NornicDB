@@ -131,9 +131,7 @@ func (m *managedBadgerDB) recoverInterruptedLargeCommit() error {
 		return err
 	}
 	defer m.oracle.finish(restoreTs)
-	return m.rollbackSince(item.Version(), restoreTs, func(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
-		return m.commitDurableWrite(txn, ts, scope, ctx, journal, nil)
-	})
+	return m.rollbackSince(item.Version(), restoreTs, nil)
 }
 
 // View runs fn in a read-only transaction at the published timestamp.
@@ -941,7 +939,7 @@ func (lc *largeCommit) abort() error {
 		if err != nil {
 			return err
 		}
-		return lc.db.rollbackSince(lc.intentTs, restoreTs, lc.write)
+		return lc.db.rollbackSince(lc.intentTs, restoreTs, lc)
 	}); err != nil {
 		lc.db.oracle.fail(err)
 		lc.unlock()
@@ -974,7 +972,7 @@ func (lc *largeCommit) release() {
 // persisted copy must stay too; an unused token is harmless (see
 // propertyKeyDictionary). Large commits of earlier releases wrote them into
 // their own batches.
-func (m *managedBadgerDB) rollbackSince(sinceTs, restoreTs uint64, write largeCommitWrite) error {
+func (m *managedBadgerDB) rollbackSince(sinceTs, restoreTs uint64, live *largeCommit) error {
 	// Compensation completes independently of the failed operation: it must
 	// neither inherit its cancellation nor repeat its publication decision.
 	ctx := context.Background()
@@ -988,7 +986,7 @@ func (m *managedBadgerDB) rollbackSince(sinceTs, restoreTs uint64, write largeCo
 
 	// Every restore batch is written at restoreTs, which is published only
 	// after the intent's deletion, in the last batch, is written.
-	batches := &restoreBatches{db: m, sinceTs: sinceTs, restoreTs: restoreTs, commit: write}
+	batches := &restoreBatches{db: m, sinceTs: sinceTs, restoreTs: restoreTs, live: live}
 	w := &batchWriter{to: batches}
 	defer w.discard()
 
@@ -1446,18 +1444,25 @@ type restoreBatches struct {
 	db                 *managedBadgerDB
 	sinceTs, restoreTs uint64
 	projection         physicalCacheProjection
-	commit             largeCommitWrite
+	// The live commit owns the shared or exclusive gate. Startup recovery
+	// runs before admitting writers and has no live gate owner.
+	live *largeCommit
 }
-
-// largeCommitWrite writes one batch at a timestamp (largeCommit.write).
-type largeCommitWrite func(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error
 
 func (r *restoreBatches) openBatch() *badger.Txn {
 	return r.db.DB.NewTransactionAt(r.sinceTs, true)
 }
 
 func (r *restoreBatches) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	err := r.commit(txn, r.restoreTs, r.projection.scope(), ctx, nil)
+	// The scope borrows the projection until the durable write returns.
+	scope := r.projection.scope()
+	var err error
+	// Neither compensation route accepts a new journal record.
+	if r.live != nil {
+		err = r.live.write(txn, r.restoreTs, scope, ctx, nil)
+	} else {
+		err = r.db.commitDurableWrite(txn, r.restoreTs, scope, ctx, nil, nil)
+	}
 	r.projection = physicalCacheProjection{}
 	return err
 }

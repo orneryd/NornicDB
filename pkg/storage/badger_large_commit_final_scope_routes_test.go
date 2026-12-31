@@ -539,3 +539,81 @@ func TestLargeCommitFinalScopeCoarsensAtFinalTimestamp(t *testing.T) {
 		require.EqualValues(t, 2, node.Properties["v"])
 	}
 }
+
+// TestLargeCommitRollbackRetainsNamedCacheFacts checks both live gate modes
+// using a real native preimage, an unpublished deletion and the durable restore.
+// Revocation must occur at the restore version and leave unrelated entries warm.
+func TestLargeCommitRollbackRetainsNamedCacheFacts(t *testing.T) {
+	for _, route := range []struct {
+		name      string
+		exclusive bool
+	}{
+		{name: "per-batch shared gate"},
+		{name: "exclusive gate", exclusive: true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			b := openFinalScopeEngine(t)
+			const changed NodeID = "test:rollback-changed"
+			const untouched NodeID = "test:rollback-untouched"
+			ids := []NodeID{changed, untouched}
+			for _, id := range ids {
+				_, err := b.CreateNode(t.Context(), &Node{
+					ID: id, Labels: []string{"Restore"}, Properties: map[string]any{"v": int64(1)},
+				})
+				require.NoError(t, err)
+				_, err = b.GetNode(t.Context(), id)
+				require.NoError(t, err)
+			}
+			before := captureFinalScopeCaches(b, ids, nil, "Restore", "")
+			require.NotNil(t, before.nodes[changed])
+			require.NotNil(t, before.nodes[untouched])
+
+			lc, err := b.db.beginLargeCommitContext(t.Context(), largeCommitOptions{exclusive: route.exclusive})
+			require.NoError(t, err)
+			needsAbort := true
+			defer func() {
+				if needsAbort {
+					require.NoError(t, lc.abort())
+				}
+			}()
+			lc.cacheScope = func() cacheWriteScope { return cacheWriteScope{known: true} }
+			batch := lc.openBatch()
+			defer batch.Discard()
+			require.NoError(t, batch.Delete(nodeKey(changed)))
+			require.NoError(t, lc.commitBatch(t.Context(), batch))
+
+			preparation := captureFinalScopeCaches(b, ids, nil, "Restore", "")
+			require.Same(t, before.nodes[changed], preparation.nodes[changed])
+			require.Equal(t, before.floors[changed], preparation.floors[changed])
+			unpublished := b.db.DB.NewTransactionAt(lc.lastTs, false)
+			_, err = unpublished.Get(nodeKey(changed))
+			unpublished.Discard()
+			require.ErrorIs(t, err, badger.ErrKeyNotFound, "the unpublished batch must have deleted the body")
+
+			err = lc.abort()
+			needsAbort = false
+			require.NoError(t, err)
+			requireNoLargeCommitIntent(t, b)
+
+			var restoreVersion uint64
+			require.NoError(t, b.db.View(func(txn *badger.Txn) error {
+				item, err := txn.Get(nodeKey(changed))
+				if err == nil {
+					restoreVersion = item.Version()
+				}
+				return err
+			}))
+			require.Greater(t, restoreVersion, lc.lastTs)
+			after := captureFinalScopeCaches(b, ids, nil, "Restore", "")
+			require.Equal(t, restoreVersion, after.floors[changed])
+			require.Nil(t, after.nodes[changed])
+			require.Equal(t, before.floors[untouched], after.floors[untouched])
+			require.Same(t, before.nodes[untouched], after.nodes[untouched])
+			require.Equal(t, before.all, after.all)
+
+			restored, err := b.GetNode(t.Context(), changed)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), restored.Properties["v"])
+		})
+	}
+}
