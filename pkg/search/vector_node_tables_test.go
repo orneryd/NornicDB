@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -331,31 +332,56 @@ func TestANumberOfTheVectorFileStandsForOneStateOfItsTables(t *testing.T) {
 	store, base := oneVectorStore(t)
 	setLabelled(store, "0")
 	const states = 400
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	done := make(chan struct{})
+	checkpoint := make(chan int)
+	resume := make(chan struct{}, 1)
+	defer func() { cancel(); <-done }()
 	go func() {
 		defer close(done)
-		for i := 1; i <= states; i++ {
+		for i := 1; i <= states && ctx.Err() == nil; i++ {
 			setLabelled(store, strconv.Itoa(i))
+			if i%(states/4) == 0 && i != states {
+				// The writer races with saves between checkpoints and holds
+				// three intermediate states until each has been observed.
+				select {
+				case checkpoint <- i:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return
+				}
+			}
 			time.Sleep(50 * time.Microsecond)
 		}
 	}()
 	seen := map[vectorCheckpointGeneration]string{}
-	for running := true; running; {
-		select {
-		case <-done:
-			running = false // one more save, with the last state
-		default:
-		}
+	capture := func() string {
 		require.NoError(t, store.Save())
 		label, number := savedLabel(t, base)
 		if before, known := seen[number]; known {
 			require.Equal(t, before, label, "one number for two states")
 		}
 		seen[number] = label
+		return label
 	}
-	label, _ := savedLabel(t, base)
-	require.Equal(t, strconv.Itoa(states), label)
-	require.Greater(t, len(seen), 3)
+	for {
+		require.NoError(t, ctx.Err())
+		select {
+		case <-done:
+			require.Equal(t, strconv.Itoa(states), capture())
+			require.Greater(t, len(seen), 3)
+			return
+		case expected := <-checkpoint:
+			require.Equal(t, strconv.Itoa(expected), capture())
+			resume <- struct{}{}
+		default:
+			capture()
+		}
+	}
 }
 
 // saveAsService saves as a service does, which has the tables itself.
