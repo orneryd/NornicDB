@@ -483,9 +483,9 @@ func TestNodePresenceAcrossARestore(t *testing.T) {
 // one or the other.
 func TestEveryPublicationReportsItsNodes(t *testing.T) {
 	elsewhere := map[string]string{
-		"managedBadgerDB.commitDurableWrite":      "the physical write all of them share",
-		"largeCommit.write":                             "writes the intent record, the batches and the rollback; nothing is published before largeCommit.finish, which reports the whole commit",
-		"managedBadgerDB.recoverInterruptedLargeCommit": "restores the state before a commit no view has seen",
+		"managedBadgerDB.commitDurableWrite": "the physical write all of them share",
+		"largeCommit.write":                  "writes the intent record, the batches and the rollback; nothing is published before largeCommit.finish, which reports the whole commit",
+		"restoreBatches.commitBatch":         "compensates unpublished batches under the live rollback gate or before startup admits any reader",
 	}
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
