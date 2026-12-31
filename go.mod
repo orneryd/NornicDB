@@ -27,7 +27,7 @@ require (
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.6
 	github.com/nicksnyder/go-i18n/v2 v2.7.0
 	github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd
-	github.com/orneryd/hbdb v1.0.0
+	github.com/orneryd/hbdb v1.0.1-0.20261231195952-234fa3436922
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
