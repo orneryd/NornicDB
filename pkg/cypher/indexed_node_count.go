@@ -7,9 +7,9 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-func (e *StorageExecutor) tryIndexedNodeCount(ctx context.Context, pattern nodePatternInfo, where, column, countedProperty string) pipelineDispatchOutcome {
+func (e *StorageExecutor) tryIndexedNodeCount(ctx context.Context, pattern nodePatternInfo, where, countedProperty string) (int64, bool, error) {
 	if len(pattern.labels) != 1 {
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 
 	var property string
@@ -26,39 +26,39 @@ func (e *StorageExecutor) tryIndexedNodeCount(ctx context.Context, pattern nodeP
 			var valid bool
 			property, literal[0], valid = e.equalitySeekValue(ctx, equality)
 			if !valid {
-				return pipelineDispatchOutcome{}
+				return 0, false, nil
 			}
 		} else if in := seek.wholeIn(ctx); in != nil {
 			params := getParamsFromContext(ctx)
 			if in.parameter != "" {
 				if _, valid := toInterfaceSlice(params[in.parameter]); !valid {
-					return pipelineDispatchOutcome{}
+					return 0, false, nil
 				}
 			}
 			var valid bool
 			values, valid = e.inSeekValues(ctx, in, params)
 			if !valid {
-				return pipelineDispatchOutcome{}
+				return 0, false, nil
 			}
 			property = in.property
 		}
 	}
 	if property == "" {
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 	if computedNodeProperty(property) || countedProperty != "" && countedProperty != property {
 		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "count requires a property value")
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 	store := e.getStorage(ctx)
 	hiddenPrefix, eligible := e.indexedNodeCountVisibility(ctx, store)
 	if !eligible {
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 	reader, ok := store.(storage.IndexedNodeCountReader)
 	if !ok {
 		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "storage view cannot certify postings")
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 
 	request := storage.IndexedNodeCountRequest{
@@ -66,13 +66,13 @@ func (e *StorageExecutor) tryIndexedNodeCount(ctx context.Context, pattern nodeP
 	}
 	count, answered, err := reader.ReadIndexedNodeCount(ctx, request)
 	if err != nil {
-		return newPipelineDispatchOutcome(nil, true, err)
+		return 0, false, err
 	}
 	if !answered {
-		return pipelineDispatchOutcome{}
+		return 0, false, nil
 	}
 	queryprofile.Access(ctx, "NodeCountFromPropertyIndex", request.Label+"("+property+")").Add(1, 1)
-	return newCountReductionOutcome(count, column, countReductionObservedScan)
+	return count, true, nil
 }
 
 // indexedNodeCountVisibility checks the Cypher policies that an index cannot

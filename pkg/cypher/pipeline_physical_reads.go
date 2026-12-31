@@ -247,8 +247,10 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 
-	if outcome := e.tryIndexedNodeCount(ctx, nodePattern, whereClause, column, property); outcome.terminal() {
-		return outcome
+	if count, answered, err := e.tryIndexedNodeCount(ctx, nodePattern, whereClause, property); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	} else if answered {
+		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
 
 	var reduction *profileRuntimeRecord
