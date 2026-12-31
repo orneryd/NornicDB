@@ -1253,9 +1253,9 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
-	// Under a limit the scan has tested the whole WHERE. Its verdict is final: a
-	// second test could refuse a node that was counted (rand(), timestamp()).
-	return nodes, hint.needed.known, err
+	// The scan applies any WHERE it received to every delivered node. Its
+	// verdict is final, including when a limit counted a volatile predicate.
+	return nodes, streamingWhere != "", err
 }
 
 // visitPipelineInitialNodeCandidates is collectPipelineInitialNodeCandidates
@@ -1305,7 +1305,8 @@ func (e *StorageExecutor) prefetchedPipelineCandidates(ctx context.Context, node
 // pipelineLabelScanArguments are the filters and projection of the label
 // (or label-less) scan that seeds a MATCH no index narrows.
 func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string, keysOnly bool) {
-	if hint.needed.known {
+	if hint.needed.known || len(nodePattern.labels) == 1 && !e.queryPropertyDecayEnabled() &&
+		len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
 		streamingWhere = whereClause
 	}
 	properties = nodePattern.properties

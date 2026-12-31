@@ -735,7 +735,11 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// pinned transactions. Stores may ignore the label hint; collect retains
 	// every residual label and property check.
 	queryReader := e.queryNodeReader(ctx, store)
-	if projection == nil && queryReader != nil && len(labels) > 0 {
+	var predicateKeys []string
+	if len(labels) == 1 && !hasViewport && !e.queryPropertyDecayEnabled() {
+		predicateKeys = labelScanPredicateKeys(ctx, whereVariable, whereClause)
+	}
+	if projection == nil && queryReader != nil && len(labels) > 0 && len(predicateKeys) == 0 {
 		err := streamQueryNodes(ctx, store, labels, collect, keysOnly)
 		if err == storage.ErrIterationStopped {
 			return nil
@@ -755,8 +759,8 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// satisfies. Without a projection the scan decodes every property, so the
 	// row carries the whole node.
 	required := e.scanRequiredProperties(ctx, properties, whereVariable, whereClause)
-	if len(required) > 0 {
-		keys := make([]string, 0, len(required))
+	if len(required) > 0 || len(predicateKeys) > 0 {
+		keys := append(make([]string, 0, len(required)+len(predicateKeys)), predicateKeys...)
 		var stringEquals map[string]string
 		for key, value := range required {
 			keys = append(keys, key)
@@ -767,10 +771,34 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 				stringEquals[key] = text
 			}
 		}
+		var predicate *rowPredicatePlan
+		if len(predicateKeys) > 0 {
+			predicate = planRowPredicate(whereClause)
+		}
+		params := getParamsFromContext(ctx)
 		opts := storage.StreamNodesOptions{
 			ApplyDecayFilter: true,
 			PropertyFilter: func(props map[string]interface{}) bool {
-				return nodePropertiesMatch(&storage.Node{Properties: props}, required)
+				node := storage.Node{Properties: props}
+				if !nodePropertiesMatch(&node, required) {
+					return false
+				}
+				if predicate == nil {
+					return true
+				}
+				for _, key := range predicateKeys {
+					if !labelScanScalar(props[key]) {
+						return true // The row evaluator handles values outside this hint.
+					}
+				}
+				value, err := e.rowPredicatePartValue(ctx, &predicate.root, compiledRowScope{
+					nodes: binding{whereVariable: &node}, parameters: params,
+				}, nil)
+				if err != nil {
+					return true // Only the delivered row may report an expression error.
+				}
+				holds, _ := value.(bool)
+				return holds
 			},
 			PropertyStringEquals: stringEquals,
 		}
@@ -781,7 +809,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 			// reads: the scan settles it on those and skips a node it rejects
 			// before decoding the rest of that node's body (#1682). A store may
 			// ignore the hint; collect still tests every node it receives.
-			opts.PropertyFilterProjection = keys
+			opts.PropertyFilterProjection = scanProjectionWithRequired(nil, keys)
 		}
 		if len(labels) > 0 {
 			opts.Label = labels[0]

@@ -93,3 +93,24 @@ func TestFilterProjectionHintIsSentOnlyForWholeNodeScans(t *testing.T) {
 		require.NotEmpty(t, node.Properties["name"])
 	}
 }
+
+func TestLabelWhereProjectsPredicateBeforeHydratingWrites(t *testing.T) {
+	probe := &filterHintProbeEngine{MemoryEngine: newTestMemoryEngine(t)}
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(probe, "filter1452"))
+	ctx := t.Context()
+	_, err := exec.Execute(ctx, "CREATE (:Job {state: 'awaiting', rank: 2}), (:Job {state: 'awaiting', rank: 0}), (:Job {state: 'done', rank: 3})", nil)
+	require.NoError(t, err)
+	probe.take()
+
+	query := "MATCH (n:Job) WHERE n.state CONTAINS $text AND n.rank > $rank SET n.claimed = true RETURN n.rank"
+	result, err := exec.Execute(ctx, query, map[string]interface{}{"text": "wait", "rank": int64(1)})
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{int64(2)}}, result.Rows)
+	scans := probe.take()
+	require.Len(t, scans, 1)
+	require.Nil(t, scans[0].projection, "the update needs its complete matching node")
+	require.Equal(t, []string{"rank", "state"}, scans[0].filterProjection)
+	check, err := exec.Execute(ctx, "MATCH (n:Job) WHERE n.claimed = true RETURN n.rank", nil)
+	require.NoError(t, err)
+	require.Equal(t, result.Rows, check.Rows)
+}
