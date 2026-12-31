@@ -18,9 +18,9 @@ func TestCompositeProjectedPageRetainsOnlyWindow(t *testing.T) {
 		query string
 		rows  [][]interface{}
 	}{
-		{"MATCH (j:Job) WHERE j.kind = 'k1' AND j.state = 'waiting' AND j.due > 30 RETURN j.key ORDER BY j.due LIMIT 1", [][]interface{}{{int64(31)}}},
-		{"MATCH (j:Job {kind:'k1'}) WHERE j.state = 'waiting' RETURN j.key ORDER BY j.due DESC LIMIT 1", [][]interface{}{{int64(51)}}},
-		{"MATCH (j:Job) WHERE j.kind = 'k1' AND j.state = 'waiting' RETURN j.key ORDER BY j.due DESC SKIP 2 LIMIT 1", [][]interface{}{{int64(49)}}},
+		{"MATCH (j:Job) WHERE j.kind = 'k1' AND j.state = 'waiting' AND j.due > 30 RETURN j.key ORDER BY j.due, j.key LIMIT 1", [][]interface{}{{int64(31)}}},
+		{"MATCH (j:Job {kind:'k1'}) WHERE j.state = 'waiting' RETURN j.key ORDER BY j.due DESC, j.key LIMIT 1", [][]interface{}{{int64(51)}}},
+		{"MATCH (j:Job) WHERE j.kind = 'k1' AND j.state = 'waiting' RETURN j.key ORDER BY j.due DESC, j.key SKIP 2 LIMIT 1", [][]interface{}{{int64(49)}}},
 	} {
 		t.Run(test.query, func(t *testing.T) {
 			fixture.engine.reads.Store(0)

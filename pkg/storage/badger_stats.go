@@ -296,6 +296,7 @@ func (b *BadgerEngine) retire() error {
 	countErr := b.foldRemainingCountDeltasOnClose(context.Background(), db)
 	b.releasePendingEmbeddingCandidates()
 	propertyErr := b.finishPropertyWALOnClose(db)
+	b.releaseCompositeOrderGroups()
 
 	b.mu.Lock()
 	b.releaseClosedStateLocked()

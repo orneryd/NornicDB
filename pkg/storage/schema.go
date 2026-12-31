@@ -721,6 +721,11 @@ type CompositeIndex struct {
 	// sharedValues holds them for values.
 	sharedFull, sharedPrefixes map[string]map[NodeID]struct{}
 
+	// A single bounded ordered group is created on demand and maintained
+	// alongside its equality postings.
+	compositeOrder         *compositeOrderGroup
+	buildingCompositeOrder bool
+
 	mu contextRWMutex
 }
 

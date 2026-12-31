@@ -1742,6 +1742,12 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
 		return nil, false, false, err
 	}
+	if page, used, err := e.collectCachedCompositePage(ctx, nodePattern, whereClause, hint); err != nil {
+		return nil, false, false, err
+	} else if used {
+		e.markOuterIndexTopKUsed()
+		return page, true, true, nil
+	}
 	plan, used, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used {
 		return nil, false, false, err
