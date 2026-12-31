@@ -56,7 +56,7 @@ func (b *BadgerEngine) ensureMVCCSequenceBlock(ctx context.Context, state *names
 	if err := txn.Set(state.persistKey, encoded[:]); err != nil {
 		return err
 	}
-	if err := db.commit(ctx, txn, &commitPublication{metadata: true, syncMetadata: true}); err != nil {
+	if err := db.commit(ctx, txn, &commitPublication{metadata: true, syncMetadata: true, besideLarge: true}); err != nil {
 		return fmt.Errorf("reserve durable MVCC sequence block: %w", err)
 	}
 	state.reservedThrough.Store(through)

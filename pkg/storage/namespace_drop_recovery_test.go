@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,4 +226,126 @@ func TestNamespaceDropIntentUsesAtomicLargeWriter(t *testing.T) {
 	persisted, err = b.loadNamespaceDrops()
 	require.NoError(t, err)
 	require.Empty(t, persisted)
+}
+
+// Admission can be canceled. Once the intent has committed, the cleanup and
+// publication of its outcome must survive cancellation of the initiating call.
+func TestNamespaceDropCancellationAtDurableBoundaries(t *testing.T) {
+	for _, phase := range []string{"admission", "after-bodies", "after-metadata", "cleanup-failure"} {
+		t.Run(phase, func(t *testing.T) {
+			b := newTestEngine(t)
+			defer b.Close()
+			for _, id := range []NodeID{"victim:a", "peer:a"} {
+				_, err := b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Kept"}})
+				require.NoError(t, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if phase == "admission" {
+				cancel()
+			}
+			injected := errors.New("cleanup failed after cancellation")
+			barriers := 0
+			var resets atomic.Int32
+			b.OnNamespaceReset(func(prefix string) {
+				if prefix == "victim:" {
+					resets.Add(1)
+				}
+			})
+			b.dropPrefixTailHook = func(prefix string) error {
+				require.Equal(t, "victim:", prefix)
+				barriers++
+				if (phase == "after-metadata" && barriers == 2) || (phase != "after-metadata" && barriers == 1) {
+					cancel()
+					if phase == "cleanup-failure" {
+						return injected
+					}
+				}
+				return nil
+			}
+			nodes, edges, err := b.deleteByPrefixContext(ctx, "victim:")
+			b.dropPrefixTailHook = nil
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			switch phase {
+			case "admission":
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, barriers)
+				require.Zero(t, resets.Load())
+				_, err = b.GetNode(t.Context(), "victim:a")
+				require.NoError(t, err)
+			case "cleanup-failure":
+				require.ErrorIs(t, err, injected)
+				require.Zero(t, resets.Load())
+				_, err = b.GetNode(t.Context(), "victim:a")
+				require.ErrorIs(t, err, ErrConflict)
+				durable, err := b.loadNamespaceDrops()
+				require.NoError(t, err)
+				require.Len(t, durable, 1)
+				nodes, edges, err = b.deleteByPrefixContext(t.Context(), "victim:")
+				require.NoError(t, err)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, 2, barriers)
+			}
+			if phase != "admission" {
+				require.EqualValues(t, 1, nodes)
+				require.Zero(t, edges)
+				require.EqualValues(t, 1, resets.Load())
+				_, err = b.GetNode(t.Context(), "victim:a")
+				require.ErrorIs(t, err, ErrNotFound)
+			}
+			require.NoError(t, b.pendingNamespaceConflict("victim"))
+			durable, err := b.loadNamespaceDrops()
+			require.NoError(t, err)
+			require.Empty(t, durable)
+			_, err = b.GetNode(t.Context(), "peer:a")
+			require.NoError(t, err)
+		})
+	}
+}
+
+// Force the physical fence to wait after the intent has committed. A canceled
+// request still owns its native WAL admission through the final tombstone.
+func TestNamespaceDropCommittedFenceRetainsWALAdmission(t *testing.T) {
+	b, wal, owner := newWALClientFixture(t, nil)
+	_, err := b.CreateNode(t.Context(), &Node{ID: "victim:a"})
+	require.NoError(t, err)
+	type marker struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), marker{}, "drop"))
+	defer cancel()
+	b.db.largeTurn.Lock()
+	release := sync.OnceFunc(b.db.largeTurn.Unlock)
+	defer release()
+	observed := make(chan context.Context, 1)
+	defer setAdmissionWaitObserver(func(lock any, wait context.Context) {
+		if lock == &b.db.largeTurn {
+			select {
+			case observed <- wait:
+			default:
+			}
+			cancel()
+			release()
+		}
+	})()
+	nodes, edges, err := owner.DeleteByPrefixContext(ctx, "victim:")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, nodes)
+	require.Zero(t, edges)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	select {
+	case wait := <-observed:
+		require.NoError(t, wait.Err())
+		require.Equal(t, "drop", wait.Value(marker{}))
+	default:
+		t.Fatal("namespace fence skipped physical admission")
+	}
+	entries := walClientEntries(t, wal)
+	require.Len(t, entries, 1)
+	require.Equal(t, OpDeletePrefix, entries[0].Operation)
+	recovered := newTestMemoryEngine(t)
+	_, err = recovered.CreateNode(t.Context(), &Node{ID: "victim:a"})
+	require.NoError(t, err)
+	require.NoError(t, ReplayWALEntry(t.Context(), recovered, entries[0]))
+	_, err = recovered.GetNode(t.Context(), "victim:a")
+	require.ErrorIs(t, err, ErrNotFound)
 }

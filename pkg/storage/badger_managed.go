@@ -31,13 +31,24 @@ import (
 //     committer always reads its own write. This is the behaviour Badger's own
 //     oracle had before managed mode.
 //   - A commit larger than one Badger batch (Badger's ErrTxnTooBig limit, 15% of
-//     the memtable) holds commitGate exclusively, writes a durable intent
-//     record, then writes its batches under consecutive timestamps while the
-//     intent's timestamp stays unfinished. The published timestamp therefore
-//     stays below all of them until the last batch, which also deletes the
-//     intent, is written: readers see none of the commit and then all of it.
-//     A failed large commit is undone by rollbackSince; a crash in the middle
-//     leaves the intent behind and the next open rolls the commit back.
+//     the memtable) writes a durable intent record and then its batches under
+//     the timestamps of a block that starts far above the next one
+//     (commitOracle.openBlock). Ordinary commits go on below the block and are
+//     published at once. When the last batch, which also deletes the intent, is
+//     written, the oracle moves above the block (landBlock): the large commit
+//     is published after every commit below it, and readers see none of it and
+//     then all of it. A failed large commit is undone by rollbackSince, inside
+//     the block; a crash in the middle leaves the intent behind and the next
+//     open rolls back everything from the intent's timestamp on, which is
+//     exactly that commit.
+//
+// Who may write beside a large commit: a write that holds the locks of the
+// entities it changes, as the large commit holds its own until it ends, and
+// metadata no large commit writes (commitPublication.besideLarge). Badger's
+// conflict check doesn't replace those locks. A commit below the block conflicts
+// with what the block has written already, but the block doesn't see what is
+// written below it. Every other engine write waits until the large commit ended
+// (lockRest).
 //
 // Managed mode also makes NornicDB responsible for telling Badger which old
 // versions compaction may drop and when committed-transaction conflict state
@@ -56,10 +67,18 @@ type managedBadgerDB struct {
 	valueThreshold int64
 	cacheOwner     *BadgerEngine
 	oracle         *commitOracle
-	// commitGate orders ordinary commits against large commits. An ordinary
-	// commit holds it shared only while it assigns its timestamp and writes;
-	// a large commit holds it exclusively from its first batch until it has
-	// published or rolled back, so no other commit lands between its batches.
+	// The three locks of the write order, taken in this order.
+	//
+	// largeTurn belongs to the one large commit under way, and to a writer that
+	// holds a count lock and may still become large: it takes the turn before
+	// the count lock, because a large commit takes that lock at its end.
+	largeTurn trackedRWMutex
+	// restGate keeps the writes without entity locks, and value-log cleaning,
+	// out of a large commit: they hold it shared, the large commit exclusively.
+	restGate trackedRWMutex
+	// commitGate is held shared while a commit assigns its timestamp and writes,
+	// and for each batch of a large commit; exclusively by the writes that need
+	// the store, or its active memtable, for themselves.
 	commitGate trackedRWMutex
 	// publishDiscard is the discard-publish seam: nil means m.DB.SetDiscardTs.
 	// Tests replace it to assert that published discard timestamps are
@@ -71,6 +90,7 @@ type managedBadgerDB struct {
 // the timestamp the large commit reserved first, before any of its batches,
 // and deleted by its last batch. Finding it at open means a crash interrupted
 // a large commit: every version newer than the intent's own is rolled back.
+// Only that commit has any (commitOracle.openBlock).
 var largeCommitIntentKey = []byte{prefixMVCCMeta, prefixMVCCMetaLargeCommitIntent}
 
 // openManagedBadger opens Badger in managed mode, initialises the commit
@@ -106,7 +126,12 @@ func (m *managedBadgerDB) recoverInterruptedLargeCommit() error {
 	if err != nil {
 		return err
 	}
-	return m.rollbackSince(item.Version())
+	restoreTs, err := m.oracle.assign()
+	if err != nil {
+		return err
+	}
+	defer m.oracle.finish(restoreTs)
+	return m.rollbackSince(item.Version(), restoreTs, nil)
 }
 
 // View runs fn in a read-only transaction at the published timestamp.
@@ -168,16 +193,17 @@ func (m *managedBadgerDB) Update(fn func(txn *badger.Txn) error) error {
 	return m.update(context.Background(), fn, nil)
 }
 
-// updateMetadata is the metadata-only adapter for badgerKV's callback shape.
-// idDictionary.persistCounters selects this method value instead of db.Update
-// so managed counter writes publish metadata scope rather than invalidating
-// entity caches. Request-bearing callers use updateMetadataContext directly.
-func (m *managedBadgerDB) updateMetadata(fn func(txn *badger.Txn) error) error {
-	return m.updateMetadataContext(context.Background(), fn)
-}
-
 func (m *managedBadgerDB) updateMetadataContext(ctx context.Context, fn func(txn *badger.Txn) error) error {
 	return m.update(ctx, fn, &commitPublication{metadata: true})
+}
+
+// updateCounters writes numeric-ID high-water marks outside the completed
+// transaction. This metadata write does not revisit its publication decision.
+func (m *managedBadgerDB) updateCounters(ctx context.Context, fn func(txn *badger.Txn) error) error {
+	if decision, _ := ctx.Value(publicationDecisionKey{}).(PublicationDecision); decision != nil {
+		ctx = WithPublicationDecision(ctx, nil)
+	}
+	return m.update(ctx, fn, &commitPublication{metadata: true, besideLarge: true})
 }
 
 func (m *managedBadgerDB) update(ctx context.Context, fn func(txn *badger.Txn) error, publication *commitPublication) error {
@@ -235,7 +261,16 @@ func (m *managedBadgerDB) commit(ctx context.Context, txn *badger.Txn, publicati
 // RunValueLogGC can submit native writes while relocating values. It shares
 // the commit gate so it cannot rotate the memtable while a reservation is
 // being written and synced under the exclusive gate.
+//
+// It waits for a large commit. While it moves values, Badger keeps every
+// deletion newer than the highest version the store had at its start, or a value
+// it writes back would return (#2286). With a block on disk that version is the
+// block's, and the deletions of the commits below it would lose the protection.
 func (m *managedBadgerDB) RunValueLogGC(ctx context.Context, discardRatio float64) error {
+	if err := m.restGate.RLockContext(ctx); err != nil {
+		return err
+	}
+	defer m.restGate.RUnlock()
 	if err := m.commitGate.RLockContext(ctx); err != nil {
 		return err
 	}
@@ -246,6 +281,12 @@ func (m *managedBadgerDB) RunValueLogGC(ctx context.Context, discardRatio float6
 // commitShared writes txn as one ordinary commit and registers its publication.
 // published, when set, is told as soon as the commit can no longer be taken back.
 func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, publish *commitPublication, published func()) (uint64, error) {
+	if publish == nil || !publish.besideLarge {
+		if err := m.restGate.RLockContext(ctx); err != nil {
+			return 0, err
+		}
+		defer m.restGate.RUnlock()
+	}
 	syncMetadata := publish != nil && publish.syncMetadata
 	if syncMetadata {
 		// Keep this memtable active until its metadata WAL is synced.
@@ -334,6 +375,27 @@ func (m *managedBadgerDB) advanceDiscardTs() {
 	m.oracle.mu.Unlock()
 }
 
+// lockStore excludes every other write, a large commit and value-log cleaning.
+func (m *managedBadgerDB) lockStore(ctx context.Context) (unlock func(), err error) {
+	if err := m.largeTurn.LockContext(ctx); err != nil {
+		return nil, err
+	}
+	if err := m.restGate.LockContext(ctx); err != nil {
+		m.largeTurn.Unlock()
+		return nil, err
+	}
+	if err := m.commitGate.LockContext(ctx); err != nil {
+		m.restGate.Unlock()
+		m.largeTurn.Unlock()
+		return nil, err
+	}
+	return func() {
+		m.commitGate.Unlock()
+		m.restGate.Unlock()
+		m.largeTurn.Unlock()
+	}, nil
+}
+
 // prefixDropOptions preserves the engine-aware rebuild boundary while raw
 // managed-handle callers retain their existing panic/error policy.
 type prefixDropMode uint8
@@ -369,7 +431,7 @@ func (m *managedBadgerDB) DropPrefix(ctx context.Context, options prefixDropOpti
 		// readers. Use the existing atomic, rollback-capable writer so a
 		// pinned query or backup keeps its admitted snapshot through DROP.
 		return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
-			lc, err := m.beginLargeCommitContext(ctx)
+			lc, err := m.beginExclusiveLargeCommit(ctx)
 			if err != nil {
 				return err
 			}
@@ -409,10 +471,11 @@ func (m *managedBadgerDB) DropPrefix(ctx context.Context, options prefixDropOpti
 		})
 	}
 	drop := func() error {
-		if err := m.commitGate.LockContext(ctx); err != nil {
+		unlock, err := m.lockStore(ctx)
+		if err != nil {
 			return err
 		}
-		defer m.commitGate.Unlock()
+		defer unlock()
 		ts, err := m.oracle.assign()
 		if err != nil {
 			return err
@@ -433,10 +496,11 @@ func (m *managedBadgerDB) DropPrefix(ctx context.Context, options prefixDropOpti
 // ordinary writes. Restore may load older versions, but cannot revive a proof
 // from the store it replaced.
 func (m *managedBadgerDB) DropAll(ctx context.Context) error {
-	if err := m.commitGate.LockContext(ctx); err != nil {
+	unlock, err := m.lockStore(ctx)
+	if err != nil {
 		return err
 	}
-	defer m.commitGate.Unlock()
+	defer unlock()
 	ts, err := m.oracle.assign()
 	if err != nil {
 		return err
@@ -492,12 +556,13 @@ func (m *managedBadgerDB) backupAt(readTs uint64, w io.Writer, since uint64) (ui
 
 // Load restores a backup written by Backup. Restored entries keep their
 // original versions, so the oracle moves past the highest one and publishes
-// it; the load holds the commit gate exclusively so no commit overlaps.
+// it; the load holds the store (lockStore) so no commit overlaps.
 func (m *managedBadgerDB) Load(ctx context.Context, r io.Reader, maxPendingWrites int) error {
-	if err := m.commitGate.LockContext(ctx); err != nil {
+	unlock, err := m.lockStore(ctx)
+	if err != nil {
 		return err
 	}
-	defer m.commitGate.Unlock()
+	defer unlock()
 	ts, err := m.oracle.assign()
 	if err != nil {
 		return err
@@ -577,9 +642,10 @@ func (m *managedBadgerDB) openBatch() *badger.Txn {
 }
 
 // commitBatch persists dictionary metadata without acknowledging an entity commit.
+// A large commit persists its tokens through it too, never in its own batches.
 // It retains the selected preparation lifetime and waits for ordered publication.
 func (m *managedBadgerDB) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	ts, err := m.commitShared(ctx, txn, &commitPublication{metadata: true}, nil)
+	ts, err := m.commitShared(ctx, txn, &commitPublication{metadata: true, besideLarge: true}, nil)
 	if err != nil {
 		return err
 	}
@@ -640,8 +706,8 @@ func (wb *managedWriteBatch) Flush() error { return wb.w.flush(wb.ctx) }
 func (wb *managedWriteBatch) Cancel() { wb.w.discard() }
 
 // largeCommit writes one transaction that is larger than a single Badger
-// batch. beginLargeCommit takes the commit gate exclusively; finish or abort
-// releases it. Not safe for concurrent use.
+// batch. beginLargeCommitContext takes the turn; finish or abort gives it back.
+// Not safe for concurrent use.
 type largeCommit struct {
 	ctx              context.Context
 	cacheScope       func() cacheWriteScope
@@ -649,37 +715,59 @@ type largeCommit struct {
 	finalPublication *commitPublication
 	originalReadTs   uint64
 	db               *managedBadgerDB
-	// intentTs is the timestamp the intent record was written at. It stays
-	// unfinished in the oracle until the commit publishes or rolls back,
-	// which holds the published timestamp below every batch.
+	// intentTs is the timestamp the intent record was written at, the first of
+	// the commit's block.
 	intentTs uint64
 	// lastTs is the timestamp of the latest written batch. The next batch
-	// reads at it, so the transaction sees its own earlier batches; no other
-	// commit can be newer while the gate is held.
+	// reads at it, so the transaction sees its own earlier batches.
 	lastTs uint64
 	// batches counts the batches written, the intent record excluded.
 	batches int
+	// exclusive: the commit holds the commit gate from its first batch to its
+	// end, and no other commit lands between its batches.
+	exclusive bool
+	// hasTurn: the owner of the commit took the turn and gives it back.
+	hasTurn bool
+	// onLand reserves the commit's notification when it is published.
+	onLand []func()
 }
 
-// beginLargeCommitContext takes the commit gate exclusively and durably
-// records the intent of a large commit.
-func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, onAssign ...func()) (*largeCommit, error) {
-	if err := m.commitGate.LockContext(ctx); err != nil {
+type largeCommitOptions struct {
+	exclusive bool
+	hasTurn   bool
+	onLand    func()
+}
+
+// beginExclusiveLargeCommit is for a write of whole key ranges, which holds no
+// entity locks: nothing else is written until it ends, and it may read
+// everything below its intent.
+func (m *managedBadgerDB) beginExclusiveLargeCommit(ctx context.Context) (*largeCommit, error) {
+	return m.beginLargeCommitContext(ctx, largeCommitOptions{exclusive: true})
+}
+
+// beginLargeCommitContext waits for its turn and durably records the intent of
+// a large commit.
+func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, options largeCommitOptions) (*largeCommit, error) {
+	lc := &largeCommit{db: m, ctx: ctx, exclusive: options.exclusive, hasTurn: options.hasTurn}
+	if options.onLand != nil {
+		lc.onLand = []func(){options.onLand}
+	}
+	if err := lc.lock(); err != nil {
 		return nil, err
 	}
-	intentTs, err := m.oracle.assign(onAssign...)
+	intentTs, err := m.oracle.openBlock()
 	if err != nil {
-		m.commitGate.Unlock()
+		lc.unlock()
 		return nil, err
 	}
-	lc := &largeCommit{db: m, ctx: ctx, intentTs: intentTs, lastTs: intentTs}
+	lc.intentTs, lc.lastTs = intentTs, intentTs
 	txn := m.DB.NewTransactionAt(intentTs-1, true)
 	defer txn.Discard()
 	var val [8]byte
 	binary.BigEndian.PutUint64(val[:], intentTs)
 	err = txn.Set(largeCommitIntentKey, val[:])
 	if err == nil {
-		err = m.commitDurableWrite(txn, intentTs, cacheWriteScope{known: true}, WithPublicationDecision(ctx, nil), nil, nil)
+		err = lc.write(txn, intentTs, cacheWriteScope{known: true}, WithPublicationDecision(ctx, nil), nil)
 	}
 	if err == nil {
 		// The intent must be durable before any batch is.
@@ -694,9 +782,52 @@ func (m *managedBadgerDB) beginLargeCommitContext(ctx context.Context, onAssign 
 	return lc, nil
 }
 
+func (lc *largeCommit) lock() error {
+	m := lc.db
+	if !lc.hasTurn {
+		if err := m.largeTurn.LockContext(lc.ctx); err != nil {
+			return err
+		}
+	}
+	err := m.restGate.LockContext(lc.ctx)
+	if err == nil && lc.exclusive {
+		if err = m.commitGate.LockContext(lc.ctx); err != nil {
+			m.restGate.Unlock()
+		}
+	}
+	if err != nil && !lc.hasTurn {
+		m.largeTurn.Unlock()
+	}
+	return err
+}
+
+func (lc *largeCommit) unlock() {
+	if lc.exclusive {
+		lc.db.commitGate.Unlock()
+	}
+	lc.db.restGate.Unlock()
+	if !lc.hasTurn {
+		lc.db.largeTurn.Unlock()
+	}
+}
+
+// write writes one batch of the commit, or of its rollback. It holds the commit
+// gate shared for that long, so a metadata write that needs the active memtable
+// for itself gets in between two batches.
+func (lc *largeCommit) write(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
+	if !lc.exclusive {
+		if err := lc.db.commitGate.RLockContext(ctx); err != nil {
+			return err
+		}
+		defer lc.db.commitGate.RUnlock()
+	}
+	return lc.db.commitDurableWrite(txn, ts, scope, ctx, journal, nil)
+}
+
 // openBatch opens the transaction for the next batch. It reads at the latest
-// written batch, so it sees every earlier batch of this commit; no other
-// commit can be newer while the gate is held.
+// written batch, so it sees every earlier batch of this commit. It sees the
+// commits below the block too, also those of the meantime: what the commit reads
+// here belongs to the entities it holds.
 func (lc *largeCommit) openBatch() *badger.Txn {
 	return lc.db.DB.NewTransactionAt(lc.lastTs, true)
 }
@@ -705,25 +836,23 @@ func (lc *largeCommit) openBatch() *badger.Txn {
 // on the first batch comes back as badger.ErrConflict.
 //
 // Cache-revocation phase boundary: every batch before finalTxn is a
-// preparation batch. It is durable but unpublished (intentTs stays
-// unfinished), so nothing it wrote is visible at the published timestamp and it
+// preparation batch. It is durable but unpublished (the block has
+// not landed), so nothing it wrote is visible at the published timestamp and it
 // supersedes no cached body a reader may still hold. Its scope therefore names
 // no facts: readers keep the preimage they are entitled to, and the commit's
 // facts stay retained in the scope provider until the one batch that also
 // deletes the intent (finalTxn) revokes all of them. That batch runs after
-// every earlier batch is durable and before release finishes the intent
-// timestamp, so the single revocation carries the commit's latest data
+// every earlier batch is durable and before release lands the
+// block, so the single revocation carries the commit's latest data
 // timestamp: a fill that started before publication keeps an older source
 // timestamp and the durable floor rejects it. A large commit without a scope
 // provider keeps the zero (unknown) scope, so it still takes full invalidation;
 // nothing here narrows the invalidation of a commit that cannot name its facts.
 func (lc *largeCommit) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	ts, err := lc.db.oracle.assign()
+	ts, err := lc.db.oracle.nextInBlock()
 	if err != nil {
 		return err
 	}
-	// intentTs is still unfinished, so finishing ts publishes nothing.
-	lc.db.oracle.finish(ts)
 	var scope cacheWriteScope
 	if lc.cacheScope != nil {
 		scope = cacheWriteScope{known: true}
@@ -738,7 +867,7 @@ func (lc *largeCommit) commitBatch(ctx context.Context, txn *badger.Txn) error {
 	if txn == lc.finalTxn && lc.finalPublication != nil && lc.finalPublication.owner != nil && lc.finalPublication.owner.entityWAL != nil {
 		journal = lc.finalPublication.owner
 	}
-	if err := lc.db.commitDurableWrite(txn, ts, scope, ctx, journal, nil); err != nil {
+	if err := lc.write(txn, ts, scope, ctx, journal); err != nil {
 		return err
 	}
 	lc.lastTs = ts
@@ -747,9 +876,11 @@ func (lc *largeCommit) commitBatch(ctx context.Context, txn *badger.Txn) error {
 }
 
 // finish writes the last batch together with the intent's deletion,
-// publishes the whole commit and releases the gate. On error the caller must
-// abort. published is told as soon as the gate is released: from then on the
-// commit can no longer be rolled back, and the gate may be another writer's.
+// publishes the whole commit and gives the turn back. On error the caller must
+// abort. published is told as soon as the block has landed: from then on the
+// commit can no longer be rolled back, and the turn may be another writer's.
+// finish returns once the commits below the block are written too, so the
+// committer reads its own write.
 func (lc *largeCommit) finish(w *batchWriter, publish *commitPublication, published func()) error {
 	lc.finalPublication = publish
 	if publish != nil && publish.owner != nil {
@@ -781,22 +912,34 @@ func (lc *largeCommit) finish(w *batchWriter, publish *commitPublication, publis
 	if published != nil {
 		published()
 	}
+	// The final batch is durable. A caller cancellation cannot undo it.
+	if err := lc.db.oracle.waitPublished(context.WithoutCancel(lc.ctx), lc.lastTs); err != nil {
+		return err
+	}
 	if publish != nil {
 		lc.db.oracle.stage.apply(lc.intentTs)
 	}
 	return nil
 }
 
-// abort rolls back every batch written so far and releases the gate; it is
+// abort rolls back every batch written so far and gives the turn back; it is
 // called at most once, instead of finish. If the rollback itself fails, the
 // intent stays and the oracle refuses further commits until restart, where
 // open completes the rollback; reads continue at the last published
 // timestamp, at which none of the batches are visible.
 func (lc *largeCommit) abort() error {
-	// A closed DB panics inside Badger; the gate must be released either way.
-	if err := recoverBadgerClosedPanic(func() error { return lc.db.rollbackSince(lc.intentTs) }); err != nil {
+	// Nothing of the commit is reported: no reader ever sees a version of it.
+	lc.onLand = nil
+	// A closed DB panics inside Badger; the turn must be given back either way.
+	if err := recoverBadgerClosedPanic(func() error {
+		restoreTs, err := lc.db.oracle.nextInBlock()
+		if err != nil {
+			return err
+		}
+		return lc.db.rollbackSince(lc.intentTs, restoreTs, lc)
+	}); err != nil {
 		lc.db.oracle.fail(err)
-		lc.db.commitGate.Unlock()
+		lc.unlock()
 		return err
 	}
 	lc.release()
@@ -804,31 +947,32 @@ func (lc *largeCommit) abort() error {
 }
 
 func (lc *largeCommit) release() {
-	lc.db.oracle.finish(lc.intentTs)
-	lc.db.commitGate.Unlock()
+	lc.db.oracle.landBlock(lc.onLand...)
+	lc.unlock()
 }
 
 // rollbackSince restores every key that has a version newer than sinceTs to
-// its value at sinceTs, and deletes the large-commit intent, all at one new
-// timestamp. Only a large commit writes after its intent while it holds the
-// commit gate (and no one writes at open), so this undoes exactly that
-// commit. It is idempotent: a crash part-way leaves the intent, and repeating
-// the rollback restores the same values.
+// its value at sinceTs, and deletes the large-commit intent, all at restoreTs.
+// Only a large commit writes above its intent, so this undoes exactly that
+// commit, and restoreTs lies above its batches. It is idempotent: a crash
+// part-way leaves the intent, and repeating the rollback restores the same
+// values.
+//
+// Two commits can write the same relationship head (prefixEdgeBetweenHead)
+// without sharing a relationship. Its value at sinceTs may name a relationship
+// that a commit below the block deletes right now, so it is removed instead: a
+// lookup without a head takes the exact set.
 //
 // Property-key dictionary entries are not rolled back. A token belongs to
 // the engine-wide in-memory dictionary from the moment it is allocated, and
 // the dictionary keeps it when the commit that allocated it fails, so its
 // persisted copy must stay too; an unused token is harmless (see
-// propertyKeyDictionary).
-func (m *managedBadgerDB) rollbackSince(sinceTs uint64) error {
+// propertyKeyDictionary). Large commits of earlier releases wrote them into
+// their own batches.
+func (m *managedBadgerDB) rollbackSince(sinceTs, restoreTs uint64, live *largeCommit) error {
 	// Compensation completes independently of the failed operation: it must
 	// neither inherit its cancellation nor repeat its publication decision.
 	ctx := context.Background()
-	restoreTs, err := m.oracle.assign()
-	if err != nil {
-		return err
-	}
-	defer m.oracle.finish(restoreTs)
 
 	prior := m.DB.NewTransactionAt(sinceTs, false)
 	defer prior.Discard()
@@ -839,7 +983,7 @@ func (m *managedBadgerDB) rollbackSince(sinceTs uint64) error {
 
 	// Every restore batch is written at restoreTs, which is published only
 	// after the intent's deletion, in the last batch, is written.
-	batches := &restoreBatches{db: m, sinceTs: sinceTs, restoreTs: restoreTs}
+	batches := &restoreBatches{db: m, sinceTs: sinceTs, restoreTs: restoreTs, live: live}
 	w := &batchWriter{to: batches}
 	defer w.discard()
 
@@ -853,9 +997,14 @@ func (m *managedBadgerDB) rollbackSince(sinceTs uint64) error {
 		if bytes.Equal(last, largeCommitIntentKey) || isPropertyKeyDictionaryKey(last) {
 			continue
 		}
-		restore, err := restoreWrite(prior, last, func(key, value []byte) {
-			batches.projection.add(m.cacheOwner, key, value)
-		})
+		project := func(key, value []byte) { batches.projection.add(m.cacheOwner, key, value) }
+		var restore func(txn *badger.Txn) error
+		var err error
+		if last[0] == prefixEdgeBetweenHead {
+			restore = restoreDeletion(last, project)
+		} else {
+			restore, err = restoreWrite(prior, last, project)
+		}
 		if err == nil {
 			err = w.write(ctx, restore)
 		}
@@ -863,7 +1012,7 @@ func (m *managedBadgerDB) rollbackSince(sinceTs uint64) error {
 			return err
 		}
 	}
-	err = m.syncIfPersistent()
+	err := m.syncIfPersistent()
 	if err == nil {
 		err = w.write(ctx, func(txn *badger.Txn) error { return txn.Delete(largeCommitIntentKey) })
 	}
@@ -873,17 +1022,23 @@ func (m *managedBadgerDB) rollbackSince(sinceTs uint64) error {
 	return err
 }
 
+// restoreDeletion returns the write that removes key.
+func restoreDeletion(key []byte, project func([]byte, []byte)) func(txn *badger.Txn) error {
+	key = append([]byte(nil), key...)
+	return func(txn *badger.Txn) error {
+		project(key, nil)
+		return txn.Delete(key)
+	}
+}
+
 // restoreWrite returns the write that puts key back to its state in prior:
 // its value there, or a deletion when it did not exist there.
 func restoreWrite(prior *badger.Txn, key []byte, project func([]byte, []byte)) (func(txn *badger.Txn) error, error) {
-	key = append([]byte(nil), key...)
 	item, err := prior.Get(key)
 	if errors.Is(err, badger.ErrKeyNotFound) {
-		return func(txn *badger.Txn) error {
-			project(key, nil)
-			return txn.Delete(key)
-		}, nil
+		return restoreDeletion(key, project), nil
 	}
+	key = append([]byte(nil), key...)
 	var value []byte
 	if err == nil {
 		value, err = item.ValueCopy(nil)
@@ -903,7 +1058,26 @@ func (m *managedBadgerDB) syncIfPersistent() error {
 	if m.DB.Opts().InMemory {
 		return nil
 	}
-	return m.DB.Sync()
+	return m.Sync()
+}
+
+// Sync makes everything written so far durable.
+func (m *managedBadgerDB) Sync() error {
+	if err := m.DB.Sync(); err != nil {
+		return err
+	}
+	runDurableSyncHook("store")
+	return nil
+}
+
+// durableSyncHook tells storage tests what a power cut would leave: it runs
+// after each sync of the store and of the journal. Nil in production.
+var durableSyncHook atomic.Pointer[func(what string)]
+
+func runDurableSyncHook(what string) {
+	if hook := durableSyncHook.Load(); hook != nil {
+		(*hook)(what)
+	}
 }
 
 // commitOracle assigns commit timestamps and tracks which are published and
@@ -913,14 +1087,17 @@ type commitOracle struct {
 	// commit has finished; reads use it.
 	published atomic.Uint64
 
-	mu        sync.Mutex
-	changed   sync.Cond     // broadcast when published advances or the oracle fails
-	wake      chan struct{} // the same owner notification, selectable by cancellable preparation
-	nextTs    uint64
-	inflight  map[uint64]struct{}
-	readers   map[uint64]int
-	discardTs uint64
-	failed    error
+	mu      sync.Mutex
+	changed sync.Cond     // broadcast when published advances or the oracle fails
+	wake    chan struct{} // the same owner notification, selectable by cancellable preparation
+	nextTs  uint64
+	// block is the first timestamp of the block a large commit writes in, 0
+	// without one, and blockNext the next free one in it.
+	block, blockNext uint64
+	inflight         map[uint64]struct{}
+	readers          map[uint64]int
+	discardTs        uint64
+	failed           error
 	// readsHeld turns new reads away while Restore replaces the store
 	// (holdReads); changed is broadcast when the last open read ends.
 	readsHeld bool
@@ -1039,6 +1216,9 @@ func (o *commitOracle) assign(onAssign ...func()) (uint64, error) {
 	if o.failed != nil {
 		return 0, o.failed
 	}
+	if o.block != 0 && o.nextTs >= o.block {
+		return 0, errCommitsReachedBlock
+	}
 	ts := o.nextTs
 	o.nextTs++
 	o.inflight[ts] = struct{}{}
@@ -1048,11 +1228,73 @@ func (o *commitOracle) assign(onAssign ...func()) (uint64, error) {
 	return ts, nil
 }
 
+// largeCommitBlockGap is how far above the next timestamp the block of a large
+// commit starts, and so how many commits fit in below it while it is written. The
+// timestamps left out are never used: 2^64 is enough for four billion large
+// commits.
+const largeCommitBlockGap = uint64(1) << 32
+
+// errCommitsReachedBlock stops a commit that would get a timestamp of the block
+// itself.
+var errCommitsReachedBlock = errors.New("too many commits beside one large commit")
+
+// openBlock reserves the timestamps above a gap for the batches of one large
+// commit and returns the first. The owner of largeTurn has at most one open, and
+// lands it, or stops the oracle (fail).
+//
+// Neither published nor nextTs knows the block. Published therefore stays below
+// it, and with it every read and what compaction may drop (SetDiscardTs): Badger
+// keeps every version above that boundary and counts none of them against the
+// versions it keeps. After a crash the oracle starts above the highest version
+// on disk, inside the block or above it, so no timestamp is used twice. One that
+// was assigned and never reached the disk was never seen either.
+func (o *commitOracle) openBlock() (uint64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.failed != nil {
+		return 0, o.failed
+	}
+	o.block = o.nextTs + largeCommitBlockGap
+	o.blockNext = o.block + 1
+	return o.block, nil
+}
+
+// nextInBlock returns the next timestamp of the open block, or the error that
+// stopped all commits (fail).
+func (o *commitOracle) nextInBlock() (uint64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.failed != nil {
+		return 0, o.failed
+	}
+	ts := o.blockNext
+	o.blockNext++
+	return ts, nil
+}
+
+// landBlock moves the oracle above the open block. Everything in it is published
+// with that, as soon as every commit below it is finished. onLand runs in the
+// order of publication, as an ordinary commit's onAssign does.
+func (o *commitOracle) landBlock(onLand ...func()) {
+	o.mu.Lock()
+	o.nextTs, o.block, o.blockNext = o.blockNext, 0, 0
+	for _, reserve := range onLand {
+		reserve()
+	}
+	o.advancePublishedLocked()
+	o.mu.Unlock()
+}
+
 // finish marks ts written (or abandoned) and advances published as far as
 // every lower timestamp is finished.
 func (o *commitOracle) finish(ts uint64) {
 	o.mu.Lock()
 	delete(o.inflight, ts)
+	o.advancePublishedLocked()
+	o.mu.Unlock()
+}
+
+func (o *commitOracle) advancePublishedLocked() {
 	published := o.nextTs - 1
 	for pending := range o.inflight {
 		if pending-1 < published {
@@ -1063,7 +1305,6 @@ func (o *commitOracle) finish(ts uint64) {
 		o.published.Store(published)
 		o.broadcastLocked()
 	}
-	o.mu.Unlock()
 }
 
 // advanceTo moves the oracle past ts (restored data) and publishes it.
@@ -1200,6 +1441,9 @@ type restoreBatches struct {
 	db                 *managedBadgerDB
 	sinceTs, restoreTs uint64
 	projection         physicalCacheProjection
+	// The live commit owns the shared or exclusive gate. Startup recovery
+	// runs before admitting writers and has no live gate owner.
+	live *largeCommit
 }
 
 func (r *restoreBatches) openBatch() *badger.Txn {
@@ -1207,7 +1451,15 @@ func (r *restoreBatches) openBatch() *badger.Txn {
 }
 
 func (r *restoreBatches) commitBatch(ctx context.Context, txn *badger.Txn) error {
-	err := r.db.commitDurableWrite(txn, r.restoreTs, r.projection.scope(), ctx, nil, nil)
+	// The scope borrows the projection until the durable write returns.
+	scope := r.projection.scope()
+	var err error
+	// Neither compensation route accepts a new journal record.
+	if r.live != nil {
+		err = r.live.write(txn, r.restoreTs, scope, ctx, nil)
+	} else {
+		err = r.db.commitDurableWrite(txn, r.restoreTs, scope, ctx, nil, nil)
+	}
 	r.projection = physicalCacheProjection{}
 	return err
 }

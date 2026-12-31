@@ -360,6 +360,7 @@ func (w *entityWriteContext) stagePublication(cw *commitWriter) error {
 	if err := cw.stagePositionalCounts(w.positional); err != nil {
 		return err
 	}
+	cw.besideLarge = true
 	publish := cw.publish
 	cw.publish = func(images *commitCacheImages) {
 		if publish != nil {

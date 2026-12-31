@@ -212,44 +212,6 @@ func TestLargeCommit_NoPartialVisibilityAndReadersDoNotWait(t *testing.T) {
 	require.Equal(t, n, countBigNodes(t, engine))
 }
 
-// Ordinary writers wait for a large commit to publish instead of landing
-// between its batches, and continue afterwards.
-func TestLargeCommit_OrdinaryWritersWaitForPublication(t *testing.T) {
-	engine := openLargeCommitTestEngine(t, t.TempDir())
-	defer engine.Close()
-
-	var once sync.Once
-	writerDone := make(chan error, 1)
-	restore := setLargeCommitBatchHook(func(int) error {
-		once.Do(func() {
-			go func() {
-				_, err := engine.CreateNode(t.Context(), &Node{ID: "test:small", Labels: []string{"Small"}})
-				writerDone <- err
-			}()
-			select {
-			case err := <-writerDone:
-				t.Errorf("an ordinary write landed inside a large commit: %v", err)
-			case <-time.After(300 * time.Millisecond):
-			}
-		})
-		return nil
-	})
-	defer restore()
-
-	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
-	require.NoError(t, err)
-	stageLargeCreate(t, tx, 6000)
-	require.NoError(t, tx.Commit())
-	select {
-	case err := <-writerDone:
-		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the ordinary write did not complete after the large commit published")
-	}
-	_, err = engine.GetNode(t.Context(), "test:small")
-	require.NoError(t, err)
-}
-
 // A large commit that fails after writing some batches leaves no trace, and
 // the engine keeps working.
 func TestLargeCommit_FailureRollsBackWrittenBatches(t *testing.T) {
@@ -431,7 +393,7 @@ func TestManagedBadger_RecoversInterruptedLargeCommit(t *testing.T) {
 		return txn.Set([]byte("k2"), []byte("b"))
 	}))
 
-	lc, err := m.beginLargeCommitContext(context.Background())
+	lc, err := m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.NoError(t, err)
 	batch := lc.openBatch()
 	require.NoError(t, batch.Set([]byte("k1"), []byte("x")))
@@ -439,7 +401,7 @@ func TestManagedBadger_RecoversInterruptedLargeCommit(t *testing.T) {
 	require.NoError(t, batch.Set([]byte("k3"), []byte("c")))
 	require.NoError(t, lc.commitBatch(lc.ctx, batch))
 	// A rollback a crash interrupted: one key already restored.
-	restoreTs, err := m.oracle.assign()
+	restoreTs, err := m.oracle.nextInBlock()
 	require.NoError(t, err)
 	partial := m.DB.NewTransactionAt(lc.intentTs, true)
 	require.NoError(t, partial.Set([]byte("k1"), []byte("a")))
@@ -475,7 +437,7 @@ func TestManagedBadger_FirstBatchConflictWritesNothing(t *testing.T) {
 	require.NoError(t, txn.Set([]byte("other"), []byte("y")))
 	require.NoError(t, m.Update(func(txn *badger.Txn) error { return txn.Set([]byte("k"), []byte("b")) }))
 
-	lc, err := m.beginLargeCommitContext(context.Background())
+	lc, err := m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.NoError(t, err)
 	require.ErrorIs(t, lc.commitBatch(lc.ctx, txn), badger.ErrConflict)
 	require.NoError(t, lc.abort())
