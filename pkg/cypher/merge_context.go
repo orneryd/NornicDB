@@ -713,12 +713,12 @@ func (e *StorageExecutor) parseMergeNodePattern(ctx context.Context, pattern str
 
 // applySetToRelationshipWithContext is the single per-relationship SET
 // applicator (pipeline, MERGE, CREATE ... SET). It applies every assignment in
-// setClause that targets varName: r = map / entity (replace), r += map / entity
-// (merge) and r.p = value. A null value removes the key. setClause may chain
-// several SET clauses (a SET b). It returns the number of properties written
+// assignments that targets varName: r = map / entity (replace), r += map / entity
+// (merge) and r.p = value. A null value removes the key. assignments are of
+// one SET clause. It returns the number of properties written
 // by Neo4j's properties_set rule (setWrites), or an error for a value Cypher
 // cannot store (replacing with a non-map, a map or entity as a property value).
-func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context, edge *storage.Edge, varName string, setClause string, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
+func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context, edge *storage.Edge, varName string, assignments []setAssignment, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
 	if edge == nil || varName == "" {
 		return 0, nil
 	}
@@ -733,65 +733,56 @@ func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context,
 		writes.intent = observe[0]
 	}
 	var run setPropertyRun
-	for segment, next, ok := nextChainedSetClause(ctx, setClause, 0); ok; segment, next, ok = nextChainedSetClause(ctx, setClause, next) {
-		run.applyToRelationship(edge, &writes)
-		writes.endRun()
-		for _, assignment := range splitSetAssignments(segment) {
-			assignment = strings.TrimSpace(assignment)
-			if assignment == "" {
-				continue
+	for _, assignment := range assignments {
+		target, propName, operator, right := assignment.target, assignment.property.text, assignment.operator, assignment.right
+		if target != varName || propName == "" {
+			run.applyToRelationship(edge, &writes)
+			writes.endRun()
+		}
+		if target != varName {
+			continue
+		}
+		switch {
+		case operator == "=" && propName == "":
+			props, err := e.setSourceMap(ctx, right, "=", nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
 			}
-
-			target, propName, operator, right := splitSetAssignment(assignment)
-			if target != varName || propName == "" {
-				run.applyToRelationship(edge, &writes)
-				writes.endRun()
+			// A source without properties (an empty node) clears them.
+			writes.mapEntries(edge.Properties, props, true)
+			refillProperties(&edge.Properties, setPropertyMap(props))
+		case operator == "+=":
+			props, err := e.setSourceMap(ctx, right, "+=", nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
 			}
-			if target != varName {
-				continue
+			writes.mapEntries(edge.Properties, props, false)
+			for k, v := range props {
+				setRelationshipProperty(edge, k, v)
 			}
-			switch {
-			case operator == "=" && propName == "":
-				props, err := e.setSourceMap(ctx, right, "=", nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				// A source without properties (an empty node) clears them.
-				writes.mapEntries(edge.Properties, props, true)
-				refillProperties(&edge.Properties, setPropertyMap(props))
-			case operator == "+=":
-				props, err := e.setSourceMap(ctx, right, "+=", nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				writes.mapEntries(edge.Properties, props, false)
-				for k, v := range props {
-					setRelationshipProperty(edge, k, v)
-				}
-			case operator == "=":
-				// Direct $param resolution (in setPropertyValue) preserves declared
-				// types (e.g. []string, []float64) end-to-end. The run's values
-				// are written together (setPropertyRun).
-				value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				run.add(propName, value)
-			case operator == "[]=":
-				key, err := e.dynamicPropertyKeyOf(ctx, propName, nodeContext, fullRelContext, false)
-				if err != nil {
-					return writes.count, err
-				}
-				value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				run.add(key, value)
-			case operator == ":":
-				// Labels belong to nodes (validateSetClauseScope rejects a
-				// relationship target it can see statically).
-				return writes.count, labelTargetTypeError("Relationship")
+		case operator == "=":
+			// Direct $param resolution (in setPropertyValue) preserves declared
+			// types (e.g. []string, []float64) end-to-end. The run's values
+			// are written together (setPropertyRun).
+			value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
 			}
+			run.add(propName, value)
+		case operator == "[]=":
+			key, err := e.dynamicPropertyKeyOf(ctx, assignment.property, nodeContext, fullRelContext, false)
+			if err != nil {
+				return writes.count, err
+			}
+			value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
+			}
+			run.add(key, value)
+		case operator == ":":
+			// Labels belong to nodes (validateSetClauseScope rejects a
+			// relationship target it can see statically).
+			return writes.count, labelTargetTypeError("Relationship")
 		}
 	}
 	run.applyToRelationship(edge, &writes)
@@ -800,14 +791,14 @@ func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context,
 
 // applySetToNodeWithContext is the single per-node SET applicator used by
 // every SET route (MATCH / pipeline, MERGE in all its forms, CREATE ... SET).
-// It applies every assignment in setClause that targets varName: n = map /
+// It applies every assignment in assignments that targets varName: n = map /
 // entity (replace), n += map / entity (merge), n.p = value and n:L1:L2 labels.
-// A null value removes the key. setClause may chain several SET clauses
-// (a SET b). It returns the number of properties written by Neo4j's
+// A null value removes the key. assignments are of one SET clause.
+// It returns the number of properties written by Neo4j's
 // properties_set rule (setWrites), or an error for a value Cypher cannot
 // store (replacing with a non-map, a map or entity as a property value);
 // assignments are validated statically by validatePipelineSetAssignments.
-func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *storage.Node, varName string, setClause string, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
+func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *storage.Node, varName string, assignments []setAssignment, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
 	// Add current node to context for self-references
 	fullContext := make(map[string]*storage.Node)
 	for k, v := range nodeContext {
@@ -820,23 +811,16 @@ func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *s
 		writes.intent = observe[0]
 	}
 	var run setPropertyRun
-	for segment, next, ok := nextChainedSetClause(ctx, setClause, 0); ok; segment, next, ok = nextChainedSetClause(ctx, setClause, next) {
-		writes.endRun()
-		if err := e.applyNodeSetClause(ctx, node, varName, segment, fullContext, relContext, &writes, &run); err != nil {
-			return writes.count, err
-		}
-	}
-	return writes.count, nil
+	err := e.applyNodeSetClause(ctx, node, varName, assignments, fullContext, relContext, &writes, &run)
+	return writes.count, err
 }
 
 // applyNodeSetClause applies the assignments of one SET clause that target
 // varName to node (applySetToNodeWithContext), recording what they write.
-func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.Node, varName string, setClause string, fullContext map[string]*storage.Node, relContext map[string]*storage.Edge, writes *setWrites, run *setPropertyRun) error {
+func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.Node, varName string, assignments []setAssignment, fullContext map[string]*storage.Node, relContext map[string]*storage.Edge, writes *setWrites, run *setPropertyRun) error {
 	defer run.applyToNode(node, writes)
-	for _, assignment := range splitSetAssignments(setClause) {
-		assignment = strings.TrimSpace(assignment)
-
-		target, propName, operator, right := splitSetAssignment(assignment)
+	for _, assignment := range assignments {
+		target, propName, operator, right := assignment.target, assignment.property.text, assignment.operator, assignment.right
 		if target != varName || propName == "" {
 			run.applyToNode(node, writes)
 			writes.endRun()
@@ -875,7 +859,7 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 				}
 			}
 		case operator == "[]=":
-			key, err := e.dynamicPropertyKeyOf(ctx, propName, fullContext, relContext, false)
+			key, err := e.dynamicPropertyKeyOf(ctx, assignment.property, fullContext, relContext, false)
 			if err != nil {
 				return err
 			}
@@ -901,7 +885,7 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 // setPropertyValue evaluates the right-hand side of SET x.p = <expr>. A direct
 // $param keeps its declared Go type. A map, entity or nested list is rejected
 // with a TypeError, as in Neo4j (storablePropertyValue).
-func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
 	value, err := e.evaluateSetExpressionWithContext(ctx, expr, nodes, rels)
 	if err != nil {
 		return nil, err
@@ -917,7 +901,7 @@ func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr string, nod
 // store. Both operators evaluate their source through the checked boundary;
 // every SET route (pipeline, MERGE actions, FOREACH, the UNWIND
 // batch routes) calls this.
-func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (map[string]interface{}, error) {
+func (e *StorageExecutor) setSourceMap(ctx context.Context, expr expressionFragment, operator string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (map[string]interface{}, error) {
 	value, err := e.evaluateSetExpressionWithContext(ctx, expr, nodes, rels)
 	if err != nil {
 		return nil, err
@@ -938,38 +922,67 @@ func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator strin
 // item as writing any key. x[expr] += v is not Cypher. Unrecognized text
 // yields an empty operator.
 func splitSetAssignment(assignment string) (target, property, operator, right string) {
-	assignment = strings.TrimSpace(assignment)
+	read := readSetAssignment(expressionPart(assignment))
+	return read.target, read.property.text, read.operator, read.right.text
+}
+
+// setAssignment is one SET item (splitSetAssignment). right, and the key
+// expression that property is in x[expr] = v, keep where they start in the
+// clause: they are evaluated.
+type setAssignment struct {
+	target, operator string
+	property, right  expressionFragment
+	text             string
+	// first is set where a SET clause begins (setClauseRuns).
+	first bool
+}
+
+// readSetAssignment is splitSetAssignment for an item that has its place in a
+// clause.
+func readSetAssignment(part expressionFragment) setAssignment {
+	part = part.trimmed()
+	assignment := part.text
 	eq := findTopLevelOperator(assignment, "=", false, true)
 	if colon := findTopLevelOperator(assignment, ":", false, true); colon > 0 && (eq < 0 || colon < eq) {
 		// Label form x:L1:L2 / x:$(expr); a dynamic label expression may
 		// itself contain "=".
 		if target := strings.TrimSpace(assignment[:colon]); cyphertext.IsIdentifier(target) {
-			return target, "", ":", strings.TrimSpace(assignment[colon+1:])
+			return setAssignment{text: assignment, target: target, operator: ":", right: part.window(colon+1, len(assignment)).trimmed()}
 		}
 	}
 	if eq < 0 {
-		return "", "", "", ""
+		return setAssignment{text: assignment}
 	}
 	left := assignment[:eq]
-	operator = "="
+	operator := "="
 	if eq > 0 && assignment[eq-1] == '+' {
 		left = assignment[:eq-1]
 		operator = "+="
 	}
-	right = strings.TrimSpace(assignment[eq+1:])
-	if receiver, key, subscript, ok := staticPostfixSplit(strings.TrimSpace(left)); ok && subscript {
-		key = strings.TrimSpace(key)
-		if operator == "+=" || key == "" {
-			return "", "", "", ""
+	right := part.window(eq+1, len(assignment)).trimmed()
+	if receiver, key, ok := subscriptKey(part.window(0, len(left)).trimmed()); ok {
+		if operator == "+=" || key.text == "" {
+			return setAssignment{text: assignment}
 		}
 		variable, _, _ := parseSetAssignmentTarget(receiver)
-		return variable, key, "[]=", right
+		return setAssignment{text: assignment, target: variable, property: key, operator: "[]=", right: right}
 	}
 	target, property, hasProperty := parseSetAssignmentTarget(left)
 	if operator == "+=" && hasProperty {
-		return "", "", "", ""
+		return setAssignment{text: assignment}
 	}
-	return target, property, operator, right
+	return setAssignment{text: assignment, target: target, property: expressionFragment{text: property, start: unplacedExpression}, operator: operator, right: right}
+}
+
+// subscriptKey splits a trimmed x[expr] into x and the key expression in its
+// place; ok is false for any other text.
+func subscriptKey(item expressionFragment) (receiver string, key expressionFragment, ok bool) {
+	receiver, inner, subscript, ok := staticPostfixSplit(item.text)
+	if !ok || !subscript {
+		return "", expressionFragment{}, false
+	}
+	end := len(item.text) - 1 // the closing bracket
+	return receiver, item.window(end-len(inner), end).trimmed(), true
 }
 
 // requireSetParameter reports a SET value that is a bare $name parameter not
@@ -1042,12 +1055,13 @@ func setPropertyMapValue(value interface{}, operator string) (map[string]interfa
 // constructor's ArgumentError, a division by zero) is returned: it is the
 // statement's error, which a check of the value it left (null is not a map,
 // a list may not hold null) must not replace.
-func (e *StorageExecutor) evaluateSetExpressionWithContext(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+func (e *StorageExecutor) evaluateSetExpressionWithContext(ctx context.Context, part expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+	expr := part.text
 	if err := requireSetParameter(ctx, expr); err != nil {
 		return nil, err
 	}
 	if frame, observed := mutationReadUseFrameOf(ctx); observed {
-		origin, err := frame.expressionOrigin(ctx, expr)
+		origin, err := frame.expressionOrigin(ctx, part)
 		if err != nil {
 			return checkedPropertyResult(ctx, expr, nil, false, err)
 		}

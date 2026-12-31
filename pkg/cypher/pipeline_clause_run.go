@@ -154,6 +154,7 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			}
 		}()
 	}
+	frames := clauseFramesFor(ctx, derived)
 	var lookupPage *pipelineLookupPage
 	var terminalCallColumns []string
 	// The rows a MATCH, OPTIONAL MATCH or WITH builds count against the
@@ -178,12 +179,14 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 		// The clause runs under the record that names it, so what it hands on and
 		// what its own readers read are reported to it.
 		ctx = withClauseReadScope(profileRuntimeClauseContext(programCtx, collector, programParent, clause), clause)
-		if derived != nil {
+		if frames != nil {
 			var err error
-			ctx, err = derived.clauseContext(ctx, clause)
-			if err != nil {
+			if ctx, err = frames(ctx, clause); err != nil {
 				return nil, true, err
 			}
+		}
+		if derived != nil {
+			var err error
 			if err := derived.start(ctx, idx, rows, scope, source); err != nil {
 				return nil, true, err
 			}
@@ -393,6 +396,12 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 				}
 				end++
 			}
+			if frames != nil && end > idx+1 {
+				var err error
+				if ctx, err = frames(ctx, clause, clauses[idx+1:end]...); err != nil {
+					return nil, true, err
+				}
+			}
 			ctx := withMutationClause(ctx, clauses[idx:end]...)
 			var newRows []pipelineRow
 			var created *ExecuteResult
@@ -452,9 +461,9 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			}
 			assignment := clause.text
 			if following := clauses[len(admitted)+1 : idx+1]; len(following) != 0 {
-				if derived != nil {
+				if frames != nil {
 					var err error
-					ctx, err = derived.clauseContext(ctx, clause, following...)
+					ctx, err = frames(ctx, clause, following...)
 					if err != nil {
 						return nil, true, err
 					}

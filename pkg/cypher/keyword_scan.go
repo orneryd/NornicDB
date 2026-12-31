@@ -1040,6 +1040,10 @@ type queryRewrite struct {
 	cyphertext.Source
 	// conditionalCalls are trusted emitted CALL keyword spans in Text.
 	conditionalCalls []cyphertext.Span
+	// movedReads are the property map entries that a MATCH pattern's own variables
+	// moved to its WHERE (samePatternMapReads), each as the assignment that MERGE
+	// makes of it, with the value's start in Original.
+	movedReads []setAssignment
 	// verbatimColumns: a column whose text the client wrote is kept as is.
 	// The label-expression rewrite inserts predicates, in which a short
 	// column name (r) can occur last (#860).

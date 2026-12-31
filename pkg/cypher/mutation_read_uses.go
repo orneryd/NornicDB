@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -43,7 +44,7 @@ type mutationReadUseFrame struct {
 	owner                  *mutationReadUseOwner
 	invocation             uint64
 	clauseStart, clauseEnd int
-	firstClauseEnd         int
+	clause                 pipelineClause
 	clauseSource           string
 	chainedClauses         []pipelineClause
 }
@@ -63,7 +64,6 @@ func (owner *mutationReadUseOwner) invocation(ctx context.Context, clause pipeli
 		return ctx, unresolvedStatementError()
 	}
 	start, end := clause.syntax.Span()
-	firstClauseEnd := end
 	source := clause.syntax.Source()
 	for _, next := range following {
 		if !boundStatementAddresses(owner.program, next.syntax) || next.syntax.Identity() != clause.syntax.Identity() {
@@ -72,7 +72,7 @@ func (owner *mutationReadUseOwner) invocation(ctx context.Context, clause pipeli
 		_, end = next.syntax.Span()
 	}
 	owner.next++
-	return context.WithValue(ctx, mutationReadUseFrameKey{}, mutationReadUseFrame{program: owner.program, owner: owner, invocation: owner.next, clauseStart: start, clauseEnd: end, firstClauseEnd: firstClauseEnd, clauseSource: source[start:end], chainedClauses: following}), nil
+	return context.WithValue(ctx, mutationReadUseFrameKey{}, mutationReadUseFrame{program: owner.program, owner: owner, invocation: owner.next, clauseStart: start, clauseEnd: end, clause: clause, clauseSource: source[start:end], chainedClauses: following}), nil
 }
 
 func mutationReadUseFrameOf(ctx context.Context) (mutationReadUseFrame, bool) {
@@ -121,7 +121,7 @@ func (frame mutationReadUseFrame) namedRead(ctx context.Context, relative int, n
 	start := frame.clauseStart + relative
 	var observed mutationReadUse
 	for _, use := range owner.program.uses {
-		if use.start == start && use.name == name && frame.containsClause(use.clauseStart, use.clauseEnd) {
+		if _, runs := frame.clauseAt(use.clauseStart, use.clauseEnd); runs && use.start == start && use.name == name {
 			observed = mutationReadUse{program: owner.program, invocation: frame.invocation, binding: use.binding, start: use.start, end: use.end}
 			break
 		}
@@ -145,17 +145,17 @@ func (frame mutationReadUseFrame) namedRead(ctx context.Context, relative int, n
 	return nil
 }
 
-func (frame mutationReadUseFrame) containsClause(start, end int) bool {
-	if start == frame.clauseStart {
-		return end == frame.firstClauseEnd
+// clauseAt returns the clause of the frame that is written from start to end.
+func (frame mutationReadUseFrame) clauseAt(start, end int) (pipelineClause, bool) {
+	if first, last := frame.clause.syntax.Span(); first == start && last == end {
+		return frame.clause, true
 	}
 	for _, clause := range frame.chainedClauses {
-		first, last := clause.syntax.Span()
-		if first == start && last == end {
-			return true
+		if first, last := clause.syntax.Span(); first == start && last == end {
+			return clause, true
 		}
 	}
-	return false
+	return pipelineClause{}, false
 }
 
 func (frame mutationReadUseFrame) valueProgram(ctx context.Context, expression string) *rowValueProgram {
@@ -254,10 +254,12 @@ func rowExpressionOriginsEnabled(ctx context.Context) bool {
 	return observed
 }
 
-// expressionOrigin accepts only a byte window of this invocation's admitted
-// clause. SET's canonical splitters retain these windows. Equal/copied text is
-// not provenance and must never be repaired by searching for matching text.
-func (frame mutationReadUseFrame) expressionOrigin(ctx context.Context, expression string) (int, error) {
+// expressionOrigin returns where a part of this invocation's admitted clause
+// starts in it. The part says so itself: the canonical readers of a clause keep
+// the start with each part, also in a reading that several clauses with one text
+// share. The clause must hold the part's text at that start. A part without a
+// start has no provenance, and is never repaired by searching for matching text.
+func (frame mutationReadUseFrame) expressionOrigin(ctx context.Context, part expressionFragment) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -270,11 +272,8 @@ func (frame mutationReadUseFrame) expressionOrigin(ctx context.Context, expressi
 	if owner.closed || owner.program == nil {
 		return 0, unresolvedStatementError()
 	}
-	// The admitted runtime syntax can have different backing from a cached
-	// equal-text program. Preserve its actual byte window in the invocation.
-	origin, found := borrowedExpressionOffset(frame.clauseSource, expression)
-	if !found {
+	if part.text == "" || part.start < 0 || part.start > len(frame.clauseSource) || !strings.HasPrefix(frame.clauseSource[part.start:], part.text) {
 		return 0, unresolvedStatementError()
 	}
-	return origin, nil
+	return part.start, nil
 }

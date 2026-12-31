@@ -269,11 +269,16 @@ func splitUnwindBody(ctx context.Context, source string) (unwindBodySource, bool
 // pipelineClauseBody is a clause's text after its keyword, which the
 // clause splitter matched in any letter case (Return, rEtUrN).
 func pipelineClauseBody(text, keyword string) string {
-	text = strings.TrimSpace(text)
-	if end := keywordEndAt(text, 0, keyword); end > 0 {
-		text = text[queryGapEnd(text, end):]
+	return pipelineClauseBodyPart(text, keyword).text
+}
+
+// pipelineClauseBodyPart is pipelineClauseBody with where it starts in the clause.
+func pipelineClauseBodyPart(text, keyword string) expressionFragment {
+	part := expressionPart(text).trimmed()
+	if end := keywordEndAt(part.text, 0, keyword); end > 0 {
+		part = part.window(queryGapEnd(part.text, end), len(part.text)).trimmed()
 	}
-	return strings.TrimSpace(text)
+	return part
 }
 
 // pipelineClauseSplits caches parsePipelineClauses by statement text: one

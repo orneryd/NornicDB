@@ -1556,9 +1556,9 @@ func TestConvergedSetPipelineHelpers(t *testing.T) {
 	})
 
 	t.Run("mutation operation describes failing assignment", func(t *testing.T) {
-		require.Equal(t, "node +=", pipelineSetOperation("node", []string{"node += {value: 1}"}))
-		require.Equal(t, "node =", pipelineSetOperation("node", []string{"node = {value: 1}"}))
-		require.Equal(t, "node.property =", pipelineSetOperation("node", []string{"node.value = 1"}))
-		require.Equal(t, "node", pipelineSetOperation("node", []string{"other.value = 1"}))
+		require.Equal(t, "node +=", pipelineSetOperation("node", readSetItems("node += {value: 1}")))
+		require.Equal(t, "node =", pipelineSetOperation("node", readSetItems("node = {value: 1}")))
+		require.Equal(t, "node.property =", pipelineSetOperation("node", readSetItems("node.value = 1")))
+		require.Equal(t, "node", pipelineSetOperation("node", readSetItems("other.value = 1")))
 	})
 }

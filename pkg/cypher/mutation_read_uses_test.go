@@ -194,17 +194,19 @@ func TestMutationReadSetOriginRequiresAdmittedWindow(t *testing.T) {
 	defer owner.close()
 	run, err := owner.invocation(ctx, clauses[1])
 	require.NoError(t, err)
-	_, _, _, expression := splitSetAssignment(strings.TrimSpace(clauses[1].text[len("SET"):]))
+	expression := readSetAssignment(pipelineClauseBodyPart(clauses[1].text, "SET")).right
 	nodes := map[string]*storage.Node{"n": {Properties: map[string]any{"score": int64(15)}}}
 	value, err := exec.evaluateSetExpressionWithContext(run, expression, nodes, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(15), value)
 	require.Equal(t, 1, calls)
-	// Equal copied text carries no admitted source window. Never search for
-	// its contents or make up a read occurrence from the supplied entity.
-	_, err = exec.evaluateSetExpressionWithContext(run, strings.Clone(expression), nodes, nil)
-	require.Error(t, err)
-	require.Equal(t, 1, calls)
+	// Equal text without its place, or with another one, has no provenance. Never
+	// search for its contents or make up a read occurrence from the supplied entity.
+	for _, start := range []int{unplacedExpression, 0, expression.start - 1, expression.start + 1, len(clauses[1].text), len(clauses[1].text) + 1} {
+		_, err = exec.evaluateSetExpressionWithContext(run, expressionFragment{text: expression.text, start: start}, nodes, nil)
+		require.Error(t, err, start)
+		require.Equal(t, 1, calls)
+	}
 	owner.close()
 	_, err = exec.evaluateSetExpressionWithContext(run, expression, nodes, nil)
 	require.Error(t, err)
@@ -241,7 +243,7 @@ func TestMutationReadSetOriginUsesRuntimeClauseBacking(t *testing.T) {
 	defer owner.close()
 	run, err := owner.invocation(ctx, actual)
 	require.NoError(t, err)
-	_, _, _, expression := splitSetAssignment(strings.TrimSpace(actual.text[len("SET"):]))
+	expression := readSetAssignment(pipelineClauseBodyPart(actual.text, "SET")).right
 	value, err := exec.evaluateSetExpressionWithContext(run, expression, map[string]*storage.Node{"n": {Properties: map[string]any{"score": int64(19)}}}, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(19), value)

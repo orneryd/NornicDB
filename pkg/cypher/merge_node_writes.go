@@ -108,7 +108,7 @@ func readMergeNodeWrites(ctx context.Context, clauses []pipelineClause) *mergeNo
 		case pipelineClauseSet:
 			writes.addSetItems(splitSetAssignments(pipelineClauseBody(clause.text, "SET")), renamed, nil, carried)
 		case pipelineClauseRemove:
-			items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
+			items, err := parseRemoveItems(expressionPart(pipelineClauseBody(clause.text, "REMOVE")))
 			if err != nil {
 				writes.all = true
 				continue

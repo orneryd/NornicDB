@@ -249,7 +249,7 @@ func TestMergeAndMutationHelpers_Branches(t *testing.T) {
 		ctxWithParams,
 		edge,
 		"r",
-		"r += $m, r.tags = $p, r.owner = n.name, other.k = 1",
+		readSetItems("r += $m, r.tags = $p, r.owner = n.name, other.k = 1"),
 		nodeCtx,
 		relCtx,
 	)
