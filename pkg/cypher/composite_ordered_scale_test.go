@@ -2,6 +2,8 @@ package cypher
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,4 +45,72 @@ func BenchmarkCompositeOrderedPageScale(b *testing.B) {
 			b.ReportMetric(1, "warm-reads/op")
 		})
 	}
+}
+
+// BenchmarkCompositeOrderedPageSteadyWriter reports how often the certified
+// fast path gives way to the ordinary read while a peer moves the first key.
+func BenchmarkCompositeOrderedPageSteadyWriter(b *testing.B) {
+	fixture := newSeedFixture(b,
+		"CREATE INDEX jobs_due FOR (j:Job) ON (j.kind, j.due)",
+		"CREATE INDEX jobs_key FOR (j:Job) ON (j.key)",
+		"UNWIND range(1, 1000) AS i CREATE (:Job {key:i, kind:'k1', due:i})",
+	)
+	ctx := b.Context()
+	query := "MATCH (j:Job) WHERE j.kind='k1' RETURN j.key ORDER BY j.due LIMIT 1"
+	read := func() int64 {
+		counts := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+		result, err := fixture.exec.Execute(queryprofile.WithObserver(ctx, counts), query, nil)
+		require.NoError(b, err)
+		require.Len(b, result.Rows, 1)
+		require.Contains(b, []int64{1, 1000}, result.Rows[0][0])
+		return counts.sought()
+	}
+	require.Equal(b, int64(1001), read())
+	require.Equal(b, int64(1), read())
+
+	peer := NewStorageExecutor(fixture.exec.storage, QueryCachePolicy{})
+	started, stop, outcome := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	stopWriter := sync.OnceFunc(func() { close(stop) })
+	defer stopWriter()
+	var commits atomic.Int64
+	go func() {
+		ticker := time.NewTicker(2 * time.Millisecond)
+		defer ticker.Stop()
+		next := int64(0)
+		for {
+			_, err := peer.Execute(ctx, "MATCH (j:Job {key:1000}) SET j.due = $due", map[string]any{"due": next})
+			if err != nil {
+				outcome <- err
+				return
+			}
+			if commits.Add(1) == 1 {
+				close(started)
+			}
+			next = 1000 - next
+			select {
+			case <-stop:
+				outcome <- nil
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	select {
+	case err := <-outcome:
+		require.FailNowf(b, "writer exited during setup", "%v", err)
+	case <-started:
+	case <-ctx.Done():
+		b.Fatal(ctx.Err())
+	}
+	var fallbacks int
+	for b.Loop() {
+		if read() > 1 {
+			fallbacks++
+		}
+	}
+	stopWriter()
+	require.NoError(b, <-outcome)
+	b.ReportMetric(float64(fallbacks), "fallbacks")
+	b.ReportMetric(100*float64(fallbacks)/float64(b.N), "fallback-percent")
+	b.ReportMetric(float64(commits.Load()), "writer-commits")
 }

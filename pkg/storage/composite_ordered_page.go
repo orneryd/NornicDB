@@ -21,6 +21,20 @@ type CompositeOrderedPageRequest struct {
 	Limit      int
 	Descending bool
 	NonNull    bool
+
+	// OnFallback observes why an attempted page was unavailable. It runs
+	// without schema or index locks and must not perform storage operations.
+	OnFallback func(reason string)
+}
+
+func (r CompositeOrderedPageRequest) decline(ctx context.Context, reason string) ([]*Node, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if r.OnFallback != nil {
+		r.OnFallback(reason)
+	}
+	return nil, false, nil
 }
 
 // CompositeOrderedPageReader reads a bounded ordered page from the committed
@@ -33,7 +47,7 @@ type CompositeOrderedPageReader interface {
 func (n *NamespacedEngine) ReadCompositeOrderedPage(ctx context.Context, request CompositeOrderedPageRequest, admit func(*Node) (bool, bool)) ([]*Node, bool, error) {
 	owner, ok := n.inner.(compositeOrderedPageOwner)
 	if !ok || admit == nil {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "no committed namespace reader")
 	}
 	return owner.readCompositeOrderedPage(ctx, n.namespace, request, func(node *Node) (bool, bool) {
 		return admit(n.toUserNode(node, nodeUserView{owned: true}))
@@ -48,14 +62,14 @@ func (w *WALEngine) readCompositeOrderedPage(ctx context.Context, namespace stri
 	if owner, ok := w.engine.(compositeOrderedPageOwner); ok {
 		return owner.readCompositeOrderedPage(ctx, namespace, request, admit)
 	}
-	return nil, false, ctx.Err()
+	return request.decline(ctx, "no committed namespace reader")
 }
 
 func (t *TracedEngine) readCompositeOrderedPage(ctx context.Context, namespace string, request CompositeOrderedPageRequest, admit func(*Node) (bool, bool)) ([]*Node, bool, error) {
 	if owner, ok := t.Engine.(compositeOrderedPageOwner); ok {
 		return owner.readCompositeOrderedPage(ctx, namespace, request, admit)
 	}
-	return nil, false, ctx.Err()
+	return request.decline(ctx, "no committed namespace reader")
 }
 
 type compositeOrderBounds struct {
@@ -154,12 +168,18 @@ func (idx *CompositeIndex) compositeOrderChunk(ctx context.Context, group *compo
 func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace string, request CompositeOrderedPageRequest, admit func(*Node) (bool, bool)) ([]*Node, bool, error) {
 	index := request.Index
 	if namespace == "" || index == nil || len(request.Prefix) == 0 || len(request.Prefix) >= len(index.Properties) ||
-		len(request.Projection) == 0 || request.Limit < 1 || request.Limit > 256 || b.writeBehind != nil || b.decayEnabled || b.HasManualSuppressions() {
-		return nil, false, ctx.Err()
+		len(request.Projection) == 0 || request.Limit < 1 || request.Limit > 256 {
+		return request.decline(ctx, "unsupported composite window")
+	}
+	if b.writeBehind != nil {
+		return request.decline(ctx, "write-behind visibility")
+	}
+	if b.decayEnabled || b.HasManualSuppressions() {
+		return request.decline(ctx, "decay or manual suppression")
 	}
 	bounds, comparable := readCompositeOrderBounds(request)
 	if !comparable {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "non-integer order bounds")
 	}
 	if err := b.pendingNamespaceConflict(namespace); err != nil {
 		return nil, false, err
@@ -176,11 +196,11 @@ func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace s
 	defer db.endRead(cut)
 	defer view.Discard()
 	if db.oracle.lastAssigned() != cut || db.oracle.stage.pendingCount() != 0 {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "publication in progress")
 	}
 	schema := b.GetSchemaForNamespace(namespace)
 	if schema.HasPendingWriteSource() {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "write-behind visibility")
 	}
 	if err := schema.mu.RLockContext(ctx); err != nil {
 		return nil, false, err
@@ -189,15 +209,18 @@ func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace s
 	revision := schema.revision.Load()
 	schema.mu.RUnlock()
 	if !registered {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "index retired")
 	}
 	stable := func() bool {
 		return db.oracle.lastAssigned() == cut && db.oracle.stage.pendingCount() == 0 &&
 			schema.revision.Load() == revision && !b.decayEnabled && !b.HasManualSuppressions()
 	}
 	canonical, ok, err := compositeLookupKeyValues(ctx, request.Prefix)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, false, err
+	}
+	if !ok {
+		return request.decline(ctx, "unsupported equality prefix")
 	}
 	key, err := NewCompositeKey(ctx, canonical...)
 	if err != nil {
@@ -225,31 +248,37 @@ func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace s
 		queryprofile.EntityReadResult(counter, node, err)
 		return node, node != nil, err
 	}
-	group, orderRevision, err := index.findCompositeOrder(ctx, order, &b.compositeOrderBytes, stable, func(entries []compositeOrderEntry) (bool, error) {
+	group, orderRevision, reason, err := index.findCompositeOrder(ctx, order, &b.compositeOrderBytes, stable, func(entries []compositeOrderEntry) (string, error) {
 		properties := []string{property}
 		include := map[string]struct{}{property: {}}
 		var decoder projectedNodeDecoder
 		for i := range entries {
 			node, ok, err := read(entries[i].id, properties, include, &decoder)
-			if err != nil || !ok {
-				return false, err
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "missing or expiring ordered member", nil
 			}
 			entries[i], ok = makeCompositeOrderEntry(entries[i].id, node.Properties[property])
 			if !ok {
-				return false, nil
+				return "non-integer ordered key", nil
 			}
 		}
-		return true, nil
+		return "", nil
 	})
-	if err != nil || group == nil {
+	if err != nil {
 		return nil, false, err
+	}
+	if group == nil {
+		return request.decline(ctx, reason)
 	}
 	include := make(map[string]struct{}, len(request.Projection))
 	for _, property := range request.Projection {
 		include[property] = struct{}{}
 	}
 	if _, included := include[property]; !included {
-		return nil, false, nil
+		return request.decline(ctx, "projection omits ordered key")
 	}
 
 	nodes := make([]*Node, 0, request.Limit)
@@ -260,22 +289,28 @@ func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace s
 	for len(nodes) < request.Limit {
 		count, complete, unchanged, err := index.compositeOrderChunk(ctx, group, orderRevision, &position, bounds,
 			window[:min(len(window), request.Limit-len(nodes))])
-		if err != nil || !unchanged {
+		if err != nil {
 			return nil, false, err
+		}
+		if !unchanged {
+			return request.decline(ctx, "ordered group changed during read")
 		}
 		orderedCounter.Add(int64(count), int64(count))
 		for _, entry := range window[:count] {
 			node, ok, err := read(entry.id, request.Projection, include, &decoder)
-			if err != nil || !ok {
+			if err != nil {
 				return nil, false, err
+			}
+			if !ok {
+				return request.decline(ctx, "missing or expiring ordered member")
 			}
 			actual, supported := makeCompositeOrderEntry(entry.id, node.Properties[property])
 			if !supported || actual != entry {
-				return nil, false, nil
+				return request.decline(ctx, "ordered key differs from the read cut")
 			}
 			keep, stop := admit(node)
 			if stop {
-				return nil, false, nil
+				return request.decline(ctx, "residual predicate declined the ordered window")
 			}
 			if keep {
 				nodes = append(nodes, node)
@@ -292,7 +327,7 @@ func (b *BadgerEngine) readCompositeOrderedPage(ctx context.Context, namespace s
 		!index.dropped.Load() && !index.unfilled.Load()
 	index.mu.RUnlock()
 	if !unchanged || !stable() {
-		return nil, false, ctx.Err()
+		return request.decline(ctx, "publication changed during read")
 	}
 	if err := b.pendingNamespaceConflict(namespace); err != nil {
 		return nil, false, err
@@ -309,36 +344,36 @@ func takeCompositeOrderBudget(budget *atomic.Int64, bytes int64) bool {
 	return false
 }
 
-func (idx *CompositeIndex) findCompositeOrder(ctx context.Context, key compositeOrderKey, budget *atomic.Int64, stable func() bool, project func([]compositeOrderEntry) (bool, error)) (*compositeOrderGroup, uint64, error) {
+func (idx *CompositeIndex) findCompositeOrder(ctx context.Context, key compositeOrderKey, budget *atomic.Int64, stable func() bool, project func([]compositeOrderEntry) (string, error)) (*compositeOrderGroup, uint64, string, error) {
 	if err := idx.mu.RLockContext(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	if existing := idx.compositeOrder; existing != nil && existing.key == key && !idx.dropped.Load() && !idx.unfilled.Load() {
 		revision := idx.orderedRevision
 		idx.mu.RUnlock()
-		return existing, revision, nil
+		return existing, revision, "", nil
 	}
 	idx.mu.RUnlock()
 	if err := idx.mu.LockContext(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	if idx.dropped.Load() || idx.unfilled.Load() {
 		idx.mu.Unlock()
-		return nil, 0, nil
+		return nil, 0, "index unfilled or retired", nil
 	}
 	if existing := idx.compositeOrder; existing != nil && existing.key == key {
 		revision := idx.orderedRevision
 		idx.mu.Unlock()
-		return existing, revision, nil
+		return existing, revision, "", nil
 	}
 	if idx.buildingCompositeOrder {
 		idx.mu.Unlock()
-		return nil, 0, nil
+		return nil, 0, "ordered group build in progress", nil
 	}
 	ids := idx.prefixIndex[key.hash]
 	if len(ids) > compositeOrderMaxRows {
 		idx.mu.Unlock()
-		return nil, 0, nil
+		return nil, 0, "ordered group row limit", nil
 	}
 	// Account the cold scratch, the final block capacities and the ID strings.
 	// Publishing gives back scratch and later mutations charge actual growth.
@@ -348,19 +383,19 @@ func (idx *CompositeIndex) findCompositeOrder(ctx context.Context, key composite
 	for i, id := range ids {
 		if i%256 == 0 && ctx.Err() != nil {
 			idx.mu.Unlock()
-			return nil, 0, ctx.Err()
+			return nil, 0, "", ctx.Err()
 		}
 		textBytes += int64(len(id))
 		if textBytes > compositeOrderGroupBudget-overhead {
 			idx.mu.Unlock()
-			return nil, 0, nil
+			return nil, 0, "ordered group memory limit", nil
 		}
 	}
 	charge := overhead + textBytes
 	idx.releaseCompositeOrderLocked()
 	if !takeCompositeOrderBudget(budget, charge) {
 		idx.mu.Unlock()
-		return nil, 0, nil
+		return nil, 0, "engine ordered group budget", nil
 	}
 	entries := make([]compositeOrderEntry, len(ids))
 	for i, id := range ids {
@@ -379,26 +414,29 @@ func (idx *CompositeIndex) findCompositeOrder(ctx context.Context, key composite
 			budget.Add(-charge)
 		}
 	}()
-	ok, err := project(entries)
-	if err != nil || !ok || !stable() {
-		return nil, 0, err
+	reason, err := project(entries)
+	if err != nil || reason != "" {
+		return nil, 0, reason, err
+	}
+	if !stable() {
+		return nil, 0, "publication changed during group build", nil
 	}
 	group := &compositeOrderGroup{key: key, budget: budget}
 	if err := group.build(ctx, entries, textBytes); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	if err := idx.mu.LockContext(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	defer idx.mu.Unlock()
 	if !stable() || idx.orderedRevision != revision || idx.dropped.Load() || idx.unfilled.Load() {
-		return nil, 0, nil
+		return nil, 0, "publication changed during group build", nil
 	}
 	idx.compositeOrder = group
 	entries = nil
 	budget.Add(group.bytes - charge)
 	installed = true
-	return group, revision, nil
+	return group, revision, "", nil
 }
 
 // releaseCompositeOrderGroups is the cache's storage-lifetime owner. Close has

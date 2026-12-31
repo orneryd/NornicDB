@@ -2,8 +2,11 @@ package cypher
 
 import (
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,4 +96,69 @@ func TestCompositeOrderedCacheKeepsOpenTransactionView(t *testing.T) {
 	require.Greater(t, check(20), int64(1), "the transaction keeps its own writes")
 	fixture.run(t, "ROLLBACK")
 	require.Equal(t, int64(1), check(1), "rollback leaves the committed group warm")
+}
+
+func TestCompositeOrderedCacheProfilesVisibilityFallbacks(t *testing.T) {
+	ctx := t.Context()
+	assertProfile := func(t *testing.T, result *ExecuteResult, reason string) {
+		t.Helper()
+		operator := planOperatorOfType(executionPlanFromResult(t, result).Root, "CompositeOrderFallback")
+		require.NotNil(t, operator)
+		require.Equal(t, reason, operator.Description)
+		require.Equal(t, int64(0), operator.DBHits, "a refusal does not claim a physical read")
+	}
+
+	t.Run("fine-grained properties", func(t *testing.T) {
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"))
+		for _, setup := range []string{
+			"CREATE INDEX item_order FOR (n:Item) ON (n.v, n.k)",
+			"CREATE (:Item {v:'a', k:1, secret:'yes'}), (:Item {v:'a', k:2, secret:'yes'})",
+		} {
+			_, err := exec.Execute(ctx, setup, nil)
+			require.NoError(t, err)
+		}
+		query := "MATCH (n:Item) WHERE n.v = 'a' AND n.secret = 'yes' RETURN n.k ORDER BY n.k LIMIT 1"
+		unrestricted, err := exec.Execute(ctx, query, nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{int64(1)}}, unrestricted.Rows)
+		restricted := auth.WithFineGrainedRequest(ctx, limitedItemReader(t))
+		result, err := exec.Execute(restricted, "PROFILE "+query, nil)
+		require.NoError(t, err)
+		require.Empty(t, result.Rows)
+		assertProfile(t, result, "fine-grained visibility")
+	})
+
+	t.Run("acknowledged write-behind rows", func(t *testing.T) {
+		engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
+			DataDir: t.TempDir(), WriteBehind: true, WriteBehindInterval: time.Hour,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, engine.Close()) })
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(engine, "test"))
+		for _, setup := range []string{
+			"CREATE INDEX job_order FOR (n:Job) ON (n.state, n.due)",
+			"CREATE (:Job {state:'waiting', due:20}), (:Job {state:'waiting', due:10})",
+		} {
+			_, err = exec.Execute(ctx, setup, nil)
+			require.NoError(t, err)
+		}
+		require.NoError(t, engine.FlushWriteBehind(ctx))
+		_, err = exec.Execute(ctx, "CREATE (:Job {state:'waiting', due:1})", nil)
+		require.NoError(t, err)
+		result, err := exec.Execute(ctx, "PROFILE MATCH (n:Job) WHERE n.state='waiting' RETURN n.due ORDER BY n.due LIMIT 1", nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{int64(1)}}, result.Rows)
+		assertProfile(t, result, "write-behind visibility")
+	})
+
+	t.Run("mixed order types", func(t *testing.T) {
+		fixture := newSeedFixture(t,
+			"CREATE INDEX job_order FOR (n:Job) ON (n.state, n.due)",
+			"CREATE (:Job {state:'waiting', due:20}), (:Job {state:'waiting', due:1.5})",
+		)
+		result, err := fixture.exec.Execute(ctx, "PROFILE MATCH (n:Job) WHERE n.state='waiting' RETURN n.due ORDER BY n.due LIMIT 1", nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{float64(1.5)}}, result.Rows)
+		assertProfile(t, result, "non-integer ordered key")
+	})
 }
