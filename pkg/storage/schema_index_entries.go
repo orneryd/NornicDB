@@ -45,6 +45,9 @@ func (idx *CompositeIndex) replaceNode(ctx context.Context, nodeID NodeID, oldPr
 		return err
 	}
 
+	if len(idx.Properties) > 1 {
+		idx.compositeOrderMutationLocked(nodeID, &oldKeys, &newKeys, oldProperties, newProperties)
+	}
 	if changes.history == nil {
 		idx.moveNodeKeysLocked(nodeID, &oldKeys, &newKeys)
 		return nil
@@ -75,7 +78,6 @@ func (idx *CompositeIndex) moveNodeKeysLocked(nodeID NodeID, oldKeys, newKeys *p
 		preparedPrefixHash(oldKeys, shared) == preparedPrefixHash(newKeys, shared) {
 		shared++
 	}
-	idx.compositeOrderMutationLocked(nodeID, oldKeys, newKeys)
 	idx.removeNodeKeysLocked(nodeID, oldKeys, shared)
 	idx.applyNodeKeysLocked(nodeID, newKeys)
 }

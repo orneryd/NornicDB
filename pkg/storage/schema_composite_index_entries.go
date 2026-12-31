@@ -41,13 +41,12 @@ func (idx *CompositeIndex) IndexNode(ctx context.Context, nodeID NodeID, propert
 // preparedCompositeNodeKeys contains every posting projection before mutation.
 // Fixed prefix slots keep the usual small arity on the caller's stack.
 type preparedCompositeNodeKeys struct {
-	value           interface{}
-	hasValue        bool
-	fullHash        string
-	prefixHashes    [8]string
-	prefixOverflow  []string
-	prefixCount     int
-	orderProperties map[string]interface{}
+	value          interface{}
+	hasValue       bool
+	fullHash       string
+	prefixHashes   [8]string
+	prefixOverflow []string
+	prefixCount    int
 }
 
 func (keys *preparedCompositeNodeKeys) appendPrefix(hash string) {
@@ -72,9 +71,6 @@ func (idx *CompositeIndex) prepareNodeKeys(ctx context.Context, properties map[s
 			}
 		}
 		return ctx.Err()
-	}
-	if idx.compositeOrder != nil {
-		keys.orderProperties = properties // borrowed through this locked mutation
 	}
 	values, err := compositeIndexValues(ctx, idx, properties)
 	if err != nil {
@@ -149,7 +145,7 @@ func (idx *CompositeIndex) removeNodeLocked(nodeID NodeID, properties map[string
 	if err := idx.prepareNodeKeys(context.Background(), properties, &keys); err != nil {
 		return
 	}
-	idx.compositeOrderMutationLocked(nodeID, &keys, nil)
+	idx.compositeOrderMutationLocked(nodeID, &keys, nil, properties, nil)
 	idx.removeNodeKeysLocked(nodeID, &keys, 0)
 }
 

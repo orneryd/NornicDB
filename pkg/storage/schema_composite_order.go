@@ -182,7 +182,7 @@ func (idx *CompositeIndex) releaseCompositeOrderLocked() {
 // compositeOrderMutationLocked maintains only groups that were read. A build
 // in progress never observes a mix of the old and new postings. A maintenance
 // path with incomplete images discards the order instead of guessing a key.
-func (idx *CompositeIndex) compositeOrderMutationLocked(id NodeID, oldKeys, newKeys *preparedCompositeNodeKeys) {
+func (idx *CompositeIndex) compositeOrderMutationLocked(id NodeID, oldKeys, newKeys *preparedCompositeNodeKeys, oldProperties, newProperties map[string]interface{}) {
 	if !idx.buildingCompositeOrder && idx.compositeOrder == nil {
 		return
 	}
@@ -195,17 +195,29 @@ func (idx *CompositeIndex) compositeOrderMutationLocked(id NodeID, oldKeys, newK
 		return keys != nil && keys.prefixCount >= g.key.prefix &&
 			preparedPrefixHash(keys, g.key.prefix-1) == g.key.hash
 	}
-	if matches(oldKeys) {
-		entry, ok := makeCompositeOrderEntry(id, oldKeys.orderProperties[idx.Properties[g.key.prefix]])
-		if oldKeys.orderProperties == nil || !ok || !g.remove(entry) {
+	oldMatch, newMatch := matches(oldKeys), matches(newKeys)
+	field := idx.Properties[g.key.prefix]
+	var previous, next compositeOrderEntry
+	var ok bool
+	if oldMatch {
+		if previous, ok = makeCompositeOrderEntry(id, oldProperties[field]); !ok {
 			idx.releaseCompositeOrderLocked()
 			return
 		}
 	}
-	if matches(newKeys) {
-		entry, ok := makeCompositeOrderEntry(id, newKeys.orderProperties[idx.Properties[g.key.prefix]])
-		if newKeys.orderProperties == nil || !ok || !g.insert(entry) {
+	if newMatch {
+		if next, ok = makeCompositeOrderEntry(id, newProperties[field]); !ok {
+			idx.releaseCompositeOrderLocked()
+			return
+		}
+	}
+	if oldMatch && newMatch && previous == next {
+		if _, _, found := g.locate(previous); !found {
 			idx.releaseCompositeOrderLocked()
 		}
+		return
+	}
+	if (oldMatch && !g.remove(previous)) || (newMatch && !g.insert(next)) {
+		idx.releaseCompositeOrderLocked()
 	}
 }

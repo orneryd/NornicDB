@@ -310,6 +310,15 @@ func takeCompositeOrderBudget(budget *atomic.Int64, bytes int64) bool {
 }
 
 func (idx *CompositeIndex) findCompositeOrder(ctx context.Context, key compositeOrderKey, budget *atomic.Int64, stable func() bool, project func([]compositeOrderEntry) (bool, error)) (*compositeOrderGroup, uint64, error) {
+	if err := idx.mu.RLockContext(ctx); err != nil {
+		return nil, 0, err
+	}
+	if existing := idx.compositeOrder; existing != nil && existing.key == key && !idx.dropped.Load() && !idx.unfilled.Load() {
+		revision := idx.orderedRevision
+		idx.mu.RUnlock()
+		return existing, revision, nil
+	}
+	idx.mu.RUnlock()
 	if err := idx.mu.LockContext(ctx); err != nil {
 		return nil, 0, err
 	}
