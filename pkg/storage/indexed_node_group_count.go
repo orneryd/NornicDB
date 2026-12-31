@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/orneryd/hbdb"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 )
 
 // IndexedNodeCountGroup is the number of nodes sharing a value. A nil value
@@ -30,8 +31,12 @@ func (b *BadgerEngine) ReadIndexedNodeGroupCounts(ctx context.Context, req Index
 		labelCount, err := b.sumCountStoreInTxn(ctx, view, CountStoreReadRequest{
 			Kind: CountStoreNodesByLabel, Namespace: req.Namespace, Name: req.Label,
 		})
-		if err != nil || labelCount < listed {
+		if err != nil {
 			return false, err
+		}
+		if labelCount < listed {
+			queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "postings exceed label population")
+			return false, nil
 		}
 		groups = found
 		if missing := labelCount - listed; missing > 0 {
@@ -47,14 +52,19 @@ func (b *BadgerEngine) ReadIndexedNodeGroupCounts(ctx context.Context, req Index
 
 func (sm *SchemaManager) countIndexGroups(ctx context.Context, req IndexedNodeCountRequest) ([]IndexedNodeCountGroup, int64, bool, error) {
 	idx, ok, err := sm.GetPropertyIndex(ctx, req.Label, req.Property)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, 0, false, err
+	}
+	if !ok {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "property index unavailable")
+		return nil, 0, false, nil
 	}
 	if err := idx.mu.RLockContext(ctx); err != nil {
 		return nil, 0, false, err
 	}
 	defer idx.mu.RUnlock()
 	if idx.dropped.Load() || idx.unfilled.Load() || len(idx.incompleteValues) > 0 {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "property index retired or incomplete")
 		return nil, 0, false, nil
 	}
 	groups := make([]IndexedNodeCountGroup, 0, len(idx.values))
@@ -70,6 +80,7 @@ func (sm *SchemaManager) countIndexGroups(ctx context.Context, req IndexedNodeCo
 		switch value.(type) {
 		case string, bool:
 		default:
+			queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "unsupported index value type")
 			return nil, 0, false, nil
 		}
 		count := int64(len(posting))
@@ -99,5 +110,6 @@ func readIndexedNodeGroupCounts(ctx context.Context, store Engine, request Index
 	if reader, ok := store.(IndexedNodeGroupCountReader); ok {
 		return reader.ReadIndexedNodeGroupCounts(ctx, request)
 	}
+	queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "storage view cannot certify postings")
 	return nil, false, ctx.Err()
 }

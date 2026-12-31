@@ -10,13 +10,7 @@ import (
 
 func (e *StorageExecutor) tryIndexedNodeGroupCounts(ctx context.Context, pattern nodePatternInfo, where string, clause pipelineClause, items []returnItem) pipelineDispatchOutcome {
 	if len(pattern.labels) != 1 || len(pattern.properties) != 0 || where != "" ||
-		len(items) != 2 || e.fineGrainedGraph != nil || e.queryPropertyDecayEnabled() {
-		return pipelineDispatchOutcome{}
-	}
-	store := e.getStorage(ctx)
-	reader, ok := store.(storage.IndexedNodeGroupCountReader)
-	hiddenPrefix, visible := countStoreVisibilityPrefix(ctx, store)
-	if !ok || !visible {
+		len(items) != 2 {
 		return pipelineDispatchOutcome{}
 	}
 	projection := returnProjectionPlanFor(ctx, clause.text, clause)
@@ -35,6 +29,16 @@ func (e *StorageExecutor) tryIndexedNodeGroupCounts(ctx context.Context, pattern
 		return pipelineDispatchOutcome{}
 	}
 
+	store := e.getStorage(ctx)
+	hiddenPrefix, visible := e.indexedNodeCountVisibility(ctx, store)
+	if !visible {
+		return pipelineDispatchOutcome{}
+	}
+	reader, ok := store.(storage.IndexedNodeGroupCountReader)
+	if !ok {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "storage view cannot certify postings")
+		return pipelineDispatchOutcome{}
+	}
 	request := storage.IndexedNodeCountRequest{
 		Label: pattern.labels[0], Property: property, HiddenLabelPrefix: hiddenPrefix,
 	}
