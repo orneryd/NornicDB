@@ -3707,13 +3707,13 @@
       "field": "pkg/storage.CommitBuffer.deletes",
       "class": "write-behind generation contents",
       "func": "pkg/storage.CommitBuffer.clearEntityDeletion",
-      "pos": "pkg/storage/commit_buffer_visibility.go:179"
+      "pos": "pkg/storage/commit_buffer_visibility.go:180"
     },
     {
       "field": "pkg/storage.CommitBuffer.deletes",
       "class": "write-behind generation contents",
       "func": "pkg/storage.CommitBuffer.clearEntityDeletion",
-      "pos": "pkg/storage/commit_buffer_visibility.go:181"
+      "pos": "pkg/storage/commit_buffer_visibility.go:182"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeCreateCount",
