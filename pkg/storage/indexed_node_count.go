@@ -72,7 +72,11 @@ func (b *BadgerEngine) readIndexedNodeCountCut(ctx context.Context, request Inde
 		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "publication in progress")
 		return false, ctx.Err()
 	}
-	schema := b.GetSchemaForNamespace(request.Namespace)
+	schema := b.lookupNamespaceSchema(request.Namespace)
+	if schema == nil {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "property index unavailable")
+		return false, ctx.Err()
+	}
 	revision := schema.revision.Load()
 	complete, err := read(schema, view)
 	if err != nil || !complete {
@@ -91,7 +95,8 @@ func (b *BadgerEngine) readIndexedNodeCountCut(ctx context.Context, request Inde
 			return false, nil
 		}
 	}
-	if db.oracle.lastAssigned() != cut || schema.revision.Load() != revision || b.visibilityFiltered() {
+	if db.oracle.lastAssigned() != cut || schema.revision.Load() != revision ||
+		b.lookupNamespaceSchema(request.Namespace) != schema || b.visibilityFiltered() {
 		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "publication, schema or visibility changed")
 		return false, ctx.Err()
 	}
