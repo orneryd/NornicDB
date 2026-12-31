@@ -229,11 +229,30 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context,
 // reported. whereApplied is true when the route already answered the whole
 // WHERE.
 func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan nodeIndexCandidatePlan) (nodes []*storage.Node, whereApplied bool, used bool, err error) {
+	return e.consumeNodeIndexCandidatePlan(ctx, plan, nil)
+}
+
+// consumeNodeIndexCandidatePlan visits admitted nodes as they are read for a
+// reduction, or returns them in the owned slice used by row-producing callers.
+func (e *StorageExecutor) consumeNodeIndexCandidatePlan(ctx context.Context, plan nodeIndexCandidatePlan, visit func(*storage.Node, bool) error) (nodes []*storage.Node, whereApplied bool, used bool, err error) {
+	var deliver func(*storage.Node) error
+	if visit != nil {
+		exact := plan.limit.known || plan.whereApplied || plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
+		deliver = func(node *storage.Node) error { return visit(node, exact) }
+	}
 	switch plan.route {
 	case nodeCandidateOrderWindow:
 		// The ordered window read its window when it was prepared: its ordered
 		// read is the window, so nothing is left to hydrate. It has tested the
 		// whole WHERE on what it counted, and nothing tests it again.
+		if deliver != nil {
+			for _, node := range plan.nodes {
+				if err := visit(node, true); err != nil {
+					return nil, false, false, err
+				}
+			}
+			return nil, true, true, nil
+		}
 		return plan.nodes, true, true, nil
 	case nodeCandidateIDEquality, nodeCandidateIDIn:
 		// Both identity routes — an id()/elementId() equality and its IN
@@ -246,6 +265,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			projection: plan.projection,
 			limit:      plan.limit,
 			admits:     plan.admits,
+			deliver:    deliver,
 		}, nil)
 		if err != nil {
 			return nil, false, false, err
@@ -258,6 +278,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			projection: plan.projection,
 			limit:      plan.limit,
 			admits:     plan.admits,
+			deliver:    deliver,
 		}, nil)
 		if err != nil {
 			return nil, false, false, err
@@ -271,6 +292,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			projection: plan.projection,
 			limit:      plan.limit,
 			admits:     plan.admits,
+			deliver:    deliver,
 		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
@@ -281,6 +303,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			projection: plan.projection,
 			limit:      plan.limit,
 			admits:     plan.admits,
+			deliver:    deliver,
 		}, &plan.seek)
 		if err != nil {
 			return nil, false, false, err
@@ -350,8 +373,9 @@ type nodeCandidateRead struct {
 
 	// limit and admits are the plan's: the read ends when limit nodes have passed
 	// both the policy and admits.
-	limit  rowBound
-	admits func(*storage.Node) bool
+	limit   rowBound
+	admits  func(*storage.Node) bool
+	deliver func(*storage.Node) error
 }
 
 // readNodeCandidates hydrates one route's listed candidates: it reads each ID's
@@ -376,7 +400,11 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		return []*storage.Node{}, nil
 	}
 	enough := req.limit.of(len(ids))
-	nodes := make([]*storage.Node, 0, enough)
+	var nodes []*storage.Node
+	if req.deliver == nil {
+		nodes = make([]*storage.Node, 0, enough)
+	}
+	delivered := 0
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -415,7 +443,15 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		if req.limit.known && !req.admits(node) {
 			continue
 		}
-		if nodes = append(nodes, node); len(nodes) == enough {
+		if req.deliver != nil {
+			if err := req.deliver(node); err != nil {
+				return nil, err
+			}
+		} else {
+			nodes = append(nodes, node)
+		}
+		delivered++
+		if delivered == enough {
 			break
 		}
 	}

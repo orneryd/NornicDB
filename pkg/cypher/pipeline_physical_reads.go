@@ -243,6 +243,10 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 
+	if outcome := e.tryIndexedNodeCount(ctx, nodePattern, whereClause, column, property); outcome.terminal() {
+		return outcome
+	}
+
 	var reduction *profileRuntimeRecord
 	ctx, reduction = profileRuntimeInvocation(ctx, "FilteredNodeCount", whereClause, 0)
 	predicateRow := pipelineNodeRow(ctx, nodePattern.variable, nil)
@@ -294,24 +298,26 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		count++
 		return nil
 	}
-	// A lookup an index can narrow is counted from the same seed the row
-	// read uses (#820); only otherwise is the label streamed.
-	candidates, whereApplied, indexed, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
+	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
+	if safe && property != "" {
+		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
+	}
+	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	}
+	plan, indexed, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
 	if indexed {
-		for _, node := range candidates {
-			if err := countNode(node, whereApplied); err != nil {
-				return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
-			}
+		if safe && !hasViewport {
+			plan.projection = projectedProperties
+		}
+		if _, _, _, err := e.consumeNodeIndexCandidatePlan(ctx, plan, countNode); err != nil {
+			return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
 		}
 		reduction.invocationRows(1)
 		return newCountReductionOutcome(count, column, countReductionObservedScan)
-	}
-	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
-	if safe && property != "" {
-		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
 	}
 	label := nodeScanLabels(ctx, store, nodePattern.labels)[0]
 	visit := queryprofile.EntityVisitor(ctx, profileKindNodeByLabelScan, label, func(node *storage.Node) error {
