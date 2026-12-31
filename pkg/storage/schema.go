@@ -2311,7 +2311,7 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 // merged with an attached AsyncEngine's pending writes (#719).
 // Returns nil if no index exists for the label/property.
 func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, property string, value interface{}) ([]NodeID, error) {
-	ids, _, err := sm.lookupPropertyIndex(ctx, label, property, value, false)
+	ids, _, err := sm.lookupPropertyIndex(ctx, label, property, value, false, nil)
 	return ids, err
 }
 
@@ -2319,14 +2319,30 @@ func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, propert
 // whose completeness cannot be relied on. A seek must fall back if the
 // index is dropped, rebuilding, or has a known missing posting for this value.
 func (sm *SchemaManager) PropertyIndexLookupAvailable(ctx context.Context, label, property string, value interface{}) ([]NodeID, bool, error) {
-	return sm.lookupPropertyIndex(ctx, label, property, value, true)
+	return sm.lookupPropertyIndex(ctx, label, property, value, true, nil)
 }
 
-func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, property string, value interface{}, requireComplete bool) ([]NodeID, bool, error) {
+// PropertyIndexLookupAvailableWithHint looks up a scalar using a filled index
+// previously resolved by GetPropertyIndex. A retired or replaced hint is
+// resolved again in the current schema. Pending writes and incomplete postings
+// use the same rules as PropertyIndexLookupAvailable.
+func (sm *SchemaManager) PropertyIndexLookupAvailableWithHint(ctx context.Context, label, property string, value interface{}, hint *PropertyIndex) ([]NodeID, bool, error) {
+	return sm.lookupPropertyIndex(ctx, label, property, value, true, hint)
+}
+
+func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, property string, value interface{}, requireComplete bool, hint *PropertyIndex) ([]NodeID, bool, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return nil, false, err
 	}
-	idx, exists, lookupErr := sm.seekablePropertyIndexLocked(ctx, label, property)
+	var idx *PropertyIndex
+	var exists bool
+	var lookupErr error
+	if hint != nil && sm.compositeIndexes[hint.Name] == hint && hint.Label == label &&
+		len(hint.Properties) == 1 && hint.Properties[0] == property && !hint.unfilled.Load() {
+		idx, exists = hint, true
+	} else {
+		idx, exists, lookupErr = sm.seekablePropertyIndexLocked(ctx, label, property)
+	}
 	sm.mu.RUnlock()
 	if lookupErr != nil || !exists {
 		return nil, false, lookupErr

@@ -127,7 +127,7 @@ func (w *nodeSelectionWorker) pauses(item *badger.Item) bool {
 
 func (r *nodeSelectionRead) worker(txn *badger.Txn, scope string, answer func(int, *Node) error) *nodeSelectionWorker {
 	return &nodeSelectionWorker{nodeSelectionRead: r, txn: txn, scope: scope, answer: answer,
-		decoder: projectedNodeDecoder{b: r.engine, txn: txn, include: r.include, stripNamed: projectionHydration(nodeItemBodyOnly, r.include) == nodeItemBodyOnly}}
+		decoder: projectedNodeDecoder{b: r.engine, txn: txn, include: r.include, stripNamed: !r.bindProjectionSource && projectionHydration(nodeItemBodyOnly, r.include) == nodeItemBodyOnly}}
 }
 
 type selectedNode struct {
@@ -455,6 +455,9 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 	}
 	if err != nil {
 		return storedNodeScanError(ctx, id, err)
+	}
+	if w.bindProjectionSource {
+		w.engine.bindNodeReadSource(node, id, item.Version())
 	}
 	return w.answer(position, node)
 }

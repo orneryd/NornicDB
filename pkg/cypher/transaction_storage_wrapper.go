@@ -57,11 +57,12 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 // index or, with unique, among the values that a uniqueness constraint keeps;
 // or, with composite, by that index's leading properties (all with full).
 type nodeIndexRead struct {
-	label     string
-	property  string
-	unique    bool
-	composite *storage.CompositeIndex
-	full      bool
+	label      string
+	property   string
+	unique     bool
+	composite  *storage.CompositeIndex
+	scalarHint *storage.PropertyIndex
+	full       bool
 }
 
 // readNodeIndex is the one lookup of nodes in an index or a uniqueness
@@ -89,6 +90,8 @@ func readNodeIndex(ctx context.Context, engine storage.Engine, schema *storage.S
 			ids = []storage.NodeID{holder}
 		}
 		answered = found || complete
+	case read.scalarHint != nil:
+		ids, answered, err = schema.PropertyIndexLookupAvailableWithHint(ctx, read.label, read.property, values[0], read.scalarHint)
 	default:
 		ids, answered, err = schema.PropertyIndexLookupAvailable(ctx, read.label, read.property, values[0])
 	}

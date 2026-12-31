@@ -309,13 +309,7 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		// capture so copying does not extend either read lock or its hot frame.
 		node = hitCopy(node)
 	}
-	// Cache fills and durable reads already bind this immutable record. Inspect
-	// just the owner pair before copying/comparing the complete runtime state.
-	if node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id {
-		state := node.runtimeState()
-		state.embeddingOwner, state.embeddingOwnerID = b, id
-		node.setRuntimeState(state)
-	}
+	b.bindNodeReadOwner(node, id)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -338,6 +332,16 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		b.cacheFillNode(gen, node, cacheMode, sourceTs)
 	}
 	return node, nil
+}
+
+// bindNodeReadOwner preserves a read image's existing revision while binding
+// an acknowledged body that did not need to read a physical item.
+func (b *BadgerEngine) bindNodeReadOwner(node *Node, id NodeID) {
+	if node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id {
+		state := node.runtimeState()
+		state.embeddingOwner, state.embeddingOwnerID = b, id
+		node.setRuntimeState(state)
+	}
 }
 
 // GetNode retrieves a node by ID.
