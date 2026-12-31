@@ -24,18 +24,18 @@ type PackedEdgeWindow struct {
 	scope        *NamespacedEngine
 	rows         map[uint64][]packedEdgeRow
 	scan         projectedNodeDecoder
-	propertyMaps packedEdgePropertyMaps
+	propertyMaps borrowedPropertyMaps
 }
 
-// packedEdgePropertyMaps retains only map containers across a frontier. The
+// borrowedPropertyMaps retains only small map containers across a borrowing window. The
 // decoder admits small property bodies, and at most 1024 maps can be
 // outstanding even when one source has a large number of neighbors.
-type packedEdgePropertyMaps struct {
+type borrowedPropertyMaps struct {
 	maps []map[string]any
 	used int
 }
 
-func (p *packedEdgePropertyMaps) take(size int) map[string]any {
+func (p *borrowedPropertyMaps) take(size int) map[string]any {
 	const maxMaps = 1024
 	if p.used == maxMaps {
 		return nil
@@ -48,7 +48,7 @@ func (p *packedEdgePropertyMaps) take(size int) map[string]any {
 	return properties
 }
 
-func (p *packedEdgePropertyMaps) reset() {
+func (p *borrowedPropertyMaps) reset() {
 	for _, properties := range p.maps[:p.used] {
 		clear(properties)
 	}
@@ -249,7 +249,7 @@ func (r *PackedEdgeWindow) Close() {
 		r.view = nil
 		r.rows = nil
 		r.propertyMaps.reset()
-		r.propertyMaps = packedEdgePropertyMaps{}
+		r.propertyMaps = borrowedPropertyMaps{}
 		r.scan = projectedNodeDecoder{}
 	}
 }

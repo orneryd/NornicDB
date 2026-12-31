@@ -73,7 +73,7 @@ type projectedNodeDecoder struct {
 	bindings map[uint64]projectedProperty
 
 	scratch      map[string]interface{}
-	borrowedMaps *packedEdgePropertyMaps
+	borrowedMaps *borrowedPropertyMaps
 	// deferred is this scan's one reusable slice of the stored values a hinted
 	// walk skipped: their encoded spans, borrowed from the body being decoded,
 	// which the filter's surviving body decodes in stored order. It is emptied

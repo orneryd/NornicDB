@@ -11,6 +11,10 @@ import (
 )
 
 func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Context) error {
+	return tx.validateSnapshotIsolationConflictsWithHeadMemo(ctx, false)
+}
+
+func (tx *BadgerTransaction) validateSnapshotIsolationConflictsWithHeadMemo(ctx context.Context, reuseEndpointHeads bool) error {
 	if err := tx.validateEmptyAdjacencyLocked(ctx); err != nil {
 		return err
 	}
@@ -23,8 +27,11 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 		return err
 	}
 	// Metadata handlers can publish a peer commit between the optimistic and
-	// authoritative passes. Endpoint memoization belongs to one pass only.
-	tx.nodeHeadCache = nil
+	// authoritative passes. Only a rebase under the existing commit authority
+	// can reuse the prior batch's heads, and only at the same read cut.
+	if !reuseEndpointHeads {
+		tx.nodeHeadCache = nil
+	}
 	// Check the buffer first, then stored heads: an acknowledged peer write
 	// drained between these passes is still detected in its persisted head.
 	if err := tx.bufferedWriteConflictLocked(ctx); err != nil {
@@ -54,9 +61,15 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 	// batch, and skip opening a view for exclusive offline import.
 	if len(tx.pendingEdges) > 1 && tx.offlineImport == nil && tx.revalidatesEndpoints() {
 		return tx.engine.withView(func(view *badger.Txn) error {
+			if tx.nodeHeadCacheTs != view.ReadTs() ||
+				(reuseEndpointHeads && tx.engine.pendingNamespaceConflict("") != nil) {
+				tx.nodeHeadCache = nil
+			}
+			tx.nodeHeadCacheTs = view.ReadTs()
 			return tx.validateOperationConflicts(ctx, view)
 		})
 	}
+	tx.nodeHeadCache = nil
 	return tx.validateOperationConflicts(ctx, nil)
 }
 
@@ -509,9 +522,8 @@ func (tx *BadgerTransaction) checkEdgeEndpointConflictsInView(ctx context.Contex
 
 // endpointHead returns the committed MVCC head of nodeID, memoized per
 // transaction: edge-batch validation reads each endpoint once per distinct
-// node instead of twice per edge. The cache is only read within a single
-// commit validation pass, which is point-in-time by construction, so the
-// memoized value is exactly as fresh as the first read.
+// node instead of twice per edge. The validation pass decides whether the
+// memo belongs to its read cut before calling this method.
 func (tx *BadgerTransaction) endpointHead(ctx context.Context, nodeID NodeID, view *badger.Txn) (MVCCHead, error) {
 	if head, ok := tx.nodeHeadCache[nodeID]; ok {
 		return head, nil

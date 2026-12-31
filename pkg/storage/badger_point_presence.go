@@ -94,11 +94,18 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 	return b.withReadView(ctx, nil, func(txn *badger.Txn) error {
 		var point badger.PointReader
 		var noEmbeddings bool
+		var decoder *projectedNodeDecoder
+		// Only labels escape this pass. A small property map can be
+		// borrowed through decoding and sidecar validation, then cleared.
+		var temporaryProperties borrowedPropertyMaps
 		if len(missing) >= snapshotEmbeddingAbsenceProbeReads {
 			var err error
 			noEmbeddings, err = embeddingRecordsAbsentAt(ctx, txn, "")
 			if err != nil {
 				return err
+			}
+			if labels != nil {
+				decoder = &projectedNodeDecoder{b: b, txn: txn, borrowedMaps: &temporaryProperties}
 			}
 		}
 		for _, id := range missing {
@@ -113,13 +120,14 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 				return err
 			}
 			valueSize := item.ValueSize()
-			node, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil)
+			node, err := b.readNodeItemWithDecoderInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil, decoder)
 			if err != nil {
 				return err
 			}
 			if labels != nil {
 				labels[id] = positionalStoredLabels{labels: node.Labels, exists: true}
 			}
+			temporaryProperties.reset()
 			if valueSize > 1<<20 {
 				point = badger.PointReader{}
 			}

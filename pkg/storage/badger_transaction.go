@@ -217,11 +217,11 @@ type BadgerTransaction struct {
 
 	// Track operations for constraint validation
 	pendingNodes map[NodeID]*Node
-	// nodeHeadCache memoizes commit-time endpoint head lookups within one
-	// validation pass: bulk edge commits repeat endpoints per edge and the
-	// engine read is a Badger point read each time. Nil until the first
-	// cached lookup; discarded with the transaction.
+	// nodeHeadCache memoizes endpoint heads at nodeHeadCacheTs. A protected
+	// write-behind rebase can retain the memo only when validation opens the
+	// same physical cut. Ordinary validation always starts with an empty memo.
 	nodeHeadCache    map[NodeID]MVCCHead
+	nodeHeadCacheTs  uint64
 	pendingIndex     *pendingNodeIndex
 	pendingEdges     map[EdgeID]*Edge
 	pendingAdjacency map[NodeID]map[EdgeID]*Edge
@@ -2431,7 +2431,7 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	tx.badgerReadHeld = true
 	tx.badgerTx = next
 	tx.clearSnapshotCachesLocked()
-	return tx.validateSnapshotIsolationConflicts(ctx)
+	return tx.validateSnapshotIsolationConflictsWithHeadMemo(ctx, true)
 }
 
 // ConstraintViolationError is returned when a constraint is violated.

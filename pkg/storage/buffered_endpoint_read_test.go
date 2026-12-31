@@ -86,7 +86,29 @@ func TestBulkStoredEndpointValidationRetainsDecodeAndSidecarChecks(t *testing.T)
 		require.NoError(t, err)
 		engine.cacheDeleteNode(ids[i], nodeCacheAllForms)
 	}
-	require.NoError(t, engine.requireStoredNodeBodies(ctx, ids, nil))
+	labels := make(map[NodeID]positionalStoredLabels, len(ids))
+	require.NoError(t, engine.requireStoredNodeBodies(ctx, ids, labels))
+	require.Len(t, labels, len(ids))
+
+	// Equal token numbers in different namespaces need their own binding.
+	// Put an otherwise valid image under a namespace without that binding.
+	wrongNamespace := NodeID("other:unbound")
+	var image []byte
+	require.NoError(t, engine.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get(nodeKey(ids[0]))
+		if err != nil {
+			return err
+		}
+		image, err = item.ValueCopy(nil)
+		return err
+	}))
+	require.NoError(t, engine.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
+		return txn.Set(nodeKey(wrongNamespace), image)
+	}))
+	_, unbound := engine.GetStoredNode(ctx, wrongNamespace)
+	require.ErrorContains(t, unbound, "not in dictionary")
+	require.EqualError(t, engine.requireStoredNodeBodies(ctx, append(ids, wrongNamespace), labels), unbound.Error())
+
 	last := ids[len(ids)-1]
 	require.NoError(t, engine.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
 		return txn.Set(embeddingMetaKey(last), []byte{0xff, 0xff})
@@ -94,7 +116,7 @@ func TestBulkStoredEndpointValidationRetainsDecodeAndSidecarChecks(t *testing.T)
 	_, want := engine.GetStoredNode(ctx, last)
 	require.Error(t, want)
 	engine.cacheDeleteNode(last, nodeCacheAllForms)
-	got := engine.requireStoredNodeBodies(ctx, ids, nil)
+	got := engine.requireStoredNodeBodies(ctx, ids, labels)
 	require.Error(t, got)
 	require.EqualError(t, got, want.Error())
 }
