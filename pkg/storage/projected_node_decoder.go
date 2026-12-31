@@ -61,6 +61,10 @@ type projectedNodeDecoder struct {
 	hydration  nodeItemHydration
 	stripNamed bool
 	keysOnly   bool
+	// checked decodes only the wanted properties, but refuses a body whenever the
+	// decoder of whole bodies would, with the same error (skipCheckedProperty). The
+	// properties of a decoded body are valid until the next one.
+	checked bool
 
 	namespace      string
 	namespaceBytes []byte
@@ -130,6 +134,19 @@ func newProjectedNodeDecoder(b *BadgerEngine, txn *badger.Txn, opts StreamNodesO
 	d.stripNamed = opts.StripEmbeddings && d.hydration == nodeItemBodyOnly
 	d.dec = msgpack.NewDecoder(&d.reader)
 	return d
+}
+
+// reused is the map a checked scan decodes the properties of its next body into;
+// nil, a new one for each body, for every other reader.
+func (d *projectedNodeDecoder) reused() map[string]any {
+	if d == nil || !d.checked {
+		return nil
+	}
+	if d.scratch == nil {
+		d.scratch = make(map[string]any)
+	}
+	clear(d.scratch)
+	return d.scratch
 }
 
 // useNamespace selects the database of a node key's ID ("db:id"). A database

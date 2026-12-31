@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
+
 	"github.com/dgraph-io/badger/v4"
 )
 
@@ -106,6 +108,12 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 	var historicalNumericAliases map[walNumericToken]string
 	var pendingBytes int64
 	replayed := 0
+	var visited atomic.Int64
+	if authority == walOwnDirectoryAtOpen {
+		step := BeginStartStep(wal.walLog, "looking for commits of the journal that the store lacks",
+			func() []any { return []any{"records", visited.Load()} }, walFolderSize(wal.config.Dir)...)
+		defer step.End()
+	}
 	var schemaImages map[string]SnapshotSchema
 	rememberSchema := func(schema SnapshotSchema) {
 		if schemaImages == nil {
@@ -127,6 +135,7 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 		return nil
 	}
 	err = visitWALEntriesAfterFromDir(b.work.Context(), wal.config.Dir, afterSeq, frameReader, func(entry WALEntry) error {
+		visited.Add(1)
 		if authority == walOwnDirectoryAtOpen {
 			switch entry.Operation {
 			case OpSchemaDefinition:
@@ -293,10 +302,14 @@ func (b *BadgerEngine) completeRecoveredCounts(ctx context.Context, recoveryErr 
 	// observe committed entities without their counts.
 	// Completed batches remain durable if a later record fails. Repair their
 	// counts as well, while preserving the original recovery failure.
-	if countErr := b.ensureLabelCounts(ctx); countErr != nil {
+	read, readErr := b.checkStore(ctx, storeChecks{labels: true, types: true})
+	if readErr != nil {
+		return errors.Join(recoveryErr, fmt.Errorf("wal: recount after recovery: %w", readErr))
+	}
+	if countErr := b.ensureStartupLabelCounts(ctx, false, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild label counts after recovery: %w", countErr))
 	}
-	if countErr := b.ensureEdgeTypeCounts(ctx); countErr != nil {
+	if countErr := b.ensureEdgeTypeCountsOnOpen(ctx, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild edge-type counts after recovery: %w", countErr))
 	}
 	return recoveryErr

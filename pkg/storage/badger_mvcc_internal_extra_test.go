@@ -225,7 +225,7 @@ func TestLoadAndWriteMVCCHeadForLogicalKeyInTxn_Errors(t *testing.T) {
 	}))
 }
 
-func TestNextScanStartAndMVCCBootstrapTime(t *testing.T) {
+func TestNextScanStartAndLastChange(t *testing.T) {
 	k := []byte{0x01, 0x02}
 	next := nextScanStart(k)
 	require.Equal(t, []byte{0x01, 0x02, 0x00}, next)
@@ -233,9 +233,7 @@ func TestNextScanStartAndMVCCBootstrapTime(t *testing.T) {
 
 	created := time.Date(2022, 3, 4, 5, 6, 7, 0, time.FixedZone("X", 3600))
 	updated := time.Date(2023, 4, 5, 6, 7, 8, 0, time.FixedZone("Y", -3600))
-	require.Equal(t, updated.UTC(), mvccBootstrapTime(created, updated))
-	require.Equal(t, created.UTC(), mvccBootstrapTime(created, time.Time{}))
-
-	now := mvccBootstrapTime(time.Time{}, time.Time{})
-	require.WithinDuration(t, time.Now().UTC(), now, 2*time.Second)
+	require.Equal(t, updated, lastChange(created, updated))
+	require.Equal(t, created, lastChange(created, time.Time{}))
+	require.Zero(t, lastChange(time.Time{}, time.Time{}))
 }

@@ -272,7 +272,7 @@ deleted, err := db.PruneMVCCVersions(ctx, storage.MVCCPruneOptions{
 })
 ```
 
-If you need to reconstruct head state from stored history, use:
+If you need to check the version heads against stored history and repair wrong ones, use:
 
 ```go
 if err := db.RebuildMVCCHeads(ctx); err != nil {
@@ -291,24 +291,29 @@ The main failure and degradation modes to plan for are:
   Historical readers register their cutoff and pin their admitted read view. Pruning does not make a newly started reader recover history already removed; close abandoned readers to release their resources.
 
 3. startup and restore rebuild cost
-  `RebuildMVCCHeads` is correctness-first. The current implementation scans stored MVCC version records and then current records to restore missing head state. On large stores, that can increase startup or restore time.
+  `RebuildMVCCHeads` goes through the keys of all nodes and relationships, through their heads and through the version records that are not older than these, and writes only heads that are wrong. At a start the startup reading has compared them already. On large stores it can increase restore time.
 
 4. async write visibility
   Async writes are an eventual-consistency mode. They improve throughput, but they are a separate visibility model from explicit MVCC historical reads.
 
 ## Startup and Recovery Behavior
 
-NornicDB rebuilds MVCC heads after an unclean startup and after restore. An orderly shutdown records a durable marker so a later clean start can skip the full rebuild.
+NornicDB checks the MVCC heads at every start and after restore.
 
 Current implementation characteristics:
 
-- rebuild is a foreground correctness step before search warmup completes
-- rebuild is based on scanning existing MVCC version records, then bootstrapping from current records where needed
-- rebuild cost is $O(N)$ in the number of versioned records that must be scanned
+- the check is a foreground correctness step before traffic. At a start it is part of the one reading of the store that every start does
+- a head that is right is not written: a version keeps its number and its time, and every kept version stays readable. Before, an unclean start gave most nodes and relationships a new version
+- a wrong head is one that is missing, cannot be read, says "deleted" for something that is stored or the other way round, or is older than the newest version record. It gets the version that the records name, if this is what is stored, or a new one that is newer than all known ones and begins with this start
+- the check goes through the keys of all nodes and relationships and through their heads. Of the version records it reads only those from the version of a head on, and up to 128 older ones on the way. Its cost grows with the number of nodes and relationships and with how many of them have history, and only up to that length with how long it is. In our measurement 3 million kept versions of 30,000 nodes, on a disk of 240 MB/s, added about 3 seconds to every start
 
-This is safe, but it means an unclean startup or restore can scale directly with stored MVCC history. On very large datasets with deep history, treat full MVCC head rebuild time as an operational budget item and benchmark it in your environment.
+Binaries up to v1.5.6 set the heads of everything that had been changed back to its newest version record, at every start after an unclean stop and at every restore. With history kept, `db.temporal.asOf` then returned no rows for the earlier states and the present state for the last replaced one. The first start with a newer binary puts such a head back to the version that the record names, if this version is what is stored, and the kept versions can be read again. No storage-format migration or operator action is required.
 
-On the first clean start with v1.5.6 after a store was last closed by an older binary, NornicDB also checks live relationship keys and their MVCC heads once. It repairs a deleted head beside a live relationship body before serving queries; it reads relationship bodies only for heads needing repair. This pass scales with relationship count. No storage-format migration or operator action is required. The next clean shutdown records the completed check, and subsequent clean starts skip it. A local 100,000-relationship low-memory fixture (16 repair candidates, Apple M2 Max, two Go CPUs) measured 216 ms for the check, 153 MiB cumulative allocation, and sampled live heap rising from 62 to 144 MiB. These figures exclude the rest of database startup and are not a production latency guarantee.
+The record and the version that it names were written by the same commit, and the store keeps for every key which commit wrote it, also through a backup and a restore. So what is stored is that version if no later commit has written it. `UpdatedAt` is not asked: a program may keep the one that it has read. If a later commit has written it, which happens to what was changed once more after such a start, nobody can tell which version is stored, and the earlier states cannot be read any more. The same holds for a node or relationship whose last change was part of a transaction that is too large for one commit of the store (from about 5 MB or 50,000 written keys on, with little memory less): its records and its states were written by different commits, which looks the same. A later change in a smaller transaction removes that doubt. What is stored becomes a new version that begins with this start, because it is not known since when it is the state. A question for the time before gets no rows, also for the time between the last change and this start. The log counts the heads that were put back (`put_back`), those whose earlier states are lost (`earlier_states_lost`), and heads beside a whole copy of another state, which are left as they are (`left_alone`).
+
+Only that start says which nodes and relationships have lost their earlier states. Keep its log, or look right after it for the lines `the earlier states of these are lost`: `kind` is `node` or `relationship`, and `ids` lists up to 100 IDs. The first 10,000 of each kind are named; if there are more, a last line says how many are not named (`not_named`). An ID there is the database and the ID in it, as in `neo4j:8f1c…`. In Cypher this is the element ID without its first part: `MATCH (n) WHERE elementId(n) = '4:neo4j:8f1c…' RETURN n` for a node, `5:` instead of `4:` for a relationship. With these IDs their earlier states can be looked for in a backup from before.
+
+These lines name only what that start itself still finds wrong. A node or relationship that an older binary has written again after the unclean stop can have lost its earlier states then. It is not named, and if there was a second unclean stop later, it can be counted in `put_back`, although only its states from that write on can be read again.
 
 ## Search Behavior
 

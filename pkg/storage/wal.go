@@ -605,6 +605,8 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	// This truncates only the *incomplete tail* (or the first corrupted tail record)
 	// back to the last known-good record boundary.
 	walPath := walActivePath(cfg.Dir)
+	step := BeginStartStep(cfg.SlogLogger, "reading the journal", nil, walFolderSize(cfg.Dir)...)
+	defer step.End()
 	if err := validateWALFormat(cfg.Dir, WALValidateCurrent, nil, frameReader); err != nil {
 		return nil, err
 	}

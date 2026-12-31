@@ -127,6 +127,14 @@ type edgeTypeCountSnapshot struct {
 	endLabels   map[namespaceEdgeTypeLabel]int64
 }
 
+func newEdgeTypeCountSnapshot() *edgeTypeCountSnapshot {
+	return &edgeTypeCountSnapshot{
+		types:       make(map[namespaceEdgeType]int64),
+		startLabels: make(map[namespaceEdgeTypeLabel]int64),
+		endLabels:   make(map[namespaceEdgeTypeLabel]int64),
+	}
+}
+
 func (s *edgeTypeCountSnapshot) empty() bool {
 	return len(s.types) == 0 && len(s.startLabels) == 0 && len(s.endLabels) == 0
 }
@@ -154,11 +162,7 @@ func (s *edgeTypeCountSnapshot) same(other *edgeTypeCountSnapshot) bool {
 }
 
 func loadPersistedEdgeTypeCountsSnapshot(txn *badger.Txn) (*edgeTypeCountSnapshot, error) {
-	snap := &edgeTypeCountSnapshot{
-		types:       make(map[namespaceEdgeType]int64),
-		startLabels: make(map[namespaceEdgeTypeLabel]int64),
-		endLabels:   make(map[namespaceEdgeTypeLabel]int64),
-	}
+	snap := newEdgeTypeCountSnapshot()
 	loadPrefix := func(prefix []byte, visit func(namespace, label, edgeType string, count int64)) error {
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		defer it.Close()
@@ -259,79 +263,6 @@ func (b *BadgerEngine) readNodeLabelsIfPresentInTxn(txn *badger.Txn, id NodeID) 
 	return labels, nil
 }
 
-// collectAuthoritativeEdgeTypeCountsSnapshot derives the true counts for all
-// three tiers in one pass over edge primary keys: each edge contributes its
-// type, its start-endpoint labels, and its end-endpoint labels.
-func (b *BadgerEngine) collectAuthoritativeEdgeTypeCountsSnapshot() (*edgeTypeCountSnapshot, error) {
-	snap := &edgeTypeCountSnapshot{
-		types:       make(map[namespaceEdgeType]int64),
-		startLabels: make(map[namespaceEdgeTypeLabel]int64),
-		endLabels:   make(map[namespaceEdgeTypeLabel]int64),
-	}
-	err := b.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixEdge}))
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
-			key := it.Item().KeyCopy(nil)
-			if len(key) <= 1 {
-				continue
-			}
-			edgeID := EdgeID(key[1:])
-			namespace, _, ok := ParseDatabasePrefix(string(edgeID))
-			if !ok {
-				continue
-			}
-			if err := it.Item().Value(func(value []byte) error {
-				edge, decodeErr := b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), value, edgeID)
-				if decodeErr != nil {
-					return nil // skip undecodable bodies (same as EdgeCount semantics)
-				}
-				edgeType := edge.Type
-				if edgeType == "" {
-					return nil
-				}
-				snap.types[namespaceEdgeType{namespace: namespace, edgeType: edgeType}]++
-				startLabels, startErr := b.readNodeLabelsIfPresentInTxn(txn, edge.StartNode)
-				if startErr != nil {
-					return startErr
-				}
-				endLabels, endErr := b.readNodeLabelsIfPresentInTxn(txn, edge.EndNode)
-				if endErr != nil {
-					return endErr
-				}
-				for _, label := range uniqueLabels(startLabels) {
-					snap.startLabels[namespaceEdgeTypeLabel{namespace: namespace, label: label, edgeType: edgeType}]++
-				}
-				for _, label := range uniqueLabels(endLabels) {
-					snap.endLabels[namespaceEdgeTypeLabel{namespace: namespace, label: label, edgeType: edgeType}]++
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return snap, nil
-}
-
-// collectAuthoritativeEdgeTypeCounts is the type-tier projection of the
-// snapshot collector, retained for DeleteByPrefix accounting.
-func (b *BadgerEngine) collectAuthoritativeEdgeTypeCounts() (map[string]int64, error) {
-	snap, err := b.collectAuthoritativeEdgeTypeCountsSnapshot()
-	if err != nil {
-		return nil, err
-	}
-	counts := make(map[string]int64, len(snap.types))
-	for key, count := range snap.types {
-		counts[key.namespace+"\x00"+key.edgeType] = count
-	}
-	return counts, nil
-}
-
 func (b *BadgerEngine) rebuildEdgeTypeCountsSnapshot(ctx context.Context, snap *edgeTypeCountSnapshot) error {
 	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
 		prefixes := [][]byte{edgeTypeCountPrefix(), edgeTypeStartLabelCountPrefix(), edgeTypeEndLabelCountPrefix()}
@@ -369,10 +300,12 @@ func (b *BadgerEngine) rebuildEdgeTypeCountsSnapshot(ctx context.Context, snap *
 // against the edge primary keys and rebuilds them on drift. It runs once at
 // engine open, behind the ready marker (same shape as ensureLabelCounts).
 func (b *BadgerEngine) ensureEdgeTypeCounts(ctx context.Context) error {
-	return b.ensureEdgeTypeCountsOnOpen(ctx, false)
+	return b.ensureEdgeTypeCountsOnOpen(ctx, false, nil)
 }
 
-func (b *BadgerEngine) ensureEdgeTypeCountsOnOpen(ctx context.Context, clean bool) error {
+// ensureEdgeTypeCountsOnOpen takes what a reading of the store has found, or reads the
+// store itself.
+func (b *BadgerEngine) ensureEdgeTypeCountsOnOpen(ctx context.Context, clean bool, read *storeReading) error {
 	if err := b.ensureOpen(false); err != nil {
 		return err
 	}
@@ -398,9 +331,10 @@ func (b *BadgerEngine) ensureEdgeTypeCountsOnOpen(ctx context.Context, clean boo
 	if err != nil {
 		return err
 	}
-	actual, err := b.collectAuthoritativeEdgeTypeCountsSnapshot()
-	if err != nil {
-		return err
+	if read == nil || !read.checks.types {
+		if read, err = b.checkStore(ctx, storeChecks{types: true}); err != nil {
+			return err
+		}
 	}
 	var persisted *edgeTypeCountSnapshot
 	err = b.db.View(func(txn *badger.Txn) error {
@@ -411,10 +345,10 @@ func (b *BadgerEngine) ensureEdgeTypeCountsOnOpen(ctx context.Context, clean boo
 	if err != nil {
 		return err
 	}
-	if ready && actual.same(persisted) {
+	if ready && read.types.same(persisted) {
 		return nil
 	}
-	return b.rebuildEdgeTypeCountsSnapshot(ctx, actual)
+	return b.rebuildEdgeTypeCountsSnapshot(ctx, read.types)
 }
 
 // foldEdgeTypeCountDeltas collapses the persisted deltas of one edge type
@@ -503,11 +437,11 @@ func (b *BadgerEngine) applyEdgeTypeCountDeltasLocked(ctx context.Context, delta
 // counters (all three tiers) from the edge primary keys. The caller must hold
 // edgeTypeCountWriteMu.
 func (b *BadgerEngine) rebuildAuthoritativeEdgeTypeCountsLocked(ctx context.Context) error {
-	snap, err := b.collectAuthoritativeEdgeTypeCountsSnapshot()
+	read, err := b.checkStore(ctx, storeChecks{types: true})
 	if err != nil {
 		return err
 	}
-	return b.rebuildEdgeTypeCountsSnapshot(ctx, snap)
+	return b.rebuildEdgeTypeCountsSnapshot(ctx, read.types)
 }
 
 // collectEdgeTypeCountsByPrefix derives per-(namespace, type) counts for edges

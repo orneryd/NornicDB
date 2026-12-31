@@ -9,50 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBadgerMVCC_BootstrapInTxn_HeadDecodeErrorBranches(t *testing.T) {
-	engine := createMVCCBadgerEngine(t)
-
-	_, err := engine.CreateNode(t.Context(), &Node{ID: "test:bn1", Labels: []string{"N"}})
-	require.NoError(t, err)
-	_, err = engine.CreateNode(t.Context(), &Node{ID: "test:bn2", Labels: []string{"N"}})
-	require.NoError(t, err)
-	require.NoError(t, engine.CreateEdge(t.Context(), &Edge{ID: "test:be1", StartNode: "test:bn1", EndNode: "test:bn2", Type: "R"}))
-
-	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		// prefix-only garbage keys exercise len(key)<=1 skip branches.
-		if err := txn.Set([]byte{prefixNode}, []byte("x")); err != nil {
-			return err
-		}
-		if err := txn.Set([]byte{prefixEdge}, []byte("x")); err != nil {
-			return err
-		}
-		nh, err := engine.mvccNodeHeadKeyString(txn, "test:bn1")
-		if err != nil {
-			return err
-		}
-		eh, err := engine.mvccEdgeHeadKeyString(txn, "test:be1")
-		if err != nil {
-			return err
-		}
-		if err := txn.Set(nh, []byte{0x01}); err != nil {
-			return err
-		}
-		return txn.Set(eh, []byte{0x01})
-	}))
-
-	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		err := bootstrapMVCCFromCurrentStateInTxn[*Node, NodeID, nodeMVCCBootstrapKind](engine, txn)
-		require.Error(t, err)
-		return nil
-	}))
-
-	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		err := bootstrapMVCCFromCurrentStateInTxn[*Edge, EdgeID, edgeMVCCBootstrapKind](engine, txn)
-		require.Error(t, err)
-		return nil
-	}))
-}
-
 func TestBadgerMVCC_PruneMVCCKeyspaceInTxn_TombstoneReclaim_NodeAndEdge(t *testing.T) {
 	engine := createMVCCBadgerEngine(t)
 	v1 := MVCCVersion{CommitTimestamp: time.Now().UTC().Add(-2 * time.Minute), CommitSequence: 10}

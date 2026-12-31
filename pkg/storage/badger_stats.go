@@ -20,65 +20,6 @@ import (
 // NodeCount returns the total number of valid, decodable nodes.
 // This is consistent with AllNodes() - only counts nodes that can be successfully decoded.
 // Corrupted or incompatible node entries are not counted.
-// initializeCounts scans the database once to initialize the cached node and edge counts.
-// This is called only on engine startup to enable O(1) stats lookups.
-func (b *BadgerEngine) initializeCounts() error {
-	var nodeCount, edgeCount int64
-	namespaceNodeCounts := make(map[string]int64)
-	namespaceEdgeCounts := make(map[string]int64)
-
-	// A loader: it reads past a restore's hold (viewHeld).
-	err := b.db.viewHeld(func(txn *badger.Txn) error {
-		// Count nodes
-		nodePrefix := []byte{prefixNode}
-		nodeIt := txn.NewIterator(badgerPrefixIteratorOptions(nodePrefix))
-		defer nodeIt.Close()
-
-		for nodeIt.Seek(nodePrefix); nodeIt.ValidForPrefix(nodePrefix); nodeIt.Next() {
-			nodeCount++
-			key := nodeIt.Item().Key()
-			if len(key) <= 1 {
-				continue
-			}
-			if ns, ok := namespacePrefixFromID(string(key[1:])); ok {
-				namespaceNodeCounts[ns]++
-			}
-		}
-
-		// Count edges
-		edgePrefix := []byte{prefixEdge}
-		edgeIt := txn.NewIterator(badgerPrefixIteratorOptions(edgePrefix))
-		defer edgeIt.Close()
-
-		for edgeIt.Seek(edgePrefix); edgeIt.ValidForPrefix(edgePrefix); edgeIt.Next() {
-			edgeCount++
-			key := edgeIt.Item().Key()
-			if len(key) <= 1 {
-				continue
-			}
-			if ns, ok := namespacePrefixFromID(string(key[1:])); ok {
-				namespaceEdgeCounts[ns]++
-			}
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		return err
-	}
-
-	// Initialize atomic counters
-	b.nodeCount.Store(nodeCount)
-	b.edgeCount.Store(edgeCount)
-	b.namespaceCountsMu.Lock()
-	b.namespaceNodeCounts = namespaceNodeCounts
-	b.namespaceEdgeCounts = namespaceEdgeCounts
-	b.namespaceCountsMu.Unlock()
-
-	return nil
-}
-
 func (b *BadgerEngine) NodeCount(ctx context.Context) (int64, error) {
 	// A counter read has no materialization step to cancel, but a canceled
 	// request must not be answered with a successful count: it already owns no
@@ -391,6 +332,7 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.namespaceEdgeCounts = nil
 	b.mvccByNamespaceMu.Lock()
 	b.mvccByNamespace = nil
+	b.mvccReadVersions = nil
 	b.mvccByNamespaceMu.Unlock()
 	b.lifecycleController = nil
 	b.callbackMu.Lock()

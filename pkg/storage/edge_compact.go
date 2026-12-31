@@ -176,6 +176,11 @@ func decodeEdgeCompactHeaderInto(data []byte, expectedFormat byte, edge *Edge) (
 
 var errEdgeFormatMismatch = fmt.Errorf("compact edge: format byte mismatch")
 
+// compactEdgeEndpoints are the numbers of the two nodes of a body that has been decoded.
+func compactEdgeEndpoints(data []byte) (start, end uint64) {
+	return binary.BigEndian.Uint64(data[2:]), binary.BigEndian.Uint64(data[10:])
+}
+
 // decodeEdgeCompactV1 parses a V1 compact body. Used only by V1→V2
 // migration code — the engine's hot path never calls this once the
 // storage version is V2.
@@ -201,6 +206,8 @@ type compactEdgeProjection struct {
 	Start, End       uint64
 	Include, Exclude map[string]struct{}
 	AnyEndpoints     bool
+	// scan, for a reader of many bodies, keeps what the bodies share.
+	scan *projectedNodeDecoder
 }
 
 // decodeEdgeCompactV2 parses a V2 compact body and resolves tokenized
@@ -215,18 +222,19 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 	}
 	var props map[string]any
 	var include, exclude map[string]struct{}
+	var scan *projectedNodeDecoder
 	if len(projection) != 0 {
 		selection := projection[0]
 		if !selection.AnyEndpoints && (startNum != selection.Start || endNum != selection.End) {
 			return nil, startNum, endNum, nil
 		}
-		include, exclude = selection.Include, selection.Exclude
-		if include != nil && len(include) == 0 {
+		include, exclude, scan = selection.Include, selection.Exclude, selection.scan
+		if include != nil && len(include) == 0 && (scan == nil || !scan.checked) {
 			return edge, startNum, endNum, nil
 		}
 	}
 	if offset < len(data) {
-		props, err = b.decodeSelectedProperties(txn, namespace, data[offset:], include, exclude, nil)
+		props, err = b.decodeStoredPropertySelection(txn, namespace, data[offset:], include, exclude, scan.reused(), nil, scan)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}

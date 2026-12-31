@@ -200,6 +200,13 @@ type BadgerEngine struct {
 	durableCaches                durableCacheState
 	nodeIndexHistory             nodeIndexHistory
 	nodePresences                nodePresences
+
+	// headsAtOpening is what the reading at the opening found out about the version heads,
+	// until the start asks how the last stop was; headsToRepair, from then until they are
+	// repaired. The journal is applied between the reading and the repair, and needs the
+	// heads as they are.
+	headsAtOpening, headsToRepair atomic.Pointer[headFindings]
+
 	// Author: NOR-288 lane (Codex), 2026-10-26. One native application owner
 	// per live accepted logical command; terminal publication retires the entry.
 	acceptedApplications map[acceptedApplicationKey]*acceptedEntityApplication // guarded by mu
@@ -409,9 +416,12 @@ type BadgerEngine struct {
 	// to max(persisted-per-ns, legacy-global) so no namespace can
 	// regress past versions previously emitted under the global
 	// counter. See loadPersistedMVCCSequence and namespaceMVCC().
-	mvccByNamespaceMu    sync.RWMutex
-	mvccByNamespace      map[string]*namespaceMVCCState
-	mvccNamespaceLoads   map[string]*namespaceMVCCLoad
+	mvccByNamespaceMu  sync.RWMutex
+	mvccByNamespace    map[string]*namespaceMVCCState
+	mvccNamespaceLoads map[string]*namespaceMVCCLoad
+	// mvccReadVersions are the newest versions that the reading of the store has
+	// found, until each database takes its own (recoverNamespaceMVCCFloor).
+	mvccReadVersions     map[string]*namespaceVersions
 	mvccLegacyGlobalSeed uint64
 	// mvccReservations lists the versions reserved by writes that have not
 	// published yet; a transaction's cut copies it (mvccReservations).
@@ -1175,7 +1185,13 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		badgerOpts = badgerOpts.WithCompression(badgeroptions.NornicColumnar).
 			WithColumnarValueLayout(experimentalColumnLayout)
 	}
+	stepLog := storageLog
+	if opts.InMemory {
+		stepLog = nil // there is nothing to read
+	}
+	step := BeginStartStep(stepLog, "opening the store and checking its files", nil, storeFileSize(opts.DataDir, ".sst", ".vlog")...)
 	db, err := openManagedBadger(badgerOpts)
+	step.End()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open BadgerDB: %w", err)
 	}
@@ -1255,7 +1271,10 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.idDict = newIDDictionary()
 	engine.idDict.setFreelistTTL(opts.EngineOptions.IDFreelistTTL)
 	engine.lockWait = opts.EngineOptions.LockWait
-	if err := engine.idDict.loadFromBadger(db); err != nil {
+	step = BeginStartStep(stepLog, "loading the IDs", nil, "store", opts.DataDir)
+	err = engine.idDict.loadFromBadger(db)
+	step.End()
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to load id dictionary: %w", err)
 	}
@@ -1286,16 +1305,10 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		db.Close()
 		return nil, fmt.Errorf("recover namespace DROP: %w", err)
 	}
-	// Initialize cached counts by scanning existing data (one-time cost)
-	// This enables O(1) stats lookups instead of O(N) scans on every request
-	if err := engine.initializeCounts(); err != nil {
-		db.Close() // Clean up on error
-		return nil, fmt.Errorf("failed to initialize counts: %w", err)
-	}
 
-	// Run migrations BEFORE loadPersistedSchemas. The schema loader's
-	// rebuildUniqueConstraintValues phase decodes every node body to
-	// populate per-namespace unique-value caches; it can only succeed
+	// Run migrations BEFORE loadPersistedSchemas. The schema loader reads
+	// the stored bodies to populate per-namespace unique-value caches, the
+	// counts and the newest versions (readStore); it can only succeed
 	// once bodies are in the current (v2) format. Pre-migration this
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
@@ -1332,9 +1345,15 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		return nil, fmt.Errorf("failed to load mvcc prune floors: %w", err)
 	}
 
-	// Now bodies are guaranteed v2. Schema load + unique-value rebuild
-	// can decode them.
-	if err := engine.loadPersistedSchemas(); err != nil {
+	checks, err := engine.startupChecks(opts.VerifyNodeIndexes)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to check clean shutdown: %w", err)
+	}
+	// Now bodies are guaranteed v2. Schema load + the reading of the
+	// store can decode them.
+	reading, err := engine.loadPersistedSchemasAndCheck(checks)
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to load persisted schema: %w", err)
 	}
@@ -1352,17 +1371,26 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.startupCleanShutdownChecked = true
 
 	verifyIndexes := opts.VerifyNodeIndexes && (!clean || !engine.startupNodeIndexesVerified)
-	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes); err != nil {
+	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes, reading); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize label counts: %w", err)
 	}
 
 	// Per-type edge counts (issue #638): marker-gated verify/rebuild pass
 	// over the edge-type index, same shape as the label counts above.
-	if err := engine.ensureEdgeTypeCountsOnOpen(engine.work.Context(), clean); err != nil {
+	if err := engine.ensureEdgeTypeCountsOnOpen(engine.work.Context(), clean, reading); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize edge-type counts: %w", err)
 	}
+	if heads := reading.heads; heads != nil {
+		if err := engine.removeUnreadableHeads(engine.work.Context(), heads); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("remove unreadable version heads: %w", err)
+		}
+		heads.release()
+		engine.headsAtOpening.Store(heads)
+	}
+	reading = nil
 	engine.countBaseFolded.Store(true)
 	if err := engine.ensureEmbeddingFailureIndex(engine.work.Context()); err != nil {
 		db.Close()
@@ -1425,7 +1453,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 //
 // The state we restore is everything that was loaded BEFORE migrations
 // ran in NewBadgerEngineWithOptions: id dictionary, property-key
-// dictionary, MVCC sequence, cached counts. Schema load is intentionally
+// dictionary, MVCC sequence. Schema load, with the cached counts, is
 // deferred to the caller — it decodes node bodies, so it has to run
 // after migrations + reopen, not from inside this helper.
 func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Options) (*managedBadgerDB, error) {
@@ -1447,8 +1475,7 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 		newDB.Close()
 		return nil, fmt.Errorf("reload property-key dictionary: %w", err)
 	}
-	// initializeMVCCSequence + initializeCounts read off b.db, so swap
-	// it before calling them.
+	// initializeMVCCSequence reads off b.db, so swap it before calling it.
 	b.db = newDB
 	newDB.cacheOwner = b
 	if err := b.initializeWALPropertyIdentity(b.work.Context(), newDB, false, false); err != nil {
@@ -1458,10 +1485,6 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 	if err := b.initializeMVCCSequence(); err != nil {
 		newDB.Close()
 		return nil, fmt.Errorf("reinitialize mvcc sequence: %w", err)
-	}
-	if err := b.initializeCounts(); err != nil {
-		newDB.Close()
-		return nil, fmt.Errorf("reinitialize counts: %w", err)
 	}
 	if b.log != nil {
 		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen complete")

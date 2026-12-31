@@ -82,7 +82,7 @@ var fieldClasses = map[string]fieldRow{
 	// These are publication fences, not entity counts or query-local cursors.
 	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
 		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
-		"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues", "pkg/storage.BadgerTransaction.StageSchemaChanges",
+		"pkg/storage.CompositeIndex.resetForReading", "pkg/storage.BadgerTransaction.StageSchemaChanges",
 	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
 	// How many keys wait beside an ordered index's sorted list to be merged
 	// into it; it sizes that index's own reads and counts no entities.
@@ -224,14 +224,14 @@ var fieldClasses = map[string]fieldRow{
 	// direct write, a transaction commit and a write-behind replay), the
 	// prefix delete, the recount at open, and construction and close.
 	"pkg/storage.BadgerEngine.nodeCount": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.BadgerEngine.initializeCounts"}, readers: []string{"pkg/storage.BadgerEngine.NodeCount", "pkg/storage.BadgerEngine.labelCoversScope"}},
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.storeReading.publish"}, readers: []string{"pkg/storage.BadgerEngine.NodeCount", "pkg/storage.BadgerEngine.labelCoversScope"}},
 	"pkg/storage.BadgerEngine.edgeCount": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.BadgerEngine.initializeCounts"}, readers: []string{"pkg/storage.BadgerEngine.EdgeCount"}},
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.storeReading.publish"}, readers: []string{"pkg/storage.BadgerEngine.EdgeCount"}},
 	"pkg/storage.BadgerEngine.namespaceNodeCounts": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceNodeCount", "pkg/storage.BadgerEngine.initializeCounts",
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceNodeCount", "pkg/storage.storeReading.publish",
 		"pkg/storage.BadgerEngine.releaseClosedStateLocked", "pkg/storage.openBadgerEngine"}, readers: []string{"pkg/storage.BadgerEngine.entityCountByPrefix", "pkg/storage.BadgerEngine.ListNamespaces"}},
 	"pkg/storage.BadgerEngine.namespaceEdgeCounts": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceEdgeCount", "pkg/storage.BadgerEngine.initializeCounts",
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceEdgeCount", "pkg/storage.storeReading.publish",
 		"pkg/storage.BadgerEngine.releaseClosedStateLocked", "pkg/storage.openBadgerEngine"}, readers: []string{"pkg/storage.BadgerEngine.entityCountByPrefix", "pkg/storage.BadgerEngine.ListNamespaces"}},
 	// Counts of acknowledged write-behind commits not yet applied.
 	"pkg/storage.bufferedCardinalityDeltas.nodes":     bufferedCardinalityRow,
@@ -605,26 +605,49 @@ var typeClasses = map[string]string{
 	"pkg/storage.embeddingRangeManifestRecord": "embedding sidecar layout",
 	"pkg/storage.largeCommit":                  "large-commit batching",
 	"pkg/storage.namespaceMVCCState":           "MVCC timestamps",
-	"pkg/storage.labelScanTail":                "an ordered label scan cursor",
-	"pkg/storage.nodeIndexReader":              "a scan cursor",
-	"pkg/storage.nodeSelectionRead":            "one node selection read's scratch state",
-	"pkg/storage.nodeSelectionWorker":          "one goroutine's cursor and buffers of a node selection read",
-	"pkg/storage.helperPool":                   "how many goroutines help the process's selection reads now",
-	"pkg/storage.selectedNodeRecord":           "one node selection read's scratch state",
-	"pkg/storage.reportGathering":              "the entities of one commit while its report is made (local value)",
-	"pkg/storage.NodePresence":                 "a search's retained memory of nodes seen to exist, with the versions of their last changes",
-	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
-	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",
-	"pkg/storage.projectedNodeDecoder":         "a decoder's scratch state",
-	"pkg/storage.temporalCreationGroups":       "a temporal index build's scratch state",
-	"pkg/storage.v1ToV2IndexStats":             "migration statistics",
-	"pkg/storage.v1ToV2PassStats":              "migration statistics",
-	"pkg/multidb.ConnectionLimits":             "limits configuration",
-	"pkg/multidb.QueryLimits":                  "limits configuration",
-	"pkg/multidb.RateLimits":                   "limits configuration",
-	"pkg/multidb.StorageLimits":                "limits configuration",
-	"pkg/multidb.ConnectionTracker":            "connection counts (not stored state)",
-	"pkg/multidb.rateLimiter":                  "rate-limit tokens",
+	// The one reading of a store that is opened or restored. Its counts and versions
+	// reach the engine only through storeReading.publish.
+	"pkg/storage.storeReading":               "opening read working state",
+	"pkg/storage.relationshipIndexReading":   "opening read working state",
+	"pkg/storage.storedCounts":               "opening read working state",
+	"pkg/storage.storedKeyCounter":           "opening read working state",
+	"pkg/storage.storedKeyPart":              "opening read working state",
+	"pkg/storage.ownedNames":                 "opening read working state",
+	"pkg/storage.indexChunk":                 "opening read working state",
+	"pkg/storage.numberSet":                  "opening read working state",
+	"pkg/storage.labelSets":                  "opening read working state",
+	"pkg/storage.labelSetReader":             "opening read working state",
+	"pkg/storage.labelRecount":               "opening read working state",
+	"pkg/storage.nodeCheck":                  "opening read working state",
+	"pkg/storage.relationshipCheck":          "opening read working state",
+	"pkg/storage.kindFindings":               "what a comparison of version heads has found",
+	"pkg/storage.headComparison":             "what a comparison of version heads has found",
+	"pkg/storage.headRepairs":                "what a comparison of version heads has found",
+	"pkg/storage.storedVersions":             "what a comparison of version heads has found",
+	"pkg/storage.namespaceVersions":          "opening read working state",
+	"pkg/storage.storeReaderPool":            "opening read shares of readers and memory",
+	"pkg/storage.orderedReading":             "opening read shares of readers and memory",
+	"pkg/storage.partOutput":                 "opening read shares of readers and memory",
+	"pkg/storage.labelScanTail":              "an ordered label scan cursor",
+	"pkg/storage.nodeIndexReader":            "a scan cursor",
+	"pkg/storage.nodeSelectionRead":          "one node selection read's scratch state",
+	"pkg/storage.nodeSelectionWorker":        "one goroutine's cursor and buffers of a node selection read",
+	"pkg/storage.helperPool":                 "how many goroutines help the process's selection reads now",
+	"pkg/storage.selectedNodeRecord":         "one node selection read's scratch state",
+	"pkg/storage.reportGathering":            "the entities of one commit while its report is made (local value)",
+	"pkg/storage.NodePresence":               "a search's retained memory of nodes seen to exist, with the versions of their last changes",
+	"pkg/storage.overlayScopeEpoch":          "write-behind read scopes",
+	"pkg/storage.pendingEmbeddingCandidates": "pending-embedding index cache",
+	"pkg/storage.projectedNodeDecoder":       "a decoder's scratch state",
+	"pkg/storage.temporalCreationGroups":     "a temporal index build's scratch state",
+	"pkg/storage.v1ToV2IndexStats":           "migration statistics",
+	"pkg/storage.v1ToV2PassStats":            "migration statistics",
+	"pkg/multidb.ConnectionLimits":           "limits configuration",
+	"pkg/multidb.QueryLimits":                "limits configuration",
+	"pkg/multidb.RateLimits":                 "limits configuration",
+	"pkg/multidb.StorageLimits":              "limits configuration",
+	"pkg/multidb.ConnectionTracker":          "connection counts (not stored state)",
+	"pkg/multidb.rateLimiter":                "rate-limit tokens",
 }
 
 // stateTypes hold stored-entity counts, quota usage or suppression state

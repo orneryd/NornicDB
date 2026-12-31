@@ -1222,7 +1222,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, nil, known, scan)
+	props, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, scan.reused(), known, scan)
 	if err != nil {
 		return nil, err
 	}
