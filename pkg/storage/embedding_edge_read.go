@@ -13,7 +13,7 @@ func CopyEdgeForEmbedding(edge *Edge, selection EmbeddingTextPolicy) *Edge {
 
 func copySelectedEmbeddingEdge(edge *Edge, include, exclude map[string]struct{}) *Edge {
 	out := *edge
-	out.Properties = copySelectedEmbeddingProperties(edge.Properties, include, exclude)
+	out.takeSelection(copySelectedEmbeddingProperties(edge.Properties, include, exclude), edge)
 	return &out
 }
 

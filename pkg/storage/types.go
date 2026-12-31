@@ -363,8 +363,10 @@ type Edge struct {
 	// handed is the hand-out of this image to a statement that writes, see
 	// noteDeliveredLocked. Copies of the image share it.
 	handed *MutationRead
-	// partial marks an image that such a statement was handed without all properties.
-	partial bool
+	// whole says that the image has all of the entity, see cut_image.go.
+	whole bool
+	// historic says that the image is from another point in time, see there, too.
+	historic bool
 }
 
 // Engine defines the storage engine interface for graph database operations.

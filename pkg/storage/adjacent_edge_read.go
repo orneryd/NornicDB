@@ -129,7 +129,7 @@ func (r AdjacentEdgeRead) header(edge *Edge) *Edge {
 		return edge
 	}
 	header := *edge
-	header.Properties = nil
+	header.ShowProperties(nil)
 	return &header
 }
 

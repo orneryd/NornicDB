@@ -137,7 +137,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 			return rows, err
 		}
 		// Each written entity is locked before its items are evaluated.
-		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
+		stored, admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
 		if err != nil {
 			return rows, err
 		}
@@ -159,8 +159,8 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if entity == nil {
 					continue
 				}
-				node, state := removals.mutableNode(row, item.variable, entity)
-				key, err := e.removeFromNode(rowCtx, store, node, item, nodes, rels, result.Stats)
+				node, state := removals.mutableNode(row, item.variable, stored.node(item.variable, entity))
+				key, err := e.removeFromNode(rowCtx, store, node, entity, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
 					return rows, err
@@ -172,6 +172,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, node)
 				}
+				if entity != node && key != "" { // an older version shows it, too
+					delete(entity.Properties, key)
+				}
 				images.changedNode(node)
 			case *storage.Edge:
 				if entity == nil {
@@ -180,7 +183,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if len(item.labels) > 0 {
 					return rows, labelTargetTypeError("Relationship")
 				}
-				relationship, state := removals.mutableEdge(row, item.variable, entity)
+				relationship, state := removals.mutableEdge(row, item.variable, stored.edge(item.variable, entity))
 				key, err := e.removeProperty(rowCtx, relationship.Properties, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
@@ -192,6 +195,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if fineGrained && key != "" || result.Stats.PropertiesSet != propertiesBefore {
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, relationship)
+				}
+				if entity != relationship && key != "" {
+					delete(entity.Properties, key)
 				}
 				images.changedEdge(relationship)
 			}
@@ -287,14 +293,18 @@ func appendTouchedEntity(touched []interface{}, entity interface{}) []interface{
 }
 
 // removeFromNode applies one REMOVE item to node: its labels (checked
-// against the label policies) or one property.
-func (e *StorageExecutor) removeFromNode(ctx context.Context, store storage.Engine, node *storage.Node, item removeItem, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stats *QueryStats) (string, error) {
+// against the label policies) or one property. shown is what the name of node holds: node
+// itself, or an older version of it.
+func (e *StorageExecutor) removeFromNode(ctx context.Context, store storage.Engine, node, shown *storage.Node, item removeItem, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stats *QueryStats) (string, error) {
 	if len(item.labels) == 0 {
 		return e.removeProperty(ctx, node.Properties, item, nodes, rels, stats)
 	}
 	labels, err := e.chainLabelNames(ctx, item.labels, nodes, rels)
 	if err != nil {
 		return "", err
+	}
+	if shown != node {
+		shown.Labels, _ = removeNodeLabels(shown.Labels, labels)
 	}
 	before := node.Labels
 	next, removed := removeNodeLabels(node.Labels, labels)

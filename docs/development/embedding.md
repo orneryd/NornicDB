@@ -26,6 +26,15 @@ Applications that only use `pkg/nornicdb` do not call them.
 - `(*WAL).RecordNativeRestoreBoundary(through)` is now
   `(*WAL).RecordNativeRestore(storage.NativeRestore{Through: through})`.
 
+`IsPartialImage` and `MarkPartialImage` of `*Node` and `*Edge` were removed. An image now
+counts as a part until it is known to be whole, and `IsWhole` asks for that. The store
+compares what it has read with the number of properties in the stored record. Only code that
+has the whole entity in hand calls `DeclareWhole`. What takes properties out of an image takes
+it back in the same step: use `ShowProperties`, `NarrowProperties`, `KeepProperties` or
+`SelectProperties` instead of setting `Properties`, or call `DeclareCut`. An image that your
+program builds and gives to a statement needs neither: the statement reads the entity before
+it writes it.
+
 `(*WAL).LastRecord()` is new. It is the number of the last record in the journal.
 Take it, and not `Sequence()`, for a snapshot that your program writes itself.
 `Sequence()` is the last number that has been given out, and a full disk can have

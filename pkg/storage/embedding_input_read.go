@@ -112,7 +112,7 @@ func selectedEmbeddingBody(node *Node, include, exclude map[string]struct{}) *No
 	src := *node
 	src.Properties = nil
 	result := copyNodeWithoutEmbeddings(&src)
-	result.Properties = copySelectedEmbeddingProperties(node.Properties, include, exclude)
+	result.takeSelectionOfBody(copySelectedEmbeddingProperties(node.Properties, include, exclude), node)
 	return result
 }
 

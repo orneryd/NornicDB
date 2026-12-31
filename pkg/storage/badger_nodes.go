@@ -245,11 +245,10 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 
 	gen := b.nodeCacheGen.current()
 	var node *Node
-	var bodyVersion uint64
-	currentBody := b.projected && cacheMode == nodeReadCacheProjection && len(projection) > 0 && projection[0] != nil && !slices.Contains(projection[0], hasEmbeddingProperty)
+	selected := len(projection) > 0 && projection[0] != nil
+	currentBody := b.projected && cacheMode == nodeReadCacheProjection && selected && !slices.Contains(projection[0], hasEmbeddingProperty)
 	cached := func(w *WriteBehindBuffer) (bool, error) {
 		node = nil
-		bodyVersion = 0
 		if w != nil {
 			state := w.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: b, visibility: v})
 			if state.found {
@@ -271,7 +270,7 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		b.nodeCacheMu.RUnlock()
 		if !found && currentBody {
 			read := b.readNodeBodyCache(id, 0, projection[0], nodeBodyBorrowed, false, true)
-			node, bodyVersion, found = read.node, read.version, read.complete
+			node, found = read.node, read.complete
 		}
 		return found, nil
 	}
@@ -309,7 +308,10 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		// capture so copying does not extend either read lock or its hot frame.
 		node = hitCopy(node)
 	}
-	b.bindNodeReadOwner(node, id)
+	if loaded || !selected {
+		// What is cut from a cached image is not that body, and shares its record.
+		b.bindNodeReadOwner(node, id)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -321,12 +323,8 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 	} else {
 		atomic.AddInt64(&b.cacheHits, 1)
 	}
-	if currentBody {
-		if loaded {
-			b.markNodeBodyCurrent(id, node.runtime.embeddingRevision.physical, sourceTs, gen)
-		} else if bodyVersion != 0 {
-			b.bindNodeReadSource(node, id, bodyVersion)
-		}
+	if currentBody && loaded {
+		b.markNodeBodyCurrent(id, node.runtime.embeddingRevision.physical, sourceTs, gen)
 	}
 	if loaded && (cacheMode == nodeReadCacheFull || cacheMode == nodeReadCacheQuery || cacheMode == nodeReadCacheSnapshot) {
 		b.cacheFillNode(gen, node, cacheMode, sourceTs)

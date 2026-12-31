@@ -569,7 +569,7 @@ func (e *StorageExecutor) decayVisibleEdgeProperties(edge *storage.Edge) map[str
 // relationship, not a map), with the properties decay hides removed.
 func (e *StorageExecutor) procedureRelationship(edge *storage.Edge) *storage.Edge {
 	visible := *edge
-	visible.Properties = e.decayVisibleEdgeProperties(edge)
+	visible.ShowProperties(e.decayVisibleEdgeProperties(edge))
 	return &visible
 }
 

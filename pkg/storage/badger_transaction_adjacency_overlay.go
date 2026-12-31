@@ -209,6 +209,7 @@ func (tx *BadgerTransaction) unindexPendingEdgeLocked(edge *Edge) {
 }
 
 func (tx *BadgerTransaction) setPendingEdgeLocked(edge *Edge) {
+	edge.DeclareWhole()
 	if tx.pendingAdjacency != nil {
 		tx.unindexPendingEdgeLocked(tx.pendingEdges[edge.ID])
 		indexPendingEdge(tx.pendingAdjacency, edge)

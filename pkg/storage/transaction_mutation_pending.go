@@ -312,7 +312,7 @@ func (tx *BadgerTransaction) notePendingOwnDeliveryLocked(ctx context.Context, v
 			return err
 		}
 		read := &nodeHandOut{MutationRead: MutationRead{key: mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, observationOnly: true}}
-		entity.setHandOut(read, properties != nil)
+		entity.setHandOut(read)
 		marker = &read.MutationRead
 	case *Edge:
 		if err := session.reserveLocked(ctx, int64(unsafe.Sizeof(MutationRead{}))); err != nil {

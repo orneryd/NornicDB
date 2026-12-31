@@ -1,14 +1,19 @@
 package cypher
 
-import "github.com/orneryd/nornicdb/pkg/storage"
+import (
+	"context"
+
+	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
 
 // setWrites counts the properties a SET writes to one node or relationship,
 // by Neo4j's properties_set rule (#678). Neo4j counts writes, not changes:
 //   - x.p = v counts 1 when v is not null, or when it removes a key the
 //     entity has. Writing the current value counts. A run of consecutive
 //     x.p assignments to the same entity is one write per distinct key
-//     (SET n.x = 1, n.y = 2, n.x = 3 counts 2); any other item (a label,
-//     a map, another entity) or a new SET clause ends the run.
+//     (SET n.x = 1, n.y = 2, n.x = 3 counts 2). setClauseRuns says where a
+//     run ends, and each has a setWrites of its own.
 //   - x += map counts every entry with a value, and every null entry for a
 //     key the entity has.
 //   - x = map counts the same entries, plus every key the entity has that
@@ -34,10 +39,11 @@ type setWrites struct {
 	runKeys []string
 }
 
-// endRun ends the current run of x.p assignments.
-func (w *setWrites) endRun() {
-	w.runLen = 0
-	w.runKeys = w.runKeys[:0]
+// observe records in state what is written, if that decides about rights.
+func (w *setWrites) observe(ctx context.Context, state *setEntityState) {
+	if auth.FineGrainedRequestFromContext(ctx) != nil {
+		w.intent = state
+	}
 }
 
 // property records x.key = value on an entity that had the key (existed) or
@@ -105,7 +111,6 @@ func mapWrites(before, props map[string]interface{}, replace bool) int {
 // on an entity whose properties before the assignment are before. props
 // holds the map's entries, nulls included.
 func (w *setWrites) mapEntries(before, props map[string]interface{}, replace bool) {
-	w.endRun()
 	if w.intent != nil && replace {
 		w.intent.propertyWrites.Replace = true
 	}
@@ -174,24 +179,31 @@ func (r *setPropertyRun) size() int {
 	return r.length + len(r.overflow)
 }
 
-// applyToNode writes the run's values to node in order, recording each on
+// applyToNode writes the run's values to stored in order, recording each on
 // writes against the node's properties as they are then, and empties the
-// run.
-func (r *setPropertyRun) applyToNode(node *storage.Node, writes *setWrites) {
+// run. shown, which the name holds, gets them, too: it is stored itself, or an
+// older version of it.
+func (r *setPropertyRun) applyToNode(stored, shown *storage.Node, writes *setWrites) {
 	merged := r.size() > 1
 	r.each(func(key string, value interface{}) {
-		_, existed := node.Properties[key]
+		_, existed := stored.Properties[key]
 		writes.property(existed, key, value, merged)
-		setNodeProperty(node, key, value)
+		setNodeProperty(stored, key, value)
+		if shown != stored {
+			setNodeProperty(shown, key, value)
+		}
 	})
 }
 
 // applyToRelationship is applyToNode for a relationship.
-func (r *setPropertyRun) applyToRelationship(edge *storage.Edge, writes *setWrites) {
+func (r *setPropertyRun) applyToRelationship(stored, shown *storage.Edge, writes *setWrites) {
 	merged := r.size() > 1
 	r.each(func(key string, value interface{}) {
-		_, existed := edge.Properties[key]
+		_, existed := stored.Properties[key]
 		writes.property(existed, key, value, merged)
-		setRelationshipProperty(edge, key, value)
+		setRelationshipProperty(stored, key, value)
+		if shown != stored {
+			setRelationshipProperty(shown, key, value)
+		}
 	})
 }

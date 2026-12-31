@@ -293,7 +293,9 @@ func (e *StorageExecutor) applyCreatePlan(ctx context.Context, plan *createPlan,
 		return failure
 	}
 	store := e.getStorage(ctx)
+	// The plan has all that each new entity gets.
 	for _, node := range plan.nodes {
+		node.DeclareWhole()
 		if err := validateUserNodeLabels(node.Labels); err != nil {
 			return err
 		}
@@ -306,6 +308,7 @@ func (e *StorageExecutor) applyCreatePlan(ctx context.Context, plan *createPlan,
 		}
 	}
 	for _, edge := range plan.edges {
+		edge.DeclareWhole()
 		if edge.Database == "" {
 			edge.Database = storage.DatabaseOf(store)
 		}

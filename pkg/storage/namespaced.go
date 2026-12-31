@@ -188,24 +188,6 @@ func (n *NamespacedEngine) toUserNode(node *Node, view nodeUserView) *Node {
 	return out
 }
 
-func keepNodeProperties(node *Node, properties []string) *Node {
-	if node == nil {
-		return nil
-	}
-	out := CopyNode(node)
-	if properties == nil {
-		return out
-	}
-	props := make(map[string]any, len(properties))
-	for _, property := range properties {
-		if value, ok := node.Properties[property]; ok {
-			props[property] = value
-		}
-	}
-	out.Properties = props
-	return out
-}
-
 // toUserEdge creates an owned projection when destination is nil; otherwise
 // it reuses the supplied image until the caller overwrites that destination.
 func (n *NamespacedEngine) toUserEdge(edge *Edge, destination *Edge) *Edge {
@@ -258,7 +240,7 @@ func (n *NamespacedEngine) GetNodeProjected(ctx context.Context, id NodeID, prop
 		if err != nil || node == nil || properties == nil {
 			return node, err
 		}
-		return keepNodeProperties(node, properties), nil
+		return projectCachedNodeForRead(node, properties, false), nil
 	}
 
 	return materializedRead(func() (*Node, error) { return projected.GetNodeProjected(ctx, n.PrefixNodeID(id), properties) }, func(value *Node) *Node { return n.toUserNode(value, nodeUserView{}) }, true)

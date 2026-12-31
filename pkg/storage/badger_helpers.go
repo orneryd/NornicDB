@@ -1238,7 +1238,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, scan.reused(), known, scan)
+	props, stored, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, scan.reused(), known, scan)
 	if err != nil {
 		return nil, err
 	}
@@ -1247,6 +1247,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props
+	node.declareReadOf(stored)
 	return node, nil
 }
 
@@ -1508,6 +1509,7 @@ func decodeEdge(data []byte) (*Edge, error) {
 	if err := decodeValue(data, &edge); err != nil {
 		return nil, err
 	}
+	edge.DeclareWhole()
 	return &edge, nil
 }
 

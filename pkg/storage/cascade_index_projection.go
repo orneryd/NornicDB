@@ -134,7 +134,7 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 					compact = copySelectedEmbeddingEdge(edge, properties, nil)
 				} else {
 					header := *edge
-					header.Properties = nil
+					header.ShowProperties(nil)
 					compact = &header
 				}
 				images[id] = cascadeIndexPredecessor{edge: compact, fullPrimaryValidated: true, indexVisible: len(properties) != 0}
@@ -175,11 +175,7 @@ func (tx *BadgerTransaction) prepareCascadeIndexProjection(ctx context.Context, 
 			// a changed predecessor type read again above. Only the union used
 			// without an aligned fact can include another type's keys.
 			if !typeKnown {
-				for name := range edge.Properties {
-					if _, keep := properties[name]; !keep {
-						delete(edge.Properties, name)
-					}
-				}
+				edge.narrowProperties(properties)
 			}
 			images[id] = cascadeIndexPredecessor{edge: edge, indexVisible: true}
 		}
