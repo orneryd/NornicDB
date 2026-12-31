@@ -224,6 +224,7 @@ var groups = map[string][]string{
 		"storage.NamespaceSchemaProviderWithError",
 	},
 	database: {
+		"AdjacencyWindowOwner+GetInnerEngine",
 		"GetQueryLimitChecker",
 		"QueryNodeSelectionOwner",
 		"QueryResultProjection",
@@ -430,7 +431,7 @@ var refused = map[string]map[string]refusal{
 		embeddingWork: {queueHasItsOwn, nil},
 		transaction:   {ofTransaction, []string{"CommitTransaction"}},
 		composite:     {ofComposite, nil},
-		database:      {ofDatabase, []string{"GetQueryLimitChecker", "QueryNodeSelectionOwner", "ReadEdgeForEmbedding", "SearchNodeProjectionOwner"}},
+		database:      {ofDatabase, []string{"AdjacencyWindowOwner+GetInnerEngine", "GetQueryLimitChecker", "QueryNodeSelectionOwner", "ReadEdgeForEmbedding", "SearchNodeProjectionOwner"}},
 		route:         {ofRoute, []string{"storage.EventViewForwarder"}},
 		unasked:       {notAskedYet, nil},
 	},

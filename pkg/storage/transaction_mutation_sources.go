@@ -1348,11 +1348,11 @@ func (tx *BadgerTransaction) classifyMutationSourceOriginsLocked() {
 // mutationSourceExistedAtBeginLocked reports whether the transaction's BEGIN
 // cut already acknowledged a buffered commit of the source. An absent persisted
 // head for such a source is the pre-BEGIN buffered state, not a deletion.
-func (tx *BadgerTransaction) mutationSourceExistedAtBeginLocked(key mutationSourceKey) (bool, error) {
+func (tx *BadgerTransaction) mutationSourceExistedAtBeginLocked(ctx context.Context, key mutationSourceKey) (bool, error) {
 	if tx.beginPresence == nil {
 		return false, nil
 	}
-	_, present, err := tx.beginPresence.readBufferedBeginPresence(key.kind, key.id)
+	_, present, err := tx.beginPresence.readBufferedBeginPresence(ctx, key.kind, key.id)
 	if err != nil {
 		return false, err
 	}
@@ -1423,7 +1423,7 @@ func (tx *BadgerTransaction) mutationSourceAtBeginLocked(ctx context.Context, ke
 
 func (tx *BadgerTransaction) mutationSourceEntityAtBeginLocked(ctx context.Context, key mutationSourceKey) (*Node, *Edge, error) {
 	defer func(observed bool) { tx.observed = observed }(tx.observed)
-	buffered, err := tx.beginPresence.readBufferedBeginState(key.kind, key.id)
+	buffered, err := tx.beginPresence.readBufferedBeginState(ctx, key.kind, key.id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1652,7 +1652,7 @@ func (tx *BadgerTransaction) validateMutationReadSourcesLocked(ctx context.Conte
 			if sources[key].origin == mutationSourceCreated {
 				continue
 			}
-			existedAtBegin, beginErr := tx.mutationSourceExistedAtBeginLocked(key)
+			existedAtBegin, beginErr := tx.mutationSourceExistedAtBeginLocked(ctx, key)
 			if beginErr != nil {
 				return &CommitFailureError{Cause: beginErr}
 			}

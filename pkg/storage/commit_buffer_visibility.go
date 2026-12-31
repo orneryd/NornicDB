@@ -90,10 +90,12 @@ func (b *CommitBuffer) entityState(kind bufferedEntityKind, id string, prefix ..
 
 // bufferedPrefixStates resolves every entity of an immutable commit prefix at
 // once, each as entityState finds it in that prefix.
-func bufferedPrefixStates(prefix []bufferedCommit) map[mutationSourceKey]bufferedEntityState {
+func bufferedPrefixStates(ctx context.Context, prefix []bufferedCommit) (map[mutationSourceKey]bufferedEntityState, error) {
 	states := bufferedPrefixStateMap{values: make(map[mutationSourceKey]bufferedEntityState)}
-	_ = states.apply(nil, prefix)
-	return states.values
+	if err := states.apply(ctx, prefix); err != nil {
+		return nil, err
+	}
+	return states.values, nil
 }
 
 // bufferedPrefixStateMap keeps the same visibility fold for ordinary prefix
@@ -137,12 +139,11 @@ func (states *bufferedPrefixStateMap) put(key mutationSourceKey, state bufferedE
 
 func (states *bufferedPrefixStateMap) apply(ctx context.Context, prefix []bufferedCommit) error {
 	deleted := bufferedEntityState{found: true, deleted: true}
+	var cancellation bulkReadCancellation
 	for i := range prefix {
 		for j := range prefix[i].ops {
-			if ctx != nil {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
+			if err := cancellation.check(ctx); err != nil {
+				return err
 			}
 			operation := &prefix[i].ops[j]
 			var err error

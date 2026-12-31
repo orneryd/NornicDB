@@ -115,11 +115,12 @@ func TestKeptResultOfAnotherDatabaseIsGivenAgain(t *testing.T) {
 // any more when it has changed meanwhile.
 func TestNotesDoNotGrowWithTheStatement(t *testing.T) {
 	statement := &statementExecutionContext{Context: t.Context()}
-	statement.notes.wanted = true
+	notes := new(resultNotes)
+	statement.notes.Store(notes)
 	for range 100 {
-		statement.notes.take(resultRests{databases: []usedDatabase{{name: "docs", database: "docs", state: databaseState{graph: 7}}}})
+		notes.take(resultRests{databases: []usedDatabase{{name: "docs", database: "docs", state: databaseState{graph: 7}}}})
 	}
-	rests, keeps := statement.notes.taken()
+	rests, keeps := notes.taken()
 	require.True(t, keeps)
 	require.Len(t, rests.databases, 1)
 
@@ -130,7 +131,7 @@ func TestNotesDoNotGrowWithTheStatement(t *testing.T) {
 			notes.take(resultRests{databases: []usedDatabase{{name: "docs", database: "docs", state: databaseState{graph: 8 + version}}}})
 		})
 	}
-	rests, keeps = statement.notes.taken()
+	rests, keeps = notes.taken()
 	require.False(t, keeps)
 	require.Len(t, rests.databases, 1)
 	require.Equal(t, 1, visited)

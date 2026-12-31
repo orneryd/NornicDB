@@ -898,12 +898,12 @@ type authorizedRelationshipHit struct {
 // embedding, vector similarity, fused by reciprocal rank as node search is.
 // Each result names the relationship, its type and both endpoints, with its
 // properties. Types filters by relationship type.
-func (s *Service) SearchRelationships(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (response *SearchResponse, err error) {
-	ctx, scope, err := s.withIndexedSearchScope(ctx)
+func (s *Service) SearchRelationships(requestCtx context.Context, query string, embedding []float32, opts *SearchOptions) (response *SearchResponse, err error) {
+	scopedCtx, scope, err := s.withIndexedSearchScope(requestCtx)
 	if err != nil {
 		return nil, err
 	}
-	ctx, finishRead, err := s.beginRead(ctx)
+	ctx, finishRead, err := s.beginRead(scopedCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -1208,7 +1208,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		}
 		admitted = append(admitted, admittedRelationship{edge, c})
 	}
-	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, readEngine)
+	projectionCtx, visible, release := storage.BeginQueryResultProjectionContext(ctx, readEngine)
 	defer release()
 	results := make([]SearchResult, 0, len(admitted))
 	for _, hit := range admitted {
@@ -1241,7 +1241,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			result.Matches = relationshipChunkMatches(chunkScores[c.id], chunkSpans[c.id], minSimilarity)
 		}
 		if c.bm25Rank > 0 && len(terms) > 0 {
-			matches, err := termMatches(ctx, &storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)
+			matches, err := termMatches(projectionCtx, &storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)
 			if err != nil {
 				return nil, err
 			}

@@ -3,13 +3,14 @@ package server
 import (
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRelationshipEndpointHTTPPath(t *testing.T) {
-	db := storage.NewMemoryEngine()
+	db := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	e := cypher.NewStorageExecutor(storage.NewNamespacedEngine(db, "db"))
 	_, err := e.Execute(t.Context(), "CREATE (x)-[a:A {n:1}]->(y) CREATE (x)-[:C]->[a]", nil)

@@ -61,6 +61,26 @@ func (h pipelineMatchPhysicalHint) servesOrder(ctx context.Context, where string
 	return h.orderRows.known && h.orderExpr != "" && !conditionMayChange(ctx, where)
 }
 
+type readAttemptContext struct {
+	operandContext
+	conditionFailure error // protected by failure.mu
+}
+
+type readAttemptKey struct{}
+
+func (c *readAttemptContext) Value(key any) any {
+	if _, own := key.(readAttemptKey); own {
+		return c
+	}
+	return c.operandContext.Value(key)
+}
+
+func (c *readAttemptContext) failures() (failure, condition error) {
+	c.failure.mu.Lock()
+	defer c.failure.mu.Unlock()
+	return c.failure.err, c.conditionFailure
+}
+
 // attemptedRead runs read, which may end early or give way to another one. A condition that
 // fails in it may have been asked of a node that belongs to no row, or of a row that the
 // other way does not meet. The read then has no answer, and the plain way decides. Any
@@ -71,10 +91,9 @@ func (h pipelineMatchPhysicalHint) servesOrder(ctx context.Context, where string
 // the slot of an attempt is the store's, and only an askedCondition says the condition's.
 func attemptedRead[T any](ctx context.Context, read func(context.Context) (T, bool, error)) (T, bool, error) {
 	account := openReadAccount(ctx)
-	attempt := &operandContext{Context: ctx}
-	attempt.failure.attempt = true
+	attempt := &readAttemptContext{operandContext: operandContext{Context: ctx}}
 	answer, used, err := read(attempt)
-	failure, condition := attempt.failure.both()
+	failure, condition := attempt.failures()
 	var none T
 	// A refused memory limit is kept by the transaction's account, whoever met it.
 	for _, cause := range []error{failure, err, memoryFailureFromContext(ctx)} {
@@ -116,9 +135,10 @@ func (a readAccount) giveBack() {
 // read of nodes, the ordered walk from the end, the WHERE of a path, and a start node
 // alone. TestWhoseFailureItIs lists them.
 type askedCondition struct {
-	ctx   context.Context    // to ask with
-	outer *expressionFailure // the slot of the read
-	own   *operandContext    // nil: the failure is not set apart
+	ctx     context.Context    // to ask with
+	outer   *expressionFailure // the slot of the read
+	own     *operandContext    // nil: the failure is not set apart
+	attempt *readAttemptContext
 }
 
 // askCondition sets the failure of where apart within an attempt. A condition that reads the
@@ -126,11 +146,15 @@ type askedCondition struct {
 // is. It is only asked of whole rows (singleFreeVariable), so it may end the statement.
 func askCondition(ctx context.Context, where string) askedCondition {
 	slot := expressionErrorSlot(ctx)
-	if slot == nil || !slot.attempt || hasPatternOrSubquery(where) {
+	attempt, _ := ctx.Value(readAttemptKey{}).(*readAttemptContext)
+	if attempt == nil || slot != &attempt.failure {
 		return askedCondition{ctx: ctx, outer: slot}
 	}
+	if hasPatternOrSubquery(where) {
+		return askedCondition{ctx: ctx, outer: slot, attempt: attempt}
+	}
 	own := &operandContext{Context: ctx}
-	return askedCondition{ctx: own, outer: slot, own: own}
+	return askedCondition{ctx: own, outer: slot, own: own, attempt: attempt}
 }
 
 // answered hands a failure of the last question on as the condition's, and gives the answer.
@@ -138,7 +162,7 @@ func (a askedCondition) answered(holds bool) bool {
 	if a.own != nil {
 		if failure := getExpressionFailure(a.own); failure != nil {
 			a.outer.mu.Lock()
-			a.outer.conditionFailure = failure
+			a.attempt.conditionFailure = failure
 			a.outer.mu.Unlock()
 		}
 	}
@@ -151,8 +175,11 @@ func (a askedCondition) stops() bool {
 	if a.outer == nil {
 		return false
 	}
-	failure, condition := a.outer.both()
-	return failure != nil || condition != nil
+	if a.attempt != nil {
+		failure, condition := a.attempt.failures()
+		return failure != nil || condition != nil
+	}
+	return a.outer.currentError() != nil
 }
 
 // startNodeCondition is the WHERE of a relationship pattern where it reads the start node
