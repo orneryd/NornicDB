@@ -46,17 +46,13 @@ func (e *nodeSnapshotGateEngine) open() { e.releaseOnce.Do(func() { close(e.rele
 // OpenReadSnapshot gates the build's node read through its snapshot, as
 // IterateNodes gates a read of the engine itself.
 func (e *nodeSnapshotGateEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.MemoryEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeNodes: func() error {
+	return openHookedReadSnapshot(ctx, e.MemoryEngine, func() error {
 		if buildWriteCallerOnStack("BuildIndexes") {
 			e.once.Do(func() { close(e.entered) })
 			<-e.release
 		}
 		return nil
-	}}, nil
+	}, nil)
 }
 
 // hookedReadSnapshot runs a test engine's hook before the build reads through
@@ -66,6 +62,14 @@ func (e *nodeSnapshotGateEngine) OpenReadSnapshot(ctx context.Context) (storage.
 type hookedReadSnapshot struct {
 	storage.ReadSnapshotView
 	beforeNodes, beforeEdges func() error
+}
+
+func openHookedReadSnapshot(ctx context.Context, source storage.ReadSnapshotter, beforeNodes, beforeEdges func() error) (storage.ReadSnapshotView, error) {
+	view, err := source.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedReadSnapshot{ReadSnapshotView: view, beforeNodes: beforeNodes, beforeEdges: beforeEdges}, nil
 }
 
 // The observer parks traversal but does not change the captured source. Keep
