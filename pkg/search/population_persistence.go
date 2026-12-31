@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/security"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 const (
@@ -187,6 +188,104 @@ func (s *Service) completeSavedRecord() {
 	err = s.savedFiles.save(path, &populationRecord{Complete: true, VectorSettings: s.vectorSourcePolicy(), TextSettings: s.population.textSettings, GraphSettings: ivfHNSWGenerationSettings()})
 	s.recordLifetimeOutcome("search population record save", err)
 	savedFileStep("record completed")
+}
+
+// certifyLastSave runs at orderly shutdown after writes and search producers
+// have stopped. An index revision and matching saved digests alone do not say
+// that every durable graph write reached search. Check the actual saved
+// projection against one pinned source before replacing the certificate.
+func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
+	if s.population.saveFailed || s.population.work != nil || s.population.state.Load() != populationComplete ||
+		s.IndexRevision() != revision || s.indexMemoryBudgetConfigured() {
+		return nil
+	}
+	path := s.savedRecordPath()
+	record, exists, err := readPopulationRecord(path, s.savedFiles)
+	if isRejectedCheckpoint(err) || (!exists && err == nil) {
+		return nil
+	}
+	if err != nil || !record.Complete {
+		return err
+	}
+	textDigest := s.savedTextDigest()
+	if s.bm25Enabled.Load() && textDigest == "" {
+		return nil
+	}
+	s.mu.RLock()
+	vectors := s.vectorFileStore
+	_, vectorPath, _ := s.persistencePathsLocked()
+	noVectors := s.embeddingCountLocked() == 0
+	s.mu.RUnlock()
+	vectorDigest := ""
+	if vectors != nil {
+		vectors.mu.RLock()
+		vectorDigest = vectors.checkpointDigest
+		vectors.mu.RUnlock()
+		if vectorDigest == "" {
+			return nil
+		}
+	}
+	vectorsAbsent := s.vectorEnabled.Load() && vectors == nil && noVectors && vectorPath != "" && s.vectorStorageMode != "memory"
+	if s.vectorEnabled.Load() && vectorDigest == "" && !vectorsAbsent {
+		return nil
+	}
+	view, err := storage.OpenReadSnapshot(ctx, s.engine)
+	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer view.Close()
+	stamp, err := s.vectorSourceStamp(ctx, view)
+	if err != nil || stamp == "" {
+		return err
+	}
+	settings := s.currentSearchBuildSettings()
+	policy := s.vectorSourcePolicy()
+	if record.admits(stamp) && record.TextDigest == textDigest && record.VectorDigest == vectorDigest &&
+		record.NodeVectorsAbsent == vectorsAbsent && record.TextSettings == settings.BM25 && record.VectorSettings == policy {
+		return nil
+	}
+	if vectors != nil && !vectors.recordsItsVectors() {
+		return nil
+	}
+	equal, err := s.savedProjectionEqualsSource(ctx, view)
+	if err != nil || !equal {
+		return err
+	}
+	current, err := s.vectorSourceStamp(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if current != stamp || s.IndexRevision() != revision || s.vectorSourcePolicy() != policy {
+		return nil
+	}
+	record.SourceStamp = stamp
+	record.VectorSettings = policy
+	record.VectorDigest = vectorDigest
+	record.NodeVectorsAbsent = vectorsAbsent
+	record.TextSettings = settings.BM25
+	record.TextDigest = textDigest
+	return s.savedFiles.save(path, &record)
+}
+
+// savedProjectionEqualsSource validates both directions of equality without
+// retaining another collection of node bodies. Each matching stored hit must
+// account for one of the indexed IDs, including deletions or missed delivery.
+func (s *Service) savedProjectionEqualsSource(ctx context.Context, view storage.ReadSnapshotView) (bool, error) {
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	equal := true
+	matched := 0
+	skipped, err := iterateBuildNodes(ctx, view, func(node *storage.Node) bool {
+		equal = s.nodeIndexedAsStoredLocked(node)
+		if equal && s.nodeIndexedLocked(string(node.ID)) {
+			matched++
+		}
+		return equal
+	}, func(storage.NodeID) {})
+	return err == nil && skipped == 0 && equal && matched == len(s.nodeLabels), err
 }
 
 func vectorCheckpointMatches(store *VectorFileStore, digest string) bool {

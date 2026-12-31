@@ -81,7 +81,7 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 	if view != nil {
 		source = view
 	}
-	stamp, err := storage.ReadIndexSourceStamp(ctx, source)
+	stamp, err := storage.ReadNodeIndexSourceStamp(ctx, source, s.vectorEnabled.Load())
 	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 		return "", nil
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/orneryd/hbdb"
 )
@@ -34,6 +35,14 @@ func ReadIndexSourceStamp(ctx context.Context, view any) (string, error) {
 	return "", ErrReadSnapshotUnsupported
 }
 
+type nodeIndexStampKey struct{}
+
+// ReadNodeIndexSourceStamp identifies the node source of a saved search index.
+// It keeps the reader's existing namespace and snapshot admission rules.
+func ReadNodeIndexSourceStamp(ctx context.Context, view any, vectors bool) (string, error) {
+	return ReadIndexSourceStamp(context.WithValue(ctx, nodeIndexStampKey{}, vectors), view)
+}
+
 // IndexSourceStamp uses the existing capture owner, including its pending-write
 // cut. The digest identifies immutable physical record versions plus the durable
 // property-source identity that changes on replacement/restore. It is not a
@@ -47,6 +56,36 @@ func (b *BadgerEngine) IndexSourceStamp(ctx context.Context) (string, error) {
 	return view.(IndexSourceStampedView).IndexSourceStamp(ctx)
 }
 
+// indexSourceFamilies returns the physical reader inputs of a population.
+// A node checkpoint does not include relationships. The node iterator reads
+// bodies and embedding sidecars directly by namespaced ID, without MVCC heads
+// or entity ID dictionaries. It still reads the property bindings that decode
+// its bodies and the schema used by the projection policy.
+func indexSourceFamilies(scope string, nodeOnly, vectors bool) [][]byte {
+	if !nodeOnly {
+		return [][]byte{{prefixNode}, {prefixEdge}, {prefixEmbedding}, {prefixSchema},
+			{prefixMVCCNodeHead}, {prefixMVCCEdgeHead},
+			{prefixIDDictNodeForward}, {prefixIDDictEdgeForward}, {prefixIDDictNodeReverse}, {prefixIDDictEdgeReverse},
+			{prefixPropKeyForward}, {prefixPropKeyReverse}, {prefixMVCCMeta, prefixMVCCMetaManualSuppression}}
+	}
+	families := [][]byte{append([]byte{prefixNode}, scope...)}
+	if vectors {
+		families = append(families, append([]byte{prefixEmbedding}, scope...))
+	}
+	// A nested internal namespace may use a different schema lookup than
+	// its outer property-token namespace. Hash its schema and bindings
+	// conservatively, like a raw (unscoped) engine.
+	namespace := strings.TrimSuffix(scope, ":")
+	schema, forward, reverse := []byte{prefixSchema}, []byte{prefixPropKeyForward}, []byte{prefixPropKeyReverse}
+	if namespace != "" && !strings.ContainsRune(namespace, ':') {
+		schema = schemaKey(namespace)
+		forward = append(binary.AppendUvarint(forward, uint64(len(namespace))), namespace...)
+		reverse = append(binary.AppendUvarint(reverse, uint64(len(namespace))), namespace...)
+	}
+	suppressed := append([]byte{prefixMVCCMeta, prefixMVCCMetaManualSuppression, manualSuppressionNode}, scope...)
+	return append(families, schema, forward, reverse, suppressed)
+}
+
 func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -58,14 +97,24 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 	if s.b.decayEnabled || s.b.revealAll.Load() || s.b.HasManualSuppressions() {
 		return "", ErrReadSnapshotUnsupported
 	}
+	vectors, nodeOnly := ctx.Value(nodeIndexStampKey{}).(bool)
 	// Buffered images have not acquired immutable physical versions yet. They
 	// are still read normally by the build, but are never certified as a disk
 	// source by their process-local generation or by a write-quiet retry loop.
-	if len(s.nodesTouched) != 0 || len(s.edgesTouched) != 0 {
+	if len(s.nodesTouched) != 0 || (!nodeOnly && len(s.edgesTouched) != 0) {
 		return "", ErrReadSnapshotUnsupported
 	}
 	hash := sha256.New()
-	_, _ = hash.Write([]byte("nornic-index-source-v4\x00"))
+	if nodeOnly {
+		_, _ = hash.Write([]byte("nornic-node-index-source-v1\x00"))
+		if vectors {
+			_, _ = hash.Write([]byte{1})
+		} else {
+			_, _ = hash.Write([]byte{0})
+		}
+	} else {
+		_, _ = hash.Write([]byte("nornic-index-source-v4\x00"))
+	}
 	var prefixLength [8]byte
 	binary.LittleEndian.PutUint64(prefixLength[:], uint64(len(s.prefix)))
 	_, _ = hash.Write(prefixLength[:])
@@ -81,33 +130,12 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 		if err := identity.Value(func(value []byte) error { _, err := hash.Write(value); return err }); err != nil {
 			return err
 		}
-		// Nodes include all user properties, labels, visibility, decay and
-		// inline vectors. The separate embedding prefix includes sidecar-only
-		// updates that intentionally leave body/MVCC sequences unchanged.
-		// Schema, heads and dictionaries are reader inputs, not entity counts.
-		// Allocation counters, clean-shutdown flags and derived adjacency/label
-		// indexes are not these readers' source and are deliberately excluded.
-		prefixes := []byte{prefixNode, prefixEdge, prefixEmbedding, prefixSchema,
-			prefixMVCCNodeHead, prefixMVCCEdgeHead,
-			prefixIDDictNodeForward, prefixIDDictEdgeForward, prefixIDDictNodeReverse, prefixIDDictEdgeReverse,
-			prefixPropKeyForward, prefixPropKeyReverse}
-		// Schema policy and suppression are consulted live during population.
-		// Schema create/drop must change the proof even when its final encoded
-		// value is identical: a transient temporal rule can exclude a row.
-		// Suppression is separate from body records and is consulted live by
-		// relationship streams. Include its newest version even when deleted:
-		// otherwise suppress/unsuppress could restore identical bytes after
-		// hiding a row during acquisition. The caller must keep its original
-		// snapshot pinned through final certification so GC cannot retire that
-		// intervening tombstone. GC after release may cause a safe rebuild.
-		prefixSets := make([][]byte, 0, len(prefixes)+1)
-		for _, prefix := range prefixes {
-			prefixSets = append(prefixSets, []byte{prefix})
-		}
-		prefixSets = append(prefixSets, []byte{prefixMVCCMeta, prefixMVCCMetaManualSuppression})
+		// Schema writes and suppression tombstones retain a version even when
+		// their values return to what they were. A live decision during a
+		// pinned capture must not be certified across such an ABA round trip.
 		var encoded [16]byte
-		for _, prefix := range prefixSets {
-			history := len(prefix) == 2 || prefix[0] == prefixSchema
+		for _, prefix := range indexSourceFamilies(s.prefix, nodeOnly, vectors) {
+			history := prefix[0] == prefixMVCCMeta || prefix[0] == prefixSchema
 			opts := badgerPrefixIteratorOptions(prefix)
 			opts.AllVersions = history
 			opts.PrefetchValues = false

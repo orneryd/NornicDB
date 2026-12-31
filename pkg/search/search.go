@@ -2587,6 +2587,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if s.population.work == nil {
 		s.population.saveFailed = false // this save writes again what an earlier one could not
 	}
+	revision := s.IndexRevision()
 	for _, writer := range s.persistWriters(ftPath, vPath, hnswPath, vfs) {
 		if err := ctx.Err(); err != nil {
 			return
@@ -2597,6 +2598,9 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
 	savedFileStep("saved settings")
 	s.completeSavedRecord()
+	if s.population.closing {
+		s.recordLifetimeOutcome("search population certificate save", s.certifyLastSave(ctx, revision))
+	}
 }
 
 type persistWriter struct {
@@ -4612,13 +4616,6 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		// still admits an already-certified saved tuple without traversal.
 		w.baseline = populationRecord{SourceStamp: sourceStamp, VectorSettings: s.vectorSourcePolicy()}
 	}
-	var storageNodeCount int64
-	if n, err := s.engine.NodeCount(ctx); err == nil {
-		storageNodeCount = n
-		if n > 0 {
-			s.buildTotalNodes.Store(n)
-		}
-	}
 
 	skipIteration := false
 	restartVectorStore := false
@@ -4794,6 +4791,15 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		forceHNSWRebuild = true
 		if err := s.savedFiles.removeIVFPQBundle(s.ivfpqPersistenceBasePath(vectorPath, hnswPath)); err != nil {
 			s.recordLifetimeOutcome("IVFPQ removal", err)
+		}
+	}
+	var storageNodeCount int64
+	if !certified {
+		if n, err := s.engine.NodeCount(ctx); err == nil {
+			storageNodeCount = n
+			if n > 0 {
+				s.buildTotalNodes.Store(n)
+			}
 		}
 	}
 	vectorCount := s.EmbeddingCount()

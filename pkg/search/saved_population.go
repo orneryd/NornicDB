@@ -294,8 +294,11 @@ func (s *Service) nodeIndexedAsStoredLocked(node *storage.Node) bool {
 	if indexed && (!slices.Equal(savedLabels, labels) || savedTyped != typed || savedType != nodeType) {
 		return false
 	}
-	if !s.nodeVectorStateUnchangedLocked(node) {
+	if s.vectorEnabled.Load() && !s.nodeVectorStateUnchangedLocked(node) {
 		return false
+	}
+	if !s.bm25Enabled.Load() {
+		return true
 	}
 	text, found := s.nodeTextStateLocked(node)
 	return text.unchanged || !found && text.size == 0

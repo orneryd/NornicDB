@@ -46,15 +46,18 @@ those derived vectors; current certified populations keep the warm-load path.
 An uncertified in-process store is not current merely because it has entries.
 
 A complete, unchanged certified population can be reopened without hydrating all
-nodes. Source validation still reads source metadata; zero population scans does
-not mean constant-time startup. Source-validation costs are reported separately
-from population construction.
+nodes. It validates the durable metadata of the database's node reader, including
+embedding sidecars when vector search is enabled. Relationship indexes have their own
+population and are rebuilt from the captured relationship stream. Validating the node
+source still walks its metadata without decoding stored node bodies or vectors.
 
 Live search updates do not provide durable, complete acknowledgement of every
-committed database change. A checkpoint modified after population construction
-is therefore not granted a new certificate merely because saving succeeded, and
-the first save of changed text withdraws the one it had. This deliberately avoids
-a durable acknowledgement ledger and its normal-write bookkeeping costs.
+committed database change. A running save withdraws the old certificate before it
+publishes changed text. The final save at orderly shutdown compares changed checkpoint
+state with a pinned durable graph snapshot before issuing a new certificate. An
+undelivered update or unreadable record prevents certification, so the next startup
+still compares or rebuilds. The shutdown comparison moves this work off startup
+without adding bookkeeping to foreground writes.
 
 ## Starting after writes
 
