@@ -226,7 +226,7 @@ func (r *PackedEdgeWindow) Source(ctx context.Context, id NodeID) ([]*Edge, erro
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			edge, err := r.owner.decodeEdgeBodyWithID(r.view.txn, r.scan.namespace, row.record, row.id, compactEdgeProjection{AnyEndpoints: true, propertyScan: &r.scan})
+			edge, err := r.owner.decodeEdgeBodyWithID(r.view.txn, r.scan.namespace, row.record, row.id, compactEdgeProjection{AnyEndpoints: true, scan: &r.scan})
 			if err != nil {
 				return err
 			}
