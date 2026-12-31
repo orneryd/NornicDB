@@ -2701,6 +2701,12 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 	return failed
 }
 
+// vectorNodeTablesLocked returns the live associations without copying them.
+// The caller keeps indexMu held until it finishes using the maps.
+func (s *Service) vectorNodeTablesLocked() vectorNodeTables {
+	return vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+}
+
 // saveVectorStore saves the vectors with the associations and, when hnswPath is
 // set, the graph of the same turn of indexMu. Writers wait for the capture only,
 // not for the disk. Publish the graph through the store's saved-file writer
@@ -2708,7 +2714,7 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.mu.RLock()
-	tables := vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+	tables := s.vectorNodeTablesLocked()
 	vfs.noteNodeTables(tables, true, nil)
 	s.mu.RUnlock()
 	capture, err := vfs.captureCheckpoint(&tables)

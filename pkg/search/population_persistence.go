@@ -247,8 +247,14 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 		record.NodeVectorsAbsent == vectorsAbsent && record.TextSettings == settings.BM25 && record.VectorSettings == policy {
 		return nil
 	}
-	if vectors != nil && !vectors.recordsItsVectors() {
-		return nil
+	if vectors != nil {
+		s.indexMu.RLock()
+		tables := s.vectorNodeTablesLocked()
+		valid := vectors.recordsItsVectors(&tables)
+		s.indexMu.RUnlock()
+		if !valid {
+			return nil
+		}
 	}
 	equal, err := s.savedProjectionEqualsSource(ctx, view)
 	if err != nil || !equal {
@@ -328,14 +334,18 @@ func (v *VectorFileStore) hasNodeMetadataLocked() bool {
 // nothing else is recorded. Only then can the store be compared node by node.
 // Indexing a node again, or removing it, takes away the vectors recorded for it:
 // one recorded under another node would be lost to its own, and one recorded
-// nowhere would stay for good.
-func (v *VectorFileStore) recordsItsVectors() bool {
+// nowhere would stay for good. A loaded store owns the tables until the service
+// takes them. The live service can then supply them while holding indexMu.
+func (v *VectorFileStore) recordsItsVectors(tables *vectorNodeTables) bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	if v.tables == nil {
-		return false // it is asked of a store that was just loaded
+	if tables == nil {
+		tables = v.tables
 	}
-	nodeLabels, nodeNamedVectors, nodePropertyVectors, nodeChunkVectors := v.tables.Labels, v.tables.Named, v.tables.Properties, v.tables.Chunks
+	if tables == nil {
+		return false
+	}
+	nodeLabels, nodeNamedVectors, nodePropertyVectors, nodeChunkVectors := tables.Labels, tables.Named, tables.Properties, tables.Chunks
 	recorded := 0
 	for _, keys := range nodeNamedVectors {
 		recorded += len(keys)

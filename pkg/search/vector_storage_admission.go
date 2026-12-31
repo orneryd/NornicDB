@@ -105,7 +105,7 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		admitted := compare && store.recordsItsVectors()
+		admitted := compare && store.recordsItsVectors(nil)
 		if !admitted {
 			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
 		}
