@@ -9,13 +9,6 @@
         "call context.Background (+26 in github.com/orneryd/nornicdb/pkg/lifecycle.Run)"
       ]
     },
-    "(*github.com/orneryd/nornicdb/pkg/storage.managedBadgerDB).updateMetadata": {
-      "Reason": "ID counter persistence after the commit point: a request cancellation must not cut it short, and no request context is replaced.",
-      "Approver": "Nornic2 ruling (31 October 2026)",
-      "Occurrences": [
-        "call context.Background (+1 in (*github.com/orneryd/nornicdb/pkg/storage.managedBadgerDB).updateMetadata)"
-      ]
-    },
     "github.com/orneryd/nornicdb/pkg/cypher.redactGrammarAccepts": {
       "Reason": "defensive log/error redaction must always complete; making it cancellable could leak unredacted literals.",
       "Approver": "orneryd (2 November 2026)",
