@@ -86,6 +86,34 @@ func indexSourceFamilies(scope string, nodeOnly, vectors bool) [][]byte {
 	return append(families, schema, forward, reverse, suppressed)
 }
 
+// nodeIndexSchemaSource keeps the durable declarations read by the node
+// projection. Registering a label or relationship type can rewrite the same
+// schema record without changing either declaration. Live projections also
+// bracket their acquisition with ReadSchemaRevision to detect a round trip.
+func nodeIndexSchemaSource(data []byte, vectors bool) ([]byte, error) {
+	var def SchemaDefinition
+	if err := DecodeSchemaDefinition(data, &def); err != nil {
+		return nil, ErrReadSnapshotUnsupported
+	}
+	source := SchemaDefinition{Version: def.Version}
+	for _, c := range def.Constraints {
+		if c.Type == ConstraintTemporal && defaultConstraintEntityType(c.EntityType) == ConstraintEntityNode {
+			source.Constraints = append(source.Constraints, c)
+		}
+	}
+	if vectors {
+		for _, index := range def.VectorIndexes {
+			if defaultConstraintEntityType(index.EntityType) == ConstraintEntityNode {
+				source.VectorIndexes = append(source.VectorIndexes, index)
+			}
+		}
+	}
+	if len(source.Constraints) == 0 && len(source.VectorIndexes) == 0 {
+		return nil, nil
+	}
+	return EncodeSchemaDefinition(&source)
+}
+
 func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -106,7 +134,7 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 	}
 	hash := sha256.New()
 	if nodeOnly {
-		_, _ = hash.Write([]byte("nornic-node-index-source-v1\x00"))
+		_, _ = hash.Write([]byte("nornic-node-index-source-v2\x00"))
 		if vectors {
 			_, _ = hash.Write([]byte{1})
 		} else {
@@ -130,12 +158,15 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 		if err := identity.Value(func(value []byte) error { _, err := hash.Write(value); return err }); err != nil {
 			return err
 		}
-		// Schema writes and suppression tombstones retain a version even when
-		// their values return to what they were. A live decision during a
-		// pinned capture must not be certified across such an ABA round trip.
+		// Scope-specific schema revisions can bracket acquisition for an
+		// ordinary tenant. Raw or nested views can consult more than one
+		// schema, so keep their versioned schema proof as well as suppression
+		// tombstones to detect an intervening policy change.
+		singleSchema := s.prefix != "" && !strings.ContainsRune(strings.TrimSuffix(s.prefix, ":"), ':')
 		var encoded [16]byte
 		for _, prefix := range indexSourceFamilies(s.prefix, nodeOnly, vectors) {
-			history := prefix[0] == prefixMVCCMeta || prefix[0] == prefixSchema
+			nodeSchema := nodeOnly && singleSchema && prefix[0] == prefixSchema
+			history := prefix[0] == prefixMVCCMeta || (prefix[0] == prefixSchema && !nodeSchema)
 			opts := badgerPrefixIteratorOptions(prefix)
 			opts.AllVersions = history
 			opts.PrefetchValues = false
@@ -164,6 +195,13 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 					// scope does not imply reader neutrality, and a harmless
 					// re-persistence of identical bindings is not a change.
 					err := item.Value(func(value []byte) error {
+						if nodeSchema {
+							var err error
+							value, err = nodeIndexSchemaSource(value, vectors)
+							if err != nil || value == nil {
+								return err
+							}
+						}
 						binary.LittleEndian.PutUint64(encoded[8:], uint64(len(value)))
 						_, _ = hash.Write(encoded[:])
 						_, _ = hash.Write(key)

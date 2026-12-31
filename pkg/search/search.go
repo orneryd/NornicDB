@@ -4609,7 +4609,11 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	// shared with first live use. Integrity is not database source equality.
 	var sourceStamp string
 	if fulltextPath != "" || vectorPath != "" || hnswPath != "" {
-		var err error
+		schemaRevision, err := storage.ReadSchemaRevision(s.engine)
+		if err != nil {
+			return err
+		}
+		s.population.work.schemaRevision = schemaRevision
 		sourceStamp, err = s.vectorSourceStamp(ctx, snapshot)
 		if err != nil {
 			return err

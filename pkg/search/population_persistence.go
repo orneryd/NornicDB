@@ -90,6 +90,7 @@ type populationArtifacts struct {
 	compared           bool // the files were compared: they stay fit for the next start
 	previous           populationRecord
 	baseline           populationRecord
+	schemaRevision     uint64
 	certificate        populationRecord
 }
 
@@ -232,6 +233,10 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 	if s.vectorEnabled.Load() && vectorDigest == "" && !vectorsAbsent {
 		return nil
 	}
+	schemaRevision, err := storage.ReadSchemaRevision(s.engine)
+	if err != nil {
+		return err
+	}
 	view, err := storage.OpenReadSnapshot(ctx, s.engine)
 	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 		return nil
@@ -267,7 +272,11 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 	if err != nil {
 		return err
 	}
-	if current != stamp || s.IndexRevision() != revision || s.vectorSourcePolicy() != policy {
+	schemaNow, err := storage.ReadSchemaRevision(s.engine)
+	if err != nil {
+		return err
+	}
+	if current != stamp || s.IndexRevision() != revision || schemaNow != schemaRevision || s.vectorSourcePolicy() != policy {
 		return nil
 	}
 	record.SourceStamp = stamp
@@ -396,7 +405,11 @@ func (s *Service) bindPopulationSource(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if current != w.baseline.SourceStamp || s.vectorSourcePolicy() != w.baseline.VectorSettings {
+	schemaRevision, err := storage.ReadSchemaRevision(s.engine)
+	if err != nil {
+		return err
+	}
+	if current != w.baseline.SourceStamp || schemaRevision != w.schemaRevision || s.vectorSourcePolicy() != w.baseline.VectorSettings {
 		return nil
 	}
 	w.certificate = w.baseline
