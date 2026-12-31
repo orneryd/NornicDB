@@ -2544,7 +2544,7 @@ func (s *Service) persistBaseIndexes() error {
 		return nil
 	}
 	var persistErr error
-	if ftPath != "" && s.bm25Enabled.Load() {
+	if ftPath != "" {
 		if err := s.saveFulltext(ftPath, s.fulltextRebuilt.Load(), s.fulltext().SaveNoCopy); err != nil {
 			persistErr = fmt.Errorf("save BM25 index: %w", err)
 		}
@@ -2649,7 +2649,7 @@ func (s *Service) persistWriters(fulltextPath, vectorPath, hnswPath string, vfs 
 func (s *Service) persistBM25Background(fulltextPath string) {
 	// BM25: skip full rewrite during BuildIndexes checkpoints (avoids rewriting a multi-GB file every 50k nodes).
 	// Vector store is append-only (.vec); we only rewrite small .meta at checkpoint. BM25 is written once at end of build.
-	if fulltextPath == "" || !s.bm25Enabled.Load() || s.buildInProgress.Load() {
+	if fulltextPath == "" || s.buildInProgress.Load() {
 		return
 	}
 	s.recordSaveOutcome("BM25 save", s.saveFulltext(fulltextPath, false, s.fulltext().Save))
