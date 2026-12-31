@@ -4168,12 +4168,6 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		s.removeEdgeLocked(edgeIDStr)
 		return nil
 	}
-	if s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
-		if err := s.ensureVectorFileStore(); err != nil {
-			return err
-		}
-	}
-
 	dim := s.VectorIndexDimensions()
 	if dim <= 0 {
 		return nil
@@ -4188,6 +4182,13 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		copied := make([]float32, len(vec))
 		copy(copied, vec)
 		indexed[key] = copied
+	}
+	// A relationship with no indexable vectors must not create an empty node
+	// tuple and thereby choose a dimension before the first vector arrives.
+	if len(indexed) != 0 && s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
+		if err := s.ensureVectorFileStore(); err != nil {
+			return err
+		}
 	}
 	capacityUsage, err := s.checkEdgeIndexCapacityLocked(edge, indexed)
 	var refused error
