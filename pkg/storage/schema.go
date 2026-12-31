@@ -720,6 +720,11 @@ type CompositeIndex struct {
 	// Membership offsets into the large fullIndex and prefixIndex postings.
 	sharedFull, sharedPrefixes map[string]*postingPositions
 
+	// A single bounded ordered group is created on demand and maintained
+	// alongside its equality postings.
+	compositeOrder         *compositeOrderGroup
+	buildingCompositeOrder bool
+
 	mu contextRWMutex
 }
 

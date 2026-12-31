@@ -429,6 +429,7 @@ type BadgerEngine struct {
 
 	retentionPolicy           RetentionPolicy
 	activeMVCCSnapshotReaders atomic.Int64
+	compositeOrderBytes       atomic.Int64
 	mvccPruneMu               trackedRWMutex
 	mvccFloorKeysMu           sync.RWMutex
 	mvccFloorKeys             map[[9]byte]struct{}

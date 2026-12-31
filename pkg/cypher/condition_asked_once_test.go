@@ -625,8 +625,8 @@ func TestRestartedReadIsCountedOnce(t *testing.T) {
 	}
 }
 
-// Only an askedCondition says that a failure is the condition's, and four places ask one. A
-// fifth has to be entered here with its reason: what it sets apart is not reported.
+// Only an askedCondition says that a failure is the condition's. Each caller
+// belongs here with the reason its failure has to be tracked separately.
 func TestWhoseFailureItIs(t *testing.T) {
 	packages, err := parser.ParseDir(token.NewFileSet(), ".", func(file fs.FileInfo) bool { return !strings.HasSuffix(file.Name(), "_test.go") }, 0)
 	require.NoError(t, err)
@@ -643,6 +643,9 @@ func TestWhoseFailureItIs(t *testing.T) {
 					if called, ok := part.Fun.(*ast.Ident); ok && called.Name == "askCondition" {
 						found[function.Name.Name+" asks"] = true
 					}
+					if called, ok := part.Fun.(*ast.SelectorExpr); ok && called.Sel.Name == "askCompositePageCondition" {
+						found[function.Name.Name+" asks through composite page"] = true
+					}
 				case *ast.AssignStmt:
 					for _, target := range part.Lhs {
 						if field, ok := target.(*ast.SelectorExpr); ok && (field.Sel.Name == "conditionFailure" || field.Sel.Name == "alone") {
@@ -655,11 +658,14 @@ func TestWhoseFailureItIs(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
-		"answered writes conditionFailure",       // the one writer
-		"collectIndexedOrderWindow asks",         // the ordered read of nodes
-		"filterPathsByWhere asks",                // the WHERE of a path
-		"refuses writes alone",                   // a start node alone
-		"tryExecuteTraversalSeedOrderLimit asks", // the ordered walk from the end
+		"answered writes conditionFailure",                          // the one writer
+		"askCompositePageCondition asks",                            // the residual WHERE of a speculative composite page
+		"collectCachedCompositePage asks through composite page",    // the maintained order
+		"collectCompositeProjectedPage asks through composite page", // the bounded sort
+		"collectIndexedOrderWindow asks",                            // the ordered read of nodes
+		"filterPathsByWhere asks",                                   // the WHERE of a path
+		"refuses writes alone",                                      // a start node alone
+		"tryExecuteTraversalSeedOrderLimit asks",                    // the ordered walk from the end
 	}, sortedKeys(found))
 }
 
