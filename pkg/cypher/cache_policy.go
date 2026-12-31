@@ -84,7 +84,7 @@ func (info *QueryInfo) deterministicExecution(ctx context.Context, text string) 
 		}
 		info.cachePolicy.Store(policy)
 	}
-	return policy.allows(ctx, newExecutionBindings(ctx), 0)
+	return policy.allows(ctx, newExecutionBindings(ctx), 0) && !policy.embedsContent(ctx)
 }
 
 func isCacheableReadQuery(cypher string) bool {

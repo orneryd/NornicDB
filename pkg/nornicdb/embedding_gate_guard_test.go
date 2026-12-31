@@ -17,11 +17,11 @@ import (
 // Automatic embedding does not belong here. It has only an embed.Background.
 var embeddingRequests = map[string]string{
 	"pkg/nornicdb.embedQueryChunksWithEmbedder": "a question of a search",
-	"pkg/cypher.embedQueryChunked":              "a question of a search",
+	"pkg/cypher.embedText":                      "a question of a search, a statement that asks for a vector or WITH EMBEDDING",
+	"pkg/cypher.embedContentParts":              "the same with content parts, of a search or a statement",
 	"pkg/cypher.runRetrieval":                   "a question of a search",
 	"pkg/mcp.handleDiscover":                    "a question of a search",
 	"pkg/heimdall.Discover":                     "a question of a search",
-	"pkg/cypher.applyInlineEmbeddingMutations":  "a statement WITH EMBEDDING",
 	"pkg/server.initEmbedderWithRetry":          "a check that the provider answers",
 }
 
@@ -45,7 +45,7 @@ func TestNobodySendsPastTheQuestion(t *testing.T) {
 			return true
 		})
 	}
-	require.Len(t, methods, 8)
+	require.Len(t, methods, 9)
 
 	requests := map[string]bool{}
 	sendsPast := func(name string, files []*ast.File) (past []string) {

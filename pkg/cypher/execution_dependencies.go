@@ -22,6 +22,9 @@ type ProcedureResultCache struct {
 	RetrievalRequest bool
 	Continuation     bool
 	CypherInputs     []ProcedureCypherInput
+	// ContentArgument is the one-based argument that can be a list of content parts, zero
+	// for none. The answer of such a call is not kept.
+	ContentArgument int
 }
 
 type functionCacheVolatility uint8
@@ -52,9 +55,9 @@ var builtinProcedureResultCache = map[string]ProcedureResultCache{
 	"db.schema.visualization":              {Deterministic: true},
 	"nornicdb.version":                     {Deterministic: true},
 	"db.rerank":                            {Deterministic: true},
-	"db.index.vector.embed":                {Deterministic: true},
-	"db.index.vector.queryNodes":           {Deterministic: true},
-	"db.index.vector.queryRelationships":   {Deterministic: true},
+	"db.index.vector.embed":                {Deterministic: true, ContentArgument: 1},
+	"db.index.vector.queryNodes":           {Deterministic: true, ContentArgument: 3},
+	"db.index.vector.queryRelationships":   {Deterministic: true, ContentArgument: 3},
 	"db.index.fulltext.queryNodes":         {Deterministic: true},
 	"db.index.fulltext.queryRelationships": {Deterministic: true},
 	"db.retrieve":                          {RetrievalRequest: true, Continuation: true, CypherInputs: []ProcedureCypherInput{{Argument: 0, Field: "where"}}},

@@ -119,6 +119,8 @@ YIELD node, score
 RETURN node, score
 ```
 
+With a multimodal model, `embed` and the third argument of the vector queries also take a list of text and image parts: see [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+
 Requires `NORNICDB_EMBEDDING_ENABLED=true`. See the `nornicdb-managed-embeddings` skill.
 
 ## Full-text (BM25) indexes

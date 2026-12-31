@@ -787,7 +787,7 @@ func TestVectorSearchQueryModes(t *testing.T) {
 			map[string]interface{}{"queryVector": 123}) // Invalid: not a vector
 		require.Error(t, err, "Should error when parameter has invalid type")
 		// The actual value has no parameter name: the diagnostic names its type.
-		assert.Contains(t, err.Error(), "db.index.vector.queryNodes: argument query must be []float32, []float64, []interface{}, or string, not Integer")
+		assert.Contains(t, err.Error(), "db.index.vector.queryNodes: argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 		assert.NotContains(t, err.Error(), "parameter $")
 	})
 

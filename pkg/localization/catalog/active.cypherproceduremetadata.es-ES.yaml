@@ -37,7 +37,7 @@
 - id: cypherproceduremetadata.db_index_vector_drop
   other: "Elimina un índice vectorial"
 - id: cypherproceduremetadata.db_index_vector_embed
-  other: "Genera el embedding del texto con el generador configurado"
+  other: "Genera el embedding de un texto, o de una lista de partes de texto e imagen, con el generador configurado"
 - id: cypherproceduremetadata.db_index_vector_querynodes
   other: "Realiza una búsqueda vectorial en nodos"
 - id: cypherproceduremetadata.db_index_vector_queryrelationships

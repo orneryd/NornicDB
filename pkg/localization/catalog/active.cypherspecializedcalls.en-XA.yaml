@@ -28,6 +28,12 @@
   other: "[!! db.index.vector.embed requires non-empty text !!]"
 - id: cypherspecializedcalls.vector_embed_failed
   other: "[!! failed to embed query: {{.Cause}} !!]"
+- id: cypherspecializedcalls.vector_embed_content_unsupported
+  other: "[!! the embedding model '{{.Model}}' of this database takes text only; a list of content parts needs a multimodal model !!]"
+- id: cypherspecializedcalls.vector_embed_input_type_unknown
+  other: "[!! db.index.vector.embed: unknown inputType '{{.InputType}}', use 'query' or 'document' !!]"
+- id: cypherspecializedcalls.vector_embed_option_unknown
+  other: "[!! db.index.vector.embed: unknown option '{{.Option}}', the only option is inputType !!]"
 - id: cypherspecializedcalls.vector_procedure_not_found
   other: "[!! vector query procedure not found !!]"
 - id: cypherspecializedcalls.vector_parameters_missing

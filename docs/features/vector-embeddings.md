@@ -353,6 +353,104 @@ if err != nil {
 results, err := db.HybridSearch(ctx, "", embedding, nil, 10)
 ```
 
+### Embed on Request in Cypher
+
+`db.index.vector.embed` returns one vector and stores nothing. It uses the embedding
+settings of the database the statement runs in, and needs read access only:
+
+```cypher
+CALL db.index.vector.embed('red teapot') YIELD embedding RETURN embedding
+```
+
+**What the vector is for.** Some models embed a question and the document that answers it
+differently. The vector is made for a question unless you say otherwise:
+
+```cypher
+CALL db.index.vector.embed('A red teapot of glazed clay', {inputType: 'document'}) YIELD embedding
+RETURN embedding
+```
+
+`inputType` is `'query'` (the default) or `'document'`; any other option or value is an
+error. Every provider accepts it. With one that makes no difference between the two
+(Ollama, OpenAI, OrcaRouter and local GGUF models) both give the same vector. For a
+provider that cuts documents itself, the text is one document with one piece, as in a write
+`WITH EMBEDDING`. A long text is cut and its vectors are averaged, for both input types.
+
+### Pictures and Other Content Parts
+
+With a [multimodal model](../advanced/embeddings/voyage-ai.md#multimodal-documents-and-text-queries)
+the same argument also takes a list of content parts, in the order in which the model
+shall read them. One list gives one vector:
+
+| Part | Content |
+| --- | --- |
+| `{type: 'text', text: …}` | a text that is not blank |
+| `{type: 'image_base64', image_base64: …}` | a data URI, `data:image/png;base64,…`; PNG, JPEG, WEBP or GIF, up to 20 MB decoded |
+| `{type: 'image_url', image_url: …}` | an `http` or `https` address, which the provider reads and NornicDB does not |
+
+A list has at most 32,000 parts, and the request to the provider at most 30 MB. That is about
+22 MB of pictures, and less where JSON needs several bytes for a character of a text. A
+longer request is refused before anything is sent. The limits are NornicDB's own and hold for a
+call; the model's limit in tokens is often reached earlier. A stored node has no limit for all
+its parts together.
+
+A STRING is always embedded as a text, also when it holds the JSON of such a list, as
+`_embedding_content` of a node can: the vector then says nothing of the picture. Pass the list
+itself.
+
+One list holds pictures of one of the two kinds only. These are the parts that the property
+[`_embedding_content`](../advanced/embeddings/voyage-ai.md#multimodal-documents-and-text-queries)
+of a stored node takes. The embedding worker makes the same vector of them as a call with
+`{inputType: 'document'}`. Two things are for a stored node only: it has no limit for the whole
+list, and a value that is not a STRING, such as a date, is taken as the text it has in JSON.
+
+Search with a picture. The third argument of `db.index.vector.queryNodes` and
+`db.index.vector.queryRelationships` takes the parts directly, always as a question:
+
+```cypher
+// $picture: [{type: 'image_base64', image_base64: 'data:image/jpeg;base64,…'}]
+CALL db.index.vector.queryNodes('product_pictures', 10, $picture) YIELD node, score
+RETURN node.name, score
+```
+
+or with the vector, for example to use it twice:
+
+```cypher
+CALL db.index.vector.embed($picture) YIELD embedding
+CALL db.index.vector.queryRelationships('catalogue_pictures', 10, embedding) YIELD relationship, score
+RETURN relationship.page, score
+```
+
+Store the vector of a picture that stays where it is:
+
+```cypher
+MATCH (p:Product {name: 'teapot'})
+CALL db.index.vector.embed([{type: 'text', text: p.name},
+                            {type: 'image_url', image_url: 'https://example.com/teapot.jpg'}],
+                           {inputType: 'document'}) YIELD embedding
+CALL db.create.setNodeVectorProperty(p, 'picture', embedding)
+RETURN p.name
+```
+
+`db.create.setRelationshipVectorProperty` does the same for a relationship.
+
+- **A picture is not stored.** It is not in a log, a trace or the audit log. If a provider
+  repeats it in an error in the spelling in which it was sent, it is taken out, and pieces of
+  fewer than 8 characters of its data can stay. The answer of a call with content parts is not
+  cached: the same call again is a new request to the provider. An answer for a text is cached
+  as before.
+- **Pass a picture as a parameter**, not inside the text of the statement. Logs leave texts in
+  a statement out as well, but the server keeps the statement itself in memory.
+- **A model for texts only** refuses a list before anything is sent.
+- **Size of a request.** An HTTP request holds 10 MB at most, which is a picture of about
+  7.5 MB; a larger one is answered with `400` and "invalid request body". Bolt takes
+  pictures up to the 20 MB above. Over WebSocket one message holds 64 KB at most by default,
+  so the client has to split the request, as Bolt allows.
+- A call from Cypher is not held back by a
+  [pause of automatic embedding](#pause-and-resume-automatic-embedding).
+- `db.retrieve` and the other searches that also rank by words, and writes `WITH EMBEDDING`,
+  take texts only.
+
 ### Pre-computed Embeddings
 
 ```go

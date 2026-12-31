@@ -82,6 +82,8 @@ func providersHanded(files []*ast.File) (handed []string) {
 					handed = append(handed, "call gets "+nameOf(used.Args[1]))
 				case name == "embedDocumentPropertyBatchFallback":
 					handed = append(handed, name+" gets "+nameOf(used.Args[5]))
+				case name == "forwardContent": // it hands nothing back to the wrapper
+					handed = append(handed, name+" gets "+nameOf(used.Args[1]))
 				case strings.HasPrefix(name, "forward"):
 					wrapper := nameOf(used.Args[2])
 					if function.Recv != nil && wrapper == function.Recv.List[0].Names[0].Name {
@@ -212,7 +214,7 @@ func TestEveryRequestIsSentWhereItIsAsked(t *testing.T) {
 			})
 		}
 	}
-	require.Len(t, methods, 8)
+	require.Len(t, methods, 9)
 	var past []string
 	for _, files := range sources {
 		past = append(past, requestsPast(files, methods)...)
@@ -234,6 +236,7 @@ func TestEveryRequestIsSentWhereItIsAsked(t *testing.T) {
 		"call gets b.provider", "call gets c.base", "call gets inner", "call gets t.inner",
 		"embedDocumentPropertyBatchFallback gets wrapper",
 		"forward gets c.base and its caller", "forward gets t.inner and its caller",
+		"forwardContent gets c.base", "forwardContent gets t.inner",
 	}, slices.Compact(meant))
 
 	// What it must find, whatever is asked before or beside it.

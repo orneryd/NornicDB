@@ -929,7 +929,7 @@ func TestCypherHelpers_CallCompatRelationshipQueries(t *testing.T) {
 
 	// Vector relationship query: unsupported parameter type.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $q)", map[string]interface{}{"q": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -1861,7 +1861,7 @@ func TestCypherHelpers_VectorParsingAndQueryBranches(t *testing.T) {
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('doc_idx', 2, $query)", map[string]interface{}{"query": []interface{}{1, "x"}})
 	require.ErrorContains(t, err, "argument query must be numeric coordinates, not String")
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('doc_idx', 2, 123)", map[string]interface{}{"bad": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -1903,7 +1903,7 @@ func TestCypherHelpers_VectorAndFulltextRelationshipQueryBranches(t *testing.T) 
 
 	// A parameter of another type is the query argument's own error.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $query)", map[string]interface{}{"query": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 
 	// A non-numeric element is named by its type, not as an unnamed parameter.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $query)", map[string]interface{}{"query": []interface{}{1, "x"}})
@@ -1911,7 +1911,7 @@ func TestCypherHelpers_VectorAndFulltextRelationshipQueryBranches(t *testing.T) 
 
 	// A literal third argument of an unsupported type names its type too.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, 123)", nil)
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -1997,7 +1997,7 @@ func TestCypherHelpers_VectorRelationshipQuery_AdditionalBranches(t *testing.T) 
 	// the statement also supplied parameters.
 	for _, params := range []map[string]interface{}{nil, {"q": []float32{1, 0}}} {
 		_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx_dot', 5, 123)", params)
-		require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+		require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 		require.NotContains(t, err.Error(), "parameter $")
 	}
 

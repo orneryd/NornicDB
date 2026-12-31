@@ -186,25 +186,25 @@ func TestVectorQueryInputArgumentDiagnostics(t *testing.T) {
 		{
 			name:  "integer literal",
 			value: "123",
-			want:  "argument query must be []float32, []float64, []interface{}, or string, not Integer",
+			want:  "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER",
 		},
 		{
 			name:   "boolean parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": true},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Boolean",
+			want:   "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN",
 		},
 		{
 			name:   "map parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": map[string]interface{}{"embedding": []float32{1, 0}}},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Map",
+			want:   "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not MAP",
 		},
 		{
 			name:   "null parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": nil},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Null",
+			want:   "argument query is null",
 		},
 		{
 			name:   "text in a coordinate list",

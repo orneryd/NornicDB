@@ -192,6 +192,28 @@ type statementEmbedders struct {
 	published *queryEmbedderState
 	mu        sync.Mutex
 	states    map[string]*queryEmbedderState
+	unkept    bool // the statement embedded content parts
+}
+
+// doNotKeepResult keeps the statement's answer out of the result cache, because it has
+// embedded content parts. The cache's key holds the parameters, so it would hold an image
+// that somebody only searches with.
+func doNotKeepResult(ctx context.Context) {
+	if statement, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok && statement.embedders != nil {
+		statement.embedders.mu.Lock()
+		defer statement.embedders.mu.Unlock()
+		statement.embedders.unkept = true
+	}
+}
+
+// keepsResult reports whether the result cache may keep the statement's answer.
+func (s *statementEmbedders) keepsResult() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.unkept
 }
 
 func (s *statementEmbedders) get(database string) *queryEmbedderState {

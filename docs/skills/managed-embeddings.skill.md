@@ -143,6 +143,12 @@ YIELD node, score
 RETURN node.title, score
 ```
 
+The vector is made for a question; `{inputType: 'document'}` as the second argument makes it for a document. With a multimodal model the first argument can also be a list of text and image parts, and so can the third argument of `db.index.vector.queryNodes` / `queryRelationships`. Pass pictures as parameters. See [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+
+```cypher
+CALL db.index.vector.embed($parts, {inputType: 'document'}) YIELD embedding
+```
+
 ## Setting client-managed vectors
 
 For pre-computed embeddings (e.g. from a different model), use the Neo4j-compatible procedure to write into `NamedEmbeddings`:

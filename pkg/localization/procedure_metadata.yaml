@@ -80,8 +80,8 @@
   }
 - {
     name: db.index.vector.embed,
-    en: "Embeds text using configured embedder",
-    es: "Genera el embedding del texto con el generador configurado",
+    en: "Embeds a text, or a list of text and image parts, with the configured embedder",
+    es: "Genera el embedding de un texto, o de una lista de partes de texto e imagen, con el generador configurado",
   }
 - {
     name: db.index.vector.queryNodes,
