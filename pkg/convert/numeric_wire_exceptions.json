@@ -492,8 +492,8 @@
     "sha256": "44bf3b3ca702aa124f25ab67782c0b897d31b1a840be4220fa49442b9574075f"
   },
   "testing/benchmarks/northwind_power/main.go:main": {
-    "reason": "Serializes the benchmark Report to a local JSON result file, including timing/count statistics and bounded query samples; it does not encode a database response or persist graph properties. Reviewed change passes the existing seed relationship total to the shared exact population verifier; the JSON encoding and report schema are unchanged.",
-    "sha256": "3f83c70cd4ba7295c4d4f25b8d5d69464186c51e9dc62d0714aac006d65d019b"
+    "reason": "Serializes the benchmark Report to a local JSON result file. The report includes separate preparation, index readiness, and acknowledged write timings. The existing JSON writer remains scoped to this local benchmark output.",
+    "sha256": "e72435d0433cfbc0c1a2a66f6f5e5e6e7d3db712e43511b718c0464f9bcb64fd"
   },
   "testing/cypher/differential/corpus.go:LoadIssues": {
     "reason": "Test/reference harness fixtures and comparison metadata, not runtime graph property transport.",

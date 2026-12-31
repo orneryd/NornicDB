@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,18 +12,18 @@ import (
 
 func main() {
 	const engineModule = "github.com/orneryd/hbdb"
-	out, err := exec.Command("go", "mod", "download", "-json", engineModule).Output()
+	if output, err := exec.Command("go", "mod", "download", engineModule).CombinedOutput(); err != nil {
+		panic(fmt.Errorf("download HBDB: %w: %s", err, output))
+	}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", engineModule).Output()
 	if err != nil {
 		panic(err)
 	}
-	var module struct{ Dir string }
-	if err := json.Unmarshal(out, &module); err != nil {
-		panic(err)
-	}
-	if module.Dir == "" {
+	moduleDirName := strings.TrimSpace(string(out))
+	if moduleDirName == "" {
 		panic("Go did not report the installed HBDB source directory")
 	}
-	srcPath := filepath.Join(module.Dir, "iterator.go")
+	srcPath := filepath.Join(moduleDirName, "iterator.go")
 	src, err := os.ReadFile(srcPath)
 	if err != nil {
 		panic(err)
