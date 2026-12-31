@@ -67,9 +67,12 @@ type populationRecord struct {
 	SourceStamp    string
 	VectorSettings string
 	VectorDigest   string
-	TextDigest     string
-	TextSettings   string
-	GraphSettings  string
+	// An empty population may have no vector tuple at all. Recording that
+	// state avoids constructing one with an arbitrary dimension just to save it.
+	NodeVectorsAbsent bool
+	TextDigest        string
+	TextSettings      string
+	GraphSettings     string
 }
 
 // admits is the sole database-source equality decision for saved populations.
@@ -141,6 +144,7 @@ func (s *Service) withdrawSourceStamp() error {
 		return err
 	}
 	record.SourceStamp, record.VectorDigest, record.TextDigest = "", "", ""
+	record.NodeVectorsAbsent = false
 	return s.savedFiles.save(path, &record)
 }
 
@@ -527,6 +531,10 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 				vfs.mu.RLock()
 				w.certificate.VectorDigest = vfs.checkpointDigest
 				vfs.mu.RUnlock()
+				w.certificate.NodeVectorsAbsent = false
+			} else {
+				w.certificate.NodeVectorsAbsent = s.vectorEnabled.Load() && w.canonical[1] != "" &&
+					s.vectorStorageMode != "memory" && s.embeddingCountLocked() == 0
 			}
 			s.mu.RUnlock()
 			s.indexMu.RUnlock()
