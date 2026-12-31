@@ -77,6 +77,7 @@ func (opts StreamNodesOptions) keepsResidentNode(node *Node) bool {
 	for name, required := range opts.PropertyStringEquals {
 		if value, stored := node.Properties[name]; stored {
 			if text, isString := value.(string); !isString || text != required {
+				opts.observeResidentRejection(node)
 				return false
 			}
 		}
@@ -93,12 +94,16 @@ func (opts StreamNodesOptions) keepsResidentNode(node *Node) bool {
 		return false
 	}
 	if opts.PropertyFilter != nil && !opts.PropertyFilter(properties) {
-		if observe := opts.ObservePredicateRejection; observe != nil {
-			observe(node.Labels)
-		}
+		opts.observeResidentRejection(node)
 		return false
 	}
 	return true
+}
+
+func (opts StreamNodesOptions) observeResidentRejection(node *Node) {
+	if observe := opts.ObservePredicateRejection; observe != nil {
+		observe(node.Labels)
+	}
 }
 
 func (opts StreamNodesOptions) copyResidentNode(node *Node) *Node {

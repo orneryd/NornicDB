@@ -884,8 +884,9 @@ type StreamNodesOptions struct {
 	// property predicate. Delivery and failures remain in candidate order.
 	ParallelPropertyFilter bool
 	// ObservePredicateRejection reports a candidate read and rejected by
-	// PropertyFilter. The labels are borrowed and read-only. The callback must
-	// support concurrency when ParallelPropertyFilter is enabled.
+	// PropertyFilter or PropertyStringEquals. The labels are borrowed and
+	// read-only. The callback must support concurrency when
+	// ParallelPropertyFilter is enabled.
 	ObservePredicateRejection func(labels []string)
 	// LabelPropertyFilter is a policy-aware predicate over labels and
 	// selected properties. Both inputs are borrowed until the call returns.

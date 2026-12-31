@@ -327,6 +327,9 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		return nil, err
 	}
 	if !kept {
+		if d.rejected != nil {
+			d.observeStoredRejection(envelope.metadata, nil)
+		}
 		return nil, nil
 	}
 	var node *Node
@@ -341,16 +344,7 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 	}
 	if d.filter != nil && !d.filter(d.scratch) {
 		if d.rejected != nil {
-			if node != nil {
-				d.rejected(node.Labels)
-			} else {
-				var observed storedNodeLabels
-				// Read only the observer's labels. The scan does not
-				// consume other metadata of an already rejected body.
-				if err := decodeValue(envelope.metadata, &observed); err == nil {
-					d.rejected(observed.Labels)
-				}
-			}
+			d.observeStoredRejection(envelope.metadata, node)
 		}
 		return nil, nil
 	}
@@ -378,6 +372,19 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		return d.b.loadNodeEmbeddingState(embeddingRecordReader{txn: d.txn}, node, NodeID(key[1:]), d.hydration == nodeItemFullEmbeddings)
 	}
 	return node, nil
+}
+
+func (d *projectedNodeDecoder) observeStoredRejection(metadata []byte, node *Node) {
+	if node != nil {
+		d.rejected(node.Labels)
+		return
+	}
+	// Read only the labels. The scan does not consume other metadata of an
+	// already rejected body.
+	var observed storedNodeLabels
+	if err := decodeValue(metadata, &observed); err == nil {
+		d.rejected(observed.Labels)
+	}
 }
 
 // decodeProperties reads the tokenized property list (count, then per property
