@@ -3,12 +3,13 @@ package storage
 import (
 	"cmp"
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/internal/idorder"
 )
 
@@ -26,6 +27,9 @@ type NodeSelection struct {
 	// every property, an empty one for none; identity, labels and timestamps
 	// are always there. Presence leaves it unused.
 	Properties []string
+	// EstimatedPopulation is the expected scope of a read split into selections.
+	// It only guides cache admission. A zero estimate uses the selection's size.
+	EstimatedPopulation int
 	// Seen remembers, for reads of Presence, the nodes found under Numbers, one
 	// number for each of IDs. Storage is asked only about the nodes it does not
 	// know, or that were written since they were seen or since the read's view.
@@ -64,6 +68,36 @@ var (
 	_ NodeSelectionReader = (*badgerReadSnapshot)(nil)
 	_ NodeSelectionReader = (*namespacedEntityReadSnapshot)(nil)
 )
+
+// SupportsQueryNodeSelection reports whether a native selection preserves
+// this engine's query visibility. Transparent wrappers opt in by returning
+// themselves from QueryNodeSelectionOwner when they forward selections
+// without introducing another visibility decision.
+func SupportsQueryNodeSelection(engine Engine) bool {
+	for {
+		switch e := engine.(type) {
+		case *BadgerEngine:
+			return true
+		case *NamespacedEngine:
+			engine = e.GetInnerEngine()
+		case *WALEngine:
+			engine = e.GetInnerEngine()
+		default:
+			owner, ok := engine.(interface{ QueryNodeSelectionOwner() Engine })
+			next, unwraps := engine.(EngineUnwrapper)
+			// A wrapper that simply embeds a native owner does not gain
+			// its permission to choose a different read method.
+			if !ok || !unwraps || reflect.ValueOf(engine).Kind() != reflect.Pointer || owner.QueryNodeSelectionOwner() != engine {
+				return false
+			}
+			inner := next.GetInnerEngine()
+			if inner == engine {
+				return false
+			}
+			engine = inner
+		}
+	}
+}
 
 // ReadNodeSelectionThrough reads selection through engine, or returns
 // ErrNotImplemented when it has no NodeSelectionReader. Wrapping engines share
@@ -193,6 +227,10 @@ const (
 // ReadNodeSelection implements NodeSelectionReader. Acknowledged writes that
 // are still buffered answer for their nodes before the stored records do.
 func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSelection, visit func(position int, node *Node) error) error {
+	return b.readNodeSelection(ctx, selection, visit, visibleRead)
+}
+
+func (b *BadgerEngine) readNodeSelection(ctx context.Context, selection NodeSelection, visit func(position int, node *Node) error, visibility readVisibility) error {
 	if visit == nil {
 		return ErrInvalidData
 	}
@@ -208,8 +246,15 @@ func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSele
 	start := time.Now()
 	defer b.observeStorageOp(start, b.opDurScan)
 	read := newNodeSelectionRead(b, selection, visit)
-	read.keepBodies()
-	view, err := b.captureReadView(ctx, func(w *WriteBehindBuffer) { read.capture(ctx, w) }, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: selection.IDs})
+	read.visibility = visibility
+	if visibility == visibleRead {
+		read.keepBodies()
+	}
+	return b.readNodeSelectionView(ctx, read)
+}
+
+func (b *BadgerEngine) readNodeSelectionView(ctx context.Context, read *nodeSelectionRead) error {
+	view, err := b.captureReadView(ctx, func(w *WriteBehindBuffer) { read.capture(ctx, w) }, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: read.ids})
 	if err != nil {
 		return err
 	}
@@ -222,10 +267,68 @@ func (b *BadgerEngine) ReadNodeSelection(ctx context.Context, selection NodeSele
 	})
 }
 
+// NodeProjectionBatchSize bounds the number of independently matched
+// endpoints that can share one buffered read.
+const NodeProjectionBatchSize = 64
+
+// ReadBufferedNodeProjection answers a small projection from one acknowledged
+// write-behind view. An empty selection checks whether the transaction can
+// use this route. An unanswered selection keeps the ordinary point reader.
+func (tx *BadgerTransaction) ReadBufferedNodeProjection(ctx context.Context, ids []NodeID, properties []string, nodes []*Node) (bool, error) {
+	if err := tx.mu.LockContext(ctx); err != nil {
+		return false, err
+	}
+	defer tx.mu.Unlock()
+	if err := tx.ensureOperationAllowedLocked(transactionRead); err != nil {
+		return false, err
+	}
+	if len(ids) > NodeProjectionBatchSize || len(nodes) != len(ids) || len(properties) != 1 ||
+		!tx.readsLiveWriteBehindLocked() || tx.commitMode != CommitModeImplicit ||
+		tx.engine.projected || tx.engine.visibilityFiltered() ||
+		len(tx.pendingNodes) != 0 || len(tx.deletedNodes) != 0 || len(tx.connectedDeletes) != 0 ||
+		tx.entityLocks.latest != 0 || len(tx.entityLocks.endpoints) != 0 {
+		return false, nil
+	}
+	if len(ids) == 0 {
+		return true, ctx.Err()
+	}
+	for _, id := range ids {
+		if namespaceForNodeID(id) != tx.namespace || tx.readsNodeLastCommittedLocked(id) {
+			return false, nil
+		}
+	}
+	clear(nodes)
+	read := newNodeSelectionRead(tx.engine, NodeSelection{IDs: ids, Properties: properties}, func(position int, node *Node) error {
+		nodes[position] = node
+		return nil
+	})
+	read.admit = false
+	read.bindProjectionSource = true
+	if err := tx.engine.readNodeSelectionView(ctx, read); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		clear(nodes)
+		// Invoke the ordinary endpoint owner for the same secondary scan
+		// and diagnostics it would select after a failed point read.
+		return false, nil
+	}
+	for _, node := range nodes {
+		if node != nil {
+			tx.markWriteOwnedReadOriginLocked(node)
+			if err := tx.noteDeliveredLocked(ctx, node, properties, false); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
 // nodeSelectionRead is one ReadNodeSelection call.
 type nodeSelectionRead struct {
 	engine     *BadgerEngine
 	selection  NodeSelection
+	visibility readVisibility
 	ids        []NodeID
 	presence   bool
 	properties []string
@@ -252,6 +355,10 @@ type nodeSelectionRead struct {
 	// admit is whether a whole body that is read may enter the body cache.
 	admit bool
 
+	// Mutation candidates preserve the native point reader's body source and
+	// decode metadata, including inline vectors, through their ordinary owner.
+	bindProjectionSource bool
+
 	// seen is whether this read uses selection.Seen: known marks the positions
 	// it answers, found lists those storage answered for.
 	seen  bool
@@ -262,9 +369,9 @@ type nodeSelectionRead struct {
 func newNodeSelectionRead(b *BadgerEngine, selection NodeSelection, visit func(position int, node *Node) error) *nodeSelectionRead {
 	seen := selection.Presence && selection.Seen != nil && selection.Seen.engine == b && selection.Recheck != nil && len(selection.Numbers) == len(selection.IDs)
 	return &nodeSelectionRead{
-		engine: b, selection: selection, ids: selection.IDs, presence: selection.Presence, seen: seen,
+		engine: b, selection: selection, visibility: visibleRead, ids: selection.IDs, presence: selection.Presence, seen: seen,
 		properties: selection.Properties, include: propertyProjectionSet(selection.Properties),
-		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(len(selection.IDs))),
+		visit: visit, now: DecayScoringTime(), admit: b.projectedLabelBodyAdmission(int64(max(len(selection.IDs), selection.EstimatedPopulation))),
 	}
 }
 
@@ -293,7 +400,7 @@ func (r *nodeSelectionRead) visitKept(ctx context.Context, txn *badger.Txn, reco
 	if !r.keep {
 		return records, nil
 	}
-	filtered := r.engine.visibilityFiltered()
+	filtered := r.visibility == visibleRead && r.engine.visibilityFiltered()
 	properties, access := r.properties, nodeBodyDetached
 	if filtered {
 		properties, access = nil, nodeBodyBorrowed
@@ -310,7 +417,7 @@ func (r *nodeSelectionRead) visitKept(ctx context.Context, txn *badger.Txn, reco
 		}
 		node := read.node
 		if filtered {
-			if r.engine.filterEntityByDecay(visibleRead, node, r.now) {
+			if r.engine.filterEntityByDecay(r.visibility, node, r.now) {
 				continue
 			}
 			node = r.selected(node)
@@ -338,7 +445,7 @@ func (r *nodeSelectionRead) capture(ctx context.Context, w *WriteBehindBuffer) {
 		if r.captureErr = r.cancel.check(ctx); r.captureErr != nil {
 			return
 		}
-		if state := w.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: r.engine, visibility: visibleRead}); state.found {
+		if state := w.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: r.engine, visibility: r.visibility}); state.found {
 			if r.buffered == nil {
 				r.buffered = make(map[int]bufferedEntityState)
 			}
@@ -355,7 +462,11 @@ func (r *nodeSelectionRead) run(ctx context.Context, txn *badger.Txn) error {
 		if state.deleted || state.node == nil {
 			continue
 		}
-		if err := r.visit(position, r.selected(state.node)); err != nil {
+		node := r.selected(state.node)
+		if r.bindProjectionSource {
+			r.engine.bindNodeReadOwner(node, r.ids[position])
+		}
+		if err := r.visit(position, node); err != nil {
 			return err
 		}
 	}

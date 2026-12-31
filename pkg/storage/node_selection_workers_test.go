@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -12,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -226,6 +228,17 @@ func TestHelpersEndWhenACollectionIsDue(t *testing.T) {
 // A collection is due before one can begin, whatever GOGC and GOMEMLIMIT say, and no
 // longer once its garbage is gone.
 func TestCollectionDueBeforeOneBegins(t *testing.T) {
+	const isolated = "NORNICDB_TEST_NODE_SELECTION_COLLECTION_CHILD"
+	if os.Getenv(isolated) != "1" {
+		// The fixed memory limit describes this test's heap. State retained by
+		// earlier storage tests could already exceed it before the first allocation.
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCollectionDueBeforeOneBegins$", "-test.count=1", "-test.timeout=30s")
+		command.Env = append(command.Environ(), isolated+"=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+
 	percent, limit := debug.SetGCPercent(100), debug.SetMemoryLimit(-1)
 	t.Cleanup(func() { debug.SetGCPercent(percent); debug.SetMemoryLimit(limit) })
 	ballast := make([]byte, 64<<20)

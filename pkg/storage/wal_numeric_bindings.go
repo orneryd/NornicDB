@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // Numeric IDs are local to one Badger store. A buffered WAL record carries

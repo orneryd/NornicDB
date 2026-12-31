@@ -24,7 +24,7 @@ func BenchmarkEndpointStoredNodeExistenceRead(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}); err != nil {
+		if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func BenchmarkEndpointStoredNodeExistenceReadBuffered(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}); err != nil {
+				if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}, nil); err != nil {
 					b.Fatal(err)
 				}
 			}

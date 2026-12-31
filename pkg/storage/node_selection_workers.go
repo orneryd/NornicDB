@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 const (
@@ -127,7 +127,7 @@ func (w *nodeSelectionWorker) pauses(item *badger.Item) bool {
 
 func (r *nodeSelectionRead) worker(txn *badger.Txn, scope string, answer func(int, *Node) error) *nodeSelectionWorker {
 	return &nodeSelectionWorker{nodeSelectionRead: r, txn: txn, scope: scope, answer: answer,
-		decoder: projectedNodeDecoder{b: r.engine, txn: txn, include: r.include, stripNamed: projectionHydration(nodeItemBodyOnly, r.include) == nodeItemBodyOnly}}
+		decoder: projectedNodeDecoder{b: r.engine, txn: txn, include: r.include, stripNamed: !r.bindProjectionSource && projectionHydration(nodeItemBodyOnly, r.include) == nodeItemBodyOnly}}
 }
 
 type selectedNode struct {
@@ -418,7 +418,7 @@ func (w *nodeSelectionWorker) readRecords(ctx context.Context, records []selecte
 // deliver answers with what the selection asked of one stored record, unless the
 // visibility policy hides its node.
 func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *badger.Item) error {
-	filtered := w.engine.visibilityFiltered()
+	filtered := w.visibility == visibleRead && w.engine.visibilityFiltered()
 	w.itemBytes = 0
 	if w.presence && !filtered {
 		return w.answer(position, nil)
@@ -434,20 +434,20 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 			hydration = projectionHydration(nodeItemBodyOnly, w.include)
 		}
 		admission := nodeBodyCacheNoAdmit
-		if w.keep || w.admit && w.properties == nil && !w.presence {
+		if w.admit && (w.keep || w.properties == nil && !w.presence) {
 			admission = nodeBodyCacheAdmit
 		}
 		node, err = w.engine.readNodeItemInTxn(w.txn, item, id, hydration, admission, false, nil)
 		if err == nil {
 			w.markKept(w.txn, item, id)
-			if w.engine.filterEntityByDecay(visibleRead, node, w.now) {
+			if w.engine.filterEntityByDecay(w.visibility, node, w.now) {
 				return nil
 			}
 			node = w.selected(node)
 		}
 	} else {
 		node, err = w.engine.readProjectedNodeItemWithScan(w.txn, item, id, w.properties, w.include, nodeBodyDetached, &w.decoder, false)
-		if err == nil && w.keep && item.ExpiresAt() == 0 {
+		if err == nil && w.keep && w.admit && item.ExpiresAt() == 0 {
 			// The cache takes a copy of the selected properties.
 			w.engine.cacheStoreNodeBody(id, item.Version(), node, w.txn.ReadTs(), w.properties)
 			w.markKept(w.txn, item, id)
@@ -455,6 +455,9 @@ func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *b
 	}
 	if err != nil {
 		return storedNodeScanError(ctx, id, err)
+	}
+	if w.bindProjectionSource {
+		w.engine.bindNodeReadSource(node, id, item.Version())
 	}
 	return w.answer(position, node)
 }

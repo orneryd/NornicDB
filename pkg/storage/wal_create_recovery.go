@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // A damaged native store can retain the complete create batch but lose

@@ -52,6 +52,9 @@ type AdjacentEdgeRead struct {
 	// since an outer view may filter the candidate) must retry without it.
 	// Engines that cannot narrow the read may supply the full population.
 	ProbeFirst bool
+	// EstimatedPopulation is the expected scope of a traversal split across
+	// adjacency reads, used only to decide whether to admit new edge bodies to cache.
+	EstimatedPopulation int
 	// ReadPolicy leaves ordinary reads pinned by default. Mutation decisions
 	// may request the current committed adjacency while retaining staged writes.
 	ReadPolicy EdgeMatchReadPolicy

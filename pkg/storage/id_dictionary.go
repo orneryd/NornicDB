@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // The ID dictionary assigns a compact 8-byte monotonic numeric ID to each

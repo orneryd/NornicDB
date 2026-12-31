@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -98,7 +98,25 @@ func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context
 	if tx.readTS.IsZero() {
 		return tx.getNodeFromBadgerSnapshotProjectedLocked(nodeID, projection.properties)
 	}
-	node, err := readEntityAtWithView(ctx, tx.engine, nodeID, tx.readTS, projection, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeProjectedAtInTxn)
+	var node *Node
+	var err error
+	// The pinned body and its MVCC head were committed together. A
+	// visibility policy that needs the full body keeps its current reader.
+	pinnedProjection := projection.properties != nil && tx.engine.writeBehind == nil &&
+		(projection.visibility == storedRead || !tx.engine.visibilityFiltered()) && tx.readsPinnedSnapshotBodyLocked()
+	if pinnedProjection {
+		node, err = tx.readPinnedSnapshotNodeLocked(ctx, nodeID, false, projection.visibility, projection.properties)
+	}
+	if !pinnedProjection || errors.Is(err, ErrNotFound) {
+		// A body miss can still resolve from retained logical history.
+		node, err = readEntityAtWithView(ctx, tx.engine, nodeID, tx.readTS, projection, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeProjectedAtInTxn)
+	}
+	if err == nil && node != nil && len(projection.properties) != 0 && !tx.engine.writeBehindEnabled() {
+		// Reuse the pinned labels for relationship validation. The cache
+		// owns a copy. Keep this admission on direct writes, where it
+		// avoids rereads without adding pressure to buffered ingestion.
+		tx.cacheCommittedNodeLabelsLocked(node)
+	}
 	if err == ErrNotVisibleAtSnapshot {
 		if tx.readsLiveWriteBehindLocked() {
 			if fresh, freshErr := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility); freshErr == nil {

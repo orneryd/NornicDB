@@ -562,23 +562,43 @@ def render_single_report(run: dict, iterations: int, warmup: int, batch_size: in
         mib = r["approx_seed_payload_bytes"] / (1024 * 1024)
         lines.append(f"- Approx. seed payload (JSON-serialized): **{mib:.1f} MiB**")
     lines.append(f"- Seed duration: **{fmt_ms(r.get('seed_duration_ms', 0))} ms**")
+    write_timing = r.get("seed_write_timing")
     if "seed_ingestion_ms" in r:
         lines.append(f"- Wipe duration: **{fmt_ms(r['seed_wipe_ms'])} ms**")
         lines.append(f"- Index setup duration: **{fmt_ms(r['seed_index_ms'])} ms**")
-        lines.append(f"- Ingestion duration (row generation and writes): **{fmt_ms(r['seed_ingestion_ms'])} ms**")
+    if write_timing:
+        if "index_wait_ms" in write_timing:
+            lines.append(f"- Wait for indexes to come online: **{fmt_ms(write_timing['index_wait_ms'])} ms**")
+        lines.append(f"- Client row preparation: **{fmt_ms(write_timing['preparation_ms'])} ms**")
+        lines.append(f"- Acknowledged writes: **{fmt_ms(write_timing['write_ms'])} ms**")
+        lines.append(f"- Client payload accounting: **{fmt_ms(write_timing['payload_accounting_ms'])} ms**")
+        rate_results = {**r, **write_timing}
+        rate_duration = "write_ms"
+        rate_label = "Write"
+    elif "seed_ingestion_ms" in r:
+        lines.append(f"- Ingestion duration (includes client work): **{fmt_ms(r['seed_ingestion_ms'])} ms**")
+        rate_results = r
         rate_duration = "seed_ingestion_ms"
         rate_label = "Ingestion"
     else:
+        rate_results = r
         rate_duration = "seed_duration_ms"
         rate_label = "Seed (total including setup; legacy)"
-    lines.append(f"- {rate_label} nodes/sec: **{fmt_num(seed_rate_per_second(r, 'seed_nodes', rate_duration))}**")
-    lines.append(f"- {rate_label} relationships/sec: **{fmt_num(seed_rate_per_second(r, 'seed_relationships', rate_duration))}**")
+    lines.append(f"- {rate_label} nodes/sec: **{fmt_num(seed_rate_per_second(rate_results, 'seed_nodes', rate_duration))}**")
+    lines.append(f"- {rate_label} relationships/sec: **{fmt_num(seed_rate_per_second(rate_results, 'seed_relationships', rate_duration))}**")
     lines.append(f"- Seed batch size: **{r.get('seed_batch_size', batch_size):,} rows**")
     lines.append(f"- Seed parallelism: **{r.get('seed_parallelism', parallel)} sessions per phase**")
     lines.append(f"- Query workloads: **{len(r.get('queries', []))}**")
     lines.append(f"- Iterations per query: **{r.get('iterations_per_query', iterations)}**")
     lines.append(f"- Warmup iterations per query: **{r.get('warmup_iterations', warmup)}**")
     lines.append("")
+    if write_timing:
+        lines += ["## Seed Writes by Phase", "",
+                  "Wall time covers sending batches and consuming their terminal acknowledgements.", "",
+                  "| Phase | Input rows | Write time (ms) |", "|---|---:|---:|"]
+        for phase in write_timing["phases"]:
+            lines.append(f"| {phase['name']} | {phase['rows']:,} | {fmt_ms(phase['write_ms'])} |")
+        lines.append("")
     lines.append("## Query Latency")
     lines.append("")
     lines.append("| Query | Description | Samples | Mean (ms) | Median (ms) | P95 (ms) | P99 (ms) | Min (ms) | Max (ms) | StdDev (ms) | Ops/sec |")
@@ -894,11 +914,22 @@ def render_comparison(runs: dict[str, dict], iterations: int, warmup: int, batch
         fmt_num, lower_is_better=False)
     row("Query-loop duration (s)", n_throughput["duration_ms"] / 1000.0, m_throughput["duration_ms"] / 1000.0, lambda x: fmt_num(x, 3))
     row("Seed duration (ms)", n_r.get("seed_duration_ms", 0), m_r.get("seed_duration_ms", 0), fmt_ms)
+    n_write, m_write = n_r.get("seed_write_timing"), m_r.get("seed_write_timing")
     if "seed_ingestion_ms" in n_r and "seed_ingestion_ms" in m_r:
-        for key, label in (("seed_wipe_ms", "Wipe duration (ms)"),
-                           ("seed_index_ms", "Index setup duration (ms)"),
-                           ("seed_ingestion_ms", "Ingestion duration (ms)")):
-            row(label, n_r[key], m_r[key], fmt_ms)
+        row("Wipe duration (ms)", n_r["seed_wipe_ms"], m_r["seed_wipe_ms"], fmt_ms)
+        row("Index setup duration (ms)", n_r["seed_index_ms"], m_r["seed_index_ms"], fmt_ms)
+    if n_write and m_write:
+        if "index_wait_ms" in n_write and "index_wait_ms" in m_write:
+            row("Wait for indexes online (ms)", n_write["index_wait_ms"], m_write["index_wait_ms"], fmt_ms)
+        for key, label in (("preparation_ms", "Client row preparation (ms)"),
+                           ("write_ms", "Acknowledged writes (ms)"),
+                           ("payload_accounting_ms", "Client payload accounting (ms)")):
+            row(label, n_write[key], m_write[key], fmt_ms)
+        for key, label in (("seed_nodes", "Write nodes/sec"), ("seed_relationships", "Write relationships/sec")):
+            row(label, seed_rate_per_second({**n_r, **n_write}, key, "write_ms"),
+                seed_rate_per_second({**m_r, **m_write}, key, "write_ms"), fmt_num, lower_is_better=False)
+    elif "seed_ingestion_ms" in n_r and "seed_ingestion_ms" in m_r:
+        row("Ingestion duration (ms)", n_r["seed_ingestion_ms"], m_r["seed_ingestion_ms"], fmt_ms)
         for count_key, label in (("seed_nodes", "Ingestion nodes/sec"),
                                  ("seed_relationships", "Ingestion relationships/sec")):
             row(label, seed_rate_per_second(n_r, count_key, "seed_ingestion_ms"),
@@ -929,6 +960,24 @@ def render_comparison(runs: dict[str, dict], iterations: int, warmup: int, batch
     query_names = ordered_query_names(nornic_by_name, neo4j_by_name)
     if a:
         lines.extend(parser_mode_lines(n, a))
+    if n_write and m_write:
+        lines += ["## Seed Writes by Phase", "",
+                  "Write time includes transport, server execution and batch acknowledgement. "
+                  "Fixture preparation, index setup and payload accounting have their own clocks.", "",
+                  "| Phase | NornicDB rows | Neo4j rows | NornicDB (ms) | Neo4j (ms) |",
+                  "|---|---:|---:|---:|---:|"]
+        n_phases = {phase["name"]: phase for phase in n_write["phases"]}
+        m_phases = {phase["name"]: phase for phase in m_write["phases"]}
+        for name in dict.fromkeys((*n_phases, *m_phases)):
+            np, mp = n_phases.get(name), m_phases.get(name)
+            n_rows = f"{np['rows']:,}" if np else "n/a"
+            m_rows = f"{mp['rows']:,}" if mp else "n/a"
+            n_ms = fmt_ms(np["write_ms"]) if np else "n/a"
+            m_ms = fmt_ms(mp["write_ms"]) if mp else "n/a"
+            lines.append(f"| {name} | {n_rows} | {m_rows} | {n_ms} | {m_ms} |")
+        lines.append("")
+    elif "seed_ingestion_ms" in n_r and "seed_ingestion_ms" in m_r:
+        lines += ["Legacy ingestion timings include client preparation and payload accounting.", ""]
     lines.append("## Full Query Suite")
     lines.append("")
     lines.append("Each workload is reported independently with all recorded latency percentiles, range, sample count, and per-query rate.")

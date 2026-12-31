@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -33,40 +34,41 @@ type stagedKV BadgerTransaction
 func (tx *BadgerTransaction) staged() *stagedKV { return (*stagedKV)(tx) }
 
 // stageEdgeBodyLocked transfers a newly encoded record directly to the
-// transaction. Adjacency entries only need its detached header.
-func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) ([]byte, error) {
+// transaction and returns it for index maintenance.
+func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) (encodedEdgeFrame, error) {
 	staged := tx.staged()
-	record, err := tx.engine.encodeEdgeInTxn(staged, namespaceForEdgeID(edge.ID), edge)
+	frame, err := tx.engine.edgeFrameInTxn(staged, namespaceForEdgeID(edge.ID), edge, false)
 	if err != nil {
-		return nil, localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
+		return encodedEdgeFrame{}, localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
 	}
-	if err = staged.Set(edgeKey(edge.ID), record); err != nil {
-		return nil, err
+	if err = staged.Set(edgeKey(edge.ID), frame.data); err != nil {
+		return encodedEdgeFrame{}, err
 	}
-	return adjacencyValueFromRecord(record), nil
+	return frame, nil
 }
 
 func (tx *BadgerTransaction) bufferEdgePhysicalWritesLocked(edge *Edge) error {
-	header, err := tx.stageEdgeBodyLocked(edge)
+	frame, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	outKey, err := tx.engine.outgoingIndexKeyString(tx.staged(), edge.StartNode, edge.ID)
+	staged := tx.staged()
+	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, staged, edge.ID)
 	if err != nil {
 		return fmt.Errorf("outgoing index: %w", err)
 	}
-	tx.bufferSet(outKey, header)
-	inKey, err := tx.engine.incomingIndexKeyString(tx.staged(), edge.EndNode, edge.ID)
-	if err != nil {
-		return fmt.Errorf("incoming index: %w", err)
+	// Detach the header so neither adjacency value retains the properties.
+	header := append([]byte(nil), frame.data[:frame.headerEnd]...)
+	if err := staged.Set(outgoingIndexKey(frame.startNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(inKey, header)
-	typeKey, err := tx.engine.edgeTypeIndexKeyString(tx.staged(), edge.Type, edge.ID)
-	if err != nil {
-		return fmt.Errorf("edge type index: %w", err)
+	if err := staged.Set(incomingIndexKey(frame.endNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(typeKey, []byte{})
-	if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+	if err := staged.Set(edgeTypeIndexKey(edge.Type, edgeNum), []byte{}); err != nil {
+		return err
+	}
+	if err := writeEdgeBetweenIndexesByNumber(staged, edge, frame.startNum, frame.endNum, edgeNum); err != nil {
 		return fmt.Errorf("edge-between index: %w", err)
 	}
 	return nil
@@ -83,10 +85,23 @@ func (tx *BadgerTransaction) materializeDeferredEdgeLocked(identifier EdgeID) er
 	return nil
 }
 
+// reserveEdgeWrites anticipates the known shape of a relationship batch.
+// New edges ordinarily add the body, five index entries and two dictionary
+// entries. Cap the reservation and copy only when the existing map is small.
+func (tx *BadgerTransaction) reserveEdgeWrites(edges int) {
+	if edges < 128 || len(tx.pendingWrites) > edges {
+		return
+	}
+	staged := make(map[string][]byte, len(tx.pendingWrites)+8*min(edges, 16*1024))
+	maps.Copy(staged, tx.pendingWrites)
+	tx.pendingWrites = staged
+}
+
 func (tx *BadgerTransaction) materializeDeferredEdgesLocked(ctx context.Context) error {
 	if len(tx.deferredEdgeWrites) == 0 {
 		return nil
 	}
+	tx.reserveEdgeWrites(len(tx.deferredEdgeWrites))
 	for _, operation := range tx.operations {
 		if err := ctx.Err(); err != nil {
 			return err

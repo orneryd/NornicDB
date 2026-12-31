@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // nodeBodyAccess keeps mutable query results detached. Commit validation may
@@ -55,6 +55,12 @@ const (
 // A no-admission read still takes a matching entry, detached exactly as an
 // admitting read takes it, and simply does not fill a miss.
 func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, read *embeddingRecordReader) (*Node, error) {
+	return b.readNodeItemWithDecoderInTxn(txn, item, id, hydrate, admission, embeddingRecordsAbsent, read, nil)
+}
+
+// The optional decoder belongs to txn. A caller with borrowed property maps
+// uses no-admission reads and finishes with each body before resetting them.
+func (b *BadgerEngine) readNodeItemWithDecoderInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, read *embeddingRecordReader, decoder *projectedNodeDecoder) (*Node, error) {
 	// Only a transaction's write target passes a reader. Its predecessor stays
 	// private, so it and the cache's entry refer to the same texts and lists.
 	private := read != nil
@@ -69,7 +75,12 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 	if !hit {
 		err := item.Value(func(value []byte) error {
 			var err error
-			node, err = b.decodeNodeProjected(txn, namespaceForNodeID(id), value, nil)
+			if decoder == nil {
+				node, err = b.decodeNodeProjected(txn, namespaceForNodeID(id), value, nil)
+			} else {
+				decoder.useNamespace(item.Key()[1:])
+				node, err = b.decodeStoredNodeProjection(txn, decoder.namespace, value, nil, nil, nil, decoder)
+			}
 			return err
 		})
 		if err != nil {

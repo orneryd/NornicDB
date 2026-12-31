@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -223,7 +223,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	releaseCommitLocks := func() {}
 	if tx.namespace != "" && (len(tx.pendingNodes) != 0 || len(tx.pendingEdges) != 0) {
 		schemaForValues := tx.engine.GetSchemaForNamespace(tx.namespace)
-		states, err := newCommitStates(ctx, tx.operations)
+		states, err := collectCommitStates(ctx, false, tx.operations)
 		if err != nil {
 			return tx.abortCommitLocked(err)
 		}
@@ -262,9 +262,25 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// The positional counts are derived here, once, under the entity and
 	// endpoint authority held above and before count admission, the buffer
 	// hand-over or any physical batch (NOR-213).
-	relabelled, err := tx.derivePositionalCountDeltasLocked(ctx)
-	if err != nil {
-		return tx.abortCommitLocked(err)
+	// A large buffered batch of new relationships already checks the stored
+	// endpoint bodies before acceptance. Derive its counts from those labels.
+	shareEndpointLabels := tx.engine.writeBehindEnabled() && tx.commitMode == CommitModeImplicit &&
+		!tx.acceptedApplication && tx.offlineImport == nil && len(tx.pendingEdges) >= positionalLabelReadBatch && len(tx.pendingNodes) == 0 && len(tx.deletedNodes) == 0
+	if shareEndpointLabels {
+		// Property edits leave the total count unchanged. Do not retain labels
+		// for a batch whose counts do not need those endpoint reads.
+		var created int64
+		for _, delta := range tx.pendingEdgeTypeCountDeltas {
+			created += delta
+		}
+		shareEndpointLabels = created == int64(len(tx.pendingEdges))
+	}
+	var relabelled []NodeID
+	if !shareEndpointLabels {
+		relabelled, err = tx.derivePositionalCountDeltasLocked(ctx, nil)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 
 	// A coherent usage cut may already have replayed ACKs this transaction
@@ -299,6 +315,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	admitted := tx.engine.journalsLargeRecords()
 	if admitted && bufferedCommit {
 		bufferedCommit = tx.bufferedForecastFitsLocked()
+	}
+
+	if shareEndpointLabels && !bufferedCommit {
+		relabelled, err = tx.derivePositionalCountDeltasLocked(ctx, nil)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 
 	// Key admission (storeKeyLimitErrorLocked, commit_admission.go): the two
@@ -346,7 +369,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		// Commits of its endpoints or of a deleted node's relationships,
 		// drained or committed directly, may have landed after this commit
 		// staged and validated them.
-		if err := tx.revalidateEndpointsLocked(ctx); err != nil {
+		if err := tx.revalidateEndpointsLocked(ctx, nil); err != nil {
 			return tx.abortCommitLocked(err)
 		}
 	}
@@ -374,13 +397,10 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			// Its completion is independent of request and engine-stop cancellation.
 			return context.Background(), nil
 		}
-		// Direct commits already validated endpoints under their retained
-		// exclusive ordering lease above. Only buffered admission needs the
-		// mixed stripe decision here; reacquiring direct stripes would deadlock.
+		// commitBufferedLocked validates endpoints under its mixed stripes,
+		// before the prepared handoff. Direct commits already validated
+		// under their retained exclusive ordering lease above.
 		if bufferedCommit {
-			if err := tx.revalidateEndpointsBeforeDecisionLocked(ctx); err != nil {
-				return tx.abortCommitLocked(err)
-			}
 			preparedContinuation = continuePrepared
 		} else {
 			completed, err := continuePrepared(ctx)
@@ -413,7 +433,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if bufferedCommit {
 		// A prepared commit's record is journaled by the handoff above; an
 		// accepted application's was journaled before it began.
-		return tx.commitBufferedLocked(ctx, admitted, prepare != nil || tx.acceptedApplication, preparedContinuation, &publication)
+		return tx.commitBufferedLocked(ctx, admitted, prepare != nil || tx.acceptedApplication, preparedContinuation, &publication, shareEndpointLabels)
 	}
 
 	// Buffered replay can run before this function returns, including from
@@ -583,6 +603,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
 	if hasWrites {
+		cw.txn.ReserveWrites(min(len(tx.pendingWrites)+len(tx.pendingDeletes), maxStagedWriteReservation))
 		// The commit materializes the frame it writes: the logical frame it
 		// prepared once, unless a cancelled relationship write left the physical
 		// operations without operations the logical ones name.

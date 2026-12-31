@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // cascadeIndexProjection owns only compact commit-local predecessors. A fully

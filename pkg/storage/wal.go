@@ -1174,8 +1174,8 @@ func (w *WAL) appendBufferedRecordLocked(buf *bytes.Buffer, pending *walBuffered
 
 // flushAppended writes every record appended so far out of the process's own
 // buffer (write(2), no fsync), as appendWithDatabaseForcedFlush does for the
-// record it appends. A buffered commit that leaves its buffered record out
-// (commitBufferedLocked, NOR-412) calls it before acknowledging: the commit's
+// record it appends. A buffered commit that leaves its physical record out
+// (commitBufferedLocked) calls it before acknowledging: the commit's
 // journal record was appended by appendWithDatabase, which under
 // DeferAppendFlush leaves the record, or the last part of a spanned one, in
 // this process until the next sync.

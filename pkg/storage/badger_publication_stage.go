@@ -501,48 +501,75 @@ func appendOperationKeys(ctx context.Context, keys []any, view *publicationConst
 		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written, created)
 		return err
 	}
-	var err error
+	visitor := operationPublicationVisitor{
+		node: appendNode,
+		edge: appendEdge,
+		deletedEdge: func(id EdgeID) {
+			keys = append(keys, id)
+			if !entitiesOnly {
+				keys = append(keys, AffectedFact{EdgeID: id, Deleted: true})
+			}
+		},
+	}
+	if !entitiesOnly {
+		visitor.fact = func(fact AffectedFact) { keys = append(keys, fact) }
+	}
+	if err := visitOperationPublication(ctx, ops, visitor); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+type operationPublicationVisitor struct {
+	node        func(id NodeID, old, written *Node, created bool) error
+	edge        func(id EdgeID, old, written *Edge, created bool) error
+	deletedEdge func(EdgeID)
+	fact        func(AffectedFact)
+}
+
+// visitOperationPublication owns the source images and cascade facts for
+// both publication dependencies and the write-order footprint.
+func visitOperationPublication(ctx context.Context, ops []Operation, visit operationPublicationVisitor) error {
 	for _, op := range ops {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
+		var err error
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if op.Node != nil {
-				err = appendNode(op.Node.ID, op.OldNode, op.Node, op.Type == OpCreateNode)
+				err = visit.node(op.Node.ID, op.OldNode, op.Node, op.Type == OpCreateNode)
 			}
 		case OpDeleteNode:
-			err = appendNode(op.NodeID, op.OldNode, nil, false)
+			if err := visit.node(op.NodeID, op.OldNode, nil, false); err != nil {
+				return err
+			}
 			for _, edgeID := range op.DeletedEdgeIDs {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return err
 				}
-				keys = append(keys, edgeID)
-				if !entitiesOnly {
-					keys = append(keys, AffectedFact{EdgeID: edgeID, Deleted: true})
-				}
+				visit.deletedEdge(edgeID)
 			}
-			if entitiesOnly {
-				break
-			}
-			for _, fact := range op.DeletedEdgeFacts {
-				if err := ctx.Err(); err != nil {
-					return nil, err
+			if visit.fact != nil {
+				for _, fact := range op.DeletedEdgeFacts {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					visit.fact(fact)
 				}
-				keys = append(keys, fact)
 			}
 		case OpCreateEdge, OpUpdateEdge:
 			if op.Edge != nil {
-				err = appendEdge(op.Edge.ID, op.OldEdge, op.Edge, op.Type == OpCreateEdge)
+				err = visit.edge(op.Edge.ID, op.OldEdge, op.Edge, op.Type == OpCreateEdge)
 			}
 		case OpDeleteEdge:
-			err = appendEdge(op.EdgeID, op.OldEdge, nil, false)
+			err = visit.edge(op.EdgeID, op.OldEdge, nil, false)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return keys, nil
+	return ctx.Err()
 }
 
 var (

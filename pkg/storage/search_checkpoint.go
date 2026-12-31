@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // SearchCheckpointCipher protects a derived search file using the physical

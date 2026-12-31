@@ -65,3 +65,35 @@ func TestRelationshipEndpointSelfDelete(t *testing.T) {
 		require.Empty(t, refs)
 	}
 }
+
+// An unrelated relationship in the same bulk statement must not publish if
+// another transaction deletes one endpoint after the batch has been staged.
+func TestBulkRelationshipCommitRejectsDeletedEndpoint(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		buffered bool
+	}{{"durable", false}, {"buffered", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newReadSnapshotTestEngine(t, mode.buffered)
+			for _, id := range []NodeID{"test:hub", "test:left", "test:right"} {
+				_, err := db.CreateNode(ctx, &Node{ID: id})
+				require.NoError(t, err)
+			}
+			writer, err := db.BeginTransaction(ctx, OrdinaryBegin)
+			require.NoError(t, err)
+			defer writer.Rollback()
+			require.NoError(t, writer.SetImplicit(mode.buffered))
+			require.NoError(t, writer.BulkCreateEdges(ctx, []*Edge{
+				{ID: "test:first", StartNode: "test:hub", EndNode: "test:left", Type: "LINK"},
+				{ID: "test:second", StartNode: "test:hub", EndNode: "test:right", Type: "LINK"},
+			}))
+			require.NoError(t, db.DeleteNode(ctx, "test:right"))
+			require.ErrorIs(t, writer.CommitContext(ctx), ErrConflict)
+			for _, id := range []EdgeID{"test:first", "test:second"} {
+				_, err := db.GetStoredEdge(ctx, id)
+				require.ErrorIs(t, err, ErrNotFound)
+			}
+		})
+	}
+}

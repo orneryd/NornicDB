@@ -6,6 +6,7 @@ import (
 
 	"testing"
 
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,13 +43,43 @@ func TestSnapshotOverlayVersionedBodyCaches(t *testing.T) {
 	old, err := b.readNodeItemInTxn(view.txn, item, "test:a", nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), old.Properties["v"])
-	edge, err := b.readIndexedEdgeInTxn(view.txn, "test:r", edgeGen)
+	edge, err := b.readIndexedEdgeInTxn(view.txn, new(badger.PointReader), "test:r", edgeGen, 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), edge.Properties["v"])
 	// The older read must not refill the current unversioned cache with old data.
 	edges, err = b.ReadAdjacentEdges(context.Background(), AdjacentEdgeRead{Node: "test:a"})
 	require.NoError(t, err)
 	require.Equal(t, int64(4), edges[0].Properties["v"])
+}
+
+func TestAdjacencyLargePopulationPreservesResidentBodies(t *testing.T) {
+	engine := newTestEngine(t)
+	ctx := t.Context()
+	for _, id := range []NodeID{"test:a", "test:b", "test:c"} {
+		_, err := engine.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	keep := &Edge{ID: "test:keep", Type: "R", StartNode: "test:a", EndNode: "test:b", Properties: map[string]any{"v": int64(1)}}
+	scanned := &Edge{ID: "test:scan", Type: "R", StartNode: "test:b", EndNode: "test:c", Properties: map[string]any{"v": int64(2)}}
+	for _, edge := range []*Edge{keep, scanned} {
+		require.NoError(t, engine.CreateEdge(ctx, edge))
+	}
+	engine.cacheInvalidateEdges()
+	engine.edgeCacheMaxItems = 1
+	resident, err := engine.ReadAdjacentEdges(ctx, AdjacentEdgeRead{Node: keep.StartNode, Direction: AdjacentOutgoing})
+	require.NoError(t, err)
+	require.Len(t, resident, 1)
+	_, cached := engine.cacheLoadEdge(keep.ID)
+	require.True(t, cached)
+	result, err := engine.ReadAdjacentEdges(ctx, AdjacentEdgeRead{Node: scanned.StartNode, Direction: AdjacentOutgoing, EstimatedPopulation: 10})
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, scanned.ID, result[0].ID)
+	require.Equal(t, scanned.Properties, result[0].Properties)
+	_, cached = engine.cacheLoadEdge(scanned.ID)
+	require.False(t, cached)
+	_, cached = engine.cacheLoadEdge(keep.ID)
+	require.True(t, cached)
 }
 
 func TestSnapshotOverlayBodyCacheHydratesSidecarsAtReadPoint(t *testing.T) {

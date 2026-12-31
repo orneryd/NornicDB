@@ -3,6 +3,8 @@ package cypher
 import (
 	"context"
 	"errors"
+	"math"
+	"sort"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -22,7 +24,12 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if !clause.relationship {
 		return nil, false, nil
 	}
-	if !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx) {
+	ordered := !hint.orderedFirstTail && clauseTailFor(ctx, hint.readTail).orders(ctx)
+	groupedReturn := len(hint.readTail) == 1 && hint.readTail[0].kind == pipelineClauseReturn &&
+		pipelineClauseGroupsSource(ctx, hint.readTail[0])
+	groupedWith := len(hint.readTail) == 2 && hint.readTail[0].kind == pipelineClauseWith &&
+		hint.readTail[1].kind == pipelineClauseReturn && pipelineClauseGroupsSource(ctx, hint.readTail[0])
+	if ordered && !groupedReturn && !groupedWith {
 		return nil, false, nil
 	}
 	pattern, where := clause.pattern, clause.where
@@ -35,6 +42,9 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	// Admission has no input row. Inspect syntax through the shared reader;
 	// the scan planner retains the existing property-seeded access paths.
 	shape := clause.traversalStructure(ctx, e)
+	if shape != nil && shape.IsChained && groupedReturn {
+		return e.pipelineChainedGroupingSource(ctx, input, clause, hint)
+	}
 	if shape == nil || shape.IsChained || shape.Relationship.VariableLength || shape.Relationship.MinHops != 1 || shape.Relationship.MaxHops != 1 {
 		return nil, false, nil
 	}
@@ -44,12 +54,35 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if strings.Contains(where, pathSelectorFunction) || strings.Contains(where, repeatableElementsFunction) {
 		return nil, false, nil
 	}
-	if planPipelineTraversalScan(shape, where, nil).access == traversalSeededAccess {
+	initialPlan := planPipelineTraversalScan(shape, where, nil)
+	if initialPlan.access == traversalSeededAccess {
 		return nil, false, nil
 	}
 	pathVariable := extractPathAssignmentVariable(pattern)
-	predicate := prepareRowPredicate(where)
 	store := e.getStorage(ctx)
+	// A terminal grouping sorts its own output. A native traversal can
+	// batch projected endpoints while keeping a selective label seed.
+	// A broad label can still use a type scan when that costs less work.
+	metadata, readOnly := statementReadsMetadata(ctx)
+	nativeGroup := (groupedReturn || groupedWith) && metadata && readOnly && storage.SupportsQueryNodeSelection(store)
+	labelGroup := nativeGroup && initialPlan.access == traversalLabelScan && memoryScopeFromContext(ctx) == nil
+	var endpointEstimate int
+	if labelGroup {
+		endpointEstimate = broadGroupingTypeScanPopulation(ctx, store, shape)
+	}
+	batchable := false
+	if nativeGroup && (initialPlan.access == traversalTypeScan || labelGroup) {
+		startDemand := traversalSourceProperties(ctx, shape.StartNode, where, hint.readTail, pathVariable)
+		endDemand := traversalSourceProperties(ctx, shape.EndNode, where, hint.readTail, pathVariable)
+		headersOnly := startDemand != nil && len(startDemand) == 0 && endDemand != nil && len(endDemand) == 0
+		batchable = headersOnly || labelGroup && startDemand != nil && endDemand != nil &&
+			!containsString(startDemand, "has_embedding") && !containsString(endDemand, "has_embedding")
+	}
+	broadLabel := endpointEstimate > 0 && batchable
+	if ordered && !batchable {
+		return nil, false, nil
+	}
+	predicate := prepareRowPredicate(where)
 	endpoints := e.newRelationshipEndpointReader(store)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
@@ -83,6 +116,9 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 					}
 				}
 				return true
+			}
+			if broadLabel && plan.access == traversalLabelScan {
+				plan.access = traversalTypeScan
 			}
 			rowCtx := withValueBindings(ctx, row)
 			match := e.parseTraversalPattern(rowCtx, pattern)
@@ -120,7 +156,7 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				current[name] = value
 				return true
 			}
-			emit := func(edge *storage.Edge, startID, endID storage.NodeID) error {
+			emit := func(edge *storage.Edge, startID, endID storage.NodeID, load func(storage.NodeID, []string) (*storage.Node, error)) error {
 				clear(current)
 				for name, value := range row {
 					current[name] = value
@@ -163,6 +199,65 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				}
 				return nil
 			}
+			// A short window shares a native read view without holding user
+			// property values from a whole traversal.
+			batchable := batchable && (plan.access == traversalTypeScan || plan.access == traversalLabelScan)
+			const maxBatchBytes = 512 << 10
+			maxBatchEdges := 2048
+			var batchProperties []string
+			if batchable {
+				batchProperties = append([]string{}, startProperties...)
+				for _, name := range endProperties {
+					batchProperties = appendUniquePipelineBinding(batchProperties, name)
+				}
+				if len(batchProperties) != 0 {
+					maxBatchEdges = 512
+				}
+			}
+			// Runtime pattern bindings define the projection for this row.
+			// Never use a prior row's endpoint images for a different demand.
+			var memo *traversalEndpointMemo
+			batchEstimate := endpointEstimate
+			reuseEndpoints := broadLabel
+			if batchable && !reuseEndpoints && plan.access == traversalTypeScan &&
+				len(match.Relationship.Types) == 1 && len(batchProperties) == 0 &&
+				memoryScopeFromContext(ctx) == nil {
+				edges, err := store.EdgeCountByType(ctx, match.Relationship.Types[0])
+				if err == nil && edges >= int64(4*maxBatchEdges) {
+					reuseEndpoints = true
+					batchEstimate = int(min(edges, int64(math.MaxInt)))
+				}
+			}
+			if reuseEndpoints && batchable {
+				memo = e.newTraversalEndpointMemo(ctx)
+				if memo != nil {
+					const broadMemoLimit = 12 << 20
+					memo.left = broadMemoLimit
+				}
+			}
+			var batch []traversalEdgeBatchRow
+			var batchBytes int64
+			flush := func() error {
+				if len(batch) == 0 {
+					return nil
+				}
+				images, err := readTraversalBatchEndpoints(ctx, store, batch, batchProperties, batchEstimate, memo)
+				if err != nil {
+					return err
+				}
+				loadBatch := func(id storage.NodeID, _ []string) (*storage.Node, error) {
+					return images[id], nil
+				}
+				for _, row := range batch {
+					if err := emit(row.edge, row.start, row.end, loadBatch); err != nil {
+						return err
+					}
+				}
+				clear(batch)
+				batch = batch[:0]
+				batchBytes = 0
+				return nil
+			}
 			err := plan.visitEdges(rowCtx, e, match, func(edge *storage.Edge, start, end storage.NodeID) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -170,8 +265,25 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 				if len(match.Relationship.Types) > 0 && !containsString(match.Relationship.Types, edge.Type) || !e.edgeMatchesProps(edge, match.Relationship.Properties) {
 					return nil
 				}
-				return emit(edge, start, end)
+				if !batchable {
+					return emit(edge, start, end, load)
+				}
+				bytes := storage.EstimateEdgeReadCacheBytes(edge)
+				if len(batch) == maxBatchEdges || bytes > maxBatchBytes-batchBytes {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				if bytes > maxBatchBytes {
+					return emit(edge, start, end, load)
+				}
+				batchBytes += bytes
+				batch = append(batch, traversalEdgeBatchRow{edge: edge, start: start, end: end})
+				return nil
 			})
+			if err == nil {
+				err = flush()
+			}
 			if err != nil {
 				if !errors.Is(err, storage.ErrIterationStopped) {
 					recordExpressionFailure(ctx, err)
@@ -185,6 +297,26 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	}, true, nil
 }
 
+// A labelled seek is normally more selective than a type scan. A broad
+// label with a bounded type-to-seed ratio pays for one ordered scan instead
+// of opening an adjacency reader at every node. Both endpoints still have to
+// satisfy their original labels in the row admission. Return the population
+// estimate so each batch can apply admission at the scan's scale.
+func broadGroupingTypeScanPopulation(ctx context.Context, store storage.Engine, match *TraversalMatch) int {
+	if len(match.StartNode.labels) != 1 || len(match.Relationship.Types) != 1 {
+		return 0
+	}
+	nodes, answer, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: match.StartNode.labels[0], Estimate: true})
+	if err != nil || !answer.available() || nodes < 8192 {
+		return 0
+	}
+	edges, err := store.EdgeCountByType(ctx, match.Relationship.Types[0])
+	if err != nil || edges <= 0 || edges/6 > nodes {
+		return 0
+	}
+	return int(min(nodes, int64(math.MaxInt)))
+}
+
 // traversalSourceProperties is the projection a traversal endpoint asks storage
 // for: the demand of the endpoint's inline map and WHERE plus the read-only
 // clauses after the MATCH, read from the one owner a label scan reads too
@@ -194,6 +326,16 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 func traversalSourceProperties(ctx context.Context, node nodePatternInfo, where string, tail []pipelineClause, pathVariable string) []string {
 	if pathVariable != "" {
 		return nil
+	}
+	if node.variable == "" && ctx.Err() == nil {
+		// No later expression can address an anonymous endpoint. Only its
+		// inline pattern can demand properties when no path is returned.
+		properties := make([]string, 0, len(node.properties))
+		for name := range node.properties {
+			properties = append(properties, name)
+		}
+		sort.Strings(properties)
+		return properties
 	}
 	properties, complete := pipelineNodePropertyDemand(ctx, node.variable, where, node.properties, tail)
 	if !complete {

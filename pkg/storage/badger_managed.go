@@ -13,7 +13,7 @@ import (
 
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 

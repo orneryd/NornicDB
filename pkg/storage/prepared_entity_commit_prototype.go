@@ -49,6 +49,9 @@ type PreparedEntityCommit struct {
 	// before the store's write barrier. Submission transfers this same share
 	// to acceptance; the parked transaction's close releases it on abort.
 	walMutationAdmission *nativeWALAdmission
+	// Only the owner of a successfully appended semantic record can let the
+	// same journal's prepared transaction omit a redundant physical record.
+	journaledWAL atomic.Pointer[WAL]
 	// capture is the change-capture decision of the commit this frame
 	// prepares; a retry of its application carries it (NOR-412).
 	capture changeCaptureDecision

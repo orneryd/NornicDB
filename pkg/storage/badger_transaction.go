@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -40,10 +40,7 @@ type BadgerTransaction struct {
 	// capture is the commit's change-capture decision (changeCaptureLocked):
 	// made once, then used by its store-limit check, its application and every
 	// retry of that application (NOR-412).
-	capture changeCaptureDecision
-	// endpointsDecided records a prepared commit's one buffered-aware endpoint
-	// check, taken before its durable decision; publication does not repeat it.
-	endpointsDecided               bool
+	capture                        changeCaptureDecision
 	clientDetached                 atomic.Bool
 	commitLogicalID                string
 	commitReleaseAcceptedAuthority func()
@@ -220,11 +217,11 @@ type BadgerTransaction struct {
 
 	// Track operations for constraint validation
 	pendingNodes map[NodeID]*Node
-	// nodeHeadCache memoizes commit-time endpoint head lookups within one
-	// validation pass: bulk edge commits repeat endpoints per edge and the
-	// engine read is a Badger point read each time. Nil until the first
-	// cached lookup; discarded with the transaction.
+	// nodeHeadCache memoizes endpoint heads at nodeHeadCacheTs. A protected
+	// write-behind rebase can retain the memo only when validation opens the
+	// same physical cut. Ordinary validation always starts with an empty memo.
 	nodeHeadCache    map[NodeID]MVCCHead
+	nodeHeadCacheTs  uint64
 	pendingIndex     *pendingNodeIndex
 	pendingEdges     map[EdgeID]*Edge
 	pendingAdjacency map[NodeID]map[EdgeID]*Edge
@@ -830,27 +827,6 @@ func (tx *BadgerTransaction) bufferDelete(key []byte) {
 	tx.pendingDeletes[keyStr] = true
 }
 
-// bufferSetEdgeBetweenIndexes stages both exact relationship lookup indexes.
-// Allocates numeric IDs for endpoints + edge via the engine's id
-// dictionary. Any allocation failure propagates as a returned error.
-func (tx *BadgerTransaction) bufferSetEdgeBetweenIndexes(edge *Edge) error {
-	startNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.StartNode))
-	if err != nil {
-		return err
-	}
-	endNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.EndNode))
-	if err != nil {
-		return err
-	}
-	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), EdgeID(edge.ID))
-	if err != nil {
-		return err
-	}
-	tx.bufferSet(edgeBetweenIndexKey(startNum, endNum, edge.Type, edgeNum), []byte(edge.ID))
-	tx.bufferSet(edgeBetweenHeadKey(startNum, endNum, edge.Type), []byte(edge.ID))
-	return nil
-}
-
 // bufferDeleteEdgeBetweenIndexes stages set removal and conservatively clears
 // the head so later reads can self-heal from the set or legacy outgoing index.
 // A missing numID means no index entry exists — nothing to delete.
@@ -897,13 +873,10 @@ func (tx *BadgerTransaction) flushBufferedWrites(ctx context.Context, w *batchWr
 		if tx.pendingDeletes[keyStr] {
 			continue
 		}
-		key := []byte(keyStr)
 		if tx.commitW != nil {
-			tx.commitW.rawCache.add(tx.engine, key, tx.pendingWrites[keyStr])
+			addPhysicalCacheKey(&tx.commitW.rawCache, tx.engine, keyStr, value)
 		}
-		if err := w.write(ctx, func(txn *badger.Txn) error {
-			return tx.engine.setKeyWithPendingHint(txn, key, value)
-		}); err != nil {
+		if err := w.writeStagedPut(ctx, tx.engine, keyStr, value); err != nil {
 			return fmt.Errorf("flushing write for key %s: %w", keyStr, err)
 		}
 	}
@@ -1689,16 +1662,21 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 		batch = make(map[EdgeID]bool, len(edges))
 		noOps = make([]bool, len(edges))
 	}
+	var immediateWrites int
 	for i, edge := range edges {
 		noOp, err := tx.validateNewEdgeLocked(ctx, edge, resolve, batch, minted)
 		if err != nil {
 			return err
 		}
 		noOps[i] = noOp
+		if !noOp && len(edge.Properties) > 0 {
+			immediateWrites++
+		}
 		if batch != nil {
 			batch[edge.ID] = !noOp
 		}
 	}
+	tx.reserveEdgeWrites(immediateWrites)
 	for i, edge := range edges {
 		if noOps[i] {
 			tx.stageHiddenEdgeCreateLocked(edge)
@@ -1995,7 +1973,7 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			return fmt.Errorf("incoming index: %w", err)
 		}
 		tx.bufferSet(newInKey, []byte{})
-		if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+		if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 			return fmt.Errorf("edge-between index: %w", err)
 		}
 	}
@@ -2018,21 +1996,18 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			tx.bufferSet(newTypeKey, []byte{})
 		}
 		if oldEdge.StartNode == edge.StartNode && oldEdge.EndNode == edge.EndNode {
-			if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+			if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 				return fmt.Errorf("edge-between index: %w", err)
 			}
 		}
 	}
 
-	header, err := tx.stageEdgeBodyLocked(edge)
+	frame, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
-		tx.bufferSet(outKey, header)
-	}
-	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
-		tx.bufferSet(inKey, header)
+	if err := tx.engine.setAdjacencyValuesInTxn(tx.staged(), edge, frame.data); err != nil {
+		return err
 	}
 
 	// Track for read-your-writes.
@@ -2427,6 +2402,16 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	if err != nil {
 		return err
 	}
+	// The overlay epoch also changes when a commit is merely acknowledged.
+	// At the same registered physical cut, the existing reader and writer
+	// still cover the required snapshot and keep their conflict read sets.
+	// Accepted replays and hidden-edge no-ops can depend on this pass for
+	// validation independently of the physical snapshot.
+	if !tx.acceptedApplication && len(tx.edgeCreateNoOps) == 0 && tx.badgerReadHeld && tx.snapshotTx != nil && badgerReadTs == tx.badgerReadTs {
+		snapshotTx.Discard()
+		tx.badgerDB.endRead(badgerReadTs)
+		return ctx.Err()
+	}
 	next := tx.badgerDB.newTxnAt(badgerReadTs, true)
 	if tx.engine.idDict != nil {
 		tx.engine.idDict.moveTxnCounters(tx.badgerTx, next)
@@ -2446,7 +2431,7 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	tx.badgerReadHeld = true
 	tx.badgerTx = next
 	tx.clearSnapshotCachesLocked()
-	return tx.validateSnapshotIsolationConflicts(ctx)
+	return tx.validateSnapshotIsolationConflictsWithHeadMemo(ctx, true)
 }
 
 // ConstraintViolationError is returned when a constraint is violated.

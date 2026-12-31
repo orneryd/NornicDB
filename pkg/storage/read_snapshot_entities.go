@@ -5,7 +5,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // ReadNode hydrates exactly one row through the native stream's item reader.

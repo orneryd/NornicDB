@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/memory"
 )
@@ -130,7 +130,7 @@ func (b *BadgerEngine) SetBufferedCommitWAL(w *WAL) {
 // the commit's hold of the notification order as soon as it is taken, so the
 // caller's existing defer releases it however this commit is left, after this
 // transaction's mutex and write locks.
-func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error), publication **commitNotification) error {
+func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error), publication **commitNotification, shareEndpointLabels bool) error {
 	// Publication position: an ordinary commit reserves it first, before the
 	// accounting callback that may replay the buffer and before any stripe. A
 	// prepared commit reserves it only once its handoff accepts, so an
@@ -164,9 +164,20 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 			tx.engine.writeBehind.order.unlockMixed(&stripes, &deletions)
 		}
 	}()
-	if err := tx.revalidateEndpointsLocked(preparationContext); err != nil {
+	// Both prepared and ordinary buffered commits validate while these
+	// stripes are held and before either journal can hold the commit.
+	var labels map[NodeID]positionalStoredLabels
+	if shareEndpointLabels {
+		labels = make(map[NodeID]positionalStoredLabels)
+	}
+	if err := tx.revalidateEndpointsLocked(preparationContext, labels); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return err
+	}
+	if shareEndpointLabels {
+		if _, err := tx.derivePositionalCountDeltasLocked(preparationContext, labels); err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 	physicalOps := tx.physicalOperationsLocked()
 	if len(physicalOps) == 0 && len(tx.pendingWrites) == 0 && len(tx.pendingDeletes) == 0 {
@@ -294,6 +305,12 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		if err := captureAccounting(completionContext); err != nil {
 			return tx.abortCommitLocked(err)
 		}
+	}
+	// The prepared handoff may have appended a complete semantic record to
+	// this WAL. Its flush still gates the ACK when the physical record is omitted.
+	if prepared := tx.preparedEntityCommit; admitted && journaled && prepared != nil &&
+		prepared.journaledWAL.Load() == tx.engine.bufferedCommitWAL {
+		omitRecord = true
 	}
 	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(completionContext, c.ops, false)
 	if err != nil {
@@ -653,10 +670,8 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 			if deletes[keyStr] {
 				continue
 			}
-			key := []byte(keyStr)
-			cw.rawCache.add(b, key, c.writes[keyStr])
-			val := value
-			if err := w.write(accepted, func(t *badger.Txn) error { return b.setKeyWithPendingHint(t, key, val) }); err != nil {
+			addPhysicalCacheKey(&cw.rawCache, b, keyStr, c.writes[keyStr])
+			if err := w.writeStagedPut(accepted, b, keyStr, value); err != nil {
 				return abort(err)
 			}
 		}
@@ -673,16 +688,26 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 
 	acquireCounts()
 
-	var notificationOps []Operation
+	if notification != nil {
+		total := 0
+		for _, c := range commits {
+			total += len(c.ops)
+		}
+		// AddCommit owns the live images. Let delivery detach the shape a
+		// listener actually requests, as in synchronous transaction commits.
+		notification.privateImages = !recovered
+		notification.ops = make([]committedEvent, 0, total)
+	}
 	for _, c := range commits {
 		var err error
 		cw.publishKeys, err = appendOperationPublicationKeys(accepted, cw.publishKeys, constraints[c.namespace], c.ops)
 		if err != nil {
 			return abort(err)
 		}
-		notificationOps = append(notificationOps, c.ops...)
+		if notification != nil {
+			notification.ops = appendPublicationOperations(notification.ops, c.ops, notification.privateImages)
+		}
 	}
-	capturePublicationOperations(notification, notificationOps)
 	cw.publish = func(images *commitCacheImages) {
 		// All frames land at one physical boundary. Publish its endpoints,
 		// never historical intermediate operations or acknowledged frames.

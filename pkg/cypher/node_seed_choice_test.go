@@ -892,7 +892,7 @@ func seedBatchPrefetchScans(t *testing.T, fixture *seedFixture, label, property 
 	counted := &seedScopeCounter{MemoryEngine: fixture.engine.MemoryEngine}
 	store := storage.NewNamespacedEngine(counted, "seed_choice")
 	rows := []map[string]interface{}{{"key": value}}
-	_, unique, err := fixture.exec.buildRelationshipBatchNodeMatchIndex(context.Background(), store, rows, []matchClauseSpec{{variable: "a", label: label, propName: property, rowField: "key", lookupExpr: "row.key", bindingVar: "row"}})
+	_, unique, err := fixture.exec.buildRelationshipBatchNodeMatchIndex(context.Background(), store, rows, []matchClauseSpec{{variable: "a", label: label, propName: property, rowField: "key", lookupExpr: "row.key", bindingVar: "row"}}, false)
 	require.NoError(t, err)
 	return counted.scanned, unique
 }

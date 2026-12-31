@@ -10,7 +10,7 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // nodeIndexReader walks a numeric node index in its existing key order. A

@@ -193,7 +193,7 @@ github.com/orneryd/nornicdb/pkg/storage.openBadgerEngine
 github.com/orneryd/nornicdb/pkg/storage.openBadgerEngine -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.reopenForPostMigrationCompaction calls=1
 github.com/orneryd/nornicdb/pkg/storage.openBadgerEngine -> github.com/orneryd/nornicdb/pkg/storage.openManagedBadger calls=1
 github.com/orneryd/nornicdb/pkg/storage.openManagedBadger
-github.com/orneryd/nornicdb/pkg/storage.openManagedBadger -> github.com/dgraph-io/badger/v4.OpenManaged calls=1
+github.com/orneryd/nornicdb/pkg/storage.openManagedBadger -> github.com/orneryd/hbdb.OpenManaged calls=1
 github.com/orneryd/nornicdb/pkg/storage.recoverFromWALWithResult
 github.com/orneryd/nornicdb/pkg/storage.recoverFromWALWithResult -> github.com/orneryd/nornicdb/pkg/storage.newRecoveredStore calls=1
 github.com/orneryd/nornicdb/pkg/storage.recoverWithTransactions

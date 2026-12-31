@@ -14,6 +14,8 @@ import (
 // operators to pipeline rows. It returns graph entities as bindings so every
 // later WITH, mutation, and RETURN clause continues through the same executor.
 func (e *StorageExecutor) pipelineApplyInitialTraversalMatch(ctx context.Context, rows []pipelineRow, clause *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+	// This adapter retains its rows beyond the source callback.
+	hint.terminalReturnSource = false
 	if hint.distinctPrimary {
 		// A relationship can expand one seed into several rows before RETURN
 		// DISTINCT removes them. Capping those rows at the final LIMIT can

@@ -112,7 +112,7 @@ func TestResidualCompiledPopulation(t *testing.T) {
 				} else if obj := callee.Object(); obj != nil && obj.Pkg() != nil {
 					pkg = obj.Pkg().Path()
 				}
-				if pkg == "github.com/dgraph-io/badger/v4" {
+				if pkg == "github.com/orneryd/hbdb" {
 					switch name {
 					case "Set", "SetEntry", "Delete", "CommitAt", "DropAll", "DropPrefix", "Load":
 						add(residualCompiledMember{"physical-call", fn.String(), callee.String(), position(edge.Site.Pos()), callee.Signature.String()})

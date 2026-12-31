@@ -57,6 +57,13 @@ func (c positionalEdgeChange) netKey(end bool) positionalNetKey {
 	return positionalNetKey{namespace: c.namespace, node: node, edgeType: c.edgeType, end: end}
 }
 
+type positionalStoredLabels struct {
+	labels []string
+	exists bool
+}
+
+const positionalLabelReadBatch = 128
+
 // visitPositionalChangesLocked walks the transaction's operations in order and
 // reports what they do to the positional counts: each signed relationship
 // change (a create, a delete, a rewrite of type or end, a relationship a
@@ -153,7 +160,7 @@ func (tx *BadgerTransaction) positionalChangesPendingLocked(ctx context.Context)
 // a commit the buffer does not take orders after the buffered commits of
 // those relationships (orderAfterBufferedCommits), as it does for a node it
 // deletes, so their counts are applied before its own. Caller holds tx.mu.
-func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Context) (relabelled []NodeID, err error) {
+func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Context, stored map[NodeID]positionalStoredLabels) (relabelled []NodeID, err error) {
 	var nets map[positionalNetKey]int64
 	var labelChanges map[NodeID]struct{}
 	add := func(key positionalNetKey, sign int64) {
@@ -183,26 +190,92 @@ func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Conte
 		return nil, nil
 	}
 
-	type storedLabels struct {
-		labels []string
-		exists bool
+	if stored == nil {
+		stored = make(map[NodeID]positionalStoredLabels, len(labelChanges))
 	}
-	stored := make(map[NodeID]storedLabels, len(labelChanges))
-	storedLabelsOf := func(id NodeID) (storedLabels, error) {
+	// Authority stabilizes the endpoints for this commit. Use a bounded
+	// coherent read of the acknowledged heads, retaining labels only.
+	if tx.engine.writeBehind != nil && tx.offlineImport == nil && len(nets) >= positionalLabelReadBatch {
+		var scratch [positionalLabelReadBatch]NodeID
+		batch := scratch[:0]
+		read := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			err := tx.engine.readNodeSelection(ctx, NodeSelection{IDs: batch, Properties: []string{}}, func(position int, node *Node) error {
+				stored[batch[position]] = positionalStoredLabels{labels: node.Labels, exists: true}
+				return nil
+			}, storedRead)
+			batch = batch[:0]
+			return err
+		}
+		queue := func(id NodeID) error {
+			if _, seen := stored[id]; seen {
+				return nil
+			}
+			stored[id] = positionalStoredLabels{}
+			batch = append(batch, id)
+			if len(batch) < cap(batch) {
+				return nil
+			}
+			return read()
+		}
+		var cancel bulkReadCancellation
+		for id := range labelChanges {
+			if err := cancel.check(ctx); err != nil {
+				return nil, err
+			}
+			if _, pending := tx.pendingNodes[id]; pending {
+				if err := queue(id); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for key, net := range nets {
+			if err := cancel.check(ctx); err != nil {
+				return nil, err
+			}
+			if _, pending := tx.pendingNodes[key.node]; !pending && net != 0 {
+				if err := queue(key.node); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := read(); err != nil {
+			return nil, err
+		}
+	}
+	// The commit holds authority for every affected endpoint. If the
+	// pinned read's label image still describes the current body, it does
+	// not need to be decoded again. Buffered publications are not covered
+	// by the physical change scope.
+	pinnedLabels := tx.engine.writeBehind == nil && tx.readsPinnedSnapshotBodyLocked()
+	storedLabelsOf := func(id NodeID) (positionalStoredLabels, error) {
 		if imported := tx.offlineImport; imported != nil {
 			labels, exists := imported.nodes[id]
-			return storedLabels{labels: labels, exists: exists}, nil
+			return positionalStoredLabels{labels: labels, exists: exists}, nil
+		}
+		if pinnedLabels {
+			if labels, ok := tx.snapshotNodeLabels[id]; ok {
+				state := &tx.engine.durableCaches
+				state.mu.Lock()
+				floor := max(state.indexPrunedThrough, state.indexUncertainThrough, state.indexNodes[id])
+				state.mu.Unlock()
+				if floor <= tx.badgerReadTs {
+					return positionalStoredLabels{labels: labels, exists: true}, nil
+				}
+			}
 		}
 		if known, ok := stored[id]; ok {
 			return known, nil
 		}
 		node, err := tx.engine.getNodeProjected(ctx, id, []string{}, storedRead)
-		var current storedLabels
+		var current positionalStoredLabels
 		switch {
 		case err == nil:
-			current = storedLabels{labels: node.Labels, exists: true}
+			current = positionalStoredLabels{labels: node.Labels, exists: true}
 		case !errors.Is(err, ErrNotFound):
-			return storedLabels{}, err
+			return positionalStoredLabels{}, err
 		}
 		stored[id] = current
 		return current, nil

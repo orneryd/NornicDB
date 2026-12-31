@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // writeMVCCHeadInTxn writes one entity kind's head, carrying an existing
@@ -358,14 +358,23 @@ type commitStates struct {
 // intermediate images independently. ctx is the frame's own lifetime: a
 // cancelled caller selects no images and folds none.
 func newCommitStates(ctx context.Context, operationFrames ...[]Operation) (commitStates, error) {
+	return collectCommitStates(ctx, true, operationFrames...)
+}
+
+// collectCommitStates can omit relationship history for the uniqueness
+// admission phase, which uses pending relationship heads directly.
+func collectCommitStates(ctx context.Context, includeEdges bool, operationFrames ...[]Operation) (commitStates, error) {
 	var states commitStates
 	node := func(id NodeID, before, after *Node) (err error) {
 		states.nodes, err = foldCommitEntity(ctx, states.nodes, id, before, after)
 		return err
 	}
-	edge := func(id EdgeID, before, after *Edge) (err error) {
-		states.edges, err = foldCommitEntity(ctx, states.edges, id, before, after)
-		return err
+	var edge func(EdgeID, *Edge, *Edge) error
+	if includeEdges {
+		edge = func(id EdgeID, before, after *Edge) (err error) {
+			states.edges, err = foldCommitEntity(ctx, states.edges, id, before, after)
+			return err
+		}
 	}
 	for _, operations := range operationFrames {
 		if err := visitCommitEntityImages(ctx, operations, node, edge); err != nil {
@@ -392,7 +401,7 @@ func visitCommitEntityImages(
 		case op.Type == OpDeleteNode:
 			err = node(op.NodeID, op.OldNode, nil)
 			for i, id := range op.DeletedEdgeIDs {
-				if err != nil {
+				if edge == nil || err != nil {
 					break
 				}
 				var previous *Edge
@@ -401,9 +410,9 @@ func visitCommitEntityImages(
 				}
 				err = edge(id, previous, nil)
 			}
-		case (op.Type == OpCreateEdge || op.Type == OpUpdateEdge) && op.Edge != nil:
+		case edge != nil && (op.Type == OpCreateEdge || op.Type == OpUpdateEdge) && op.Edge != nil:
 			err = edge(op.Edge.ID, op.OldEdge, op.Edge)
-		case op.Type == OpDeleteEdge:
+		case edge != nil && op.Type == OpDeleteEdge:
 			err = edge(op.EdgeID, op.OldEdge, nil)
 		}
 		if err != nil {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

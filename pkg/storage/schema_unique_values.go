@@ -571,12 +571,22 @@ func (sm *SchemaManager) acquireUniqueConstraintLocks(ctx context.Context, owner
 		return requests[i].lock.order < requests[j].lock.order
 	})
 
-	for i := range requests {
-		if err := sm.waitForUniqueConstraintLock(ctx, owner, requests[i], wait); err != nil {
-			sm.releaseUniqueConstraintLocks(owner, requests[:i], requests[i:])
-			recycleUniqueConstraintRequests(requestBatch, requests)
-			return nil, err
+	// Keep the registry mutex across a short run of keys instead of handing
+	// it off once per key. A blocked key still yields the mutex immediately
+	// and other writers can enter the registry between runs.
+	const requestsPerTurn = 32
+	for next := 0; next < len(requests); {
+		end := min(next+requestsPerTurn, len(requests))
+		sm.uniqueConstraintCommitLocksMu.Lock()
+		for ; next < end; next++ {
+			if err := sm.waitForUniqueConstraintLockLocked(ctx, owner, requests[next], wait); err != nil {
+				sm.uniqueConstraintCommitLocksMu.Unlock()
+				sm.releaseUniqueConstraintLocks(owner, requests[:next], requests[next:])
+				recycleUniqueConstraintRequests(requestBatch, requests)
+				return nil, err
+			}
 		}
+		sm.uniqueConstraintCommitLocksMu.Unlock()
 	}
 	var releaseOnce sync.Once
 	return func() {
@@ -705,9 +715,16 @@ func signalUniqueConstraintLock(lock *uniqueConstraintCommitLock) {
 // While another owner holds the key it waits as wait says
 // (awaitUniqueConstraintLock).
 func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner string, request uniqueConstraintLockRequest, wait *uniqueKeyLockWait) error {
+	sm.uniqueConstraintCommitLocksMu.Lock()
+	defer sm.uniqueConstraintCommitLocksMu.Unlock()
+	return sm.waitForUniqueConstraintLockLocked(ctx, owner, request, wait)
+}
+
+// waitForUniqueConstraintLockLocked enters and returns with the registry mutex
+// held. It releases the mutex while another owner blocks the requested key.
+func (sm *SchemaManager) waitForUniqueConstraintLockLocked(ctx context.Context, owner string, request uniqueConstraintLockRequest, wait *uniqueKeyLockWait) error {
 	lock := request.lock
 	var clock uniqueKeyLockClock
-	sm.uniqueConstraintCommitLocksMu.Lock()
 	var waiting *constraintWaiter
 	clearWait := func(cancelled bool) {
 		if waiting == nil {
@@ -740,7 +757,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 		}
 		if lock.recoveryPending && !ownWriter && !(request.shared && ownReader) {
 			clearWait(true)
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return ErrConflict
 		}
 		if canAcquire {
@@ -751,7 +767,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 				lock.owner = owner
 				lock.holds++
 			}
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return nil
 		}
 		if waiting == nil {
@@ -775,7 +790,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 			// contended queue superlinear while holding the registry mutex.
 			if sm.uniqueConstraintLockWaitClosesCycleLocked(owner, lock, request.shared) {
 				clearWait(true)
-				sm.uniqueConstraintCommitLocksMu.Unlock()
 				label, property := request.key.names()
 				return localizedError(localization.StorageTransactionDeadlockDetected(label, property), ErrDeadlock)
 			}
@@ -791,7 +805,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 		if err := sm.awaitUniqueConstraintLock(ctx, owner, request, released, wait, &clock); err != nil {
 			sm.uniqueConstraintCommitLocksMu.Lock()
 			clearWait(true)
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return err
 		}
 		sm.uniqueConstraintCommitLocksMu.Lock()

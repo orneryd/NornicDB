@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,6 +63,46 @@ func TestDirectCommitAfterItsOwnEarlierWriteWasApplied(t *testing.T) {
 				require.NoError(t, store.FlushWriteBehind(context.Background()))
 			}
 		})
+	}
+}
+
+func TestWriteBehindAppendAloneKeepsNativeReadView(t *testing.T) {
+	ctx := t.Context()
+	store := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true, lowMemory: true})
+	for _, id := range []NodeID{"test:value", "test:other"} {
+		_, err := store.CreateNode(ctx, &Node{ID: id, Properties: map[string]any{"v": int64(0)}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+	update := func(tx *BadgerTransaction, id NodeID, value int64) error {
+		return tx.UpdateGraphNode(ctx, NodeUpdateRequest{
+			After: &Node{ID: id, Properties: map[string]any{"v": value}}, Policy: ClientNodeEdits,
+		})
+	}
+	bufferedWrite(t, store, func(tx *BadgerTransaction) error { return update(tx, "test:value", 1) })
+	_, err := store.writeBehind.rotate(ctx)
+	require.NoError(t, err)
+
+	bufferedWrite(t, store, func(tx *BadgerTransaction) error {
+		require.NoError(t, update(tx, "test:value", 2))
+		bufferedWrite(t, store, func(peer *BadgerTransaction) error { return update(peer, "test:other", 1) })
+		require.NotEqual(t, tx.bufferEpoch, store.writeBehind.readEpoch.Load())
+		require.Equal(t, tx.badgerReadTs, store.db.oracle.published.Load())
+		view := tx.badgerTx
+		require.NoError(t, tx.rebaseBadgerAfterDrainLocked(ctx))
+		require.Same(t, view, tx.badgerTx, "a buffer-only append did not advance the physical view")
+
+		store.writeBehind.drainOne(true, nil)
+		require.Greater(t, store.db.oracle.published.Load(), tx.badgerReadTs)
+		require.NoError(t, tx.rebaseBadgerAfterDrainLocked(ctx))
+		require.NotSame(t, view, tx.badgerTx, "a replay that advances the physical view still requires rebase")
+		return nil
+	})
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+	for id, expected := range map[NodeID]int64{"test:value": 2, "test:other": 1} {
+		node, err := store.GetNode(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, expected, node.Properties["v"])
 	}
 }
 
@@ -159,4 +200,54 @@ func TestLongTransactionCommitsBesideAsynchronousWriters(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, round, node.Properties["v"])
 	}
+}
+
+func TestWriteBehindRebaseReusesOnlyHeadsFromItsRegisteredCut(t *testing.T) {
+	ctx := t.Context()
+	store := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true, lowMemory: true})
+	for _, id := range []NodeID{"test:a", "test:b", "test:c"} {
+		_, err := store.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+
+	tx, err := store.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetImplicit(true))
+	require.NoError(t, tx.SetNamespace("test"))
+	require.NoError(t, tx.BulkCreateEdges(ctx, []*Edge{
+		{ID: "test:e1", StartNode: "test:a", EndNode: "test:b", Type: "LINK"},
+		{ID: "test:e2", StartNode: "test:b", EndNode: "test:c", Type: "LINK"},
+	}))
+
+	bufferedWrite(t, store, func(peer *BadgerTransaction) error {
+		_, err := peer.CreateNode(ctx, &Node{ID: "test:unrelated"})
+		return err
+	})
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+	require.Greater(t, store.db.oracle.published.Load(), tx.badgerReadTs)
+
+	func() {
+		tx.mu.Lock()
+		defer tx.mu.Unlock()
+		require.NoError(t, tx.validateCommitLocked(ctx))
+		require.Contains(t, tx.nodeHeadCache, NodeID("test:b"))
+		// The marker is never an endpoint. It distinguishes keeping the memo
+		// from discarding it and reading the same three heads again.
+		tx.nodeHeadCache["test:marker"] = MVCCHead{}
+		require.NoError(t, tx.rebaseBadgerAfterDrainLocked(ctx))
+		require.Contains(t, tx.nodeHeadCache, NodeID("test:marker"))
+	}()
+
+	head := store.mvccNodeHeadKeyStringLookup("test:b")
+	require.NotEmpty(t, head)
+	require.NoError(t, store.db.Update(func(view *badger.Txn) error {
+		return view.Set(head, []byte{mvccHeadCompactVersion})
+	}))
+
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	require.ErrorContains(t, tx.rebaseBadgerAfterDrainLocked(ctx), "mvcc head truncated")
+	require.NotContains(t, tx.nodeHeadCache, NodeID("test:marker"))
 }

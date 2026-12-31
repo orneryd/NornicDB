@@ -41,6 +41,12 @@ func (p *physicalCacheProjection) scope() cacheWriteScope {
 }
 
 func (p *physicalCacheProjection) add(b *BadgerEngine, key, value []byte) {
+	addPhysicalCacheKey(p, b, key, value)
+}
+
+// A staged key already owns its bytes as a string. Keep that ownership
+// through cache publication while still detaching strings read from byte keys.
+func addPhysicalCacheKey[K ~string | ~[]byte](p *physicalCacheProjection, b *BadgerEngine, key K, value []byte) {
 	if b == nil || len(key) == 0 {
 		return
 	}
@@ -52,7 +58,7 @@ func (p *physicalCacheProjection) add(b *BadgerEngine, key, value []byte) {
 		// Queue membership does not change any stored body or embedding range.
 		return
 	case prefixEmbedding:
-		separator := bytes.IndexByte(key[1:], 0)
+		separator := bytes.IndexByte([]byte(key[1:]), 0)
 		if separator < 0 {
 			p.unknown = true
 			return
@@ -77,9 +83,9 @@ func (p *physicalCacheProjection) add(b *BadgerEngine, key, value []byte) {
 			p.unknown = true
 			return
 		}
-		edgeID, _ := b.idDict.lookupEdgeIDByNum(binary.BigEndian.Uint64(key[9:17]))
+		edgeID, _ := b.idDict.lookupEdgeIDByNum(binary.BigEndian.Uint64([]byte(key[9:17])))
 		fact.id = string(edgeID)
-		endpoint, _ := b.idDict.lookupNodeIDByNum(binary.BigEndian.Uint64(key[1:9]))
+		endpoint, _ := b.idDict.lookupNodeIDByNum(binary.BigEndian.Uint64([]byte(key[1:9])))
 		if key[0] == prefixOutgoingIndex || key[0] == prefixMVCCOutgoingAdj {
 			fact.labelOrStart = string(endpoint)
 		} else {
@@ -95,7 +101,7 @@ func (p *physicalCacheProjection) add(b *BadgerEngine, key, value []byte) {
 			return
 		}
 		fact.typ = string(key[1 : len(key)-9])
-		edgeID, _ := b.idDict.lookupEdgeIDByNum(binary.BigEndian.Uint64(key[len(key)-8:]))
+		edgeID, _ := b.idDict.lookupEdgeIDByNum(binary.BigEndian.Uint64([]byte(key[len(key)-8:])))
 		fact.id = string(edgeID)
 		if fact.id == "" {
 			p.unknown = true
@@ -107,7 +113,7 @@ func (p *physicalCacheProjection) add(b *BadgerEngine, key, value []byte) {
 			return
 		}
 		fact.labelOrStart, fact.node = string(key[1:len(key)-9]), true
-		nodeID, _ := b.idDict.lookupNodeIDByNum(binary.BigEndian.Uint64(key[len(key)-8:]))
+		nodeID, _ := b.idDict.lookupNodeIDByNum(binary.BigEndian.Uint64([]byte(key[len(key)-8:])))
 		fact.id = string(nodeID)
 		if fact.id == "" {
 			p.unknown = true

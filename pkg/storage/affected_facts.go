@@ -45,25 +45,19 @@ func (keys publicationKeys) VisitAffectedFacts(visit func(AffectedFact)) {
 	}
 }
 
-// affectedEntities projects metadata already discovered by the producer. It
-// deliberately does not accept operations, decode bodies or open a read view.
-func affectedEntities(facts AffectedFacts) writtenEntities {
-	var result writtenEntities
-	facts.VisitAffectedFacts(func(fact AffectedFact) {
-		if fact.NodeID != "" && fact.Label == "" {
-			if fact.Deleted {
-				result.deletedNodes = append(result.deletedNodes, fact.NodeID)
-			} else {
-				result.node(fact.NodeID)
-			}
+func (result *writtenEntities) addFact(fact AffectedFact) {
+	if fact.NodeID != "" && fact.Label == "" {
+		if fact.Deleted {
+			result.deletedNodes = append(result.deletedNodes, fact.NodeID)
+		} else {
+			result.node(fact.NodeID)
 		}
-		if fact.EdgeID != "" {
-			result.edges = append(result.edges, fact.EdgeID)
-			result.node(fact.StartNode)
-			result.node(fact.EndNode)
-		}
-	})
-	return result
+	}
+	if fact.EdgeID != "" {
+		result.edges = append(result.edges, fact.EdgeID)
+		result.node(fact.StartNode)
+		result.node(fact.EndNode)
+	}
 }
 
 // estimateAffectedFactsBytes extends the release's retained-memory estimator;

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
+
+// Bound the hint independently of the workload or Badger's batch limit.
+const maxStagedWriteReservation = 32 * 1024
 
 // commitWriter writes one atomic commit of any size. The engine's own writes
 // (withUpdate, commitEngineWrite repeatable units) and a transaction's commit

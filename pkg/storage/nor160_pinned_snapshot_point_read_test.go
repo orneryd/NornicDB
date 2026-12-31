@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/hbdb"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,7 +70,7 @@ func nor160ReadBothOwners(t *testing.T, ctx context.Context, tx *BadgerTransacti
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
 	var out nor160Owners
-	out.physical, out.physicalErr = tx.readPinnedSnapshotNodeLocked(ctx, id, vectors, v)
+	out.physical, out.physicalErr = tx.readPinnedSnapshotNodeLocked(ctx, id, vectors, v, nil)
 	out.logical, out.logicalErr = readEntityAtWithView(ctx, tx.engine, id, tx.readTS, mvccEntityRead{vectors: vectors, visibility: v}, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeAtInTxn)
 	return out
 }
@@ -310,4 +312,75 @@ func TestNOR160PinnedSnapshotPointReadKeepsLogicalOwnerElsewhere(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(1), node.Properties["n"])
 	})
+}
+
+func TestPinnedProjectedEndpointKeepsReadCutAndCountsCurrentLabels(t *testing.T) {
+	for _, projected := range []bool{false, true} {
+		name := "ordinary"
+		if projected {
+			name = "projected"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: t.TempDir(), Projected: projected}))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, b.Close()) })
+			ctx := t.Context()
+			source, err := b.CreateNode(ctx, &Node{
+				ID: "test:source", Labels: []string{"Old"},
+				Properties: map[string]any{"id": "before", "other": "unrequested"},
+			})
+			require.NoError(t, err)
+			target, err := b.CreateNode(ctx, &Node{ID: "test:target"})
+			require.NoError(t, err)
+			reader := nor160BeginPinned(t, b, "test")
+			node, err := reader.GetNodeProjected(ctx, source, []string{"id"})
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"id": "before"}, node.Properties)
+			require.Equal(t, []string{"Old"}, node.Labels)
+			node.Labels[0] = "client copy"
+			before, err := b.GetNode(ctx, source)
+			require.NoError(t, err)
+			after := copyNode(before)
+			after.Labels = []string{"New"}
+			after.Properties["id"] = "after"
+			require.NoError(t, b.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
+			pinned, err := reader.GetNodeProjected(ctx, source, []string{"id"})
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"id": "before"}, pinned.Properties)
+			require.Equal(t, []string{"Old"}, pinned.Labels)
+
+			require.NoError(t, reader.CreateEdge(ctx, &Edge{
+				ID: "test:e", StartNode: source, EndNode: target, Type: "LINK",
+			}))
+			require.NoError(t, reader.CommitContext(ctx))
+			n, err := b.EdgeCountByStartLabelInNamespace(ctx, "test", "New", "LINK")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			n, err = b.EdgeCountByStartLabelInNamespace(ctx, "test", "Old", "LINK")
+			require.NoError(t, err)
+			require.Zero(t, n)
+		})
+	}
+}
+
+func TestPinnedProjectedEndpointUsesHistoryWhenPhysicalBodyIsAbsent(t *testing.T) {
+	b := newTestEngine(t)
+	ctx := t.Context()
+	image := &Node{
+		ID: "test:history-only", Labels: []string{"Held"},
+		Properties: map[string]any{"key": "recorded", "other": "unrequested"},
+	}
+	id, err := b.CreateNode(ctx, image)
+	require.NoError(t, err)
+	head, err := b.GetNodeCurrentHead(ctx, id)
+	require.NoError(t, err)
+	historicalArchiveNode(t, b, image, head.Version)
+	require.NoError(t, b.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
+		return txn.Delete(nodeKey(id))
+	}))
+	reader := nor160BeginPinned(t, b, "test")
+	require.True(t, reader.readsPinnedSnapshotBodyLocked())
+	node, err := reader.GetNodeProjected(ctx, id, []string{"key"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"key": "recorded"}, node.Properties)
 }

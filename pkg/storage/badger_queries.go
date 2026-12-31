@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 const edgeBetweenSelfHealMaxEdges = 64
@@ -1709,7 +1709,7 @@ func (b *BadgerEngine) adjacentEdgeHeadersCommitted(ctx context.Context, request
 	var edges []*Edge
 	read := func(txn *badger.Txn) error {
 		var err error
-		edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, request.Direction != AdjacentIncoming, edgeGen)
+		edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, request.Direction != AdjacentIncoming, edgeGen, nil)
 		return err
 	}
 	if len(views) > 0 {
@@ -1720,7 +1720,7 @@ func (b *BadgerEngine) adjacentEdgeHeadersCommitted(ctx context.Context, request
 	return edges, runErr
 }
 
-func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *badger.Txn, request AdjacentEdgeRead, outgoing bool, edgeGen uint64) ([]*Edge, error) {
+func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *badger.Txn, request AdjacentEdgeRead, outgoing bool, edgeGen uint64, cursor *badger.Iterator) ([]*Edge, error) {
 	nodeNum, ok := b.idDict.lookupNodeNumID(request.Node)
 	if !ok {
 		return nil, nil
@@ -1731,6 +1731,7 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 	}
 	var edges []*Edge
 	var cancel bulkReadCancellation
+	var point badger.PointReader
 	visit := func(item *badger.Item, edgeID EdgeID) error {
 		if len(request.Types) > 0 {
 			decided := false
@@ -1756,7 +1757,7 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 			}
 			return nil
 		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
+		edge, err := b.readIndexedEdgeInTxn(txn, &point, edgeID, edgeGen, request.EstimatedPopulation)
 		if err != nil {
 			return err
 		}
@@ -1797,9 +1798,12 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 			return edges, nil
 		}
 	}
-	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-	defer it.Close()
-	for it.Rewind(); it.Valid(); it.Next() {
+	it := cursor
+	if it == nil {
+		it = txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+	}
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
 		if err := cancel.check(ctx); err != nil {
 			return nil, err
 		}
@@ -1923,30 +1927,37 @@ func (b *BadgerEngine) adjacentSnapshotHeadersInTxn(ctx context.Context, txn *ba
 // cached one, else its stored record, which is then cached unless the edge
 // cache was written since gen, captured before txn was opened. A missing
 // record returns nil; other read or decode errors are returned.
-func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, edgeID EdgeID, gen uint64) (*Edge, error) {
-	if cached, ok := b.cacheLoadEdgeForRead(edgeID, txn.ReadTs()); ok && b.writeBehind == nil {
-		return cached, nil
+func (b *BadgerEngine) readIndexedEdgeInTxn(txn *badger.Txn, point *badger.PointReader, edgeID EdgeID, gen uint64, estimatedPopulation int) (*Edge, error) {
+	edge, _, err := b.readIndexedEdgeImage(txn, point, edgeID, gen, estimatedPopulation, nil)
+	return edge, err
+}
+
+// readIndexedEdgeImage returns ownership only for a newly decoded body. Cache
+// hits are shared and a cache fill stores a separate copy of the owned body.
+func (b *BadgerEngine) readIndexedEdgeImage(txn *badger.Txn, point *badger.PointReader, edgeID EdgeID, gen uint64, estimatedPopulation int, scan *projectedNodeDecoder) (*Edge, bool, error) {
+	if b.writeBehind == nil {
+		if cached, ok := b.cacheLoadEdgeForRead(edgeID, txn.ReadTs()); ok {
+			return cached, false, nil
+		}
 	}
-	item, err := txn.Get(edgeKey(edgeID))
+	item, err := point.Get(txn, edgeKey(edgeID))
 	if errors.Is(err, badger.ErrKeyNotFound) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if cached, ok := b.cacheLoadEdgeAtVersion(edgeID, item.Version()); ok {
-		return cached, nil
+		return cached, false, nil
 	}
-	var edge *Edge
-	if err := item.Value(func(val []byte) error {
-		var decodeErr error
-		edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), val, edgeID)
-		return decodeErr
-	}); err != nil {
-		return nil, err
+	edge, err := b.decodeEdgeItem(txn, item, edgeID, scan)
+	if err != nil {
+		return nil, false, err
 	}
-	b.cacheFillEdgeAtVersion(gen, edge, item.Version(), txn.ReadTs())
-	return edge, nil
+	if b.edgeCacheMaxItems <= 0 || estimatedPopulation <= b.edgeCacheMaxItems {
+		b.cacheFillEdgeAtVersion(gen, edge, item.Version(), txn.ReadTs())
+	}
+	return edge, true, nil
 }
 
 // readAdjacentEdgesBetween answers a between request: the relationships

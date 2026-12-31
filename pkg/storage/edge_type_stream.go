@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -198,6 +198,8 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		defer it.Close()
 		checkTombstones := b.checksIndexTombstones(v)
+		var point badger.PointReader
+		properties := projectedNodeDecoder{b: b, txn: txn, namespace: strings.TrimSuffix(scope, ":"), bindings: make(map[uint64]projectedProperty)}
 		for it.Rewind(); it.Valid(); it.Next() {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -214,7 +216,7 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 			if checkTombstones && hasIndexTombstone(txn, it.Item().KeyCopy(nil)) {
 				continue
 			}
-			edge, err := b.readEdgeInTxn(txn, edgeID)
+			edge, err := b.readEdgeInTxnWithScratch(txn, &point, edgeID, &properties)
 			if err != nil {
 				return err
 			}
@@ -240,20 +242,24 @@ func (b *BadgerEngine) streamEdgesByTypeInScopeAtView(ctx context.Context, read 
 
 // readEdgeInTxn decodes one edge record; a missing record is (nil, nil).
 func (b *BadgerEngine) readEdgeInTxn(txn *badger.Txn, edgeID EdgeID) (*Edge, error) {
-	item, err := txn.Get(edgeKey(edgeID))
+	return b.readEdgeInTxnWithScratch(txn, nil, edgeID, nil)
+}
+
+func (b *BadgerEngine) readEdgeInTxnWithScratch(txn *badger.Txn, reader *badger.PointReader, edgeID EdgeID, properties *projectedNodeDecoder) (*Edge, error) {
+	var item *badger.Item
+	var err error
+	if reader == nil {
+		item, err = txn.Get(edgeKey(edgeID))
+	} else {
+		item, err = reader.Get(txn, edgeKey(edgeID))
+	}
 	if errors.Is(err, badger.ErrKeyNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var edge *Edge
-	err = item.Value(func(val []byte) error {
-		var decodeErr error
-		edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), val, edgeID)
-		return decodeErr
-	})
-	return edge, err
+	return b.decodeEdgeItem(txn, item, edgeID, properties)
 }
 
 // storedEdgeBodyVisitor consumes a borrowed body inside Item.Value, or returns
@@ -382,6 +388,24 @@ func (t *TracedEngine) StreamEdgesByTypeInScope(ctx context.Context, scope, edge
 	return streamEdgesByTypeInScope(ctx, t.Engine, scope, edgeType, visit)
 }
 
+// detachedTypeStream is limited to the native decoder and transparent
+// forwarders. The native scan decodes committed bodies and copies buffered
+// ones. Other streams may visit shared images under their read-only contract.
+func detachedTypeStream(engine Engine) bool {
+	for {
+		switch owner := engine.(type) {
+		case *BadgerEngine, *MemoryEngine:
+			return true
+		case *WALEngine:
+			engine = owner.engine
+		case *TracedEngine:
+			engine = owner.Engine
+		default:
+			return false
+		}
+	}
+}
+
 // StreamEdgesByType streams this namespace's edges of edgeType with
 // user-facing (unprefixed) IDs. The inner stream is scoped to the namespace,
 // so other databases' edges are skipped before they are decoded.
@@ -389,11 +413,16 @@ func (n *NamespacedEngine) StreamEdgesByType(ctx context.Context, edgeType strin
 	if visit == nil {
 		return ErrInvalidData
 	}
+	detached := detachedTypeStream(n.inner)
 	return streamEdgesByTypeInScope(ctx, n.inner, n.nodeScope(), edgeType, func(edge *Edge) error {
 		if edge == nil || !n.hasEdgePrefix(edge.ID) {
 			return nil
 		}
-		return visit(n.toUserEdge(edge, nil))
+		var destination *Edge
+		if detached {
+			destination = edge
+		}
+		return visit(n.toUserEdge(edge, destination))
 	})
 }
 
