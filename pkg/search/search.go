@@ -4168,12 +4168,6 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		s.removeEdgeLocked(edgeIDStr)
 		return nil
 	}
-	if s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
-		if err := s.ensureVectorFileStore(); err != nil {
-			return err
-		}
-	}
-
 	dim := s.VectorIndexDimensions()
 	if dim <= 0 {
 		return nil
@@ -4188,6 +4182,13 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		copied := make([]float32, len(vec))
 		copy(copied, vec)
 		indexed[key] = copied
+	}
+	// A relationship with no indexable vectors must not create an empty node
+	// tuple and thereby choose a dimension before the first vector arrives.
+	if len(indexed) != 0 && s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
+		if err := s.ensureVectorFileStore(); err != nil {
+			return err
+		}
 	}
 	capacityUsage, err := s.checkEdgeIndexCapacityLocked(edge, indexed)
 	var refused error
@@ -4469,11 +4470,10 @@ type NodeIterator interface {
 	IterateNodes(fn func(*storage.Node) bool) error
 }
 
-// BuildIndexes builds search indexes from all nodes in the engine.
+// BuildIndexes builds search indexes from the current database snapshot.
 // Call this after storage (and WAL recovery) so indexes reflect durable state.
-// When both fulltext and vector index paths are set, tries to load both from disk;
-// if both load with count > 0 (and semver format version matches), the full iteration
-// is skipped. Otherwise iterates over storage and saves both indexes at the end when paths are set.
+// When every enabled checkpoint validates against the captured source, the
+// saved node population can be restored without iterating the stored nodes.
 func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	var notifications []func()
 	// Retry owners may re-enter the service. Run them after all build locks,
@@ -4688,39 +4688,35 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	sourceUnchanged := settingsKnown && savedRecord.admits(sourceStamp)
 	comparable, notComparable := s.savedPopulationComparable(savedRecord, settingsKnown,
 		forceFulltextRebuild || forceVectorRebuild || s.population.work.restart)
-	if !vectorFileHasVectors(vectorPath) {
-		// Loading a text and comparing it is not reliably faster than building it,
-		// and what saves time, the graph, is not there.
-		sourceUnchanged, comparable, notComparable = false, false, "no vectors were saved"
+	if comparable && !vectorFileHasVectors(vectorPath) {
+		// A full comparison without saved vectors is no faster than building.
+		comparable, notComparable = false, "no vectors were saved"
 	}
-	fulltextAdmitted := false
-	if bm25On && fulltextPath != "" && !s.population.work.restart {
-		fulltextAdmitted = sourceUnchanged || comparable
-		if !fulltextAdmitted {
-			// Rows from a source the database no longer equals are discarded,
-			// including entries for nodes the source no longer holds.
-			forceFulltextRebuild = true
-			s.logPrintf("📇 BuildIndexes: saved BM25 has no equal database source certificate; rebuilding fulltext from storage (%s)", notComparable)
-		}
-	}
-	if fulltextAdmitted {
-		s.beginSavedLoad()
-		_ = s.loadFulltext(fulltextPath)
-		// Another text file than the one the record names is compared at best.
-		sourceUnchanged = sourceUnchanged && savedRecord.TextDigest == s.savedTextDigest()
-		if s.fulltext().Count() == 0 {
-			if info, statErr := security.RootedStat(fulltextPath); statErr == nil {
-				s.logPrintf("📇 BuildIndexes: BM25 file present but loaded 0 docs (%s, %d bytes); rebuilding from storage",
-					fulltextPath, info.Size())
+	fulltextLoaded := false
+	textCertified := !bm25On
+	if bm25On && fulltextPath != "" && !forceFulltextRebuild {
+		if index, ok := s.fulltext().(*FulltextIndexV2); ok && (sourceUnchanged || comparable) {
+			s.beginSavedLoad()
+			var loadErr error
+			fulltextLoaded, loadErr = index.loadCheckpoint(fulltextPath, s.loggerOrDefault())
+			if loadErr != nil {
+				s.logPrintf("📇 BuildIndexes: cannot load saved BM25: %v", loadErr)
 			}
+			textCertified = fulltextLoaded && savedRecord.TextDigest != "" && savedRecord.TextDigest == s.savedTextDigest()
+		}
+		if !fulltextLoaded {
+			// In particular, write a fresh checkpoint even if the rebuild
+			// produces no searchable text and the index does not become dirty.
+			forceFulltextRebuild = true
 		}
 	}
+	vectorsCertified := !vecOn
 	// A populated file is reusable only after source/projection admission. Every
 	// failure to admit a well-formed tuple forces an ordinary rebuild; it never
 	// installs rows the database source did not certify. The build installs a
 	// fresh store and retires the preceding one through its lifetime owner, so a
 	// superseded file or directory capability is never retained.
-	if vectorPath != "" && !s.population.work.restart && s.vectorStorageMode != "memory" && s.vectorIndex != nil {
+	if vecOn && vectorPath != "" && !forceVectorRebuild && s.vectorStorageMode != "memory" && s.vectorIndex != nil {
 		s.indexMu.Lock()
 		var candidate *VectorFileStore
 		var rejected bool
@@ -4733,12 +4729,15 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			candidate, rejected, admissionErr = s.openVectorStore(ctx, vectorPath, dims, sourceStamp, comparable)
 			vectorsAdmitted = candidate != nil && candidate.checkpointLoaded && !rejected
 			if vectorsAdmitted && sourceUnchanged {
-				sourceUnchanged, admissionErr = s.vectorStoreSourceAdmitted(candidate, sourceStamp)
+				vectorsCertified, admissionErr = s.vectorStoreSourceAdmitted(candidate, sourceStamp)
 			}
-			if vectorsAdmitted && !sourceUnchanged && candidate.Count() == 0 {
+			if vectorsAdmitted && !vectorsCertified && candidate.Count() == 0 {
 				admissionErr = errors.Join(admissionErr, candidate.Close())
 				candidate, rejected, vectorsAdmitted = nil, true, false
 			}
+		} else if os.IsNotExist(statErr) && sourceUnchanged && savedRecord.NodeVectorsAbsent &&
+			savedRecord.VectorSettings == s.vectorSourcePolicy() && s.EmbeddingCount() == 0 {
+			vectorsCertified = true
 		}
 		if admissionErr == nil && candidate != nil {
 			s.beginSavedLoad()
@@ -4763,12 +4762,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
 	}
-	compareSaved := comparable && !sourceUnchanged && (vectorsAdmitted || s.fulltext().Count() > 0)
-	if (fulltextAdmitted || vectorsAdmitted) && !sourceUnchanged && !compareSaved {
-		// There is nothing to compare with: an ordinary build.
-		if comparable {
-			notComparable = "neither the text nor the vectors could be loaded"
-		}
+	certified := sourceUnchanged && textCertified && vectorsCertified
+	compareSaved := comparable && !certified && (vectorsAdmitted || fulltextLoaded)
+	if (fulltextLoaded || vectorsAdmitted) && !certified && !compareSaved {
+		// No complete saved population can be trusted or verified.
 		s.logPrintf("📇 BuildIndexes: the saved search indexes are not used (%s); building them anew", notComparable)
 		forceFulltextRebuild, forceVectorRebuild = true, true
 		forceHNSWRebuild, forceRoutingRebuild = true, true
@@ -4800,11 +4797,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.recordLifetimeOutcome("IVFPQ removal", err)
 		}
 	}
-	// When both paths are set and both indexes have content, skip the full iteration.
 	vectorCount := s.EmbeddingCount()
 	shouldClearStaleDisk := false
 	// A comparison itself removes what an emptied database no longer holds.
-	if !compareSaved && storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
+	if !certified && !compareSaved && storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
 		// Only clear disk-backed indexes when we can prove storage changed after
 		// those artifacts were written (e.g., DB dropped/recreated with same name).
 		// This avoids breaking valid "disk-only bootstrap" test/restore scenarios.
@@ -4838,7 +4834,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.hnswMu.Unlock()
 		}, true)
 	}
-	if vectorsAdmitted && !compareSaved && fulltextPath != "" && vectorPath != "" && s.fulltext().Count() > 0 && vectorCount > 0 {
+	if certified {
 		skipIteration = true
 		if w := s.population.work; w != nil {
 			w.certificate = w.previous
@@ -4846,20 +4842,8 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.logPrintf("📇 Search indexes loaded from disk (BM25: %d docs, vector: %d); skipping node-iteration rebuild",
 			s.fulltext().Count(), vectorCount)
 	}
-	// When only BM25 loaded with content but vector is empty, we still iterate to build vectors
-	// but skip re-indexing fulltext so we don't throw away the on-disk BM25.
-	skipFulltextRebuild := fulltextPath != "" && s.fulltext().Count() > 0 && vectorCount == 0
-	if skipFulltextRebuild {
-		s.logPrintf("📇 Search indexes loaded from disk (BM25: %d docs); rebuilding vector index only",
-			s.fulltext().Count())
-	}
-	// When BM25 is disabled, also skip the fulltext side of the iteration
-	// loop. Otherwise the loop still calls extractSearchableText (which walks
-	// every property of every node) and feeds it into the no-op stub —
-	// real CPU cost for results that go to /dev/null.
-	if !bm25On {
-		skipFulltextRebuild = true
-	}
+	// Disabled BM25 never extracts or tokenizes full text during a build.
+	skipFulltextRebuild := !bm25On
 
 	// A last write later than the committed payload means the saved vector set
 	// may predate the database. It is a conservative extra restart, never an
