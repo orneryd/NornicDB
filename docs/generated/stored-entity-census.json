@@ -3761,13 +3761,13 @@
       "field": "pkg/storage.CompositeIndex.orderedRevision",
       "class": "publication-order",
       "func": "pkg/storage.CompositeIndex.fileValueLocked",
-      "pos": "pkg/storage/schema_index_entries.go:102"
+      "pos": "pkg/storage/schema_index_entries.go:108"
     },
     {
       "field": "pkg/storage.CompositeIndex.orderedRevision",
       "class": "publication-order",
       "func": "pkg/storage.CompositeIndex.unfileValueLocked",
-      "pos": "pkg/storage/schema_index_entries.go:142"
+      "pos": "pkg/storage/schema_index_entries.go:264"
     },
     {
       "field": "pkg/storage.CompositeIndex.orderedRevision",
@@ -5220,6 +5220,84 @@
       "class": "publication-order",
       "func": "pkg/storage.pendingNodeIndex.bumpPairRevision",
       "pos": "pkg/storage/pending_node_index.go:130"
+    },
+    {
+      "field": "pkg/storage.postingPositions.deletedTree",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:210"
+    },
+    {
+      "field": "pkg/storage.postingPositions.deletedTree",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:216"
+    },
+    {
+      "field": "pkg/storage.postingPositions.deletedWords",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:209"
+    },
+    {
+      "field": "pkg/storage.postingPositions.deletedWords",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:214"
+    },
+    {
+      "field": "pkg/storage.postingPositions.lastOrdinal",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.rebuild",
+      "pos": "pkg/storage/schema_index_entries.go:184"
+    },
+    {
+      "field": "pkg/storage.postingPositions.lastOrdinal",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:205"
+    },
+    {
+      "field": "pkg/storage.postingPositions.lastOrdinal",
+      "class": "derived posting positions",
+      "func": "pkg/storage.filePosting[interface{}]",
+      "pos": "pkg/storage/schema_index_entries.go:255"
+    },
+    {
+      "field": "pkg/storage.postingPositions.lastOrdinal",
+      "class": "derived posting positions",
+      "func": "pkg/storage.filePosting[string]",
+      "pos": "pkg/storage/schema_index_entries.go:255"
+    },
+    {
+      "field": "pkg/storage.postingPositions.slots",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.rebuild",
+      "pos": "pkg/storage/schema_index_entries.go:182"
+    },
+    {
+      "field": "pkg/storage.postingPositions.slots",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:199"
+    },
+    {
+      "field": "pkg/storage.postingPositions.slots",
+      "class": "derived posting positions",
+      "func": "pkg/storage.postingPositions.remove",
+      "pos": "pkg/storage/schema_index_entries.go:203"
+    },
+    {
+      "field": "pkg/storage.postingPositions.slots",
+      "class": "derived posting positions",
+      "func": "pkg/storage.filePosting[interface{}]",
+      "pos": "pkg/storage/schema_index_entries.go:256"
+    },
+    {
+      "field": "pkg/storage.postingPositions.slots",
+      "class": "derived posting positions",
+      "func": "pkg/storage.filePosting[string]",
+      "pos": "pkg/storage/schema_index_entries.go:256"
     },
     {
       "field": "pkg/storage.prefixDrops.pending",
