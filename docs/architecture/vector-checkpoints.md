@@ -80,17 +80,17 @@ at once and built anew, which is about as fast. The compressed index is trained 
 once more than one eighth of its vectors changed, which is looked at after the
 comparison; its file is removed then.
 
-A part that cannot be used, such as a damaged vector file or a keyword index in the
-file format of another version, is rebuilt while the other
-is compared. Restart rebuilds everything, and logs why, when no complete set of files was
-saved, their settings are unknown or changed, no vectors were saved, one of the two
-indexes is off, or an index memory limit is set.
+An equal source certificate can restore every enabled component without a node
+scan, including an authenticated BM25 checkpoint with zero documents. Disabled
+components have no file to validate. A build with no text or node vectors can
+record an empty population without creating a vector file that would lock in a
+dimension before the first vector arrives.
 
-A database without vectors has only its text to save. Reading that is fast, but
-checking it and comparing it with every stored node is not reliably faster than
-building it. Such a database builds its text at each start and becomes ready before it
-saves it, so that saved indexes delay no start. The saved text is used once the
-database has vectors.
+A part that cannot be used, such as a damaged vector file or a keyword index in
+the file format of another version, is rebuilt while the other is compared when
+possible. A comparison requires compatible settings and a usable saved vector
+population. A text-only build without a vector population still makes its
+first checkpoint after becoming ready so that saving it delays no start.
 
 ## Storage mode and recovery
 
