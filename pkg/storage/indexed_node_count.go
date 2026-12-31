@@ -1,6 +1,11 @@
 package storage
 
-import "context"
+import (
+	"context"
+
+	"github.com/orneryd/hbdb"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
+)
 
 // IndexedNodeCountRequest specifies a label, an indexed property and the
 // values of an equality or IN predicate within one database.
@@ -21,64 +26,96 @@ type IndexedNodeCountReader interface {
 // ReadIndexedNodeCount counts completed postings without loading node bodies.
 // It declines when publication, visibility or index completeness is uncertain.
 func (b *BadgerEngine) ReadIndexedNodeCount(ctx context.Context, request IndexedNodeCountRequest) (int64, bool, error) {
-	if request.Namespace == "" || len(request.Values) == 0 || len(request.Values) > 64 ||
-		b.writeBehind != nil || b.visibilityFiltered() {
+	if len(request.Values) == 0 || len(request.Values) > 64 {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "index value count outside shortcut bounds")
 		return 0, false, ctx.Err()
 	}
+	var count int64
+	complete, err := b.readIndexedNodeCountCut(ctx, request, func(schema *SchemaManager, _ *badger.Txn) (bool, error) {
+		var complete bool
+		var err error
+		count, complete, err = schema.countScalarIndexKeys(ctx, request)
+		return complete, err
+	})
+	return count, complete, err
+}
+
+// readIndexedNodeCountCut checks one physical snapshot against the live
+// property postings. Both scalar and grouped reads use the same cut proof.
+func (b *BadgerEngine) readIndexedNodeCountCut(ctx context.Context, request IndexedNodeCountRequest, read func(*SchemaManager, *badger.Txn) (bool, error)) (bool, error) {
+	switch {
+	case request.Namespace == "":
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "namespace not resolved")
+		return false, ctx.Err()
+	case b.writeBehind != nil:
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "write-behind overlay")
+		return false, ctx.Err()
+	case b.visibilityFiltered():
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "storage visibility filter")
+		return false, ctx.Err()
+	}
 	if err := b.pendingNamespaceConflict(request.Namespace); err != nil {
-		return 0, false, err
+		return false, err
 	}
 	db, err := b.beginHelperTxn()
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	defer b.work.Leave()
 	view, cut, err := db.beginTxn(false)
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	defer db.endRead(cut)
 	defer view.Discard()
 	if db.oracle.lastAssigned() != cut || db.oracle.stage.pendingCount() != 0 {
-		return 0, false, ctx.Err()
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "publication in progress")
+		return false, ctx.Err()
 	}
-
 	schema := b.GetSchemaForNamespace(request.Namespace)
 	revision := schema.revision.Load()
-	count, complete, err := schema.countScalarIndexKeys(ctx, request)
+	complete, err := read(schema, view)
 	if err != nil || !complete {
-		return 0, false, err
+		return false, err
 	}
 	if request.HiddenLabelPrefix != "" {
 		hidden, err := b.scopeHasRelevantHiddenInTxn(ctx, view, CountStoreReadRequest{
 			Kind: CountStoreNodesByLabel, Namespace: request.Namespace, Name: request.Label,
 			HiddenLabelPrefix: request.HiddenLabelPrefix,
 		})
-		if err != nil || hidden {
-			return 0, false, err
+		if err != nil {
+			return false, err
+		}
+		if hidden {
+			queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "hidden nodes may appear in postings")
+			return false, nil
 		}
 	}
-	// A writer that could change the result was either already in flight
-	// before the capture or reserved a new timestamp during it.
 	if db.oracle.lastAssigned() != cut || schema.revision.Load() != revision || b.visibilityFiltered() {
-		return 0, false, ctx.Err()
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "publication, schema or visibility changed")
+		return false, ctx.Err()
 	}
 	if err := b.pendingNamespaceConflict(request.Namespace); err != nil {
-		return 0, false, err
+		return false, err
 	}
-	return count, true, ctx.Err()
+	return true, ctx.Err()
 }
 
 func (sm *SchemaManager) countScalarIndexKeys(ctx context.Context, request IndexedNodeCountRequest) (int64, bool, error) {
 	idx, found, err := sm.GetPropertyIndex(ctx, request.Label, request.Property)
-	if err != nil || !found {
+	if err != nil {
 		return 0, false, err
+	}
+	if !found {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "property index unavailable")
+		return 0, false, nil
 	}
 	if err := idx.mu.RLockContext(ctx); err != nil {
 		return 0, false, err
 	}
 	defer idx.mu.RUnlock()
 	if idx.dropped.Load() || idx.unfilled.Load() {
+		queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "property index retired or incomplete")
 		return 0, false, nil
 	}
 	var count int64
@@ -88,6 +125,7 @@ func (sm *SchemaManager) countScalarIndexKeys(ctx context.Context, request Index
 			continue
 		case string, bool:
 		default:
+			queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "unsupported index value type")
 			return 0, false, nil
 		}
 		for _, previous := range request.Values[:i] {
@@ -98,6 +136,7 @@ func (sm *SchemaManager) countScalarIndexKeys(ctx context.Context, request Index
 		}
 		if value != nil {
 			if _, incomplete := idx.incompleteValues[value]; incomplete {
+				queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "value postings incomplete")
 				return 0, false, nil
 			}
 			count += int64(len(idx.values[value]))
@@ -126,5 +165,6 @@ func readIndexedNodeCount(ctx context.Context, store Engine, request IndexedNode
 	if reader, ok := store.(IndexedNodeCountReader); ok {
 		return reader.ReadIndexedNodeCount(ctx, request)
 	}
+	queryprofile.Access(ctx, queryprofile.KindIndexedNodeCountDeclined, "storage view cannot certify postings")
 	return 0, false, ctx.Err()
 }
