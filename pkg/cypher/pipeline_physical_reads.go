@@ -125,6 +125,10 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		}
 	}
 
+	if outcome := e.tryIndexedNodeGroupCounts(ctx, nodePattern, whereClause, clauses[1], items); outcome.terminal() {
+		return outcome
+	}
+
 	// A WHERE that is an OR of indexed IN lists is read here, as the shortcut
 	// for batched key lookups. Its shape admits the statement to this read;
 	// which index seeds it is the one node-pattern access decision's

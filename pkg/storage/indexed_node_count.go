@@ -1,6 +1,10 @@
 package storage
 
-import "context"
+import (
+	"context"
+
+	"github.com/orneryd/hbdb"
+)
 
 // IndexedNodeCountRequest specifies a label, an indexed property and the
 // values of an equality or IN predicate within one database.
@@ -21,33 +25,47 @@ type IndexedNodeCountReader interface {
 // ReadIndexedNodeCount counts completed postings without loading node bodies.
 // It declines when publication, visibility or index completeness is uncertain.
 func (b *BadgerEngine) ReadIndexedNodeCount(ctx context.Context, request IndexedNodeCountRequest) (int64, bool, error) {
-	if request.Namespace == "" || len(request.Values) == 0 || len(request.Values) > 64 ||
-		b.writeBehind != nil || b.visibilityFiltered() {
+	if len(request.Values) == 0 || len(request.Values) > 64 {
 		return 0, false, ctx.Err()
 	}
+	var count int64
+	complete, err := b.readIndexedNodeCountCut(ctx, request, func(schema *SchemaManager, _ *badger.Txn) (bool, error) {
+		var complete bool
+		var err error
+		count, complete, err = schema.countScalarIndexKeys(ctx, request)
+		return complete, err
+	})
+	return count, complete, err
+}
+
+// readIndexedNodeCountCut checks one physical snapshot against the live
+// property postings. Both scalar and grouped reads use the same cut proof.
+func (b *BadgerEngine) readIndexedNodeCountCut(ctx context.Context, request IndexedNodeCountRequest, read func(*SchemaManager, *badger.Txn) (bool, error)) (bool, error) {
+	if request.Namespace == "" || b.writeBehind != nil || b.visibilityFiltered() {
+		return false, ctx.Err()
+	}
 	if err := b.pendingNamespaceConflict(request.Namespace); err != nil {
-		return 0, false, err
+		return false, err
 	}
 	db, err := b.beginHelperTxn()
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	defer b.work.Leave()
 	view, cut, err := db.beginTxn(false)
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
 	defer db.endRead(cut)
 	defer view.Discard()
 	if db.oracle.lastAssigned() != cut || db.oracle.stage.pendingCount() != 0 {
-		return 0, false, ctx.Err()
+		return false, ctx.Err()
 	}
-
 	schema := b.GetSchemaForNamespace(request.Namespace)
 	revision := schema.revision.Load()
-	count, complete, err := schema.countScalarIndexKeys(ctx, request)
+	complete, err := read(schema, view)
 	if err != nil || !complete {
-		return 0, false, err
+		return false, err
 	}
 	if request.HiddenLabelPrefix != "" {
 		hidden, err := b.scopeHasRelevantHiddenInTxn(ctx, view, CountStoreReadRequest{
@@ -55,18 +73,16 @@ func (b *BadgerEngine) ReadIndexedNodeCount(ctx context.Context, request Indexed
 			HiddenLabelPrefix: request.HiddenLabelPrefix,
 		})
 		if err != nil || hidden {
-			return 0, false, err
+			return false, err
 		}
 	}
-	// A writer that could change the result was either already in flight
-	// before the capture or reserved a new timestamp during it.
 	if db.oracle.lastAssigned() != cut || schema.revision.Load() != revision || b.visibilityFiltered() {
-		return 0, false, ctx.Err()
+		return false, ctx.Err()
 	}
 	if err := b.pendingNamespaceConflict(request.Namespace); err != nil {
-		return 0, false, err
+		return false, err
 	}
-	return count, true, ctx.Err()
+	return true, ctx.Err()
 }
 
 func (sm *SchemaManager) countScalarIndexKeys(ctx context.Context, request IndexedNodeCountRequest) (int64, bool, error) {
