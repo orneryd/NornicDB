@@ -116,7 +116,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 		// MERGE reads an ordinary index only for its first label and the whole
 		// pattern. A MATCH also seeks with the first properties of a composite
 		// index and with an index of another label; its targets do too.
-		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, latest)
+		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, latest, nil)
 		if err != nil {
 			return err
 		}
