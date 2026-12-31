@@ -8,6 +8,21 @@ import (
 )
 
 func BenchmarkSharedPostingReplace(b *testing.B) {
+	withSharedPostingBenchmark(b, func(b *testing.B, idx *CompositeIndex, value map[string]any, ids []NodeID) {
+		count := len(ids)
+		idx.values = map[any][]NodeID{"same": ids}
+		require.NoError(b, idx.ReplaceNode(b.Context(), ids[0], value, value))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if err := idx.ReplaceNode(b.Context(), ids[count-1-i%min(count, 2000)], value, value); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func withSharedPostingBenchmark(b *testing.B, run func(*testing.B, *CompositeIndex, map[string]any, []NodeID)) {
 	for _, count := range []int{8, 2000, 64000} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
 			idx := &CompositeIndex{Label: "Doc", Properties: []string{"kind"}}
@@ -16,15 +31,7 @@ func BenchmarkSharedPostingReplace(b *testing.B) {
 			for i := range ids {
 				ids[i] = NodeID("doc:" + strconv.Itoa(i))
 			}
-			idx.values = map[any][]NodeID{"same": ids}
-			require.NoError(b, idx.ReplaceNode(b.Context(), ids[0], value, value))
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if err := idx.ReplaceNode(b.Context(), ids[count-1-i%min(count, 2000)], value, value); err != nil {
-					b.Fatal(err)
-				}
-			}
+			run(b, idx, value, ids)
 		})
 	}
 }
@@ -146,24 +153,19 @@ func TestSharedPostingKeepsOneOrderedNodeIdentity(t *testing.T) {
 }
 
 func BenchmarkSharedPostingRemoveAndReinsert(b *testing.B) {
-	for _, count := range []int{8, 2000, 64000} {
-		b.Run(strconv.Itoa(count), func(b *testing.B) {
-			idx := &CompositeIndex{Label: "Doc", Properties: []string{"kind"}}
-			value := map[string]any{"kind": "same"}
-			ids := make([]NodeID, count)
-			for i := range ids {
-				ids[i] = NodeID("doc:" + strconv.Itoa(i))
-				require.NoError(b, idx.IndexNode(b.Context(), ids[i], value))
+	withSharedPostingBenchmark(b, func(b *testing.B, idx *CompositeIndex, value map[string]any, ids []NodeID) {
+		count := len(ids)
+		for _, id := range ids {
+			require.NoError(b, idx.IndexNode(b.Context(), id, value))
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			id := ids[i%count]
+			idx.RemoveNode(id, value)
+			if err := idx.IndexNode(b.Context(), id, value); err != nil {
+				b.Fatal(err)
 			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := range b.N {
-				id := ids[i%count]
-				idx.RemoveNode(id, value)
-				if err := idx.IndexNode(b.Context(), id, value); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
+		}
+	})
 }
