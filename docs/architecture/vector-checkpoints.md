@@ -51,13 +51,19 @@ embedding sidecars when vector search is enabled. Relationship indexes have thei
 population and are rebuilt from the captured relationship stream. Validating the node
 source still walks its metadata without decoding stored node bodies or vectors.
 
-Live search updates do not provide durable, complete acknowledgement of every
-committed database change. A running save withdraws the old certificate before it
-publishes changed text. The final save at orderly shutdown compares changed checkpoint
-state with a pinned durable graph snapshot before issuing a new certificate. An
-undelivered update or unreadable record prevents certification, so the next startup
-still compares or rebuilds. The shutdown comparison moves this work off startup
-without adding bookkeeping to foreground writes.
+A running save withdraws the previous certificate before replacing changed text.
+A certified native database population also retains a bounded log of node identities
+changed in storage or in the search service. The next quiet save checks those
+identities against one pinned durable snapshot and binds the exact saved file digests.
+It does not decode any unchanged node bodies. Each database accounts for at most
+2 MiB of retained storage publication facts and 1 MiB of changed index identities
+for this proof. The persistent source stamp still reads the scoped metadata.
+
+A changed schema policy, unapplied indexed change, pending write-behind overlay,
+or incomplete delta prevents the ordinary save from granting a certificate. At orderly
+shutdown, after the storage boundary settles, the final save can compare all the
+saved node entries with a pinned view when the bounded proof is unavailable. If an
+update is still missing or storage is unreadable, the next startup compares or rebuilds.
 
 ## Starting after writes
 

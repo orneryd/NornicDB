@@ -33,6 +33,7 @@ type populationPersistence struct {
 	active  atomic.Bool
 	paths   [3]string // private writer destinations, guarded by Service.mu
 	work    *populationArtifacts
+	live    *livePopulationProof // mutations share indexMu; lifecycle also holds persistRunMu
 	// textSettings are those the last build began with.
 	textSettings string
 	// saveFailed says that a file of the build's saves, or of a later save, could not
@@ -92,6 +93,9 @@ type populationArtifacts struct {
 	baseline           populationRecord
 	schemaRevision     uint64
 	certificate        populationRecord
+	durableNodes       *storage.PublishedEntityChanges
+	sourceCut          storage.PublishedEntityCut
+	sourcePolicy       string
 }
 
 // readPopulationRecord is shared by first live admission, build admission and
@@ -191,14 +195,22 @@ func (s *Service) completeSavedRecord() {
 	savedFileStep("record completed")
 }
 
-// certifyLastSave runs at orderly shutdown after writes and search producers
-// have stopped. An index revision and matching saved digests alone do not say
-// that every durable graph write reached search. Check the actual saved
-// projection against one pinned source before replacing the certificate.
-func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
+// certifySavedPopulation names the saved files after proving equality with
+// one pinned source. A regular save only checks a complete bounded delta.
+// At shutdown the stopped service can verify its full projection if needed.
+func (s *Service) certifySavedPopulation(ctx context.Context, fence populationSaveFence) error {
 	if s.population.saveFailed || s.population.work != nil || s.population.state.Load() != populationComplete ||
-		s.IndexRevision() != revision || s.indexMemoryBudgetConfigured() {
+		s.IndexRevision() != fence.revision || s.indexMemoryBudgetConfigured() {
 		return nil
+	}
+	closing := s.population.closing
+	if !closing {
+		// Persist already holds persistRunMu. A build acquires buildMu first,
+		// so certification must decline an overlapping build without waiting.
+		if fence.proof == nil || !s.buildMu.TryRLock() {
+			return nil
+		}
+		defer s.buildMu.RUnlock()
 	}
 	path := s.savedRecordPath()
 	record, exists, err := readPopulationRecord(path, s.savedFiles)
@@ -237,7 +249,12 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 	if err != nil {
 		return err
 	}
-	view, err := storage.OpenReadSnapshot(ctx, s.engine)
+	var view storage.ReadSnapshotView
+	if closing {
+		view, err = storage.OpenReadSnapshot(ctx, s.engine)
+	} else {
+		view, err = storage.OpenPublishedEntitySnapshot(ctx, s.engine, false)
+	}
 	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 		return nil
 	}
@@ -245,47 +262,86 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 		return err
 	}
 	defer view.Close()
+	settings := s.currentSearchBuildSettings()
+	policy := s.vectorSourcePolicy()
+	publishedView, native := view.(storage.PublishedEntitySnapshot)
+	proof := fence.proof
+	verifiedDelta := false
+	if proof != nil && native && proof.settings.TextSettings == settings.BM25 && proof.settings.VectorSettings == policy {
+		sourcePolicy, err := storage.ReadNodeIndexPolicyStamp(ctx, view, s.vectorEnabled.Load())
+		if err != nil && !errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+			return err
+		}
+		if sourcePolicy != "" && sourcePolicy == proof.sourcePolicy {
+			verifiedDelta, err = s.verifyPopulationChanges(ctx, publishedView, fence)
+			if err != nil && !errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+				return err
+			}
+		}
+	}
+	if !closing && !verifiedDelta {
+		return nil
+	}
 	stamp, err := s.vectorSourceStamp(ctx, view)
 	if err != nil || stamp == "" {
 		return err
 	}
-	settings := s.currentSearchBuildSettings()
-	policy := s.vectorSourcePolicy()
-	if record.admits(stamp) && record.TextDigest == textDigest && record.VectorDigest == vectorDigest &&
-		record.NodeVectorsAbsent == vectorsAbsent && record.TextSettings == settings.BM25 && record.VectorSettings == policy {
-		return nil
-	}
-	if vectors != nil {
-		s.indexMu.RLock()
-		tables := s.vectorNodeTablesLocked()
-		valid := vectors.recordsItsVectors(&tables)
-		s.indexMu.RUnlock()
-		if !valid {
-			return nil
+	recordMatches := record.admits(stamp) && record.TextDigest == textDigest && record.VectorDigest == vectorDigest &&
+		record.NodeVectorsAbsent == vectorsAbsent && record.TextSettings == settings.BM25 && record.VectorSettings == policy
+	if !verifiedDelta {
+		// A stopped service may have lost its incremental proof. Confirm
+		// both directions of equality against the settled population.
+		if !recordMatches {
+			if vectors != nil {
+				s.indexMu.RLock()
+				tables := s.vectorNodeTablesLocked()
+				valid := vectors.recordsItsVectors(&tables)
+				s.indexMu.RUnlock()
+				if !valid {
+					return nil
+				}
+			}
+			equal, err := s.savedProjectionEqualsSource(ctx, view)
+			if err != nil || !equal {
+				return err
+			}
 		}
-	}
-	equal, err := s.savedProjectionEqualsSource(ctx, view)
-	if err != nil || !equal {
-		return err
-	}
-	current, err := s.vectorSourceStamp(ctx, nil)
-	if err != nil {
-		return err
+		current, err := s.vectorSourceStamp(ctx, nil)
+		if err != nil || current != stamp {
+			return err
+		}
 	}
 	schemaNow, err := storage.ReadSchemaRevision(s.engine)
 	if err != nil {
 		return err
 	}
-	if current != stamp || s.IndexRevision() != revision || schemaNow != schemaRevision || s.vectorSourcePolicy() != policy {
+	if s.IndexRevision() != fence.revision || schemaNow != schemaRevision || s.vectorSourcePolicy() != policy {
 		return nil
 	}
-	record.SourceStamp = stamp
-	record.VectorSettings = policy
-	record.VectorDigest = vectorDigest
-	record.NodeVectorsAbsent = vectorsAbsent
-	record.TextSettings = settings.BM25
-	record.TextDigest = textDigest
-	return s.savedFiles.save(path, &record)
+	if verifiedDelta {
+		s.indexMu.RLock()
+		stable := s.populationFenceHoldsLocked(fence) && s.requireNoPendingPopulationWrites()
+		s.indexMu.RUnlock()
+		if !stable {
+			return nil
+		}
+	}
+	if !recordMatches {
+		record.SourceStamp = stamp
+		record.VectorSettings = policy
+		record.VectorDigest = vectorDigest
+		record.NodeVectorsAbsent = vectorsAbsent
+		record.TextSettings = settings.BM25
+		record.TextDigest = textDigest
+		if err := s.savedFiles.save(path, &record); err != nil {
+			return err
+		}
+		savedFileStep("population certified")
+	}
+	if verifiedDelta {
+		s.advancePopulationProof(fence, publishedView.PublishedCut())
+	}
+	return nil
 }
 
 // savedProjectionEqualsSource validates both directions of equality without
@@ -468,6 +524,7 @@ func populationRecordPath(paths [3]string) string {
 func (s *Service) beginPopulationPersistence() error {
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
+	s.retirePopulationProof()
 	s.mu.RLock()
 	paths := [3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath}
 	s.mu.RUnlock()
@@ -636,6 +693,9 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		if published {
 			s.cleanupPopulationArtifacts(false)
 		}
+		if w.durableNodes != nil {
+			w.durableNodes.Close()
+		}
 		s.population.work = nil
 		s.population.active.Store(false)
 	}()
@@ -676,6 +736,16 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		if buildErr == nil {
 			buildErr = s.publishPopulationArtifacts(ctx, w)
 			published = buildErr == nil
+		}
+		if published && w.certificate.Complete && w.certificate.SourceStamp != "" &&
+			w.durableNodes != nil && w.sourceCut.Valid() && w.sourcePolicy != "" {
+			w.durableNodes.Advance(w.sourceCut)
+			s.indexMu.Lock()
+			s.population.live = &livePopulationProof{
+				source: w.durableNodes, cut: w.sourceCut, sourcePolicy: w.sourcePolicy, settings: w.certificate,
+			}
+			s.indexMu.Unlock()
+			w.durableNodes = nil
 		}
 	}
 	if buildErr != nil || pending {

@@ -2392,6 +2392,7 @@ func (s *Service) setPersistenceEnabledNow(enabled bool) {
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	s.mu.Lock()
 	s.closeVectorFileStoreLocked()
@@ -2468,6 +2469,7 @@ func (s *Service) closeResources() error {
 	s.buildMu.RLock()
 	defer s.buildMu.RUnlock()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	// The cluster generation and index retire through the owner, leaving no
 	// index: a clustering finishing later is superseded, admissions find no
@@ -2587,7 +2589,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if s.population.work == nil {
 		s.population.saveFailed = false // this save writes again what an earlier one could not
 	}
-	revision := s.IndexRevision()
+	fence := s.populationFence()
 	for _, writer := range s.persistWriters(ftPath, vPath, hnswPath, vfs) {
 		if err := ctx.Err(); err != nil {
 			return
@@ -2598,9 +2600,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
 	savedFileStep("saved settings")
 	s.completeSavedRecord()
-	if s.population.closing {
-		s.recordLifetimeOutcome("search population certificate save", s.certifyLastSave(ctx, revision))
-	}
+	s.recordLifetimeOutcome("search population certificate save", s.certifySavedPopulation(ctx, fence))
 }
 
 type persistWriter struct {
@@ -3525,6 +3525,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 	}
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(string(node.ID))
 	// The node's text and vectors change together; the cluster generation
 	// accounts for the change against the node as it was before it.
 	defer s.endClusterNodeChangeLocked(string(node.ID), s.beginClusterNodeChangeLocked(string(node.ID)))
@@ -3798,6 +3799,7 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 // vector IDs never become orphaned when embeddings change shape over time.
 func (s *Service) removeNodeLocked(nodeIDStr string) {
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(nodeIDStr)
 	defer s.endClusterNodeChangeLocked(nodeIDStr, s.beginClusterNodeChangeLocked(nodeIDStr))
 	s.removeNodeEntriesLocked(nodeIDStr, true)
 }
@@ -4358,6 +4360,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 			continue
 		}
 		before := s.beginClusterNodeChangeLocked(nodeID)
+		s.notePopulationNodeLocked(nodeID)
 		s.noteChangeLocked(nodeID)
 		s.removeVectorLocked(propID)
 		if s.servingGPUIndex() != nil {
@@ -4526,6 +4529,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	if err := s.beginPopulationPersistence(); err != nil {
 		return err
 	}
+	if w := s.population.work; w.record != "" && !s.indexMemoryBudgetConfigured() {
+		var err error
+		w.durableNodes, err = storage.NewDurableNodeChanges(s.engine)
+		if err != nil {
+			return err
+		}
+	}
 	snapshot, closeSnapshot, snapErr := s.openBuildSnapshot(ctx)
 	if snapErr != nil {
 		return snapErr
@@ -4626,6 +4636,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		// cannot prove fallback traversal observed one state. sourceStamp
 		// still admits an already-certified saved tuple without traversal.
 		w.baseline = populationRecord{SourceStamp: sourceStamp, VectorSettings: s.vectorSourcePolicy()}
+		if native, ok := snapshot.(storage.PublishedEntitySnapshot); ok && w.durableNodes != nil && sourceStamp != "" {
+			policy, err := storage.ReadNodeIndexPolicyStamp(ctx, native, vecOn)
+			if err != nil && !errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+				return err
+			}
+			w.sourceCut, w.sourcePolicy = native.PublishedCut(), policy
+		}
 	}
 
 	skipIteration := false

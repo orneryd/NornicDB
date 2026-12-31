@@ -37,10 +37,22 @@ func ReadIndexSourceStamp(ctx context.Context, view any) (string, error) {
 
 type nodeIndexStampKey struct{}
 
+type nodeIndexStampOptions struct {
+	vectors    bool
+	policyOnly bool
+}
+
 // ReadNodeIndexSourceStamp identifies the node source of a saved search index.
 // It keeps the reader's existing namespace and snapshot admission rules.
 func ReadNodeIndexSourceStamp(ctx context.Context, view any, vectors bool) (string, error) {
-	return ReadIndexSourceStamp(context.WithValue(ctx, nodeIndexStampKey{}, vectors), view)
+	return ReadIndexSourceStamp(context.WithValue(ctx, nodeIndexStampKey{}, nodeIndexStampOptions{vectors: vectors}), view)
+}
+
+// ReadNodeIndexPolicyStamp identifies durable schema rules at the captured
+// cut. Equal policy stamps allow the caller to check a complete node delta
+// without reinterpreting unchanged nodes under a different schema.
+func ReadNodeIndexPolicyStamp(ctx context.Context, view any, vectors bool) (string, error) {
+	return ReadIndexSourceStamp(context.WithValue(ctx, nodeIndexStampKey{}, nodeIndexStampOptions{vectors: vectors, policyOnly: true}), view)
 }
 
 // IndexSourceStamp uses the existing capture owner, including its pending-write
@@ -125,7 +137,8 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 	if s.b.decayEnabled || s.b.revealAll.Load() || s.b.HasManualSuppressions() {
 		return "", ErrReadSnapshotUnsupported
 	}
-	vectors, nodeOnly := ctx.Value(nodeIndexStampKey{}).(bool)
+	options, nodeOnly := ctx.Value(nodeIndexStampKey{}).(nodeIndexStampOptions)
+	vectors := options.vectors
 	// Buffered images have not acquired immutable physical versions yet. They
 	// are still read normally by the build, but are never certified as a disk
 	// source by their process-local generation or by a write-quiet retry loop.
@@ -134,7 +147,11 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 	}
 	hash := sha256.New()
 	if nodeOnly {
-		_, _ = hash.Write([]byte("nornic-node-index-source-v2\x00"))
+		if options.policyOnly {
+			_, _ = hash.Write([]byte("nornic-node-index-policy-v1\x00"))
+		} else {
+			_, _ = hash.Write([]byte("nornic-node-index-source-v2\x00"))
+		}
 		if vectors {
 			_, _ = hash.Write([]byte{1})
 		} else {
@@ -165,6 +182,9 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 		singleSchema := s.prefix != "" && !strings.ContainsRune(strings.TrimSuffix(s.prefix, ":"), ':')
 		var encoded [16]byte
 		for _, prefix := range indexSourceFamilies(s.prefix, nodeOnly, vectors) {
+			if options.policyOnly && prefix[0] != prefixSchema {
+				continue
+			}
 			nodeSchema := nodeOnly && singleSchema && prefix[0] == prefixSchema
 			history := prefix[0] == prefixMVCCMeta || (prefix[0] == prefixSchema && !nodeSchema)
 			opts := badgerPrefixIteratorOptions(prefix)
