@@ -405,6 +405,7 @@ var comparedReads = map[string]string{
 	"VectorQueryRelationships":  "",
 	"SearchRelationships":       "reads the relationship search, built from storage",
 	"ReadFulltextDocuments":     "reads documents acquired from storage",
+	"PrepareFulltextDocuments":  "reads the entities of a published snapshot of storage",
 	"TriggerClustering":         "waits for the build",
 	"BuildIndexes":              "is the build",
 	"ConfigureHNSWQuantization": "changes the graph, returns no entry",

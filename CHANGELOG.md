@@ -242,6 +242,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
   `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
   `SKIP toInteger(rand() * 5)` the page could be too short.
+- **A full-text search stays fast beside writers (N152-1448).** `db.index.fulltext.queryNodes`
+  and `queryRelationships` lost their prepared copy of the texts to commits that came at the
+  wrong moment, or to many of them, and read the whole index again for every question. Every
+  question now reads at one published state what changed since the last one. The search service
+  prepares the copies at the start and after `CREATE FULLTEXT INDEX` and keeps them up to date;
+  until then `SHOW INDEXES` says `POPULATING`, and `db.awaitIndexes` waits. With
+  `NORNICDB_ASYNC_WRITES_ENABLED=true` nothing changes.
 - **A full-text query reads words outside ASCII as Neo4j does (N152-1038).**
   `db.index.fulltext.queryNodes` and `queryRelationships` cut a question inside letters such
   as Р, х, à and Š, and compared all letters but A to Z with their case: `Рецепт` found every

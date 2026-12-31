@@ -135,6 +135,9 @@ func fulltextFGACBind(t testing.TB, store *fulltextCountingStore, catalog auth.F
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	_, err := exec.Execute(t.Context(), ddl, nil)
 	require.NoError(t, err)
+	// The service reads the corpus of the new index in the background. A reader with
+	// limited rights does not wait for that, and it is no scan of theirs.
+	require.NoError(t, PrepareFulltextIndexes(t.Context(), service))
 	policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), catalog)
 	require.NoError(t, err)
 	request := func(role string) auth.FineGrainedRequest {

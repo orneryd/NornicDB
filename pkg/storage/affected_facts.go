@@ -15,6 +15,12 @@ type AffectedFact struct {
 	Label     string
 	Deleted   bool
 	Before    bool
+	// Named says that the commit's facts for this entity name every label or
+	// type it had before and has after. Physical facts never do: they repeat
+	// the identity of a write whose operation is named, or stand alone. It is of use
+	// while the commit is reported, and never stored: a commit read back from the
+	// log of buffered writes does not have it.
+	Named bool `json:"-" msgpack:"-"`
 }
 
 // AffectedFacts is the contract consumed by cache, order and authority projections.

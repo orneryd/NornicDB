@@ -42,6 +42,27 @@ func (p *Policy) availableLocked() int64 {
 	return available
 }
 
+// refusedLocked notes that something was refused with err. Physical pressure lets the
+// sampler reclaim memory from then on; a mere look at the budget does not.
+func (p *Policy) refusedLocked(err error) {
+	if err == ErrLimitExceeded && p.availableLocked() <= p.headroom {
+		p.recovery.pressure = true
+	}
+}
+
+// refusedRetention notes that an optional copy was refused, whichever budget said no:
+// in a real shortage the runtime's does too, and is asked first. It is the only place
+// that notes this. Giving a copy up is no refusal; the next one that is asked for is.
+func (p *Policy) refusedRetention() {
+	if p == nil || p.limit <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := p.reservationCapacityLocked()
+	p.refusedLocked(err)
+}
+
 // reclaimPressure runs only from the sampler, never in a request or under the
 // admission mutex. At most one attempt runs at once, spaced by the configured
 // interval when admitted work releases a lease. Without a release, a later

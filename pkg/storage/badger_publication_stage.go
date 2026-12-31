@@ -341,12 +341,15 @@ type publicationUniqueKey struct {
 // view is the commit's captured constraint metadata. It supplies every rule
 // this reads and takes no lock, so late derivation from a restored operation
 // never waits on the schema while the caller may hold the commit gate.
-func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id NodeID, old, written *Node) ([]any, error) {
+//
+// created says that a missing old means there was none, so the facts name every
+// label or type the entity had and has (AffectedFact.Named).
+func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id NodeID, old, written *Node, created bool) ([]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	keys = append(keys, id)
-	keys = append(keys, AffectedFact{NodeID: id, Deleted: written == nil})
+	keys = append(keys, AffectedFact{NodeID: id, Deleted: written == nil, Named: created || old != nil})
 	for _, image := range []*Node{old, written} {
 		if image != nil {
 			for _, label := range image.Labels {
@@ -411,12 +414,15 @@ func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicatio
 // appendEdgePublicationKeys appends the keys a publication of an edge write
 // is ordered on: the edge, and the relationship-uniqueness values old and
 // written hold. view supplies every rule, as for nodes.
-func appendEdgePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id EdgeID, old, written *Edge) ([]any, error) {
+//
+// created says that a missing old means there was none, so the facts name every
+// label or type the entity had and has (AffectedFact.Named).
+func appendEdgePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id EdgeID, old, written *Edge, created bool) ([]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	keys = append(keys, id)
-	keys = append(keys, AffectedFact{EdgeID: id, Deleted: written == nil})
+	keys = append(keys, AffectedFact{EdgeID: id, Deleted: written == nil, Named: created || old != nil})
 	for _, image := range []*Edge{old, written} {
 		if image != nil {
 			keys = append(keys, AffectedFact{EdgeID: id, StartNode: image.StartNode, EndNode: image.EndNode, Type: image.Type, Before: image == old, Deleted: written == nil})
@@ -477,22 +483,22 @@ func appendOperationPublicationKeys(ctx context.Context, keys []any, view *publi
 // appendOperationKeys walks the same affected identities for index dependencies
 // and stored-image capture. Capture has no consumer for facts or unique keys.
 func appendOperationKeys(ctx context.Context, keys []any, view *publicationConstraintView, ops []Operation, entitiesOnly bool) ([]any, error) {
-	appendNode := func(id NodeID, old, written *Node) error {
+	appendNode := func(id NodeID, old, written *Node, created bool) error {
 		if entitiesOnly {
 			keys = append(keys, id)
 			return nil
 		}
 		var err error
-		keys, err = appendNodePublicationKeys(ctx, keys, view, id, old, written)
+		keys, err = appendNodePublicationKeys(ctx, keys, view, id, old, written, created)
 		return err
 	}
-	appendEdge := func(id EdgeID, old, written *Edge) error {
+	appendEdge := func(id EdgeID, old, written *Edge, created bool) error {
 		if entitiesOnly {
 			keys = append(keys, id)
 			return nil
 		}
 		var err error
-		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written)
+		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written, created)
 		return err
 	}
 	var err error
@@ -503,10 +509,10 @@ func appendOperationKeys(ctx context.Context, keys []any, view *publicationConst
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if op.Node != nil {
-				err = appendNode(op.Node.ID, op.OldNode, op.Node)
+				err = appendNode(op.Node.ID, op.OldNode, op.Node, op.Type == OpCreateNode)
 			}
 		case OpDeleteNode:
-			err = appendNode(op.NodeID, op.OldNode, nil)
+			err = appendNode(op.NodeID, op.OldNode, nil, false)
 			for _, edgeID := range op.DeletedEdgeIDs {
 				if err := ctx.Err(); err != nil {
 					return nil, err
@@ -527,10 +533,10 @@ func appendOperationKeys(ctx context.Context, keys []any, view *publicationConst
 			}
 		case OpCreateEdge, OpUpdateEdge:
 			if op.Edge != nil {
-				err = appendEdge(op.Edge.ID, op.OldEdge, op.Edge)
+				err = appendEdge(op.Edge.ID, op.OldEdge, op.Edge, op.Type == OpCreateEdge)
 			}
 		case OpDeleteEdge:
-			err = appendEdge(op.EdgeID, op.OldEdge, nil)
+			err = appendEdge(op.EdgeID, op.OldEdge, nil, false)
 		}
 		if err != nil {
 			return nil, err

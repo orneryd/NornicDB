@@ -706,7 +706,7 @@ type resultReader struct {
 // reader rest on the same.
 func (r *smartCachedResult) admits(reader []resultReader) bool {
 	if len(reader) == 0 {
-		return len(r.embedders)+len(r.rests.databases) == 0
+		return len(r.embedders) == 0 && r.rests.none()
 	}
 	for _, embedder := range r.embedders {
 		if !reader[0].statement.embedders.uses(embedder) {

@@ -8,6 +8,7 @@ package storage
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 )
 
@@ -75,4 +76,64 @@ var schemaIndexFillHook atomic.Pointer[func(indexName, label string) error]
 func SetSchemaIndexFillHookForTesting(hook func(indexName, label string) error) (restore func()) {
 	previous := schemaIndexFillHook.Swap(&hook)
 	return func() { schemaIndexFillHook.Store(previous) }
+}
+
+// HoldPublicationForTesting stands for a commit that has its version and is still being
+// written: until release is called no later commit is published, and those commits
+// wait for it. Holds may overlap.
+func HoldPublicationForTesting(engine Engine) (release func(), err error) {
+	view, proven := resolveEventView(engine)
+	if !proven {
+		return nil, ErrReadSnapshotUnsupported
+	}
+	db, err := view.publisher.beginHelperTxn()
+	if err != nil {
+		return nil, err
+	}
+	view.publisher.work.Leave()
+	version, err := db.oracle.assign()
+	if err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { db.oracle.finish(version) }), nil
+}
+
+// PublishedChangesHeldForTesting is how many readers of changes a store has
+// (NewPublishedEntityChanges), and how many bytes are held for them.
+func PublishedChangesHeldForTesting(engine Engine) (readers, bytes int) {
+	view, proven := resolveEventView(engine)
+	if !proven {
+		return 0, 0
+	}
+	registry := &view.publisher.nodePresences
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	bytes = registry.unpublished.bytes
+	for _, ref := range registry.published {
+		if log := ref.Value(); log != nil {
+			readers, bytes = readers+len(log.readers), bytes+log.bytes
+		}
+	}
+	return readers, bytes
+}
+
+// LosePublishedChangesForTesting publishes a commit that does not say what it changed,
+// like one that is too large for every record of changes. It has no storage event.
+func LosePublishedChangesForTesting(engine Engine) error {
+	view, proven := resolveEventView(engine)
+	if !proven {
+		return ErrReadSnapshotUnsupported
+	}
+	db, err := view.publisher.beginHelperTxn()
+	if err != nil {
+		return err
+	}
+	defer view.publisher.work.Leave()
+	version, err := db.oracle.assign()
+	if err != nil {
+		return err
+	}
+	view.publisher.nodePresences.report(db.oracle, version, cacheWriteScope{})
+	db.oracle.finish(version)
+	return nil
 }

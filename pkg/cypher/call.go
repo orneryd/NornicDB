@@ -1535,6 +1535,8 @@ func (e *StorageExecutor) callDbIndexes(ctx context.Context) (*ExecuteResult, er
 		state := "ONLINE"
 		if vectorName, ok := name.(string); ok && idxType == "VECTOR" {
 			state, _, _ = e.vectorIndexShowState(ctx, vectorName)
+		} else if ok && idxType == "FULLTEXT" {
+			state, _ = e.fulltextIndexState(ctx, vectorName)
 		}
 		rows = append(rows, []interface{}{name, idxType, labels, properties, state})
 	}

@@ -112,37 +112,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 		return result, nil
 	}
 
-	// Get index configuration if it exists
-	var targetLabels []string
-	var targetProperties []string
-
-	if ftIdx, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), indexName); exists {
-		targetLabels = ftIdx.Labels
-		targetProperties = ftIdx.Properties
-	}
-
-	if err := requireFulltextIndex(indexName, len(targetProperties) > 0); err != nil {
-		return nil, err
-	}
-
-	// Default searchable properties if no index config or using built-in index
-	// Includes additional searchable properties: path, workerRole, requirements
-	if len(targetProperties) == 0 {
-		targetProperties = []string{"content", "text", "title", "name", "description", "body", "summary", "path", "workerRole", "requirements"}
-	}
-
-	wildcard := isFulltextWildcard(query)
-	presence, isPresence := fulltextFieldPresenceQuery(query)
-	if wildcard || isPresence {
-		if fulltextPresenceOutsideIndex(isPresence, presence, targetProperties) {
-			return result, nil
-		}
-		if err := e.fulltextUnrankedRows(ctx, indexName, targetLabels, targetProperties, false, wildcard, presence, opts, result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-	hits, err := e.fulltextHits(ctx, indexName, query, targetLabels, targetProperties, false, opts)
+	hits, err := e.askFulltextIndex(ctx, indexName, query, false, opts, result)
 	if err != nil {
 		return nil, err
 	}

@@ -376,6 +376,9 @@ func (e *StorageExecutor) dropIndexByName(ctx context.Context, name string, ifEx
 		}
 		return err
 	}
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return err
+	}
 
 	// Unregister the index's vector space after the schema entry is gone so
 	// concurrent reads can't see a half-dropped index.
@@ -1378,13 +1381,18 @@ func (e *StorageExecutor) executeCreateFulltextIndex(ctx context.Context, cypher
 		if err := schema.AddFulltextIndex(parsed.indexName, parsed.relationshipTypes, parsed.properties, storage.ConstraintEntityRelationship); err != nil {
 			return nil, localizedError(localization.CypherSchemaAddFulltextRelationshipIndexFailed(err), err)
 		}
+		if err := e.followFulltextIndexes(ctx); err != nil {
+			return nil, err
+		}
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}
 
 	if err := schema.AddFulltextIndex(parsed.indexName, parsed.labels, parsed.properties, storage.ConstraintEntityNode); err != nil {
 		return nil, localizedError(localization.CypherSchemaAddFulltextIndexFailed(err), err)
 	}
-
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return nil, err
+	}
 	return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 }
 

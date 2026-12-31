@@ -12,6 +12,7 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/collection"
 	featureflags "github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
@@ -805,6 +806,7 @@ func (db *DB) startSearchIndexBuild(entry *dbSearchService, ctx context.Context)
 // returns its outcome to the build completion, records clustering state and
 // flushes writes queued while it ran. It runs only inside entry.build.
 func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Context) error {
+	cypher.ExpectFulltextIndexes(entry.svc)
 	err := entry.svc.BuildIndexes(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("search index build failed for database %s: %v", entry.dbName, err)
@@ -819,7 +821,20 @@ func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Con
 	if err == nil {
 		db.ensurePendingFlushAfterSuccessfulBuild(entry)
 	}
+	// The full-text indexes do not need the others, also when their build failed.
+	db.prepareFulltextIndexes(entry)
 	return err
+}
+
+// prepareFulltextIndexes reads the corpora of the declared full-text indexes once the
+// other indexes are built, so that no client's first question has to. The build does
+// not wait for it.
+func (db *DB) prepareFulltextIndexes(entry *dbSearchService) {
+	db.RunBackgroundTask(func(ctx context.Context) {
+		if err := cypher.PrepareFulltextIndexes(ctx, entry.svc); err != nil && !db.searchRefreshStopped(entry, ctx) {
+			log.Printf("full-text indexes of database %s were not prepared, their first search will do it: %v", entry.dbName, err)
+		}
+	})
 }
 
 // searchRefreshStopped reports whether queued search work must stop instead of

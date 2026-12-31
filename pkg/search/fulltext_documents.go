@@ -34,13 +34,19 @@ type FulltextDocument struct {
 	RetainedBytes int64
 }
 
+// same reports whether d and other are the same document to every reader. The field
+// view must be there to compare a Value by.
+func (d *FulltextDocument) same(other *FulltextDocument) bool {
+	return d.Text == other.Text && d.Tokens == other.Tokens && maps.Equal(d.MatchFields, other.MatchFields) &&
+		(d.MatchFields != nil || d.Value == nil && other.Value == nil)
+}
+
 // FulltextDocumentBuilder adapts a stored node or relationship to a dialect's
 // document. Exactly one argument is non-nil. A nil result excludes the entity.
 type FulltextDocumentBuilder func(*storage.Node, *storage.Edge) *FulltextDocument
 
 // FulltextDocumentScope describes one schema projection and its read view.
-// Fresh selects a request-scoped view for time-dependent visibility. Retain
-// tells the service which named schema projections still exist.
+// Fresh selects a request-scoped view for time-dependent visibility.
 type FulltextDocumentScope struct {
 	Name, Definition string
 	// PolicyRequest and PolicySource permit a bounded retained projection of
@@ -50,6 +56,9 @@ type FulltextDocumentScope struct {
 	// NodeLabels limits population to the union of these label indexes.
 	// Membership remains the dialect builder's responsibility.
 	NodeLabels []string
+	// Properties names what the builder reads. A copy is then prepared from
+	// these properties alone; nil reads whole nodes.
+	Properties []string
 	// QueryNodes returns row metadata without decoding stored chunk vectors.
 	QueryNodes    bool
 	Relationships bool
@@ -58,44 +67,52 @@ type FulltextDocumentScope struct {
 	// EntityRows asks for request-scoped output images, independently of the
 	// retained scoring representation. Images never survive the request lease.
 	EntityRows bool
-	Retain     func(string) bool
+	// Declaration is what the schema holds of the index, compared by identity, and
+	// Declared tells what it holds now: another one after the index was dropped and
+	// created again, whatever its definition. A corpus lives no longer than its
+	// declaration. Without Declared nobody ends it but its owner.
+	Declaration any
+	Declared    func() any
 	// Candidate reports whether an entity image can be one of the
 	// projection's documents; the builder returns nil for every other image.
-	// Changes to entities that are neither candidates nor current documents
-	// of any projection are not journaled. Nil journals every change.
+	// Nil takes every image for one.
 	Candidate func(*storage.Node, *storage.Edge) bool
 }
 
 type fulltextDocumentView struct {
 	engine        storage.Engine
-	definition    string
 	relationships bool
 	queryNodes    bool
 	nodeLabels    []string
 	build         FulltextDocumentBuilder
-	rows          []*FulltextDocument
-	documents     map[string]*FulltextDocument
+	fulltextContents
+	prepared      bool // by the service, which alone does what goes over all documents (tidy)
+	graph         uint64
+	publication   storage.PublishedEntityCut
+	events        uint64
+	initialized   bool
+	order         []string
+	orderDirty    bool
+	images        map[*FulltextDocument]fulltextDocumentChange
+	captureImages bool
+}
+
+// fulltextContents is the documents of a view and all that is derived from them. It is
+// always complete: a change of one document is done or not (replace), and work over all
+// of them is done beside it and put in as a whole (tidy). Whatever ends such work, the
+// next question finds every document.
+type fulltextContents struct {
+	rows      []*FulltextDocument
+	documents map[string]*FulltextDocument
 	// frequencies holds only the most recent requested term set's body
 	// document counts, so its size is one query's unique terms. Any document
 	// replacement or reset drops it.
-	frequencies          []fulltextFrequency
-	literals             *fulltextLiteralIndex
-	tokens               int64
-	bodyBytes            int64
-	retiredWeight        int64
-	retainedBytes        int64
-	graph                uint64
-	publication          storage.PublishedEntityCut
-	publicationOnly      bool
-	changeHistory        *storage.PublishedEntityChanges
-	changeHistoryChecked bool
-	events               uint64
-	initialized          bool
-	covered              bool
-	order                []string
-	orderDirty           bool
-	images               map[*FulltextDocument]fulltextDocumentChange
-	captureImages        bool
+	frequencies   []fulltextFrequency
+	literals      *fulltextLiteralIndex
+	tokens        int64
+	bodyBytes     int64
+	retiredWeight int64
+	retainedBytes int64
 }
 
 // FulltextDocuments presents either leased complete statistics or an ordered
@@ -250,17 +267,17 @@ func fulltextFrequencyBytes(frequencies []fulltextFrequency) int64 {
 
 // temporary reports a request-scoped view: rows in order, with no retained
 // documents.
-func (v *fulltextDocumentView) temporary() bool { return v.documents == nil }
+func (v *fulltextContents) temporary() bool { return v.documents == nil }
 
 // documentCount is the number of documents of either representation.
-func (v *fulltextDocumentView) documentCount() int {
+func (v *fulltextContents) documentCount() int {
 	if v.temporary() {
 		return len(v.rows)
 	}
 	return len(v.documents)
 }
 
-func (v *fulltextDocumentView) replace(ctx context.Context, id string, doc *FulltextDocument) error {
+func (v *fulltextContents) replace(ctx context.Context, id string, doc *FulltextDocument) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -295,40 +312,26 @@ func (v *fulltextDocumentView) replace(ctx context.Context, id string, doc *Full
 
 type fulltextDocumentProjection struct {
 	// A projection lease is cancellable and never serializes another index's
-	// population. Only its holder accesses view; changes protects count/events.
-	lease  chan struct{}
-	view   *fulltextDocumentView
-	name   string
-	count  int
-	events uint64
-	// candidate and relationships come from the scope; resident holds the IDs
-	// of view's documents as of its holder's last publication (pruneChanges).
-	candidate     func(*storage.Node, *storage.Edge) bool
-	relationships bool
-	resident      map[string]struct{}
-	// reading is set while the lease holder's read is in flight: its view may
-	// make an ID resident that resident does not hold yet. A change that is
-	// neither a candidate nor resident waits in deferred until the read
-	// publishes its residency (pruneChanges), then is journaled only if it is
-	// resident there. A read that publishes nothing drops them: the residency
-	// they were checked against still stands. deferred holds at most
-	// fulltextDeferredLimit changes; past it the read releases them and sets
-	// deferredOverflow, and its published view is not refreshed by ID.
-	reading          bool
-	deferred         []fulltextDeferredChange
-	deferredOverflow bool
-}
+	// population. Only its holder accesses view, history and corpus.
+	lease   chan struct{}
+	view    *fulltextDocumentView
+	history *storage.PublishedEntityChanges
+	corpus  fulltextCorpusScope
+	// registration is the index it is the copy of.
+	registration *fulltextRegistration
 
-// fulltextDeferredFloor is the least number of changes one in-flight read may
-// defer (40 bytes each, so 160 KB), so a first population, whose published
-// corpus is still empty, keeps ordinary churn from forcing a rebuild.
-const fulltextDeferredFloor = 4096
-
-// fulltextDeferredChange is a change waiting for an in-flight read's residency.
-type fulltextDeferredChange struct {
-	id     string
-	at     uint64
-	isEdge bool
+	// The owner's changes protects the rest. It is used where storage keeps a record
+	// of the published changes (readRecordedFulltextDocuments).
+	generation uint64 // counts the installed copies
+	preparing  *fulltextPreparation
+	// record is history, for the owner to ask how many changes wait. From
+	// fulltextFollowFrom on the service follows them itself (following), so that
+	// no question finds the work of an hour.
+	record *storage.PublishedEntityChanges
+	// again says that the service has to look once more after this round.
+	following, again bool
+	// stopFollowing ends the round under way when the copy is taken out.
+	stopFollowing context.CancelFunc
 }
 
 type fulltextDocumentOwner struct {
@@ -336,31 +339,26 @@ type fulltextDocumentOwner struct {
 	// service's independently owned mutable vector-serving state.
 	closed           <-chan struct{}
 	reportTransition func(FulltextRetentionStatus, bool)
+	follow           func(*fulltextDocumentProjection) bool
 	transitions      []fulltextRetentionTransition
 	reporting        bool
 	cache            *memory.RetainedCache
-	status           map[string]FulltextRetentionStatus
-	// changes protects the journal and projection registry/retention metadata.
-	// No storage scan or query evaluation runs under this mutex. The journal
-	// (nodes, edges) holds only changes that can alter a projection, so its
-	// bound is sized by index-relevant changes, in flight or not. A read in
-	// flight also holds at most deferredLimit unresolved changes until it
-	// returns; a read that would exceed it costs its view one repopulation.
-	changes          sync.Mutex
-	views            map[string]*fulltextDocumentProjection
-	policyOrder      []string
-	nodes            map[storage.NodeID]uint64
-	edges            map[storage.EdgeID]uint64
+	// changes protects the registrations (fulltext_registration.go) and what belongs to
+	// them. No storage scan or query evaluation runs under this mutex.
+	changes       sync.Mutex
+	registrations map[string]*fulltextRegistration
+	policyOrder   []string
+	stateRevision uint64 // FulltextStateRevision
+	// events counts the delivered storage events, and namespaceReset is the last
+	// one that emptied a namespace: a view from before it is of no use.
 	events           uint64
-	reset            uint64
 	namespaceReset   uint64
-	dirtyLimit       int
 	subscribed       bool
 	subscriptionOnce sync.Once
 }
 
 func newFulltextDocumentOwner() *fulltextDocumentOwner {
-	return &fulltextDocumentOwner{views: make(map[string]*fulltextDocumentProjection), status: make(map[string]FulltextRetentionStatus)}
+	return &fulltextDocumentOwner{registrations: make(map[string]*fulltextRegistration)}
 }
 
 func (o *fulltextDocumentOwner) subscribe(engine storage.Engine) {
@@ -374,48 +372,77 @@ func (o *fulltextDocumentOwner) subscribe(engine storage.Engine) {
 				apply(owner)
 			}
 		}
-		node := func(id storage.NodeID, image *storage.Node) {
-			live(func(owner *fulltextDocumentOwner) { owner.observe(string(id), image, nil, false) })
-		}
-		edge := func(id storage.EdgeID, image *storage.Edge) {
-			live(func(owner *fulltextDocumentOwner) { owner.observe(string(id), nil, image, true) })
-		}
+		changed := func() { live((*fulltextDocumentOwner).observe) }
 		o.subscribed = storage.SubscribeEvents(engine, storage.EventHandlers{
-			NodeCreated: func(n *storage.Node) { node(n.ID, n) }, NodeUpdated: func(n *storage.Node) { node(n.ID, n) }, NodeDeleted: func(id storage.NodeID) { node(id, nil) },
-			EdgeCreated: func(e *storage.Edge) { edge(e.ID, e) }, EdgeUpdated: func(e *storage.Edge) { edge(e.ID, e) }, EdgeDeleted: func(id storage.EdgeID) { edge(id, nil) },
+			NodeCreated: func(*storage.Node) { changed() }, NodeUpdated: func(*storage.Node) { changed() }, NodeDeleted: func(storage.NodeID) { changed() },
+			EdgeCreated: func(*storage.Edge) { changed() }, EdgeUpdated: func(*storage.Edge) { changed() }, EdgeDeleted: func(storage.EdgeID) { changed() },
 			NamespaceReset: func(string) { live((*fulltextDocumentOwner).observeReset) },
 		}) == nil
 	})
 }
 
-// observe is the one transition for a storage change of either kind. Every
-// change counts as an event, so event coverage stays exact; only changes that
-// can affect a projection are journaled by ID.
-func (o *fulltextDocumentOwner) observe(id string, node *storage.Node, edge *storage.Edge, isEdge bool) {
-	at := o.beginEvent()
-	if o.affects(id, node, edge, isEdge, at) {
-		o.journal(id, isEdge, at)
-		o.boundChanges()
+// observe counts a storage change of either kind. Now and then it looks at how many
+// changes wait for each index, by the record that knows which of them concern it.
+func (o *fulltextDocumentOwner) observe() {
+	o.changes.Lock()
+	defer o.changes.Unlock()
+	o.events++
+	if o.events%fulltextFollowLook != 0 {
+		return
+	}
+	for _, r := range o.registrations {
+		if projection := r.projection; projection != nil && !projection.following && projection.preparing == nil && projection.behindLocked() {
+			o.followLocked(projection, false)
+		}
+	}
+}
+
+// behindLocked reports whether the service has to bring the copy up to date by itself:
+// much has changed, or the record does not reach back to it any more, however little
+// that is.
+func (p *fulltextDocumentProjection) behindLocked() bool {
+	if p.record == nil {
+		return false
+	}
+	pending, covered := p.record.Pending()
+	return !covered || pending >= fulltextFollowFrom
+}
+
+// followLocked has the service follow a copy that is there, unless it is at it. Then it
+// looks once more if it must, because nothing else tells it.
+func (o *fulltextDocumentOwner) followLocked(projection *fulltextDocumentProjection, must bool) {
+	switch {
+	case projection.generation == 0 || projection.preparing != nil:
+	case projection.following:
+		projection.again = projection.again || must
+	default:
+		projection.following = o.follow(projection)
+	}
+}
+
+// followSoon has the service look at a copy that nothing else tells it of: no record
+// reaches back to it any more, or a question has found it untidy.
+func (o *fulltextDocumentOwner) followSoon(projection *fulltextDocumentProjection) {
+	o.changes.Lock()
+	if o.holdsLocked(projection) {
+		o.followLocked(projection, true)
 	}
 	o.changes.Unlock()
 }
 
-// invalidateBefore makes every view that has not seen event at repopulate.
-func (o *fulltextDocumentOwner) invalidateBefore(at uint64) { o.reset = at }
-
-// beginEvent is the one count of a delivered storage event, the epoch event
-// coverage is certified by. It returns with changes held for the event's effect.
-func (o *fulltextDocumentOwner) beginEvent() uint64 {
+// observeReset invalidates every view, and what is being prepared: the namespace lost
+// its entities. The service prepares anew the copies that were there.
+func (o *fulltextDocumentOwner) observeReset() {
 	o.changes.Lock()
 	o.events++
-	return o.events
-}
-
-// observeReset counts a namespace reset as an event that invalidates every
-// view.
-func (o *fulltextDocumentOwner) observeReset() {
-	o.namespaceReset = o.beginEvent()
-	o.invalidateBefore(o.namespaceReset)
+	o.namespaceReset = o.events
+	for _, r := range o.registrations {
+		if r.projection != nil {
+			r.projection.cancelPreparation()
+			o.settleLocked(r)
+			o.followLocked(r.projection, true)
+		}
+	}
 	o.changes.Unlock()
 }
 
@@ -429,13 +456,13 @@ func (o *fulltextDocumentOwner) observeReset() {
 // retained corpus, whichever view built the service. Every other view, and a
 // scope with dynamic visibility, is request-scoped.
 //
-// Documents come from the view's own readers, so a read serves what the release
-// reader serves. A commit moves the graph revision only after its data is
-// visible, so rows read after sampling a revision include every write that
-// revision names, and an equal revision later reuses them. A write during the
-// population moves the revision afterwards. A baseline sampled with the event
-// queue settled, and a revision and event count that moved together since, refresh
-// by ID from the journal; anything else populates again.
+// Where storage records the published changes (storage.KeepsPublishedChanges), a
+// read works at one snapshot: the retained corpus is brought to the snapshot's cut
+// by the entities that changed since the corpus's own cut, and the rows come from
+// the same snapshot (readRecordedFulltextDocuments). A store with a write-behind
+// buffer has no such record. There documents come from the view's own readers, and
+// an equal graph revision certifies that they may be reused; after any write the
+// next read populates again.
 //
 // read receives the read context this service accepted for it, so cancellation
 // and shutdown stay owned here and reach every follow-up read the consumer
@@ -465,34 +492,23 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	if o == nil {
 		return storage.ErrStorageClosed
 	}
-	o.changes.Lock()
-	if scope.Retain != nil {
-		for name := range o.views {
-			if !scope.Retain(name) {
-				delete(o.views, name)
-			}
-		}
-		for name := range o.status {
-			if !scope.Retain(name) {
-				delete(o.status, name)
-			}
-		}
+	registration := o.register(&scope, scope.Name)
+	if registration == nil {
+		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
 	}
-	projection := o.views[scope.Name]
+	if storage.KeepsPublishedChanges(s.engine) {
+		return s.readRecordedFulltextDocuments(ctx, o, registration, &acquisition, scope, build, read)
+	}
+	projection := o.projectionOf(registration)
 	if projection == nil {
-		projection = &fulltextDocumentProjection{name: scope.Name, lease: make(chan struct{}, 1)}
-		o.views[scope.Name] = projection
+		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
 	}
-	projection.candidate, projection.relationships = scope.Candidate, scope.Relationships
-	o.changes.Unlock()
 	defer func() {
 		o.changes.Lock()
 		// Cancellation may win before the lease, or immediately after it.
 		// Do not pin journal history for a projection that published nothing.
-		// A sibling's active read owns its view; reading is checked first while
-		// holding changes, before inspecting that lease-protected field.
-		if o.views[scope.Name] == projection && !projection.reading && projection.view == nil {
-			delete(o.views, scope.Name)
+		if projection.view == nil && o.holdsLocked(projection) {
+			o.detachLocked(registration)
 		}
 		o.changes.Unlock()
 	}()
@@ -502,28 +518,20 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	o.changes.Lock()
-	projection.reading = true
-	o.changes.Unlock()
-	defer func() {
-		o.changes.Lock()
-		projection.endRead()
-		o.changes.Unlock()
-	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// The journal holds the events of the service's own view. It covers a query
-	// view only when storage proves both expose the same events, IDs and rows.
+	// The events are those of the service's own view. They cover a query view
+	// only when storage proves both expose the same events, IDs and rows.
 	// Only the service's own engine is ever subscribed, so a transient wrapper
 	// never leaves a permanent weak callback record in storage.
 	retained := !scope.Fresh && versioned && storage.SameEventView(engine, s.engine)
-	budget, permitsRetention := o.cache.Admission(0, o.released(scope.Name))
+	budget, permitsRetention := o.cache.Admission(0, o.released(registration))
 	if !permitsRetention {
 		o.releaseDocuments(budget)
 	}
 	o.changes.Lock()
-	registered := o.views[scope.Name] == projection
+	registered := o.holdsLocked(projection)
 	o.changes.Unlock()
 	retained = retained && permitsRetention && registered
 	if retained {
@@ -531,34 +539,18 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	}
 	if !retained || !o.subscribed {
 		o.changes.Lock()
-		if projection.view == nil && o.views[scope.Name] == projection {
-			delete(o.views, scope.Name)
+		if projection.view == nil && o.holdsLocked(projection) {
+			o.detachLocked(registration)
 		}
 		o.changes.Unlock()
 		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
 	}
 	view := projection.view
-	if view == nil || !storage.SameEventView(view.engine, engine) || view.definition != scope.Definition || view.relationships != scope.Relationships || view.queryNodes != scope.QueryNodes || !slices.Equal(view.nodeLabels, scope.NodeLabels) {
-		view = newFulltextDocumentView(scope.Definition, scope.Relationships, build)
+	if view == nil || !storage.SameEventView(view.engine, engine) || view.queryNodes != scope.QueryNodes {
+		view = newFulltextDocumentView(scope.Relationships, build)
 		view.engine = engine
 		projection.view = view
 	}
-	// A live population seeds snapshot repair only when its acquisition
-	// fits one published timestamp.
-	if !view.changeHistoryChecked {
-		history, err := storage.NewPublishedEntityChanges(engine, scope.Relationships)
-		if err != nil {
-			o.forgetProjection(scope.Name, projection)
-			return err
-		}
-		view.changeHistory, view.changeHistoryChecked = history, true
-	}
-	history := view.changeHistory
-	var startCut storage.PublishedEntityCut
-	if history != nil {
-		startCut = history.Cut()
-	}
-	settled := storage.EventNotificationsSettled(engine)
 	graph, graphOK := provider.GraphMutationVersion()
 
 	view.queryNodes = scope.QueryNodes
@@ -566,30 +558,23 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	view.captureImages = scope.EntityRows
 	defer func() { view.images = nil }()
 	o.changes.Lock()
-	events, reset, namespaceReset := o.events, o.reset, o.namespaceReset
-	nodes, edges := changedSince(o.nodes, view.events), changedSince(o.edges, view.events)
+	events, reset := o.events, o.namespaceReset
 	o.changes.Unlock()
 	atGraph := func() bool {
 		end, ok := provider.GraphMutationVersion()
 		return ok && end == graph
 	}
 	stable := graphOK && atGraph()
-	// Event coverage is certified only across this short sampling boundary, never
-	// by waiting for a scan-length quiet interval.
-	certified := settled && stable
-	unchanged := !view.publicationOnly && stable && storage.ReadPublicationSettled(engine) && view.initialized && reset <= view.events && graph == view.graph
-	// Every event since the baseline is journaled and every graph mutation moves
-	// the revision, so equal movement says the journal names all that changed.
-	incremental := !view.publicationOnly && certified && view.initialized && view.covered && reset <= view.events && events > view.events && graph > view.graph && graph-view.graph == events-view.events
+	unchanged := stable && storage.ReadPublicationSettled(engine) && view.initialized && reset <= view.events && graph == view.graph
 	// The canonical capture is request-local. A short revision certificate
 	// admits retained scoring inputs for it; no timestamp or entity survives
 	// this read. Full populations still use the original native/fallback reader.
 	var snapshot storage.EntityReadSnapshot
-	if scope.EntityRows && (unchanged || incremental) {
+	if scope.EntityRows && unchanged {
 		var err error
 		snapshot, err = storage.OpenEntityReadSnapshot(ctx, engine, scope.Relationships)
 		if err != nil {
-			o.forgetProjection(scope.Name, projection)
+			o.forget(projection)
 			if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 				return readFulltextOriginal(ctx, &acquisition, scope, build, read)
 			}
@@ -600,120 +585,43 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	// A commit during capture selects one original population immediately;
 	// it never turns population into a wait for a corpus-length quiet interval.
 	if snapshot != nil && (!storage.ReadPublicationSettled(engine) || !atGraph()) {
-		unchanged, incremental = false, false
+		unchanged = false
 	}
 
-	refreshed := false
-	var changes []fulltextDocumentChange
-	// resident is how this read changes the published document IDs: every
-	// ID after a full population, the refreshed IDs after a refresh.
-	var resident fulltextResidency
-	if !unchanged && incremental {
-		var err error
-		changes, err = view.acquireChanges(ctx, &acquisition, nodes, edges)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// A read failure is the outcome, as it is for a full scan. Only a
-		// revision that moved while the changes were read falls back to the
-		// full population, because the by-ID reads may then mix revisions.
-		if err != nil {
-			return err
-		}
-		if atGraph() && storage.EventNotificationsSettled(engine) {
-			refreshed = true
-			resident.changed = changes
-		}
-	}
-	// Notification callbacks can be pending even while the committed
-	// snapshot and its affected identities are already complete. Use that
-	// bounded proof when the event counter cannot certify a refresh.
-	var repair storage.PublishedEntitySnapshot
-	if !unchanged && !refreshed && history != nil && view.initialized && view.publication.Valid() && namespaceReset <= view.events {
-		if known, ok := snapshot.(storage.PublishedEntitySnapshot); ok && known.PublishedCut().Valid() {
-			repair = known
-		} else {
-			repair, err = storage.OpenPublishedEntitySnapshot(ctx, engine, scope.Relationships)
-			if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
-				view.changeHistory, history = nil, nil
-			} else if err != nil {
-				o.forgetProjection(scope.Name, projection)
-				return err
-			}
-			if repair != nil {
-				defer repair.Close()
-			}
-		}
-		if repair != nil {
-			changedNodes, changedEdges, complete := history.Between(view.publication, repair.PublishedCut())
-			if complete {
-				acquisition.snapshot = repair
-				changes, err = view.acquireChanges(ctx, &acquisition, changedNodes, changedEdges)
-				if err != nil {
-					return err
-				}
-				if scope.Candidate != nil {
-					changes = slices.DeleteFunc(changes, func(change fulltextDocumentChange) bool {
-						return view.documents[change.id] == nil && !scope.Candidate(change.node, change.edge)
-					})
-				}
-				resident.changed, refreshed, snapshot = changes, true, repair
-			} else {
-				repair = nil
-			}
-		}
-	}
-
-	resident.full = !unchanged && !refreshed
-	err = view.bringUp(ctx, &acquisition, fulltextBringUp{populate: resident.full, changes: resident.changed}, func() error {
+	deliver := func() error {
 		view.graph, view.events, view.initialized = graph, events, stable
-		if repair != nil {
-			view.publication = repair.PublishedCut()
-			history.Advance(view.publication)
-			// Rejoin the cheaper event path when both records can
-			// independently certify exactly this same cut.
-			settledCut := certified && startCut.SameCut(view.publication) &&
-				startCut.SameCut(history.Cut()) && atGraph() && storage.EventNotificationsSettled(engine)
-			view.publicationOnly, view.initialized, view.covered = !settledCut, true, settledCut
-		} else if !unchanged {
-			view.covered, view.publicationOnly = certified, false
-			view.publication = storage.PublishedEntityCut{}
-			if history != nil && startCut.SameCut(history.Cut()) {
-				view.publication = startCut
-				history.Advance(startCut)
-				// Event delivery by itself does not decide whether a
-				// population bracketed by equal physical cuts is reusable.
-				view.publicationOnly, view.initialized = !stable, true
-			}
-		}
-		o.pruneChanges(projection, resident)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return deliverFulltextDocuments(ctx, read, FulltextDocuments{view: view, snapshot: snapshot})
-	})
+	}
+	if unchanged {
+		err = deliver()
+	} else {
+		err = view.populateAnd(ctx, &acquisition, false, deliver)
+	}
 	if err == errFulltextRowUnavailable {
 		// A selected body that the captured reader cannot supply invalidates
 		// reuse. One original population produces the outcome, with no retry
 		// loop or new point-reader error policy in the public procedure.
 		view.initialized = false
-		o.forgetProjection(scope.Name, projection)
+		o.forget(projection)
 		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
 	}
 	if err == nil {
-		o.admitDocuments(scope.Name, projection, view)
+		o.admitDocuments(projection, view)
 	} else {
-		o.forgetProjection(scope.Name, projection)
+		o.forget(projection)
 	}
 	return err
 }
 
 func readFulltextOriginal(ctx context.Context, acquisition *fulltextAcquisition, scope FulltextDocumentScope, build FulltextDocumentBuilder, read func(context.Context, FulltextDocuments) error) error {
-	view := newFulltextDocumentView(scope.Definition, scope.Relationships, build)
+	view := newFulltextDocumentView(scope.Relationships, build)
 	view.queryNodes = scope.QueryNodes
 	view.nodeLabels = slices.Clone(scope.NodeLabels)
 	view.captureImages = scope.EntityRows
-	return view.bringUp(ctx, acquisition, fulltextBringUp{populate: true, local: true}, func() error {
+	return view.populateAnd(ctx, acquisition, true, func() error {
 		return deliverFulltextDocuments(ctx, read, FulltextDocuments{view: view})
 	})
 }
@@ -728,30 +636,17 @@ func deliverFulltextDocuments(ctx context.Context, read func(context.Context, Fu
 	return ctx.Err()
 }
 
-// fulltextBringUp says what a read does to its view: populate it from the
-// acquisition (local: as temporary rows), or else apply changes, which are none
-// when the view is already at the read's revision.
-type fulltextBringUp struct {
-	populate, local bool
-	changes         []fulltextDocumentChange
-}
-
-// bringUp is the one order of a read: populate or refresh, then deliver.
-func (v *fulltextDocumentView) bringUp(ctx context.Context, acquisition *fulltextAcquisition, plan fulltextBringUp, deliver func() error) error {
-	var err error
-	if plan.populate {
-		err = v.populate(ctx, acquisition, plan.local)
-	} else {
-		err = v.refresh(ctx, plan.changes)
-	}
-	if err != nil {
+// populateAnd reads the whole view from the acquisition (local: as temporary rows)
+// and delivers it.
+func (v *fulltextDocumentView) populateAnd(ctx context.Context, acquisition *fulltextAcquisition, local bool, deliver func() error) error {
+	if err := v.populate(ctx, acquisition, local); err != nil {
 		return err
 	}
 	return deliver()
 }
 
-func newFulltextDocumentView(definition string, relationships bool, build FulltextDocumentBuilder) *fulltextDocumentView {
-	return &fulltextDocumentView{definition: definition, relationships: relationships, build: build}
+func newFulltextDocumentView(relationships bool, build FulltextDocumentBuilder) *fulltextDocumentView {
+	return &fulltextDocumentView{relationships: relationships, build: build}
 }
 
 func (v *fulltextDocumentView) populate(ctx context.Context, acquisition *fulltextAcquisition, local bool) error {
@@ -778,21 +673,24 @@ func (v *fulltextDocumentView) populate(ctx context.Context, acquisition *fullte
 	})
 }
 
-func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDocumentChange) (err error) {
-	defer func() {
-		if err != nil {
-			v.initialized = false
-		}
-	}()
-	if len(changes) > 0 {
-		v.orderDirty = true
-		v.order = nil
-	}
-	err = untilCancelled(ctx, slices.All(changes), func(_ int, change fulltextDocumentChange) error {
+func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDocumentChange) error {
+	err := untilCancelled(ctx, slices.All(changes), func(_ int, change fulltextDocumentChange) error {
 		var doc *FulltextDocument
 		if fulltextImageExists(change.node, change.edge) {
 			doc = v.build(change.node, change.edge)
 		}
+		// Most writes leave the indexed text alone. The document stays then, and
+		// with it everything that is derived from the corpus.
+		previous := v.documents[change.id]
+		if doc == nil && previous == nil {
+			return nil
+		}
+		if doc != nil && previous != nil && previous.same(doc) {
+			v.captureImage(previous, change.id, change.node, change.edge)
+			return nil
+		}
+		v.orderDirty = true
+		v.order = nil
 		if err := v.replace(ctx, change.id, doc); err != nil {
 			return err
 		}
@@ -801,13 +699,11 @@ func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDo
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return v.compact(ctx)
+	return err
 }
 
-// compact releases hash-table capacity left by removed or replaced documents.
+// compacted releases hash-table capacity left by removed or replaced documents: it
+// returns the same documents in a table of their own, and leaves these as they are.
 // Retired work bounds the deletions; rebuilding after four resident weights
 // keeps capacity proportional to resident data, including when a fixed-size
 // corpus changes its vocabulary repeatedly. It reuses the sole representation
@@ -815,18 +711,44 @@ func (v *fulltextDocumentView) refresh(ctx context.Context, changes []fulltextDo
 // score inputs and order are unchanged. A retained frequency set describes the
 // documents it counted, so this rebuild drops it and the next counting read
 // fills it again.
-func (v *fulltextDocumentView) compact(ctx context.Context) error {
-	if v.retiredWeight < 4*(int64(len(v.documents))+v.bodyBytes+1) {
-		return nil
-	}
-	documents := v.documents
-	v.resetDocuments(len(documents), true)
-	return untilCancelled(ctx, maps.All(documents), func(id string, document *FulltextDocument) error {
-		return v.replace(ctx, id, document)
+func (v *fulltextContents) compacted(ctx context.Context) (compact fulltextContents, err error) {
+	compact.resetDocuments(len(v.documents), true)
+	err = untilCancelled(ctx, maps.All(v.documents), func(id string, document *FulltextDocument) error {
+		return compact.replace(ctx, id, document)
 	})
+	return compact, err
 }
 
-func (v *fulltextDocumentView) resetDocuments(capacity int, retained bool) {
+func (v *fulltextContents) sparse() bool {
+	return v.retiredWeight >= 4*(int64(len(v.documents))+v.bodyBytes+1)
+}
+
+// tidy does the work over all documents that a copy needs besides the documents
+// themselves: it is compacted when much of it was replaced, and has its literal index.
+// That is the service's work, on its own context, as reading the documents is. A question
+// that finds it undone (untidy) asks the service for it, and goes without. The view
+// keeps what it has until all of it is done.
+func (v *fulltextDocumentView) tidy(ctx context.Context) error {
+	contents := v.fulltextContents
+	if contents.sparse() {
+		compact, err := contents.compacted(ctx)
+		if err != nil {
+			return err
+		}
+		contents = compact
+	}
+	if err := contents.buildLiterals(ctx); err != nil {
+		return err
+	}
+	v.fulltextContents = contents
+	return nil
+}
+
+func (v *fulltextDocumentView) untidy() bool {
+	return v.sparse() || v.literals == nil && v.literalsPay()
+}
+
+func (v *fulltextContents) resetDocuments(capacity int, retained bool) {
 	v.rows, v.documents = nil, nil
 	if retained {
 		v.documents = make(map[string]*FulltextDocument, capacity)
@@ -837,177 +759,8 @@ func (v *fulltextDocumentView) resetDocuments(capacity int, retained bool) {
 	v.retainedBytes = 0
 }
 
-// fulltextResidency is the change a read made to its view's document IDs.
-type fulltextResidency struct {
-	full    bool
-	changed []fulltextDocumentChange
-}
-
-func (o *fulltextDocumentOwner) pruneChanges(projection *fulltextDocumentProjection, resident fulltextResidency) {
-	o.changes.Lock()
-	defer o.changes.Unlock()
-	if o.views[projection.name] != projection {
-		projection.endRead()
-		return
-	}
-	projection.events, projection.count = projection.view.events, len(projection.view.documents)
-	if resident.full || projection.resident == nil {
-		projection.resident = make(map[string]struct{}, len(projection.view.documents))
-		for id := range projection.view.documents {
-			projection.resident[id] = struct{}{}
-		}
-	} else {
-		for _, change := range resident.changed {
-			if projection.view.documents[change.id] != nil {
-				projection.resident[change.id] = struct{}{}
-			} else {
-				delete(projection.resident, change.id)
-			}
-		}
-	}
-	// The read's residency is published: changes it deferred count now only if
-	// they touch one of its documents. A read that released them cannot tell,
-	// so its view is not refreshed by ID; the next read populates it again.
-	if projection.deferredOverflow {
-		projection.view.covered = false
-	}
-	for _, change := range projection.deferred {
-		if projection.holds(change.id) {
-			o.journal(change.id, change.isEdge, change.at)
-		}
-	}
-	projection.endRead()
-	minimum := o.events
-	previousLimit := o.dirtyLimit
-	o.dirtyLimit = 1
-	for _, view := range o.views {
-		if view.events < minimum {
-			minimum = view.events
-		}
-		o.dirtyLimit += view.count
-	}
-	compact := previousLimit > 2*o.dirtyLimit
-	o.nodes, o.edges = pruneJournal(o.nodes, minimum, compact), pruneJournal(o.edges, minimum, compact)
-}
-
-// The journal keeps one map per entity kind (nodes, edges); these three
-// functions are its only operations on either map.
-
-// recordChange records change at for id; a later change to an ID keeps the
-// later event.
-func recordChange[K comparable](journal map[K]uint64, id K, at uint64) map[K]uint64 {
-	if journal == nil {
-		journal = make(map[K]uint64)
-	}
-	if at > journal[id] {
-		journal[id] = at
-	}
-	return journal
-}
-
-// changedSince lists the IDs changed after event events.
-func changedSince[K comparable](journal map[K]uint64, events uint64) []K {
-	ids := make([]K, 0)
-	for id, at := range journal {
-		if at > events {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-// pruneJournal drops changes every view has seen (at <= minimum), releases an
-// empty map, and when compact copies the rest into a right-sized map.
-func pruneJournal[K comparable](journal map[K]uint64, minimum uint64, compact bool) map[K]uint64 {
-	for id, at := range journal {
-		if at <= minimum {
-			delete(journal, id)
-		}
-	}
-	if len(journal) == 0 {
-		return nil
-	}
-	if compact {
-		compacted := make(map[K]uint64, len(journal))
-		maps.Copy(compacted, journal)
-		return compacted
-	}
-	return journal
-}
-
-// affects reports whether change at can alter a projection: its new image can
-// be one of the projection's documents, or the projection holds a document for
-// it. A projection whose read is in flight may be about to hold a document for
-// it, so that read decides when it publishes (fulltextDocumentProjection.reading).
-func (o *fulltextDocumentOwner) affects(id string, node *storage.Node, edge *storage.Edge, isEdge bool, at uint64) bool {
-	for _, projection := range o.views {
-		if projection.relationships != isEdge {
-			continue
-		}
-		if projection.candidate == nil {
-			return true
-		}
-		if fulltextImageExists(node, edge) && projection.candidate(node, edge) {
-			return true
-		}
-		if projection.holds(id) {
-			return true
-		}
-	}
-	for _, projection := range o.views {
-		if !projection.reading || projection.relationships != isEdge || projection.deferredOverflow {
-			continue
-		}
-		if len(projection.deferred) >= o.deferredLimit() {
-			projection.deferred, projection.deferredOverflow = nil, true
-			continue
-		}
-		projection.deferred = append(projection.deferred, fulltextDeferredChange{id: id, at: at, isEdge: isEdge})
-	}
-	return false
-}
-
 // fulltextImageExists reports whether a change carries an entity image; a
 // change without one is a deletion.
 func fulltextImageExists(node *storage.Node, edge *storage.Edge) bool {
 	return node != nil || edge != nil
-}
-
-// holds reports that id is resident as of the holder's last publication.
-func (p *fulltextDocumentProjection) holds(id string) bool {
-	_, ok := p.resident[id]
-	return ok
-}
-
-// endRead ends the in-flight state of the lease holder's read.
-func (p *fulltextDocumentProjection) endRead() {
-	p.reading, p.deferred, p.deferredOverflow = false, nil, false
-}
-
-// deferredLimit bounds one in-flight read's deferred changes by the same
-// resident-derived size as the journal (dirtyLimit), and at least
-// fulltextDeferredFloor.
-func (o *fulltextDocumentOwner) deferredLimit() int {
-	return max(o.dirtyLimit, fulltextDeferredFloor)
-}
-
-// journal records change at for id in its kind's map (recordChange).
-func (o *fulltextDocumentOwner) journal(id string, isEdge bool, at uint64) {
-	if isEdge {
-		o.edges = recordChange(o.edges, storage.EdgeID(id), at)
-		return
-	}
-	o.nodes = recordChange(o.nodes, storage.NodeID(id), at)
-}
-
-// A quiet reader must not retain every ID ever deleted. Once the journal is
-// larger than the resident corpus, invalidate its baseline and release the
-// journal; the next read rebuilds it. This bounds maintenance metadata by
-// retained documents without limiting matches or changing a query result.
-func (o *fulltextDocumentOwner) boundChanges() {
-	if len(o.nodes)+len(o.edges) <= o.dirtyLimit {
-		return
-	}
-	o.invalidateBefore(o.events)
-	o.nodes, o.edges = nil, nil
 }

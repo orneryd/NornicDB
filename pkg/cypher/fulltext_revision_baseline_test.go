@@ -104,7 +104,7 @@ func TestFulltextWriteDuringPopulationConvergesAtNextRead(t *testing.T) {
 		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
 			_, counted := fulltextRevisionFixture(t, 80)
 			ctx := context.Background()
-			probe := &fulltextPopulationProbe{NamespacedEngine: counted.NamespacedEngine}
+			probe := &fulltextPopulationProbe{NamespacedEngine: counted.NamespacedEngine, published: true}
 			exec := NewStorageExecutor(probe, QueryCachePolicy{MaxEntries: 0})
 			var once sync.Once
 			probe.crossing = func(context.Context) error {

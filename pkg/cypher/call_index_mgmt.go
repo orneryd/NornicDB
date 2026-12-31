@@ -37,6 +37,9 @@ func (e *StorageExecutor) callDbAwaitIndexes(ctx context.Context, arguments []in
 	if err := e.waitForCurrentVectorIndex(ctx, "", deadline, false); err != nil {
 		return nil, err
 	}
+	if err := e.awaitFulltextIndexes(ctx, "", deadline); err != nil {
+		return nil, err
+	}
 	return emptyIndexProcedureResult(), nil
 }
 
@@ -177,10 +180,23 @@ func (e *StorageExecutor) callNamedIndexManagement(ctx context.Context, procedur
 					return nil, err
 				}
 			}
+			if procedure == "db.awaitIndex" && index["type"] == "FULLTEXT" {
+				deadline, err := indexWaitDeadline(procedure, arguments, 1)
+				if err != nil {
+					return nil, err
+				}
+				if err := e.awaitFulltextIndexes(ctx, name, deadline); err != nil {
+					return nil, err
+				}
+			}
 			return emptyIndexProcedureResult(), nil
 		}
 	}
-	return nil, newSemanticError("Neo.ClientError.Schema.IndexNotFound", "IndexNotFound", fmt.Sprintf("No such index '%s'", name))
+	return nil, indexNotFoundError(name)
+}
+
+func indexNotFoundError(name string) error {
+	return newSemanticError("Neo.ClientError.Schema.IndexNotFound", "IndexNotFound", fmt.Sprintf("No such index '%s'", name))
 }
 
 // ========================================

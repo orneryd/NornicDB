@@ -83,14 +83,12 @@ func (e wholeNodeEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnap
 	if err != nil {
 		return nil, err
 	}
-	return wholeNodeSnapshot{snapshot.(storage.EntityReadSnapshot)}, nil
+	return wholeNodeSnapshot{snapshot.(storage.PublishedEntitySnapshot)}, nil
 }
 
 // wholeNodeSnapshot is a snapshot that cannot either.
-type wholeNodeSnapshot struct{ storage.EntityReadSnapshot }
-
-func (s wholeNodeSnapshot) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	return s.EntityReadSnapshot.(storage.QueryNodeReader).GetQueryNode(ctx, id)
+type wholeNodeSnapshot struct {
+	storage.PublishedEntitySnapshot
 }
 
 type demandFixture struct {

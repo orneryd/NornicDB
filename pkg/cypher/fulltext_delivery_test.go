@@ -2,7 +2,7 @@ package cypher
 
 import (
 	"strconv"
-
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +111,106 @@ func TestFulltextWarmReadAcrossPublication(t *testing.T) {
 			t.Logf("population calls: %d/%d; bodies: %d/%d", firstScans, secondScans, firstReads, secondReads)
 			require.Zero(t, firstScans+secondScans)
 			require.Zero(t, firstReads+secondReads)
+		})
+	}
+}
+
+// A question that only counts and one that reads fields work on the same copy, and
+// neither loses it to a commit that is under way: not when the copy is prepared, not
+// when it is brought up to date, and not for the question after that.
+func TestFulltextBothQuestionsKeepTheCopyBesideCommits(t *testing.T) {
+	for _, form := range []struct {
+		name, query string
+		first       func(rows [][]any) any
+	}{
+		{"count", "CALL db.index.fulltext.queryNodes('source_text','hotel') YIELD node RETURN count(node) AS n", func(rows [][]any) any { return rows[0][0] }},
+		{"fields", "CALL db.index.fulltext.queryNodes('source_text','hotel') YIELD node, score RETURN node.id, node.title, node.current, score", func(rows [][]any) any { return int64(len(rows)) }},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			exec, store := fulltextMaintainedFixture(t, 160, fulltextDistinctBodies)
+			ctx := t.Context()
+			base := store.NamespacedEngine.GetInnerEngine().(*storage.BadgerEngine)
+			require.NoError(t, storage.SubscribeEvents(base, storage.EventHandlers{NodeWritten: func(storage.NodeWriteNotice) {}}))
+			ask := func(step string, found, scans int64) {
+				t.Helper()
+				store.take() // what the writes read
+				result, err := exec.Execute(ctx, form.query, nil)
+				require.NoError(t, err, step)
+				require.EqualValues(t, found, form.first(result.Rows), step)
+				read, _ := store.take()
+				require.EqualValues(t, scans, read, "%s: whole reads of the index", step)
+			}
+			held := func(id, label string) (release func()) {
+				tx, err := base.BeginTransaction(ctx, storage.OrdinaryBegin)
+				require.NoError(t, err)
+				_, err = tx.CreateNode(ctx, &storage.Node{ID: storage.NodeID("fulltext_fixture:" + id), Labels: []string{label}, Properties: map[string]any{"id": id, "text": "hotel " + id}})
+				require.NoError(t, err)
+				published, let, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				go func() {
+					finished <- tx.PublishCommit(ctx, storage.CommitPublication{AfterPublication: func() { close(published); <-let }})
+				}()
+				select {
+				case <-published:
+				case err := <-finished:
+					t.Fatalf("the commit ended before its publication: %v", err)
+				case <-time.After(10 * time.Second):
+					t.Fatal("the commit was not published")
+				}
+				release = sync.OnceFunc(func() { close(let); require.NoError(t, <-finished) })
+				t.Cleanup(release)
+				return release
+			}
+			// written makes a commit wait behind an older one that is still being
+			// written, and returns what lets both end.
+			written := func(id string) (release func()) {
+				let, err := storage.HoldPublicationForTesting(store)
+				require.NoError(t, err)
+				created := make(chan error, 1)
+				go func() {
+					_, err := store.CreateNode(ctx, &storage.Node{ID: storage.NodeID(id), Labels: []string{"Source"}, Properties: map[string]any{"id": id, "text": "hotel " + id}})
+					created <- err
+				}()
+				release = sync.OnceFunc(func() { let(); require.NoError(t, <-created) })
+				t.Cleanup(release)
+				return release
+			}
+			// The store has an index in use. The first one of all would wait for the
+			// commits that report before it.
+			for _, statement := range []string{"CREATE FULLTEXT INDEX third_text FOR (n:Third) ON EACH [n.text]", "CALL db.index.fulltext.queryNodes('third_text', 'hotel') YIELD node RETURN node"} {
+				_, err := exec.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			release := written("w")
+			ask("the copy is prepared while an older commit is being written", 4, 1)
+			release()
+			ask("both have ended", 5, 0)
+			release = written("x")
+			ask("asked while an older commit is being written", 5, 0)
+			release()
+			ask("both have ended again", 6, 0)
+			_, err := exec.Execute(ctx, "MATCH (n:Source) WHERE n.id IN ['w', 'x'] DETACH DELETE n", nil)
+			require.NoError(t, err)
+			release = held("a", "Source")
+			ask("a commit that is published and has not ended", 5, 0)
+			ask("asked again", 5, 0)
+			release()
+			release = held("b", "Source")
+			ask("a node more", 6, 0)
+			release()
+			release = held("c", "Other")
+			ask("a node of another label", 6, 0)
+			release()
+			_, err = exec.Execute(ctx, "CREATE (:Source {id: 'd', text: 'hotel d'})", nil)
+			require.NoError(t, err)
+			ask("a quiet write", 7, 0)
+			release = held("e", "Source")
+			ask("a commit after the quiet write", 8, 0)
+			release()
+			_, err = exec.Execute(ctx, "MATCH (n:Source {id: 'd'}) SET n.unindexed = 1", nil)
+			require.NoError(t, err)
+			release = held("f", "Other")
+			ask("a property that is not indexed", 8, 0)
+			release()
 		})
 	}
 }

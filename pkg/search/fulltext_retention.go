@@ -38,9 +38,18 @@ func (s *Service) documentOwner() *fulltextDocumentOwner {
 		o := newFulltextDocumentOwner()
 		o.closed = s.lifecycleCtx.Done()
 		o.reportTransition = s.reportFulltextTransition
+		o.follow = func(projection *fulltextDocumentProjection) bool { return s.followFulltextCorpus(o, projection) }
 		o.cache = memory.RegisterRetainedCache(s.memoryPolicy, o.releaseDocuments)
 		s.fulltextDocuments = o
 	}
+	return s.fulltextDocuments
+}
+
+// knownDocumentOwner returns the owner, or nil while no index was declared or asked for:
+// a service without one registers nothing.
+func (s *Service) knownDocumentOwner() *fulltextDocumentOwner {
+	s.fulltextDocumentsMu.Lock()
+	defer s.fulltextDocumentsMu.Unlock()
 	return s.fulltextDocuments
 }
 
@@ -50,16 +59,16 @@ func (s *Service) FulltextRetention() []FulltextRetentionStatus {
 	if s == nil {
 		return nil
 	}
-	s.fulltextDocumentsMu.Lock()
-	o := s.fulltextDocuments
-	s.fulltextDocumentsMu.Unlock()
+	o := s.knownDocumentOwner()
 	if o == nil {
 		return nil
 	}
 	o.changes.Lock()
-	result := make([]FulltextRetentionStatus, 0, len(o.status))
-	for _, status := range o.status {
-		result = append(result, status)
+	result := make([]FulltextRetentionStatus, 0, len(o.registrations))
+	for _, r := range o.registrations {
+		if r.status != nil {
+			result = append(result, *r.status)
+		}
 	}
 	o.changes.Unlock()
 	sort.Slice(result, func(i, j int) bool {
@@ -71,10 +80,11 @@ func (s *Service) FulltextRetention() []FulltextRetentionStatus {
 	return result
 }
 
-func (o *fulltextDocumentOwner) released(name string) bool {
+// released reports whether the copy of r was given up for want of memory.
+func (o *fulltextDocumentOwner) released(r *fulltextRegistration) bool {
 	o.changes.Lock()
 	defer o.changes.Unlock()
-	return o.status[name].StorageReads
+	return r.status != nil && r.status.StorageReads
 }
 
 // releaseDocuments detaches whole generations under the metadata mutex, without
@@ -82,64 +92,42 @@ func (o *fulltextDocumentOwner) released(name string) bool {
 // only: registry identity prevents it from reinstalling the detached generation.
 func (o *fulltextDocumentOwner) releaseDocuments(budget memory.Budget) {
 	o.changes.Lock()
-	if len(o.views) == 0 {
-		o.changes.Unlock()
-		return
-	}
 	report := false
-	for name := range o.views {
-		if strings.Contains(name, "\x00fgac:") {
+	for _, r := range o.registrations {
+		if r.policy {
+			o.endLocked(r)
 			continue
 		}
-		status := o.status[name]
-		if !status.StorageReads {
-			index, relationships := fulltextRetentionIdentity(name)
-			status = FulltextRetentionStatus{Index: index, Relationships: relationships, StorageReads: true,
+		if r.projection == nil {
+			continue
+		}
+		if r.status == nil || !r.status.StorageReads {
+			index, relationships := fulltextRetentionIdentity(r.name)
+			r.status = &FulltextRetentionStatus{Index: index, Relationships: relationships, StorageReads: true,
 				MemoryUsed: budget.Used, MemoryLimit: budget.Limit, MemorySource: budget.Source}
-			o.status[name] = status
-			report = o.queueTransition(status, false) || report
+			report = o.queueTransition(*r.status, false) || report
 		}
 		// Do not touch projection.view: an active lease may still be evaluating
-		// it. Removing registry ownership is the cache's complete retirement.
+		// it. Taking the copy out is the cache's complete retirement. A first
+		// preparation is not going to go on, so nobody waits for it.
+		r.expected = false
+		o.detachLocked(r)
 	}
-	o.retireDocumentsLocked()
 	o.changes.Unlock()
 	if report {
 		o.reportTransitions()
 	}
 }
 
-func (o *fulltextDocumentOwner) forgetProjection(name string, projection *fulltextDocumentProjection) {
+func (o *fulltextDocumentOwner) retireDocuments() {
 	o.changes.Lock()
-	if o.views[name] == projection {
-		delete(o.views, name)
-		delete(o.status, name)
-		for index, key := range o.policyOrder {
-			if key == name {
-				o.policyOrder = append(o.policyOrder[:index], o.policyOrder[index+1:]...)
-				break
-			}
-		}
+	for _, r := range o.registrations {
+		o.endLocked(r)
 	}
 	o.changes.Unlock()
 }
 
-func (o *fulltextDocumentOwner) retireDocuments() {
-	o.changes.Lock()
-	o.retireDocumentsLocked()
-	o.status = nil
-	o.changes.Unlock()
-}
-
-func (o *fulltextDocumentOwner) retireDocumentsLocked() {
-	o.views = make(map[string]*fulltextDocumentProjection)
-	o.policyOrder = nil
-	o.nodes, o.edges = nil, nil
-	o.dirtyLimit = 1
-	o.invalidateBefore(o.events)
-}
-
-func (o *fulltextDocumentOwner) admitDocuments(name string, projection *fulltextDocumentProjection, view *fulltextDocumentView) {
+func (o *fulltextDocumentOwner) admitDocuments(projection *fulltextDocumentProjection, view *fulltextDocumentView) {
 	// The estimate is the resident documents plus their hash table and the one
 	// retained frequency set this view may hold.
 	bytes := view.retainedBytes + int64(len(view.documents))*192 + fulltextFrequencyBytes(view.frequencies)
@@ -152,15 +140,15 @@ func (o *fulltextDocumentOwner) admitDocuments(name string, projection *fulltext
 	// second corpus: a released corpus near the limit could then never refill,
 	// and every read would repopulate the whole corpus, be denied, and release
 	// it again. Admit the resident copy against current usage and keep bytes as
-	// the reported estimate. Refill keeps its own hysteresis: released(name)
+	// the reported estimate. Refill keeps its own hysteresis: released
 	// still selects the stricter recovered-capacity threshold.
-	budget, allowed := o.cache.Admission(0, o.released(name))
+	budget, allowed := o.cache.Admission(0, o.released(projection.registration))
 	if !allowed {
 		o.releaseDocuments(budget)
 		return
 	}
 	o.changes.Lock()
-	if o.views[name] != projection {
+	if !o.holdsLocked(projection) {
 		o.changes.Unlock()
 		return
 	}
@@ -170,12 +158,13 @@ func (o *fulltextDocumentOwner) admitDocuments(name string, projection *fulltext
 		return
 	default:
 	}
-	previous := o.status[name]
-	index, relationships := fulltextRetentionIdentity(name)
+	r := projection.registration
+	refilled := r.status != nil && r.status.StorageReads
+	index, relationships := fulltextRetentionIdentity(r.name)
 	status := FulltextRetentionStatus{Index: index, Relationships: relationships, Retained: true,
 		Documents: view.documentCount(), Bytes: bytes, MemoryUsed: budget.Used, MemoryLimit: budget.Limit, MemorySource: budget.Source}
-	o.status[name] = status
-	report := previous.StorageReads && o.queueTransition(status, true)
+	r.status = &status
+	report := refilled && o.queueTransition(status, true)
 	o.changes.Unlock()
 	if report {
 		o.reportTransitions()
@@ -223,7 +212,8 @@ func (o *fulltextDocumentOwner) reportTransitions() {
 	}
 }
 
-func (s *Service) reportFulltextTransition(status FulltextRetentionStatus, refilled bool) {
+// fulltextDatabase names the database in a line for the operator.
+func (s *Service) fulltextDatabase() string {
 	database := s.cacheNamespace
 	if database == "" {
 		if namespaced, ok := s.engine.(interface{ Namespace() string }); ok {
@@ -233,6 +223,11 @@ func (s *Service) reportFulltextTransition(status FulltextRetentionStatus, refil
 	if database == "" {
 		database = "unscoped"
 	}
+	return database
+}
+
+func (s *Service) reportFulltextTransition(status FulltextRetentionStatus, refilled bool) {
+	database := s.fulltextDatabase()
 	message := "Full-text retained copies released: database=%q index=%q relationships=%t memory_used_bytes=%d memory_limit_bytes=%d memory_source=%s; searches on this index now read from storage"
 	level := slog.LevelWarn
 	if refilled {
@@ -387,7 +382,9 @@ func (d FulltextDocuments) rowNodes(ctx context.Context, rows []FulltextRow, pro
 	read := d.selectRowNodes
 	if properties == nil && !metadata && !d.view.queryNodes {
 		// No selection returns vectors.
-		read = func(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error { return storage.ErrNotImplemented }
+		read = func(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error {
+			return storage.ErrNotImplemented
+		}
 	}
 	if !d.certified() {
 		return nil, errFulltextRowUnavailable

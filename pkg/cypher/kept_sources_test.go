@@ -23,7 +23,7 @@ var keptProcedureSources = map[string]string{
 	"db.labels":                            "graph, schema (order)",
 	"db.relationshipTypes":                 "graph, schema (order)",
 	"db.propertyKeys":                      "graph",
-	"db.indexes":                           "schema, search (state of vector indexes)",
+	"db.indexes":                           "schema, search (state of vector and full-text indexes)",
 	"db.constraints":                       "schema",
 	"db.schema.nodeTypeProperties":         "graph, schema",
 	"db.schema.relTypeProperties":          "graph, schema",

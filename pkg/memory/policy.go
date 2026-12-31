@@ -208,7 +208,8 @@ func (p *Policy) Reserve(bytes int64) (*Lease, error) {
 }
 
 // reservationCapacityLocked is the one admission arithmetic owner for new
-// requests, incremental wire growth and optional-retention observations.
+// requests, incremental wire growth and optional-retention observations. It only
+// looks: who refuses something because of it notes that (refusedLocked).
 // All callers hold p.mu.
 func (p *Policy) reservationCapacityLocked() (int64, error) {
 	if p.sampledAt.IsZero() || p.freshness <= 0 || p.now().Sub(p.sampledAt) > p.freshness {
@@ -218,7 +219,6 @@ func (p *Policy) reservationCapacityLocked() (int64, error) {
 	// Headroom is nonnegative. Reject before subtraction so a very large
 	// configured reserve cannot wrap negative capacity back into admission.
 	if available <= p.headroom {
-		p.recovery.pressure = true
 		return 0, ErrLimitExceeded
 	}
 	available -= p.headroom
@@ -231,6 +231,7 @@ func (p *Policy) reservationCapacityLocked() (int64, error) {
 func (p *Policy) reserveLocked(bytes int64) error {
 	available, err := p.reservationCapacityLocked()
 	if err != nil {
+		p.refusedLocked(err)
 		return err
 	}
 	if bytes < 0 || bytes > available {
@@ -332,6 +333,7 @@ func (l *Lease) WireLimit() (int64, error) {
 	}
 	available, err := p.reservationCapacityLocked()
 	if err != nil {
+		p.refusedLocked(err)
 		return 0, err
 	}
 	return (available + l.bytes) / 4, nil
