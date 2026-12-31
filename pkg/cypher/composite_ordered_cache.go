@@ -90,11 +90,7 @@ func (e *StorageExecutor) collectCachedCompositePage(ctx context.Context, patter
 		req.OnFallback = func(reason string) { profileCompositeOrderFallback(ctx, reason) }
 	}
 	return attemptedRead(ctx, func(attempt context.Context) ([]*storage.Node, bool, error) {
-		asked := askCondition(attempt, where)
-		holds := func(*storage.Node) bool { return true }
-		if where != "" {
-			holds = e.compileNodeWhereFilter(asked.ctx, pattern.variable, where)
-		}
+		asked, holds := e.askCompositePageCondition(attempt, pattern.variable, where)
 		return reader.ReadCompositeOrderedPage(attempt, req, func(node *storage.Node) (bool, bool) {
 			keep := e.pipelineNodeMatchesPattern(attempt, node, pattern) && asked.answered(holds(node))
 			return keep, asked.stops()

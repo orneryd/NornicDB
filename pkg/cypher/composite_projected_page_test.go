@@ -32,3 +32,23 @@ func TestCompositeProjectedPageRetainsOnlyWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositePageFailureMatchesUnboundedRead(t *testing.T) {
+	fixture := newSeedFixture(t,
+		"CREATE INDEX job_due FOR (j:Job) ON (j.kind, j.due)",
+		"UNWIND range(1, 4) AS i CREATE (:Job {key:i, kind:'k1', due:i})",
+	)
+	ctx := t.Context()
+	base := "MATCH (j:Job) WHERE j.kind = 'k1' RETURN j.key ORDER BY j.due"
+	warm, err := fixture.exec.Execute(ctx, base+" LIMIT 1", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{int64(1)}}, warm.Rows)
+
+	failing := "MATCH (j:Job) WHERE j.kind = 'k1' AND 10 / (j.due - 1) > 0 RETURN j.key ORDER BY j.due"
+	_, plain := fixture.exec.Execute(ctx, failing, nil)
+	require.Error(t, plain)
+	for _, window := range []string{" LIMIT 1", ", j.key LIMIT 1"} {
+		_, err := fixture.exec.Execute(ctx, failing+window, nil)
+		require.EqualError(t, err, plain.Error(), window)
+	}
+}

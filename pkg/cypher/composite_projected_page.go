@@ -9,6 +9,17 @@ import (
 
 const maxCompositeProjectedPage = 256
 
+// askCompositePageCondition prepares the residual predicate with its own
+// failure slot. Both composite readers may abandon a speculative page, so the
+// ordinary MATCH decides whether an expression failure is visible.
+func (e *StorageExecutor) askCompositePageCondition(ctx context.Context, variable, where string) (askedCondition, FilterFunc) {
+	asked := askCondition(ctx, where)
+	if where == "" {
+		return asked, func(*storage.Node) bool { return true }
+	}
+	return asked, e.compileNodeWhereFilter(asked.ctx, variable, where)
+}
+
 // collectCompositeProjectedPage reads the same composite candidates as the
 // ordinary MATCH. It evaluates every candidate before choosing the page, but
 // keeps only the projected bodies the page can return. It needs no ordered
@@ -46,11 +57,7 @@ func (e *StorageExecutor) collectCompositeProjectedPage(ctx context.Context, pla
 		}
 	}
 	return attemptedRead(ctx, func(attempt context.Context) ([]*storage.Node, bool, error) {
-		asked := askCondition(attempt, plan.where)
-		holds := func(*storage.Node) bool { return true }
-		if plan.where != "" {
-			holds = e.compileNodeWhereFilter(asked.ctx, plan.pattern.variable, plan.where)
-		}
+		asked, holds := e.askCompositePageCondition(attempt, plan.pattern.variable, plan.where)
 		req := nodeCandidateRead{
 			policy:     nodeCandidateReadInline,
 			projection: projection,
