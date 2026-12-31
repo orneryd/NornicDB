@@ -68,21 +68,48 @@ func (b *BadgerEngine) IndexSourceStamp(ctx context.Context) (string, error) {
 	return view.(IndexSourceStampedView).IndexSourceStamp(ctx)
 }
 
+type indexSourceFamilyKind uint8
+
+const (
+	indexSourceValue indexSourceFamilyKind = iota
+	indexSourceVersion
+	indexSourceSchema
+	indexSourceSuppression
+)
+
+// indexSourceFamily separates how a key family is certified from its
+// physical key prefix. Schema and suppression can include tombstones.
+type indexSourceFamily struct {
+	prefix []byte
+	kind   indexSourceFamilyKind
+}
+
 // indexSourceFamilies returns the physical reader inputs of a population.
 // A node checkpoint does not include relationships. The node iterator reads
 // bodies and embedding sidecars directly by namespaced ID, without MVCC heads
 // or entity ID dictionaries. It still reads the property bindings that decode
 // its bodies and the schema used by the projection policy.
-func indexSourceFamilies(scope string, nodeOnly, vectors bool) [][]byte {
+func indexSourceFamilies(scope string, nodeOnly, vectors bool) []indexSourceFamily {
 	if !nodeOnly {
-		return [][]byte{{prefixNode}, {prefixEdge}, {prefixEmbedding}, {prefixSchema},
-			{prefixMVCCNodeHead}, {prefixMVCCEdgeHead},
-			{prefixIDDictNodeForward}, {prefixIDDictEdgeForward}, {prefixIDDictNodeReverse}, {prefixIDDictEdgeReverse},
-			{prefixPropKeyForward}, {prefixPropKeyReverse}, {prefixMVCCMeta, prefixMVCCMetaManualSuppression}}
+		return []indexSourceFamily{
+			{prefix: []byte{prefixNode}, kind: indexSourceVersion},
+			{prefix: []byte{prefixEdge}, kind: indexSourceVersion},
+			{prefix: []byte{prefixEmbedding}, kind: indexSourceVersion},
+			{prefix: []byte{prefixSchema}, kind: indexSourceSchema},
+			{prefix: []byte{prefixMVCCNodeHead}, kind: indexSourceValue},
+			{prefix: []byte{prefixMVCCEdgeHead}, kind: indexSourceValue},
+			{prefix: []byte{prefixIDDictNodeForward}, kind: indexSourceValue},
+			{prefix: []byte{prefixIDDictEdgeForward}, kind: indexSourceValue},
+			{prefix: []byte{prefixIDDictNodeReverse}, kind: indexSourceValue},
+			{prefix: []byte{prefixIDDictEdgeReverse}, kind: indexSourceValue},
+			{prefix: []byte{prefixPropKeyForward}, kind: indexSourceValue},
+			{prefix: []byte{prefixPropKeyReverse}, kind: indexSourceValue},
+			{prefix: []byte{prefixMVCCMeta, prefixMVCCMetaManualSuppression}, kind: indexSourceSuppression},
+		}
 	}
-	families := [][]byte{append([]byte{prefixNode}, scope...)}
+	families := []indexSourceFamily{{prefix: append([]byte{prefixNode}, scope...), kind: indexSourceVersion}}
 	if vectors {
-		families = append(families, append([]byte{prefixEmbedding}, scope...))
+		families = append(families, indexSourceFamily{prefix: append([]byte{prefixEmbedding}, scope...), kind: indexSourceVersion})
 	}
 	// A nested internal namespace may use a different schema lookup than
 	// its outer property-token namespace. Hash its schema and bindings
@@ -95,7 +122,12 @@ func indexSourceFamilies(scope string, nodeOnly, vectors bool) [][]byte {
 		reverse = append(binary.AppendUvarint(reverse, uint64(len(namespace))), namespace...)
 	}
 	suppressed := append([]byte{prefixMVCCMeta, prefixMVCCMetaManualSuppression, manualSuppressionNode}, scope...)
-	return append(families, schema, forward, reverse, suppressed)
+	return append(families,
+		indexSourceFamily{prefix: schema, kind: indexSourceSchema},
+		indexSourceFamily{prefix: forward, kind: indexSourceValue},
+		indexSourceFamily{prefix: reverse, kind: indexSourceValue},
+		indexSourceFamily{prefix: suppressed, kind: indexSourceSuppression},
+	)
 }
 
 // nodeIndexSchemaSource keeps the durable declarations read by the node
@@ -181,13 +213,14 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 		// tombstones to detect an intervening policy change.
 		singleSchema := s.prefix != "" && !strings.ContainsRune(strings.TrimSuffix(s.prefix, ":"), ':')
 		var encoded [16]byte
-		for _, prefix := range indexSourceFamilies(s.prefix, nodeOnly, vectors) {
-			if options.policyOnly && prefix[0] != prefixSchema {
+		for _, family := range indexSourceFamilies(s.prefix, nodeOnly, vectors) {
+			schema := family.kind == indexSourceSchema
+			if options.policyOnly && !schema {
 				continue
 			}
-			nodeSchema := nodeOnly && singleSchema && prefix[0] == prefixSchema
-			history := prefix[0] == prefixMVCCMeta || (prefix[0] == prefixSchema && !nodeSchema)
-			opts := badgerPrefixIteratorOptions(prefix)
+			nodeSchema := nodeOnly && singleSchema && schema
+			history := family.kind == indexSourceSuppression || (schema && !nodeSchema)
+			opts := badgerPrefixIteratorOptions(family.prefix)
 			opts.AllVersions = history
 			opts.PrefetchValues = false
 			it := txn.NewIterator(opts)
@@ -206,7 +239,7 @@ func (s *badgerReadSnapshot) IndexSourceStamp(ctx context.Context) (string, erro
 					previous = append(previous[:0], key...)
 				}
 				binary.LittleEndian.PutUint64(encoded[:8], uint64(len(key)))
-				if history || prefix[0] == prefixNode || prefix[0] == prefixEdge || prefix[0] == prefixEmbedding {
+				if history || family.kind == indexSourceVersion {
 					binary.LittleEndian.PutUint64(encoded[8:], item.Version())
 					_, _ = hash.Write(encoded[:])
 					_, _ = hash.Write(key)
