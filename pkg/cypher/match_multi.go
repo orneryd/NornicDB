@@ -736,7 +736,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// every residual label and property check.
 	queryReader := e.queryNodeReader(ctx, store)
 	var predicateKeys []string
-	if len(labels) == 1 && !hasViewport && !e.queryPropertyDecayEnabled() {
+	if len(labels) == 1 && !hasViewport && !e.queryPropertyDecayEnabled() && canPushLabelPredicate(ctx, store) {
 		predicateKeys = labelScanPredicateKeys(ctx, whereVariable, whereClause)
 	}
 	if projection == nil && queryReader != nil && len(labels) > 0 && len(predicateKeys) == 0 {

@@ -3,7 +3,20 @@ package cypher
 import (
 	"context"
 	"slices"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
+
+// canPushLabelPredicate preserves mutation dependencies when rejected
+// candidates can affect a write, for example in a COUNT subquery.
+func canPushLabelPredicate(ctx context.Context, store storage.Engine) bool {
+	wrapper, native := nativeTransactionView(store)
+	if !native || !wrapper.tx.MutationReadsTracked() {
+		return true
+	}
+	scope := storage.MutationReadScopeOf(ctx)
+	return scope != nil && (scope.After || scope.Candidates && !scope.Weighs)
+}
 
 // labelScanPredicateKeys identifies predicates that only read ordinary stored
 // properties and bound scalar values. Storage may evaluate the hint more than

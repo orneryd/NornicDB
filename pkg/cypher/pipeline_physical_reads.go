@@ -314,7 +314,7 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
 	}
 	if len(nodePattern.labels) == 1 && !hasViewport && !e.queryPropertyDecayEnabled() &&
-		len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
+		canPushLabelPredicate(ctx, store) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
 		err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, nodePattern.properties, nodePattern.variable,
 			whereClause, rowBound{}, projectedProperties, func(node *storage.Node) error {
 				return countNode(node, true)
