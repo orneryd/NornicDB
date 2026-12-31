@@ -1,6 +1,12 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"hash/maphash"
+	"math"
+	"math/bits"
+	"slices"
+)
 
 // Equality-index entry maintenance: the one owner of how a node is moved
 // between the entries of a CompositeIndex.
@@ -109,32 +115,148 @@ func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) 
 	}
 }
 
-// filePosting adds nodeID to the end of key's posting unless it is in it, and
-// returns the length the posting had. Filing into a posting that has reached
-// sharedPostingThreshold asks its set in shared instead of every node in it.
-func filePosting[Key comparable](postings map[Key][]NodeID, shared *map[Key]map[NodeID]struct{}, key Key, nodeID NodeID) (before int, filed bool) {
+// postingPositions indexes the ordered posting without retaining NodeIDs.
+// Slots hold one-based append ordinals. The deletion bitmap maps an ordinal
+// to its current position without rewriting the table on every removal.
+type postingPositions struct {
+	slots        []uint32
+	lastOrdinal  uint32
+	deletedWords []uint64
+	deletedTree  []uint32
+}
+
+var postingHashSeed = maphash.MakeSeed()
+
+func (p *postingPositions) home(id NodeID) int {
+	return int(maphash.String(postingHashSeed, string(id)) & uint64(len(p.slots)-1))
+}
+
+func (p *postingPositions) indexAfterDeletion(index int) int {
+	word := index / 64
+	bit := index % 64
+	deleted := uint32(bits.OnesCount64(p.deletedWords[word] & ((uint64(1) << bit) - 1)))
+	// The Fenwick tree holds prefix counts of fully preceding bitmap words.
+	for prefix := word; prefix > 0; prefix &= prefix - 1 {
+		deleted += p.deletedTree[prefix]
+	}
+	return index - int(deleted)
+}
+
+func (p *postingPositions) find(ids []NodeID, id NodeID) (slot, index int) {
+	mask := len(p.slots) - 1
+	for slot = p.home(id); ; slot = (slot + 1) & mask {
+		ordinal := p.slots[slot]
+		if ordinal == 0 {
+			return slot, -1
+		}
+		index = int(ordinal) - 1
+		if p.deletedWords != nil {
+			index = p.indexAfterDeletion(index)
+		}
+		if ids[index] == id {
+			return slot, index
+		}
+	}
+}
+
+func buildPostingPositions(ids []NodeID, needed int) *postingPositions {
+	size := sharedPostingThreshold
+	for needed > size-size/4 {
+		size *= 2
+	}
+	p := &postingPositions{slots: make([]uint32, size)}
+	p.rebuild(ids)
+	return p
+}
+
+// rebuild resets append ordinals and reclaims deleted ones. The caller keeps
+// the same ordered IDs. Enough ordinal space accumulates between rebuilds to
+// avoid any per-removal rebuilding, even with a steady membership count.
+func (p *postingPositions) rebuild(ids []NodeID) {
+	clear(p.slots)
+	clear(p.deletedWords)
+	clear(p.deletedTree)
+	for i, id := range ids {
+		mask := len(p.slots) - 1
+		slot := p.home(id)
+		for p.slots[slot] != 0 {
+			slot = (slot + 1) & mask
+		}
+		p.slots[slot] = uint32(i + 1)
+	}
+	p.lastOrdinal = uint32(len(ids))
+}
+
+func (p *postingPositions) remove(ids []NodeID, slot int) {
+	ordinal := p.slots[slot]
+	mask := len(p.slots) - 1
+	// Shift entries that would otherwise become unreachable across the hole.
+	hole := slot
+	for next := (hole + 1) & mask; p.slots[next] != 0; next = (next + 1) & mask {
+		index := int(p.slots[next]) - 1
+		if p.deletedWords != nil {
+			index = p.indexAfterDeletion(index)
+		}
+		home := p.home(ids[index])
+		if (next-home)&mask >= (next-hole)&mask {
+			p.slots[hole] = p.slots[next]
+			hole = next
+		}
+	}
+	p.slots[hole] = 0
+	if ordinal == p.lastOrdinal {
+		p.lastOrdinal--
+		return
+	}
+	if p.deletedWords == nil {
+		p.deletedWords = make([]uint64, len(p.slots)/64)
+		p.deletedTree = make([]uint32, len(p.deletedWords)+1)
+	}
+	index := int(ordinal) - 1
+	word := index / 64
+	p.deletedWords[word] |= uint64(1) << (index % 64)
+	for entry := word + 1; entry < len(p.deletedTree); entry += entry & -entry {
+		p.deletedTree[entry]++
+	}
+}
+
+// filePosting appends a new member while preserving the lookup order.
+func filePosting[Key comparable](postings map[Key][]NodeID, shared *map[Key]*postingPositions, key Key, nodeID NodeID) (before int, filed bool) {
 	ids := postings[key]
 	members := (*shared)[key]
+	// A posting that cannot use 32-bit offsets still has its ordered IDs.
+	if uint64(len(ids)) >= math.MaxUint32 {
+		delete(*shared, key)
+		members = nil
+	}
 	if members == nil {
-		if len(ids) < sharedPostingThreshold {
+		if len(ids) < sharedPostingThreshold || uint64(len(ids)) >= math.MaxUint32 {
 			updated := appendUnique(ids, nodeID)
 			postings[key] = updated
 			return len(ids), len(updated) != len(ids)
 		}
-		members = make(map[NodeID]struct{}, len(ids))
-		for _, id := range ids {
-			members[id] = struct{}{}
-		}
+		members = buildPostingPositions(ids, len(ids))
 		if *shared == nil {
-			*shared = make(map[Key]map[NodeID]struct{})
+			*shared = make(map[Key]*postingPositions)
 		}
 		(*shared)[key] = members
 	}
-	if _, present := members[nodeID]; present {
+	slot, index := members.find(ids, nodeID)
+	if index >= 0 {
 		return len(ids), false
 	}
+	switch {
+	case len(ids) == len(members.slots)-len(members.slots)/4:
+		members = buildPostingPositions(ids, len(ids)+1)
+		(*shared)[key] = members
+		slot, _ = members.find(ids, nodeID)
+	case uint64(members.lastOrdinal) == min(uint64(len(members.slots)), math.MaxUint32):
+		members.rebuild(ids)
+		slot, _ = members.find(ids, nodeID)
+	}
 	postings[key] = append(ids, nodeID)
-	members[nodeID] = struct{}{}
+	members.lastOrdinal++
+	members.slots[slot] = members.lastOrdinal
 	return len(ids), true
 }
 
@@ -149,21 +271,31 @@ func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}
 	}
 }
 
-// unfilePosting removes nodeID from key's posting and from its set in shared,
-// and deletes a posting that is left empty.
-func unfilePosting[Key comparable](postings map[Key][]NodeID, shared map[Key]map[NodeID]struct{}, key Key, nodeID NodeID) (unfiled, emptied bool) {
+// unfilePosting removes a member without changing the order of the survivors.
+func unfilePosting[Key comparable](postings map[Key][]NodeID, shared map[Key]*postingPositions, key Key, nodeID NodeID) (unfiled, emptied bool) {
 	ids, exists := postings[key]
 	if !exists {
 		return false, false
 	}
 	previous := len(ids)
-	ids = removeNodeID(ids, nodeID)
 	if members := shared[key]; members != nil {
-		delete(members, nodeID)
-		// Avoid rebuilding the set when occupancy fluctuates near promotion.
-		if len(ids) < sharedPostingThreshold/2 {
-			delete(shared, key)
+		slot, index := members.find(ids, nodeID)
+		if index < 0 {
+			return false, false
 		}
+		switch remaining := len(ids) - 1; {
+		case remaining < sharedPostingThreshold/2:
+			delete(shared, key)
+			ids = slices.Delete(ids, index, index+1)
+		case remaining <= len(members.slots)/4:
+			ids = slices.Delete(ids, index, index+1)
+			shared[key] = buildPostingPositions(ids, remaining)
+		default:
+			members.remove(ids, slot)
+			ids = slices.Delete(ids, index, index+1)
+		}
+	} else {
+		ids = removeNodeID(ids, nodeID)
 	}
 	if len(ids) == 0 {
 		delete(postings, key)

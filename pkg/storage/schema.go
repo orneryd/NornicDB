@@ -693,8 +693,8 @@ type CompositeIndex struct {
 	// property value to node IDs; the sorted key list is built by the first
 	// ordered read and follows the changed keys from then on.
 	values map[interface{}][]NodeID
-	// Only large single-property postings need a membership set.
-	sharedValues     map[any]map[NodeID]struct{}
+	// Only large single-property postings need a membership table.
+	sharedValues     map[any]*postingPositions
 	sortedNonNilKeys []interface{}
 	keysDirty        bool   // sortedNonNilKeys must be built from values
 	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
@@ -717,9 +717,8 @@ type CompositeIndex struct {
 	// Key format: "prop1Value|prop2Value|..." -> node IDs
 	prefixIndex map[string][]NodeID
 
-	// Membership sets of the large postings of fullIndex and prefixIndex, as
-	// sharedValues holds them for values.
-	sharedFull, sharedPrefixes map[string]map[NodeID]struct{}
+	// Membership offsets into the large fullIndex and prefixIndex postings.
+	sharedFull, sharedPrefixes map[string]*postingPositions
 
 	// A single bounded ordered group is created on demand and maintained
 	// alongside its equality postings.
