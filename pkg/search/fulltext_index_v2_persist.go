@@ -145,12 +145,19 @@ func (f *FulltextIndexV2) Load(path string) error {
 }
 
 func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
+	_, err := f.loadCheckpoint(path, logger)
+	return err
+}
+
+// loadCheckpoint distinguishes a validated empty checkpoint from a missing
+// or invalid file. Load retains its standalone API and rebuild behavior.
+func (f *FulltextIndexV2) loadCheckpoint(path string, logger *slog.Logger) (bool, error) {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	defer file.Close()
 
@@ -158,19 +165,19 @@ func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 	if !f.readBM25Checkpoint(file.File, path, &snap) {
 		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
-		return nil
+		return false, nil
 	}
 	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25", logger) {
 		f.Clear()
-		return nil
+		return false, nil
 	}
 	if !f.validV2Snapshot(&snap) {
 		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
 		f.Clear()
-		return nil
+		return false, nil
 	}
 	f.applyV2Snapshot(&snap)
-	return nil
+	return true, nil
 }
 
 // validV2Snapshot is the structural admission owner. The integrity trailer
