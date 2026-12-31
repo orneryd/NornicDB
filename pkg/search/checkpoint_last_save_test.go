@@ -11,13 +11,15 @@ import (
 
 func TestSearchCheckpointLastSaveCertifiesOnlyCompleteIndexedState(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		text    bool
-		deliver bool
+		name     string
+		text     bool
+		deliver  bool
+		textOnly bool
 	}{
 		{name: "non-indexed node"},
 		{name: "delivered indexed node", text: true, deliver: true},
 		{name: "undelivered indexed node", text: true},
+		{name: "text only without saved hit metadata", text: true, deliver: true, textOnly: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -30,6 +32,9 @@ func TestSearchCheckpointLastSaveCertifiesOnlyCompleteIndexedState(t *testing.T)
 			newService := func(engine storage.Engine) *Service {
 				svc := compatStoreService(engine, dir)
 				svc.SetFulltextProperties([]string{"text"})
+				if test.textOnly {
+					svc.SetIndexFlags(true, false)
+				}
 				t.Cleanup(func() { require.NoError(t, svc.Close()) })
 				return svc
 			}
@@ -56,11 +61,11 @@ func TestSearchCheckpointLastSaveCertifiesOnlyCompleteIndexedState(t *testing.T)
 			svc = newService(engine)
 			require.NoError(t, svc.BuildIndexes(t.Context()))
 			wantIterations := int32(0)
-			if test.text && !test.deliver {
+			if test.textOnly || test.text && !test.deliver {
 				wantIterations = 1
 			}
 			require.Equal(t, wantIterations, engine.iterations.Load())
-			resp, err := svc.Search(t.Context(), "pineapple", nil, &SearchOptions{Limit: 1})
+			resp, err := svc.Search(t.Context(), "pineapple", nil, &SearchOptions{Limit: 1, Types: []string{"Doc"}})
 			require.NoError(t, err)
 			if test.text {
 				require.Len(t, resp.Results, 1)

@@ -4765,7 +4765,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
 	}
-	certified := sourceUnchanged && textCertified && vectorsCertified
+	// Populated BM25 uses labels and types stored in the vector tuple. A
+	// text-only build without that metadata still reconstructs its node hits.
+	textMetadataAvailable := vectorsAdmitted || !fulltextLoaded || s.fulltext().Count() == 0
+	certified := sourceUnchanged && textCertified && vectorsCertified && textMetadataAvailable
 	compareSaved := comparable && !certified && (vectorsAdmitted || fulltextLoaded)
 	if (fulltextLoaded || vectorsAdmitted) && !certified && !compareSaved {
 		// No complete saved population can be trusted or verified.

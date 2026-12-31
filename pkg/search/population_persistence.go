@@ -216,6 +216,9 @@ func (s *Service) certifyLastSave(ctx context.Context, revision uint64) error {
 	_, vectorPath, _ := s.persistencePathsLocked()
 	noVectors := s.embeddingCountLocked() == 0
 	s.mu.RUnlock()
+	if vectors == nil && s.fulltext().Count() > 0 {
+		return nil // The standalone BM25 checkpoint has no hit labels or types.
+	}
 	vectorDigest := ""
 	if vectors != nil {
 		vectors.mu.RLock()
