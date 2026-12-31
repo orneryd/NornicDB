@@ -569,8 +569,7 @@ type statementContext struct {
 	// Value once withExpressionFailureSlot activates it (the point where
 	// Execute starts collecting expression errors), so a statement needs
 	// no allocation of its own for it.
-	failure       expressionFailure
-	failureActive atomic.Bool
+	failure expressionFailure
 
 	mu   sync.Mutex
 	done chan struct{} // made by Done
@@ -587,7 +586,7 @@ func (c *statementContext) Value(key any) any {
 	case statementContextKey:
 		return c
 	case expressionFailureKey:
-		if c.failureActive.Load() {
+		if c.failure.active.Load() {
 			return &c.failure
 		}
 	case memoryScopeKey:

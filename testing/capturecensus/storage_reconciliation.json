@@ -442,15 +442,15 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).holdsEntities": {
       "present": true,
       "file": "pkg/storage/buffered_write_order.go",
-      "sourceSHA256": "3f43aa90a0414316f9e49139b53d30ada9e6e7b2bcde19589878e469609148fc",
+      "sourceSHA256": "ecd49b4ffa7a0dfc43f443f9638366179638a5839e503e5e30812e5360af55d9",
       "directCalls": [
         "w.readEpoch.Load",
         "w.mu.RLockContext",
         "w.mu.RUnlock",
         "w.entityStateLocked",
         "string",
+        "endpointEntity",
         "w.entityStateLocked",
-        "string",
         "w.edgeAdjacencyOverlayLocked",
         "len",
         "len"

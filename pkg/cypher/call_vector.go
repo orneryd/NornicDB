@@ -350,7 +350,13 @@ func (e *StorageExecutor) vectorQueryCoordinates(ctx context.Context, procedure 
 	case inputParts:
 		return e.embedVectorQueryContent(ctx, query)
 	case inputOther:
-		return nil, embeddingInputError(procedure, "query", "STRING, LIST<FLOAT> or LIST<MAP>", query)
+		// The procedure's query parameter is ANY. Its runtime check is a
+		// procedure failure, with the localized description of supported inputs.
+		return nil, &classifiedCypherError{
+			code:   "Neo.ClientError.Procedure.ProcedureCallFailed",
+			detail: "InvalidArgument",
+			cause:  embeddingInputError(procedure, "query", "STRING, LIST<FLOAT> or LIST<MAP>", query),
+		}
 	}
 	list, _ := valueconvert.ReadList(query)
 	coordinates, issue := list.Numbers32()

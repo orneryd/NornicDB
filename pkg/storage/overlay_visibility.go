@@ -222,15 +222,15 @@ func (presence *transactionBeginPresence) visitPinnedCommits(ctx context.Context
 // readBufferedBeginPresence projects physical existence at an immutable BEGIN
 // cut. It deliberately uses stored visibility: a hidden entity still existed
 // for missing-write conflict classification.
-func (presence *transactionBeginPresence) readBufferedBeginPresence(kind bufferedEntityKind, id string) (found, present bool, err error) {
-	state, err := presence.readBufferedBeginState(kind, id)
+func (presence *transactionBeginPresence) readBufferedBeginPresence(ctx context.Context, kind bufferedEntityKind, id string) (found, present bool, err error) {
+	state, err := presence.readBufferedBeginState(ctx, kind, id)
 	return state.found, state.found && !state.deleted, err
 }
 
 // readBufferedBeginState is the stored entity as the BEGIN cut's buffered
 // prefix left it, for conflict classification only: no read returns it to a
 // caller. Its body is the acknowledged commit's own and must not be changed.
-func (presence *transactionBeginPresence) readBufferedBeginState(kind bufferedEntityKind, id string) (bufferedEntityState, error) {
+func (presence *transactionBeginPresence) readBufferedBeginState(ctx context.Context, kind bufferedEntityKind, id string) (bufferedEntityState, error) {
 	if presence == nil {
 		return bufferedEntityState{}, nil
 	}
@@ -239,7 +239,10 @@ func (presence *transactionBeginPresence) readBufferedBeginState(kind bufferedEn
 	if presence.released {
 		return bufferedEntityState{}, ErrStorageClosed
 	}
-	state := presence.activeState(kind, id)
+	state, err := presence.activeState(ctx, kind, id)
+	if err != nil {
+		return bufferedEntityState{}, err
+	}
 	if !state.found {
 		for _, generation := range presence.draining {
 			state = generation.entityState(kind, id)
@@ -269,23 +272,27 @@ const beginPrefixSearches = 16
 
 // activeState answers for the captured prefix of the active generation. The
 // caller holds presence.mu.
-func (presence *transactionBeginPresence) activeState(kind bufferedEntityKind, id string) bufferedEntityState {
+func (presence *transactionBeginPresence) activeState(ctx context.Context, kind bufferedEntityKind, id string) (bufferedEntityState, error) {
 	presence.searchMu.Lock()
 	defer presence.searchMu.Unlock()
 	key := mutationSourceKey{kind: kind, id: id}
 	if state, known := presence.states[key]; known || presence.resolved {
-		return state
+		return state, nil
 	}
 	if len(presence.states) == beginPrefixSearches {
-		presence.states, presence.resolved = bufferedPrefixStates(presence.commits), true
-		return presence.states[key]
+		states, err := bufferedPrefixStates(ctx, presence.commits)
+		if err != nil {
+			return bufferedEntityState{}, err
+		}
+		presence.states, presence.resolved = states, true
+		return states[key], nil
 	}
 	if presence.states == nil {
 		presence.states = make(map[mutationSourceKey]bufferedEntityState)
 	}
 	state := presence.active.entityState(kind, id, presence.commits)
 	presence.states[key] = state
-	return state
+	return state, nil
 }
 
 // capturedNodes is the write-behind node overlay read at one scan's read point:

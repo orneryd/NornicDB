@@ -123,6 +123,13 @@ func returnProjectionPlanFor(ctx context.Context, clause string, retained ...pip
 	return plan
 }
 
+// isParameterPassthrough reports whether the whole statement only returns
+// bare parameters. Runtime type walking and per-statement clause plans are
+// unnecessary for that projection.
+func isParameterPassthrough(ctx context.Context, cypher string) bool {
+	return startsWithKeywordFold(cypher, "RETURN") && returnProjectionPlanFor(ctx, cypher).parameterPassthrough
+}
+
 func (plan *returnProjectionPlan) provesParameterPassthrough(ctx context.Context, source string) bool {
 	if !plan.valid || plan.star || plan.distinct || plan.modifiers != "" || len(plan.projections) == 0 {
 		return false

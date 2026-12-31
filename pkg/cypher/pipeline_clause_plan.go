@@ -171,6 +171,16 @@ func withPipelineClausePlans(ctx context.Context) context.Context {
 	return execution
 }
 
+// withStatementClausePlans keeps plans only when a statement can use them.
+// A complete RETURN of bare parameters already has an immutable projection
+// plan and does not run another clause or evaluate a subquery.
+func withStatementClausePlans(ctx context.Context, cypher string) context.Context {
+	if isParameterPassthrough(ctx, cypher) {
+		return ctx
+	}
+	return withPipelineClausePlans(ctx)
+}
+
 // outsideStatementPlans returns ctx without the plans of a statement around it: what
 // runs in it is a statement of its own, which has none until it makes them.
 func outsideStatementPlans(ctx context.Context) context.Context {

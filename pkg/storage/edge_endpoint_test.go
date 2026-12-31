@@ -4,12 +4,13 @@ import (
 	"errors"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTypedRelationshipEndpoints(t *testing.T) {
 	ctx := t.Context()
-	db := NewMemoryEngine()
+	db := fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := NewNamespacedEngine(db, "test")
 	for _, id := range []NodeID{"a", "b", "c", "x:y"} {
@@ -45,13 +46,8 @@ func TestTypedRelationshipEndpoints(t *testing.T) {
 func TestRelationshipEndpointTransactionAndReopen(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := NewBadgerEngine(dir)
+	db, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		if db != nil {
-			require.NoError(t, db.Close())
-		}
-	})
 	tx, err := db.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
 	for _, id := range []NodeID{"db:a", "db:b"} {
@@ -63,9 +59,9 @@ func TestRelationshipEndpointTransactionAndReopen(t *testing.T) {
 	require.NoError(t, tx.CreateEdge(ctx, &Edge{ID: "db:link", StartNode: endpoint, EndNode: "db:b", Type: "SOURCE"}))
 	require.NoError(t, tx.Commit())
 	require.NoError(t, db.Close())
-	db, err = NewBadgerEngine(dir)
+	reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
 	require.NoError(t, err)
-	g := NewNamespacedEngine(db, "db")
+	g := NewNamespacedEngine(reopened, "db")
 	edges, err := g.ReadAdjacentEdges(ctx, AdjacentEdgeRead{Node: EdgeEndpointID("r")})
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
@@ -79,7 +75,7 @@ func TestRelationshipEndpointTransactionAndReopen(t *testing.T) {
 
 func TestRelationshipEndpointCannotBypassAllowedPolicy(t *testing.T) {
 	ctx := t.Context()
-	db, err := NewBadgerEngine(t.TempDir())
+	db, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, node := range []*Node{
@@ -113,7 +109,7 @@ func TestRelationshipEndpointCannotBypassAllowedPolicy(t *testing.T) {
 
 func TestRelationshipEndpointCannotBypassPolicyAtConstraintCreation(t *testing.T) {
 	ctx := t.Context()
-	db, err := NewBadgerEngine(t.TempDir())
+	db, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	for _, node := range []*Node{
@@ -154,7 +150,7 @@ func TestHistoricalRelationshipEndpoints(t *testing.T) {
 
 func TestRelationshipEndpointDeletionIntegrity(t *testing.T) {
 	ctx := t.Context()
-	db := NewMemoryEngine()
+	db := fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := NewNamespacedEngine(db, "db")
 	for _, id := range []NodeID{"a", "b", "c"} {
@@ -185,7 +181,7 @@ func TestRelationshipEndpointDeletionIntegrity(t *testing.T) {
 
 func TestRelationshipEndpointTransactionMutations(t *testing.T) {
 	ctx := t.Context()
-	db := NewMemoryEngine()
+	db := fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := NewNamespacedEngine(db, "db")
 	for _, id := range []NodeID{"a", "b", "c"} {
@@ -234,7 +230,7 @@ func TestRelationshipEndpointIdentity(t *testing.T) {
 
 func TestRelationshipEndpointBulkDependencies(t *testing.T) {
 	ctx := t.Context()
-	db := NewMemoryEngine()
+	db := fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := NewNamespacedEngine(db, "db")
 	for _, id := range []NodeID{"a", "b"} {

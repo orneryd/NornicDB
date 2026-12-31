@@ -3,13 +3,14 @@ package auth
 import (
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFineGrainedRelationshipEndpoints(t *testing.T) {
 	ctx := t.Context()
-	db := storage.NewMemoryEngine()
+	db := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := storage.NewNamespacedEngine(db, "db")
 	for _, id := range []storage.NodeID{"a", "b", "r"} {
@@ -87,7 +88,7 @@ func TestFineGrainedRelationshipEndpoints(t *testing.T) {
 
 func TestFineGrainedLinkAdmission(t *testing.T) {
 	ctx := t.Context()
-	db := storage.NewMemoryEngine()
+	db := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	g := storage.NewNamespacedEngine(db, "db")
 	for _, id := range []storage.NodeID{"a", "b"} {

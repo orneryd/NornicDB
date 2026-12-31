@@ -225,6 +225,23 @@ func TestVectorQueryInputArgumentDiagnostics(t *testing.T) {
 	}
 }
 
+func TestVectorQueryRejectsUnsupportedBoundValuesAsProcedureFailures(t *testing.T) {
+	exec := newVectorInputExecutor(t, 2)
+	for _, procedure := range vectorInputProcedures {
+		for _, value := range []string{"1.5", "{a: 1}", "true"} {
+			t.Run(procedure.name+"/"+value, func(t *testing.T) {
+				query := "WITH " + value + " AS v " + vectorInputQuery(procedure.procedure, "missing_vec", "2", "v") +
+					" YIELD " + procedure.entityColumn + " RETURN " + procedure.entityColumn
+				_, err := exec.Execute(t.Context(), query, nil)
+				require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>")
+				var status *classifiedCypherError
+				require.ErrorAs(t, err, &status)
+				require.Equal(t, "Neo.ClientError.Procedure.ProcedureCallFailed", status.BoltErrorCode())
+			})
+		}
+	}
+}
+
 // TestVectorQueryInputOutOfRangeCoordinate keeps the established diagnostic
 // for a coordinate float32 cannot represent.
 func TestVectorQueryInputOutOfRangeCoordinate(t *testing.T) {

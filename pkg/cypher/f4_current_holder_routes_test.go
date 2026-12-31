@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/testfixture"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -16,7 +17,7 @@ import (
 // databases, including the report's explicit write-behind variants.
 func f4CurrentStore(t *testing.T, writeBehind bool, setup ...string) (storage.Engine, *StorageExecutor) {
 	t.Helper()
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: t.TempDir(), WriteBehind: writeBehind, WriteBehindInterval: 10 * time.Millisecond})
+	engine, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: t.TempDir(), WriteBehind: writeBehind, WriteBehindInterval: 10 * time.Millisecond}))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	store := storage.NewNamespacedEngine(engine, "test")

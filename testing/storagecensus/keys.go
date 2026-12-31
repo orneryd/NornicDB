@@ -1297,14 +1297,14 @@ func (k *keys) callShapes(call *ssa.Call, index int, depth int) []keyShape {
 	if !inModule(callee) {
 		// A badger.Entry stands for its key: NewEntry's first argument,
 		// kept by the With* methods (their receiver).
-		if callee.Pkg != nil && strings.HasPrefix(callee.Pkg.Pkg.Path(), "github.com/dgraph-io/badger/") && len(c.Args) > 0 &&
+		if callee.Pkg != nil && callee.Pkg.Pkg.Path() == hbdbPackagePath && len(c.Args) > 0 &&
 			(callee.Name() == "NewEntry" || callee.Signature.Recv() != nil && strings.HasPrefix(callee.Name(), "With") &&
-				strings.HasSuffix(types.TypeString(callee.Signature.Recv().Type(), nil), "badger/v4.Entry")) {
+				hbdbPointerType(callee.Signature.Recv().Type()) == "Entry") {
 			return k.shapes(c.Args[0], depth+1)
 		}
 		// A key a scan returns: in the range the scan is bounded to.
 		if (callee.Name() == "Key" || callee.Name() == "KeyCopy") && callee.Signature.Recv() != nil &&
-			strings.HasSuffix(types.TypeString(callee.Signature.Recv().Type(), nil), "badger/v4.Item") && len(c.Args) > 0 {
+			hbdbPointerType(callee.Signature.Recv().Type()) == "Item" && len(c.Args) > 0 {
 			return k.scanShapes(c.Args[0], depth)
 		}
 		// encoding/binary's Append functions (a byte order's methods take

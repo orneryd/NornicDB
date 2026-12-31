@@ -98,6 +98,26 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
+	// The comparison and pending-read owners charge and release their own
+	// memory. These counters do not describe persisted entity state.
+	"pkg/storage.MutationPendingSession.bytes":  {class: "pending mutation read memory accounting"},
+	"pkg/storage.MutationReadComparison.bytes":  {class: "mutation comparison memory accounting"},
+	"pkg/storage.MutationReadPhase.bytes":       {class: "mutation read phase memory accounting"},
+	"pkg/storage.mutationEqualityScratch.bytes": {class: "equality comparison scratch accounting"},
+	"pkg/storage.mutationOwnedNames.bytes":      {class: "mutation dependency name memory accounting"},
+	// Each ordinal identifies a delivery of one source within a transaction.
+	"pkg/storage.MutationPendingSource.deliveries": {class: "publication-order", owners: []string{"pkg/storage.MutationPendingSession.deliveredLocked"}},
+	// These transitions decide which guards have to survive until commit.
+	"pkg/storage.mutationPendingUse.state": {class: "publication-order", owners: []string{
+		"pkg/storage.MutationPendingSession.activateDirect", "pkg/storage.MutationReadComparison.ResolvePendingRead",
+	}, readers: []string{
+		"pkg/storage.MutationPendingSession.unresolvedLocked", "pkg/storage.MutationPendingSource.KeepLegacyNoAdvance",
+		"pkg/storage.MutationPendingSession.remainingScopesLocked", "pkg/storage.MutationPendingSession.captureSplitLocked", "pkg/storage.MutationPendingSession.endLocked",
+	}},
+	// The endpoint memo may only be reused at the pinned validation timestamp.
+	"pkg/storage.BadgerTransaction.nodeHeadCacheTs":   {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.validateSnapshotIsolationConflictsWithHeadMemo"}},
+	"pkg/storage.borrowedPropertyMaps.used":           {class: "borrowed adjacency property map cursor"},
+	"pkg/storage.nativeAdjacencyReader.physicalBytes": {class: "native adjacency window memory accounting"},
 	// The projection cursor and history certify which published snapshot can
 	// reuse indexed documents. Writers and readers hold the registry lock.
 	"pkg/storage.PublishedEntityChanges.through": {class: "publication-order", owners: []string{"pkg/storage.PublishedEntityChanges.Advance"}, readers: []string{
@@ -186,7 +206,7 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked", "pkg/storage.BadgerTransaction.ReadBufferedNodeProjection", "pkg/storage.BadgerTransaction.mutationReadCutAdvancedLocked", "pkg/storage.BadgerTransaction.populationEqualityCandidates"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
 	// loaded is a transaction-local progress cursor over the append-only held
 	// write locks. Only the locked-image loader advances it after admitting or

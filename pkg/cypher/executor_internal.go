@@ -288,7 +288,7 @@ func (e *StorageExecutor) validateBoundParameterExpressions(ctx context.Context,
 	// A whole RETURN of bare parameters consumes no runtime type. Its cached
 	// syntax proof avoids rebuilding scopes after value-independent admission;
 	// all expressions, aliases feeding consumers and composed bodies still walk.
-	if startsWithKeywordFold(parameterQuery, "RETURN") && returnProjectionPlanFor(ctx, parameterQuery).parameterPassthrough {
+	if isParameterPassthrough(ctx, parameterQuery) {
 		return nil
 	}
 	return e.validateBoundMatchSemanticScopes(ctx, parameterQuery, cypher25, params)

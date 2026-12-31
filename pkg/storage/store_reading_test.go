@@ -531,7 +531,7 @@ func liveBytes(function string) (live int64) {
 	for i := range records {
 		frames := runtime.CallersFrames(records[i].Stack())
 		for frame, more := frames.Next(); ; frame, more = frames.Next() {
-			if strings.Contains(frame.Function, "/badger/v4") {
+			if strings.HasPrefix(frame.Function, "github.com/orneryd/hbdb.") || strings.HasPrefix(frame.Function, "github.com/orneryd/hbdb/") {
 				break
 			}
 			if strings.Contains(frame.Function, function) {

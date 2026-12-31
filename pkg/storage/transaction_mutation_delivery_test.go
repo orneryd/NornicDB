@@ -430,7 +430,15 @@ func TestBufferedStateAtBeginIsTheSameForManyLookups(t *testing.T) {
 	for _, resolved := range []bool{false, true} {
 		require.Equal(t, resolved, tx.beginPresence.resolved)
 		for index, key := range keys {
-			state, err := tx.beginPresence.readBufferedBeginState(key.kind, key.id)
+			if !resolved && index == beginPrefixSearches {
+				stopped, cancel := context.WithCancel(ctx)
+				cancel()
+				_, err := tx.beginPresence.readBufferedBeginState(stopped, key.kind, key.id)
+				require.ErrorIs(t, err, context.Canceled)
+				require.False(t, tx.beginPresence.resolved)
+				require.Len(t, tx.beginPresence.states, beginPrefixSearches)
+			}
+			state, err := tx.beginPresence.readBufferedBeginState(ctx, key.kind, key.id)
 			require.NoError(t, err)
 			require.Equal(t, searched[index], state, key)
 		}

@@ -247,8 +247,12 @@ func (owner *mutationSiteOwner) wrap(known *storage.MutationReadScope, selection
 		return nil, err
 	}
 	if owner.native != nil {
+		ctx := owner.context
+		if ctx == nil {
+			return nil, errors.New("native mutation read has no live context")
+		}
 		var err error
-		names, err = owner.native.ImportMutationReadNames(owner.context, names, owner.grow)
+		names, err = owner.native.ImportMutationReadNames(ctx, names, owner.grow)
 		if err != nil {
 			owner.failure = err
 			return nil, err
