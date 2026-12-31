@@ -2402,6 +2402,16 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	if err != nil {
 		return err
 	}
+	// The overlay epoch also changes when a commit is merely acknowledged.
+	// At the same registered physical cut, the existing reader and writer
+	// still cover the required snapshot and keep their conflict read sets.
+	// Accepted replays and hidden-edge no-ops can depend on this pass for
+	// validation independently of the physical snapshot.
+	if !tx.acceptedApplication && len(tx.edgeCreateNoOps) == 0 && tx.badgerReadHeld && tx.snapshotTx != nil && badgerReadTs == tx.badgerReadTs {
+		snapshotTx.Discard()
+		tx.badgerDB.endRead(badgerReadTs)
+		return ctx.Err()
+	}
 	next := tx.badgerDB.newTxnAt(badgerReadTs, true)
 	if tx.engine.idDict != nil {
 		tx.engine.idDict.moveTxnCounters(tx.badgerTx, next)

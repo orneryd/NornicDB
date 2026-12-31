@@ -48,11 +48,11 @@ func (b *BadgerEngine) readStoredPresence(ctx context.Context, kind bufferedEnti
 	return present, nil
 }
 
-// requireStoredNodeBodies checks the final endpoints of a commit under its
-// write-order authority. An acknowledged tombstone takes precedence over a
-// cached or persisted body. Cold bodies must still pass the normal decoder,
-// but checking them does not admit anything to either node cache.
-func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID) error {
+// requireStoredNodeBodies validates final endpoints under write-order and
+// entity authority. Tombstones mask cached bodies. Cold bodies pass the normal
+// decoder without filling the cache. A caller-owned labels map, when supplied,
+// retains the validated labels for positional counts.
+func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID, labels map[NodeID]positionalStoredLabels) error {
 	if len(ids) == 0 {
 		return ctx.Err()
 	}
@@ -63,6 +63,8 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 	var cancel bulkReadCancellation
 	cached := func(buffer *WriteBehindBuffer) (bool, error) {
 		missing = missing[:0]
+		// An optimistic cache pass may restart under the overlay's read lock.
+		clear(labels)
 		b.nodeCacheMu.RLock()
 		defer b.nodeCacheMu.RUnlock()
 		for _, id := range ids {
@@ -76,10 +78,15 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 				if state.deleted || state.node == nil {
 					return false, ErrNotFound
 				}
+				if labels != nil {
+					labels[id] = positionalStoredLabels{labels: state.node.Labels, exists: true}
+				}
 				continue
 			}
-			if _, ok := b.nodeReadCacheImageLocked(id, nodeReadCacheFull); !ok {
+			if node, ok := b.nodeReadCacheImageLocked(id, nodeReadCacheFull); !ok {
 				missing = append(missing, id)
+			} else if labels != nil {
+				labels[id] = positionalStoredLabels{labels: node.Labels, exists: true}
 			}
 		}
 		return len(missing) == 0, nil
@@ -106,8 +113,12 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 				return err
 			}
 			valueSize := item.ValueSize()
-			if _, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil); err != nil {
+			node, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil)
+			if err != nil {
 				return err
+			}
+			if labels != nil {
+				labels[id] = positionalStoredLabels{labels: node.Labels, exists: true}
 			}
 			if valueSize > 1<<20 {
 				point = badger.PointReader{}

@@ -130,7 +130,7 @@ func (b *BadgerEngine) SetBufferedCommitWAL(w *WAL) {
 // the commit's hold of the notification order as soon as it is taken, so the
 // caller's existing defer releases it however this commit is left, after this
 // transaction's mutex and write locks.
-func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error), publication **commitNotification) error {
+func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Context, admitted, journaled bool, preparedContinuation func(context.Context) (context.Context, error), publication **commitNotification, shareEndpointLabels bool) error {
 	// Publication position: an ordinary commit reserves it first, before the
 	// accounting callback that may replay the buffer and before any stripe. A
 	// prepared commit reserves it only once its handoff accepts, so an
@@ -166,9 +166,18 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 	}()
 	// Both prepared and ordinary buffered commits validate while these
 	// stripes are held and before either journal can hold the commit.
-	if err := tx.revalidateEndpointsLocked(preparationContext); err != nil {
+	var labels map[NodeID]positionalStoredLabels
+	if shareEndpointLabels {
+		labels = make(map[NodeID]positionalStoredLabels)
+	}
+	if err := tx.revalidateEndpointsLocked(preparationContext, labels); err != nil {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return err
+	}
+	if shareEndpointLabels {
+		if _, err := tx.derivePositionalCountDeltasLocked(preparationContext, labels); err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 	physicalOps := tx.physicalOperationsLocked()
 	if len(physicalOps) == 0 && len(tx.pendingWrites) == 0 && len(tx.pendingDeletes) == 0 {

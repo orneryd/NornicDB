@@ -65,6 +65,46 @@ func TestDirectCommitAfterItsOwnEarlierWriteWasApplied(t *testing.T) {
 	}
 }
 
+func TestWriteBehindAppendAloneKeepsNativeReadView(t *testing.T) {
+	ctx := t.Context()
+	store := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true, lowMemory: true})
+	for _, id := range []NodeID{"test:value", "test:other"} {
+		_, err := store.CreateNode(ctx, &Node{ID: id, Properties: map[string]any{"v": int64(0)}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+	update := func(tx *BadgerTransaction, id NodeID, value int64) error {
+		return tx.UpdateGraphNode(ctx, NodeUpdateRequest{
+			After: &Node{ID: id, Properties: map[string]any{"v": value}}, Policy: ClientNodeEdits,
+		})
+	}
+	bufferedWrite(t, store, func(tx *BadgerTransaction) error { return update(tx, "test:value", 1) })
+	_, err := store.writeBehind.rotate(ctx)
+	require.NoError(t, err)
+
+	bufferedWrite(t, store, func(tx *BadgerTransaction) error {
+		require.NoError(t, update(tx, "test:value", 2))
+		bufferedWrite(t, store, func(peer *BadgerTransaction) error { return update(peer, "test:other", 1) })
+		require.NotEqual(t, tx.bufferEpoch, store.writeBehind.readEpoch.Load())
+		require.Equal(t, tx.badgerReadTs, store.db.oracle.published.Load())
+		view := tx.badgerTx
+		require.NoError(t, tx.rebaseBadgerAfterDrainLocked(ctx))
+		require.Same(t, view, tx.badgerTx, "a buffer-only append did not advance the physical view")
+
+		store.writeBehind.drainOne(true, nil)
+		require.Greater(t, store.db.oracle.published.Load(), tx.badgerReadTs)
+		require.NoError(t, tx.rebaseBadgerAfterDrainLocked(ctx))
+		require.NotSame(t, view, tx.badgerTx, "a replay that advances the physical view still requires rebase")
+		return nil
+	})
+	require.NoError(t, store.FlushWriteBehind(context.WithoutCancel(ctx)))
+	for id, expected := range map[NodeID]int64{"test:value": 2, "test:other": 1} {
+		node, err := store.GetNode(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, expected, node.Properties["v"])
+	}
+}
+
 // While commits enter the buffer and several flushes retire generations at once,
 // the epoch is odd exactly while the buffer holds one, and never comes back.
 func TestReadEpochTellsWhetherTheBufferHoldsACommit(t *testing.T) {

@@ -16,7 +16,7 @@ func TestEndpointExistenceReadUsesStoredReadContract(t *testing.T) {
 	check := func(id NodeID) {
 		t.Helper()
 		_, want := engine.GetStoredNode(t.Context(), id)
-		got := engine.requireStoredNodeBodies(t.Context(), []NodeID{id})
+		got := engine.requireStoredNodeBodies(t.Context(), []NodeID{id}, nil)
 		if want == nil {
 			require.NoError(t, got)
 			return
@@ -86,7 +86,7 @@ func TestBulkStoredEndpointValidationRetainsDecodeAndSidecarChecks(t *testing.T)
 		require.NoError(t, err)
 		engine.cacheDeleteNode(ids[i], nodeCacheAllForms)
 	}
-	require.NoError(t, engine.requireStoredNodeBodies(ctx, ids))
+	require.NoError(t, engine.requireStoredNodeBodies(ctx, ids, nil))
 	last := ids[len(ids)-1]
 	require.NoError(t, engine.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
 		return txn.Set(embeddingMetaKey(last), []byte{0xff, 0xff})
@@ -94,7 +94,7 @@ func TestBulkStoredEndpointValidationRetainsDecodeAndSidecarChecks(t *testing.T)
 	_, want := engine.GetStoredNode(ctx, last)
 	require.Error(t, want)
 	engine.cacheDeleteNode(last, nodeCacheAllForms)
-	got := engine.requireStoredNodeBodies(ctx, ids)
+	got := engine.requireStoredNodeBodies(ctx, ids, nil)
 	require.Error(t, got)
 	require.EqualError(t, got, want.Error())
 }

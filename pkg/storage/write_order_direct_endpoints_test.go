@@ -144,6 +144,11 @@ func TestDirectNodeWritesDrainOnlyChangedLabelIncidence(t *testing.T) {
 // Exercise more than one group of positional endpoint reads against both
 // persisted and acknowledged nodes, plus a node created in the same commit.
 func TestBufferedPositionalCountsKeepAuthoritativeEndpointLabels(t *testing.T) {
+	t.Run("relationship only", func(t *testing.T) { checkBufferedPositionalCounts(t, false) })
+	t.Run("staged endpoint", func(t *testing.T) { checkBufferedPositionalCounts(t, true) })
+}
+
+func checkBufferedPositionalCounts(t *testing.T, withStagedNode bool) {
 	b := newWriteBehindTestEngine(t, time.Hour)
 	ctx := t.Context()
 	const storedTargets = 140
@@ -176,22 +181,50 @@ func TestBufferedPositionalCountsKeepAuthoritativeEndpointLabels(t *testing.T) {
 	require.True(t, buffered)
 
 	buffered, err = implicitWrite(b, func(tx *BadgerTransaction) error {
-		if _, err := tx.CreateNode(ctx, &Node{ID: "test:fresh", Labels: []string{"Own"}}); err != nil {
-			return err
+		if withStagedNode {
+			if _, err := tx.CreateNode(ctx, &Node{ID: "test:fresh", Labels: []string{"Own"}}); err != nil {
+				return err
+			}
+			edges = append(edges, &Edge{ID: "test:link-fresh", StartNode: "test:start", EndNode: "test:fresh", Type: "LINK"})
 		}
-		edges = append(edges, &Edge{ID: "test:link-fresh", StartNode: "test:start", EndNode: "test:fresh", Type: "LINK"})
 		return tx.BulkCreateEdges(ctx, edges)
 	})
 	require.NoError(t, err)
 	require.True(t, buffered)
-	require.NoError(t, b.FlushWriteBehind(ctx))
-
-	for label, want := range map[string]int64{"Old": storedTargets - 2, "Relabelled": 2, "Own": 1} {
-		got, err := b.EdgeCountByEndLabelInNamespace(ctx, "test", label, "LINK")
-		require.NoError(t, err)
-		require.Equal(t, want, got, "label %s", label)
+	wantLabels := map[string]int64{"Old": storedTargets - 2, "Relabelled": 2, "Own": 0}
+	if withStagedNode {
+		wantLabels["Own"] = 1
 	}
-	total, err := b.EdgeCountByStartLabelInNamespace(ctx, "test", "Start", "LINK")
+	check := func() {
+		for label, want := range wantLabels {
+			got, err := b.EdgeCountByEndLabelInNamespace(ctx, "test", label, "LINK")
+			require.NoError(t, err)
+			require.Equal(t, want, got, "label %s", label)
+		}
+		total, err := b.EdgeCountByStartLabelInNamespace(ctx, "test", "Start", "LINK")
+		require.NoError(t, err)
+		require.Equal(t, int64(len(edges)), total)
+	}
+	check()
+	require.NoError(t, b.FlushWriteBehind(ctx))
+	check()
+
+	buffered, err = implicitWrite(b, func(tx *BadgerTransaction) error {
+		for _, edge := range edges {
+			changed := *edge
+			changed.Properties = map[string]any{"rank": int64(7)}
+			if err := tx.UpdateEdge(ctx, EdgeUpdateRequest{After: &changed}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	require.NoError(t, err)
-	require.Equal(t, int64(storedTargets+1), total)
+	require.True(t, buffered)
+	check()
+	require.NoError(t, b.FlushWriteBehind(ctx))
+	check()
+	stored, err := b.GetEdge(ctx, edges[len(edges)-1].ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, stored.Properties["rank"])
 }

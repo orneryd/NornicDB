@@ -748,7 +748,7 @@ func (tx *BadgerTransaction) revalidatesEndpoints() bool { return !tx.acceptedAp
 // replaced, or a relationship it moved away from a node it deletes, is not
 // checked. The caller holds the stripes of tx's entities, a deleted node's
 // exclusively, so neither side changes meanwhile.
-func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) error {
+func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context, labels map[NodeID]positionalStoredLabels) error {
 	if !tx.revalidatesEndpoints() || len(tx.pendingEdges) == 0 && len(tx.deletedNodes) == 0 {
 		return nil
 	}
@@ -775,17 +775,24 @@ func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) erro
 			if _, staged := tx.pendingNodes[id]; staged {
 				continue
 			}
-			if _, done := checked[id]; done {
-				continue
+			if labels != nil {
+				if _, done := labels[id]; done {
+					continue
+				}
+				labels[id] = positionalStoredLabels{}
+			} else {
+				if _, done := checked[id]; done {
+					continue
+				}
+				if checked == nil {
+					checked = make(map[NodeID]struct{})
+				}
+				checked[id] = struct{}{}
 			}
-			if checked == nil {
-				checked = make(map[NodeID]struct{})
-			}
-			checked[id] = struct{}{}
 			endpoints = append(endpoints, id)
 		}
 	}
-	if err := tx.engine.requireStoredNodeBodies(ctx, endpoints); errors.Is(err, ErrNotFound) {
+	if err := tx.engine.requireStoredNodeBodies(ctx, endpoints, labels); errors.Is(err, ErrNotFound) {
 		return errEndpointChanged
 	} else if err != nil {
 		return err
