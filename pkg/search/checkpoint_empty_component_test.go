@@ -73,6 +73,12 @@ func TestSearchCheckpointRestartsWithEmptyOrDisabledBM25(t *testing.T) {
 }
 
 func TestSearchCheckpointRestartsWithNoTextOrVectors(t *testing.T) {
+	t.Run("node only", func(t *testing.T) { checkEmptySearchCheckpoint(t, false) })
+	t.Run("ordinary relationship", func(t *testing.T) { checkEmptySearchCheckpoint(t, true) })
+}
+
+func checkEmptySearchCheckpoint(t *testing.T, relationship bool) {
+	t.Helper()
 	dir := t.TempDir()
 	graph := filepath.Join(dir, "graph")
 	open := func() (*countingStoreEngine, *Service) {
@@ -91,6 +97,12 @@ func TestSearchCheckpointRestartsWithNoTextOrVectors(t *testing.T) {
 	engine, svc := open()
 	_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "nornic:a", Labels: []string{"Doc"}})
 	require.NoError(t, err)
+	if relationship {
+		require.NoError(t, engine.CreateEdge(t.Context(), &storage.Edge{
+			ID: "nornic:loop", Type: "RELATED", StartNode: "nornic:a", EndNode: "nornic:a",
+			Properties: map[string]any{"note": "This relationship has no vectors"},
+		}))
+	}
 	require.NoError(t, svc.BuildIndexes(t.Context()))
 	require.NoError(t, svc.Close())
 	require.NoError(t, engine.Close())
