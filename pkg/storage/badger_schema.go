@@ -169,14 +169,18 @@ func (b *BadgerEngine) GetSchemaForNamespace(namespace string) *SchemaManager {
 		namespace = "nornic"
 	}
 
-	b.schemasMu.RLock()
-	if sm := b.schemas[namespace]; sm != nil {
-		b.schemasMu.RUnlock()
+	if sm := b.lookupNamespaceSchema(namespace); sm != nil {
 		return sm
 	}
-	b.schemasMu.RUnlock()
-
 	return b.transitionNamespaceSchema(namespace, schemaNamespaceEnsure, nil)
+}
+
+// lookupNamespaceSchema returns the existing manager without creating schema state.
+func (b *BadgerEngine) lookupNamespaceSchema(namespace string) *SchemaManager {
+	b.schemasMu.RLock()
+	sm := b.schemas[namespace]
+	b.schemasMu.RUnlock()
+	return sm
 }
 
 type namespaceSchemaTransition uint8

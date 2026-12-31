@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIndexedNodeCountDoesNotCreateNamespaceSchema(t *testing.T) {
+	engine := createMVCCBadgerEngine(t)
+	request := IndexedNodeCountRequest{
+		Namespace: "missing", Label: "Job", Property: "state", Values: []any{"A"},
+	}
+	lookup := func() *SchemaManager {
+		engine.schemasMu.RLock()
+		defer engine.schemasMu.RUnlock()
+		return engine.schemas[request.Namespace]
+	}
+	require.Nil(t, lookup())
+	count, certified, err := engine.ReadIndexedNodeCount(t.Context(), request)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	require.False(t, certified)
+	require.Nil(t, lookup(), "an indexed count never creates a namespace schema")
+}
+
 func TestIndexedNodeCountDeclinesAnUnfinishedPublication(t *testing.T) {
 	ctx := t.Context()
 	engine := createMVCCBadgerEngine(t)
