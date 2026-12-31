@@ -1751,6 +1751,12 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	if projection, safe, _ := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint); safe {
 		plan.projection = projection
 	}
+	if page, used, err := e.collectCompositeProjectedPage(ctx, plan, hint); err != nil {
+		return nil, false, false, err
+	} else if used {
+		e.markOuterIndexTopKUsed()
+		return page, true, true, nil
+	}
 	if hint.needed.known && plan.candidateCount() > hint.needed.rows {
 		plan.limit = hint.needed
 		holds := func(*storage.Node) bool { return true }
