@@ -450,8 +450,15 @@ func (e *StorageExecutor) executeReturn(ctx context.Context, cypher string) (*Ex
 		}
 	}
 
-	rows := []pipelineRow{row}
-	if result, ok := e.pipelineApplyReturnPlan(ctx, rows, plan, pipelineRowsSource(rows), false); ok {
+	var result *ExecuteResult
+	var projected bool
+	if plan.isPlainReturn() {
+		result, projected = e.pipelinePlainReturn(ctx, plan, []pipelineRow{row}, nil)
+	} else {
+		rows := []pipelineRow{row}
+		result, projected = e.pipelineApplyReturnPlan(ctx, rows, plan, pipelineRowsSource(rows), false)
+	}
+	if projected {
 		return result, nil
 	}
 	if failure := getExpressionFailure(ctx); failure != nil {

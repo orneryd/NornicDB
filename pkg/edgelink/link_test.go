@@ -5,13 +5,14 @@ import (
 	"errors"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/edgelink"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func graph(t *testing.T) storage.Engine {
-	owner := storage.NewMemoryEngine()
+	owner := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	g := storage.NewNamespacedEngine(owner, "test")
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	for _, n := range []storage.NodeID{"a", "b", "c", "d"} {

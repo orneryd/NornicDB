@@ -884,7 +884,10 @@ func TestFulltextRecordedNeedsNoQuietMoment(t *testing.T) {
 		}
 		held()
 	})
-	for round := range 60 {
+	// Exercise both forms for at least 60 rounds and keep reading until the
+	// writers have applied the same minimum workload, even on a slow runner.
+	for round := 0; round < 60 || commits.Load() <= 100; round++ {
+		require.NoError(t, ctx.Err(), "completed %d writes", commits.Load())
 		for _, index := range []*recordedIndex{docs, rare, said} {
 			_, err := checkedRead(ctx, svc, store, index, round%2 == 0)
 			require.NoError(t, err)

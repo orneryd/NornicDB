@@ -927,6 +927,9 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		result, err := e.applyResultWindow(ctx, result, modifiers, window)
 		return result, err == nil
 	}
+	if plan.isPlainReturn() {
+		return e.pipelinePlainReturn(ctx, plan, rows, source)
+	}
 	projs, hasAggregate := plan.projections, plan.hasAggregate
 	// A result without rows has an empty list of them, also where no group is made.
 	result := &ExecuteResult{Columns: append([]string(nil), plan.columns...), Rows: [][]interface{}{}}
@@ -1012,27 +1015,6 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		}
 		result, err := e.applyResultWindow(ctx, result, modifiers, window)
 		return result, err == nil
-	}
-
-	// Without DISTINCT, ORDER BY, SKIP or LIMIT the projected values are the
-	// result rows: no per-row map or ORDER BY scope is needed.
-	if modifiers == "" && !returnDistinct {
-		result.Rows = make([][]interface{}, 0, len(rows))
-		projected, completed := e.pipelineProjectPlainReturn(ctx, projs, rows, source, &result.Rows, nil)
-		if !completed {
-			return nil, false
-		}
-		if !projected {
-			if err := ctx.Err(); err != nil {
-				recordExpressionFailure(ctx, err)
-				return nil, false
-			}
-			if failure := getExpressionFailure(ctx); failure == nil || newPipelineDispatchOutcome(nil, true, failure).state == pipelineDispatchParseRejected {
-				return nil, false
-			}
-			return result, false
-		}
-		return result, true
 	}
 
 	// ORDER BY and DISTINCT see the incoming row with the projection over
@@ -1143,6 +1125,32 @@ func (e *StorageExecutor) finishPipelineReturn(ctx context.Context, result *Exec
 // is set, which stops the projection by returning false. projected is false
 // when a row could not be projected (the expression error, if any, is
 // recorded); completed is false when source declined its shape.
+// isPlainReturn reports a projection that can emit rows directly.
+func (plan *returnProjectionPlan) isPlainReturn() bool {
+	return plan.valid && !plan.star && !plan.hasAggregate && plan.modifiers == "" && !plan.distinct
+}
+
+// pipelinePlainReturn projects directly into the result without per-row maps
+// or a sort scope. A standalone RETURN can lend its single row on the stack.
+func (e *StorageExecutor) pipelinePlainReturn(ctx context.Context, plan *returnProjectionPlan, rows []pipelineRow, source pipelineRowSource) (*ExecuteResult, bool) {
+	result := &ExecuteResult{Columns: append([]string(nil), plan.columns...), Rows: make([][]interface{}, 0, len(rows))}
+	projected, completed := e.pipelineProjectPlainReturn(ctx, plan.projections, rows, source, &result.Rows, nil)
+	if !completed {
+		return nil, false
+	}
+	if !projected {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, false
+		}
+		if failure := getExpressionFailure(ctx); failure == nil || newPipelineDispatchOutcome(nil, true, failure).state == pipelineDispatchParseRejected {
+			return nil, false
+		}
+		return result, false
+	}
+	return result, true
+}
+
 func (e *StorageExecutor) pipelineProjectPlainReturn(ctx context.Context, projs []returnProjection, rows []pipelineRow, source pipelineRowSource, out *[][]interface{}, emit func([]interface{}) bool) (projected, completed bool) {
 	profiling := rowExpressionOriginsEnabled(ctx)
 	if rows == nil && source != nil {

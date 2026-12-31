@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -85,6 +86,8 @@ func statementPart(ctx context.Context) context.Context {
 		switch layer := ctx.(type) {
 		case *operandContext:
 			ctx = layer.Context
+		case *readAttemptContext:
+			ctx = layer.Context
 		case *valueBindingsContext:
 			ctx = layer.Context
 		default:
@@ -111,7 +114,7 @@ func withExpressionFailureSlot(ctx context.Context) context.Context {
 		return ctx
 	}
 	if statement, ok := ctx.Value(statementContextKey{}).(*statementContext); ok {
-		statement.failureActive.Store(true)
+		statement.failure.active.Store(true)
 		return ctx
 	}
 	return context.WithValue(ctx, expressionFailureKey{}, &expressionFailure{})
@@ -122,19 +125,15 @@ func withExpressionFailureSlot(ctx context.Context) context.Context {
 // handle captured from the statement's actual context, not that context itself,
 // so reveal metadata does not retain the owning request context.
 type expressionFailure struct {
-	mu  sync.Mutex
-	err error
-	// attempt marks the slot of a read that may give way to another one (attemptedRead).
-	// There conditionFailure is the last failure of a condition itself, which is not the
-	// statement's; err is every other failure. Only an askedCondition writes it.
-	attempt          bool
-	conditionFailure error
-	readScopeEngine  *storage.BadgerEngine
-	readScopes       storage.RevealScopes
-	mapKeyOrders     map[uintptr][]string
+	mu              sync.Mutex
+	err             error
+	readScopeEngine *storage.BadgerEngine
+	readScopes      storage.RevealScopes
+	mapKeyOrders    map[uintptr][]string
 	// noMapKeyOrders is set once the rows go to a consumer that does not read
 	// the orders (dropMapKeyOrders).
 	noMapKeyOrders bool
+	active         atomic.Bool // The running statement has exposed this slot.
 }
 
 // dropMapKeyOrders forgets the statement's map orders and records no more. A
@@ -216,23 +215,30 @@ func recordExpressionFailure(ctx context.Context, err error) {
 	}
 }
 
-// getExpressionFailure is the failure of ctx's slot. In an attempt it is that of a condition
-// when there is no other: a read stops for either (both tells them apart).
+// getExpressionFailure returns the first error, or the condition's failure
+// when the active slot belongs to an attempted read.
 func getExpressionFailure(ctx context.Context) error {
-	if failure := expressionErrorSlot(ctx); failure != nil {
-		err, condition := failure.both()
-		if err != nil {
-			return err
+	if operand, ok := ctx.Value(expressionOperandFailureKey{}).(*expressionFailure); ok {
+		if attempt, ok := ctx.Value(readAttemptKey{}).(*readAttemptContext); ok && operand == &attempt.failure {
+			err, condition := attempt.failures()
+			if err != nil {
+				return err
+			}
+			return condition
 		}
-		return condition
+		return operand.currentError()
 	}
-	return nil
+	failure, _ := ctx.Value(expressionFailureKey{}).(*expressionFailure)
+	return failure.currentError()
 }
 
-func (failure *expressionFailure) both() (err, condition error) {
+func (failure *expressionFailure) currentError() error {
+	if failure == nil {
+		return nil
+	}
 	failure.mu.Lock()
 	defer failure.mu.Unlock()
-	return failure.err, failure.conditionFailure
+	return failure.err
 }
 
 func expressionErrorSlot(ctx context.Context) *expressionFailure {

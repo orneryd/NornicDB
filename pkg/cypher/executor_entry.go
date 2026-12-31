@@ -731,7 +731,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, resultReader{ctx, e, statement}); found {
 					return cached, nil
 				}
-				statement.notes.wanted = true
+				statement.notes.Store(new(resultNotes))
 			}
 		}
 
@@ -1093,7 +1093,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 				recordAccess = entities
 				return cached, nil
 			}
-			statement.notes.wanted = true
+			statement.notes.Store(new(resultNotes))
 		}
 	}
 	if running.tx == nil && running.memory == nil {
@@ -1131,7 +1131,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// If in explicit transaction, execute within it
 	if e.txContext != nil && e.txContext.active {
 		ctx = withExpressionFailureSlot(ctx)
-		ctx = withPipelineClausePlans(ctx)
+		ctx = withStatementClausePlans(ctx, cypher)
 		defer endPipelineClausePlans(ctx)
 		if streamable {
 			e.armClientStream(stream, delivery, cypher, rewrite)
@@ -1180,7 +1180,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 
 	// Auto-commit single query through the implicit-transaction write path.
 	ctx = withExpressionFailureSlot(ctx)
-	ctx = withPipelineClausePlans(ctx)
+	ctx = withStatementClausePlans(ctx, cypher)
 	defer endPipelineClausePlans(ctx)
 	result, err = e.executeImplicitAsync(ctx, cypher, upperQuery)
 	if result != nil && err == nil {
@@ -1229,7 +1229,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 // of the answer, and nobody else gets them (N152-1266). An answer that has not outlasted its
 // own statement is not kept either.
 func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, statement *statementExecutionContext) {
-	rests, keeps := statement.notes.taken()
+	rests, keeps := statement.notes.Load().taken()
 	if ctx.Err() != nil || !statement.embedders.keepsResult() || !keeps || !e.restsHold(ctx, rests) {
 		return
 	}

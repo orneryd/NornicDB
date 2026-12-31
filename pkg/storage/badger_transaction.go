@@ -1079,7 +1079,7 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
 			}
-			return tx.missingWriteTargetLocked(bufferedNodeEntity, string(node.ID))
+			return tx.missingWriteTargetLocked(ctx, bufferedNodeEntity, string(node.ID))
 		}
 		if err != nil {
 			return fmt.Errorf("reading node: %w", err)
@@ -1768,14 +1768,14 @@ func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Ed
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(endpointEntity(edge.StartNode)))
+		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.StartNode))
 	}
 	_, visible, err = endpoint(ctx, edge.EndNode)
 	if err != nil {
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(endpointEntity(edge.EndNode)))
+		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.EndNode))
 	}
 	return false, nil
 }
@@ -1949,7 +1949,7 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionEdgeChanged(string(edge.ID)), ErrConflict)
 			}
-			return tx.missingWriteTargetLocked(bufferedEdgeEntity, string(edge.ID))
+			return tx.missingWriteTargetLocked(ctx, bufferedEdgeEntity, string(edge.ID))
 		}
 		if errors.Is(err, ErrConflict) {
 			return err
@@ -1973,12 +1973,12 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.StartNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(endpointEntity(edge.StartNode)))
+			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.StartNode))
 		}
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.EndNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(endpointEntity(edge.EndNode)))
+			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.EndNode))
 		}
 
 		if oldOutKey := tx.engine.outgoingIndexKeyStringLookup(oldEdge.StartNode, edge.ID); oldOutKey != nil {

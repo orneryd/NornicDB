@@ -96,20 +96,20 @@ type usedDatabase struct {
 
 // resultNotes is where the notes of a statement are taken while it runs.
 type resultNotes struct {
-	mu     sync.Mutex
-	wanted bool        // the result is to be kept
-	once   atomic.Bool // and cannot be, so nothing more is noted
-	rests  resultRests
+	mu    sync.Mutex
+	once  atomic.Bool // and cannot be, so nothing more is noted
+	rests resultRests
 }
 
 // keptStatements calls visit with the notes of the statement of ctx and of those that run it, as
 // far as their results are to be kept.
 func keptStatements(ctx context.Context, visit func(*resultNotes)) {
 	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
-	for ; statement != nil; statement = statement.outer {
-		if statement.notes.wanted && !statement.notes.once.Load() {
-			visit(&statement.notes)
+	for statement != nil {
+		if notes := statement.notes.Load(); notes != nil && !notes.once.Load() {
+			visit(notes)
 		}
+		statement, _ = statement.Context.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
 	}
 }
 
@@ -193,9 +193,12 @@ func (n *resultNotes) take(rests resultRests) {
 
 // taken returns the notes, and whether the result can be kept with them.
 func (n *resultNotes) taken() (rests resultRests, keeps bool) {
+	if n == nil {
+		return resultRests{}, false
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return resultRests{databases: slices.Clip(n.rests.databases), fulltextStates: slices.Clip(n.rests.fulltextStates)}, n.wanted && !n.once.Load()
+	return resultRests{databases: slices.Clip(n.rests.databases), fulltextStates: slices.Clip(n.rests.fulltextStates)}, !n.once.Load()
 }
 
 // restsHold reports whether everything in rests is in the same state now, and can be asked now

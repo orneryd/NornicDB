@@ -6,13 +6,14 @@ import (
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRelationshipEndpointPathWire(t *testing.T) {
-	db := storage.NewMemoryEngine()
+	db := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	e := cypher.NewStorageExecutor(storage.NewNamespacedEngine(db, "db"))
 	_, err := e.Execute(t.Context(), "CREATE (x)-[a:A]->(y), (x)-[b:B]->(y) CREATE [a]-[:C]->[b]", nil)
