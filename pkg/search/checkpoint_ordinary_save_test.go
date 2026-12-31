@@ -17,14 +17,10 @@ type countingCheckpointNamespace struct {
 }
 
 func (s *countingCheckpointNamespace) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	view, err := s.NamespacedEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: view, beforeNodes: func() error {
+	return openHookedReadSnapshot(ctx, s.NamespacedEngine, func() error {
 		s.scanCount++
 		return nil
-	}}, nil
+	}, nil)
 }
 
 func ordinaryCheckpointFixture(t *testing.T, async bool) (*Service, *storage.NamespacedEngine, *storage.BadgerEngine, string) {
