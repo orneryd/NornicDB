@@ -114,9 +114,10 @@ func TestWhoRunsAStatement(t *testing.T) {
 			"runCorrelatedSubquery",        // the body of an EXISTS, COUNT or COLLECT
 			"seedNodesFromOuterMatch",
 		},
-		"withPipelineClausePlans": {"compileRetainedWhere", "execute", "executeUserStatement"},
-		"endPipelineClausePlans":  {"execute", "executeUserStatement"},
-		"outsideStatementPlans":   {"execute"},
+		"withPipelineClausePlans":  {"compileRetainedWhere", "withStatementClausePlans", "executeUserStatement"},
+		"withStatementClausePlans": {"execute"},
+		"endPipelineClausePlans":   {"execute", "executeUserStatement"},
+		"outsideStatementPlans":    {"execute"},
 	}
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)

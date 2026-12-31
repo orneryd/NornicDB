@@ -510,13 +510,14 @@ func (e *StorageExecutor) explainNodePattern(ctx context.Context, query string) 
 // equality on an indexed property. It plans without reading index postings,
 // so EXPLAIN reports applicability without estimating or executing.
 func (e *StorageExecutor) explainPlansNodeIndexSeek(ctx context.Context, pattern nodePatternInfo, whereClause string) (bool, error) {
-	if _, planned, err := e.planPatternPropertySeek(ctx, pattern, e.storage); err != nil {
+	prepared := nodeSeekPlanFor(ctx, whereClause, pattern.variable)
+	if _, planned, err := e.planPatternPropertySeek(ctx, pattern, e.getStorage(ctx), prepared); err != nil {
 		return false, err
 	} else if planned {
 		return true, nil
 	}
 	var seeks nodeIndexSeekSet
-	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, nodeSeekPlanFor(ctx, whereClause, pattern.variable), &seeks); err != nil {
+	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, prepared, &seeks); err != nil {
 		return false, err
 	}
 	return seeks.n > 0, nil

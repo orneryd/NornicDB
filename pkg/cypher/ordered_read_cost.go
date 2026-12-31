@@ -185,7 +185,7 @@ func (e *StorageExecutor) addPointSeeks(ctx context.Context, nodePattern nodePat
 	if err := e.addPropertyIndexEqualityCompoundSeeks(ctx, nodePattern, prepared, seeks); err != nil {
 		return err
 	}
-	if seek, planned, err := e.planPatternPropertySeek(ctx, nodePattern, e.getStorage(ctx)); err != nil {
+	if seek, planned, err := e.planPatternPropertySeek(ctx, nodePattern, e.getStorage(ctx), prepared); err != nil {
 		return err
 	} else if planned {
 		seeks.add(seek)

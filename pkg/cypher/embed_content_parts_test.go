@@ -289,20 +289,27 @@ func TestContentPartsAreNotLogged(t *testing.T) {
 	}
 }
 
-// The three procedures judge their argument by one rule and in one wording.
+// The procedures share input diagnostics. Embed has a typed text argument;
+// the query procedures take ANY and reject an unsupported value at runtime.
 func TestVectorProceduresNameWhatTheyTake(t *testing.T) {
 	exec := newVectorInputExecutor(t, 2)
 	exec.SetEmbedder(&contentTestEmbedder{})
-	for value, is := range map[string]string{"['a', 'b']": "LIST<STRING>", "[true]": "LIST<BOOLEAN>", "true": "BOOLEAN"} {
-		for call, takes := range map[string]string{
-			"db.index.vector.embed(%s)":                             "argument text must be STRING or LIST<MAP>, not ",
-			"db.index.vector.queryNodes('doc_idx', 1, %s)":          "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not ",
-			"db.index.vector.queryRelationships('link_idx', 1, %s)": "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not ",
-		} {
-			_, err := exec.Execute(t.Context(), "CALL "+fmt.Sprintf(call, value), nil)
-			require.ErrorContains(t, err, takes+is)
+	const typeError = "Neo.ClientError.Statement.TypeError"
+	const callFailed = "Neo.ClientError.Procedure.ProcedureCallFailed"
+	procedures := []struct {
+		call, takes, status string
+	}{
+		{"db.index.vector.embed(%s)", "argument text must be STRING or LIST<MAP>, not ", typeError},
+		{"db.index.vector.queryNodes('doc_idx', 1, %s)", "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not ", callFailed},
+		{"db.index.vector.queryRelationships('link_idx', 1, %s)", "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not ", callFailed},
+	}
+	for value, actual := range map[string]string{"['a', 'b']": "LIST<STRING>", "[true]": "LIST<BOOLEAN>", "true": "BOOLEAN"} {
+		for _, procedure := range procedures {
+			query := "CALL " + fmt.Sprintf(procedure.call, value)
+			_, err := exec.Execute(t.Context(), query, nil)
+			require.ErrorContains(t, err, procedure.takes+actual, query)
 			code, _ := nerrors.Neo4jStatus(err)
-			require.Equal(t, "Neo.ClientError.Statement.TypeError", code)
+			require.Equal(t, procedure.status, code, query)
 		}
 	}
 }
