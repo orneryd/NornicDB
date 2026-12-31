@@ -260,7 +260,7 @@ func (b *BadgerEngine) commitEngineWrite(ctx context.Context, write func(cw *com
 	})
 	if err == nil {
 		runCommitTailHook()
-		b.idDict.persistCounters(db, nodeMax, edgeMax)
+		b.idDict.persistCounters(ctx, db, nodeMax, edgeMax)
 	}
 	return err
 }

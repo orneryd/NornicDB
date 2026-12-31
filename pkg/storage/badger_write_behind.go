@@ -764,7 +764,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 
 	// Commit tail: durability bookkeeping, derived counts, caches, callbacks.
 	if anyCounters {
-		b.idDict.persistCounters(b.db, maxNode, maxEdge)
+		b.idDict.persistCounters(accepted, b.db, maxNode, maxEdge)
 	}
 	// Apply the generation's merged count deltas in ONE metadata transaction
 	// instead of three separate Badger commits while holding the count

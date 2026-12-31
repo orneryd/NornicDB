@@ -768,7 +768,7 @@ func (tx *BadgerTransaction) completeCommitLocked() {
 	tx.releaseEdgeTypeCountLockLocked()
 
 	// Keep ID counters outside the user transaction conflict set.
-	tx.engine.idDict.persistCounters(tx.engine.db, tx.counterMax[0], tx.counterMax[1])
+	tx.engine.idDict.persistCounters(completionContext, tx.engine.db, tx.counterMax[0], tx.counterMax[1])
 }
 
 // completeLeftCommitLocked completes a written commit that a panic or an error

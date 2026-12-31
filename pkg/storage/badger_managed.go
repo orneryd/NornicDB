@@ -193,23 +193,17 @@ func (m *managedBadgerDB) Update(fn func(txn *badger.Txn) error) error {
 	return m.update(context.Background(), fn, nil)
 }
 
-// updateMetadata is the metadata-only adapter for badgerKV's callback shape.
-// idDictionary.persistCounters selects this method value instead of db.Update
-// so managed counter writes publish metadata scope rather than invalidating
-// entity caches. Request-bearing callers use updateMetadataContext directly.
-func (m *managedBadgerDB) updateMetadata(fn func(txn *badger.Txn) error) error {
-	return m.updateMetadataContext(context.Background(), fn)
-}
-
 func (m *managedBadgerDB) updateMetadataContext(ctx context.Context, fn func(txn *badger.Txn) error) error {
 	return m.update(ctx, fn, &commitPublication{metadata: true})
 }
 
-// updateCounters is updateMetadata for the numeric-ID counters. A commit persists
-// its counters after it ended (idDictionary.persistCounters), so no large commit
-// ever writes them.
-func (m *managedBadgerDB) updateCounters(fn func(txn *badger.Txn) error) error {
-	return m.update(context.Background(), fn, &commitPublication{metadata: true, besideLarge: true})
+// updateCounters writes numeric-ID high-water marks outside the completed
+// transaction. This metadata write does not revisit its publication decision.
+func (m *managedBadgerDB) updateCounters(ctx context.Context, fn func(txn *badger.Txn) error) error {
+	if decision, _ := ctx.Value(publicationDecisionKey{}).(PublicationDecision); decision != nil {
+		ctx = WithPublicationDecision(ctx, nil)
+	}
+	return m.update(ctx, fn, &commitPublication{metadata: true, besideLarge: true})
 }
 
 func (m *managedBadgerDB) update(ctx context.Context, fn func(txn *badger.Txn) error, publication *commitPublication) error {
@@ -822,7 +816,9 @@ func (lc *largeCommit) unlock() {
 // for itself gets in between two batches.
 func (lc *largeCommit) write(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
 	if !lc.exclusive {
-		lc.db.commitGate.RLock()
+		if err := lc.db.commitGate.RLockContext(ctx); err != nil {
+			return err
+		}
 		defer lc.db.commitGate.RUnlock()
 	}
 	return lc.db.commitDurableWrite(txn, ts, scope, ctx, journal, nil)
@@ -916,7 +912,8 @@ func (lc *largeCommit) finish(w *batchWriter, publish *commitPublication, publis
 	if published != nil {
 		published()
 	}
-	if err := lc.db.oracle.waitPublished(context.Background(), lc.lastTs); err != nil {
+	// The final batch is durable. A caller cancellation cannot undo it.
+	if err := lc.db.oracle.waitPublished(context.WithoutCancel(lc.ctx), lc.lastTs); err != nil {
 		return err
 	}
 	if publish != nil {

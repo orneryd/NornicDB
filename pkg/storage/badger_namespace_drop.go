@@ -82,18 +82,23 @@ const (
 	namespaceDropRelease
 )
 
+// publishPendingDrops fences an intent already committed to Badger or recovered
+// from the physical image. Retain the initiating context but finish this cut
+// against metadata and entity writers even if the initiating request has ended.
+func (b *BadgerEngine) publishPendingDrops(ctx context.Context, action namespaceDropTransition, intents []*namespaceDropIntent) error {
+	unlock, err := b.db.lockStore(context.WithoutCancel(ctx))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	b.transitionPending(action, "", intents)
+	return nil
+}
+
 // transitionPending is the only pending-map/count writer. Its caller owns the
-// destructive lifecycle; installation/replacement additionally hold the store (lockStore).
+// destructive lifecycle and, for install/replace, the store via publishPendingDrops.
 func (b *BadgerEngine) transitionPending(action namespaceDropTransition, namespace string, intents []*namespaceDropIntent) {
 	drops := &b.prefixDrops
-	// Installation/replacement owns the physical cut against all metadata and
-	// entity writers; every caller already owns destructive lifecycle admission.
-	if action == namespaceDropInstall || action == namespaceDropReplace {
-		// The background context never ends, so the lock is always taken.
-		if unlock, err := b.db.lockStore(context.Background()); err == nil {
-			defer unlock()
-		}
-	}
 	drops.mu.Lock()
 	defer drops.mu.Unlock()
 	switch action {
@@ -177,7 +182,9 @@ func (b *BadgerEngine) writeNamespaceDropIntent(ctx context.Context, intent *nam
 	if err != nil {
 		return err
 	}
-	b.transitionPending(namespaceDropInstall, "", []*namespaceDropIntent{intent})
+	if err := b.publishPendingDrops(ctx, namespaceDropInstall, []*namespaceDropIntent{intent}); err != nil {
+		return err
+	}
 	return b.db.syncIfPersistent()
 }
 
@@ -308,7 +315,9 @@ func (b *BadgerEngine) recoverNamespaceDrops(ctx context.Context, held *lifecycl
 	if held != nil {
 		// Restore replaced the entire physical store. Its pending namespace state
 		// must come from that store, not from the engine image that was replaced.
-		b.transitionPending(namespaceDropReplace, "", intents)
+		if err := b.publishPendingDrops(ctx, namespaceDropReplace, intents); err != nil {
+			return err
+		}
 	}
 	if len(intents) == 0 {
 		return nil
@@ -322,7 +331,9 @@ func (b *BadgerEngine) recoverNamespaceDrops(ctx context.Context, held *lifecycl
 		held = &lease
 	}
 	for _, intent := range intents {
-		b.transitionPending(namespaceDropInstall, "", []*namespaceDropIntent{intent})
+		if err := b.publishPendingDrops(ctx, namespaceDropInstall, []*namespaceDropIntent{intent}); err != nil {
+			return err
+		}
 		if _, _, _, err := b.deleteByPrefixHeld(ctx, intent.namespace+":", held, true); err != nil {
 			return err
 		}
