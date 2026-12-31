@@ -39,7 +39,6 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -415,11 +414,9 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		return nil
 	}
 
-	if len(ids) > 1 && !req.limit.known && req.where != "" && !e.queryPropertyDecayEnabled() {
+	if len(ids) > 1 && !req.limit.known && req.where != "" {
 		_, viewport := TemporalViewportFromContext(ctx)
-		source := auth.GraphSource(store)
-		tx, native := nativeTransactionView(store)
-		if !viewport && (native && tx.tx != nil || storage.SupportsFilteredSelection(source)) && canPushLabelPredicate(ctx, store) {
+		if !viewport && e.canPushNodePredicate(ctx, store) {
 			keys := labelScanPredicateKeys(ctx, req.variable, req.where)
 			if len(keys) > 0 {
 				metadata := e.queryNodeReader(ctx, store) != nil
@@ -433,6 +430,9 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 				opts.StripEmbeddings = opts.QueryNodes
 				opts.WithEmbeddings = !opts.QueryNodes
 				counter := queryprofile.Access(ctx, profileKindNodeByIdSeek, "")
+				if counter != nil {
+					opts.ObservePredicateRejection = func([]string) { counter.Add(1, 1) }
+				}
 				nodes = make([]*storage.Node, 0, min(enough, 64))
 				started := false
 				err := store.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error {

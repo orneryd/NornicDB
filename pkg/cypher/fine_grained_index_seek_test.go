@@ -103,13 +103,23 @@ func TestFineGrainedReadableIndexedLookupUsesSeek(t *testing.T) {
 		Access:     conditionalPolicy.ForRoles([]string{"reader"}),
 		DatabaseID: func(string) string { return "fgac-index-id" },
 	})
-	for _, ctx := range []context.Context{deniedCtx, conditionalCtx} {
+	for _, visibility := range []struct {
+		ctx  context.Context
+		read int64
+	}{{deniedCtx, 2}, {conditionalCtx, 1}} {
 		for _, where := range []string{"p.name CONTAINS 'oun'", "p.name STARTS WITH 'F' AND p.secret IS NULL", "p.email > '' AND p.name =~ 'Fo.*'"} {
-			matches, err := exec.Execute(ctx, "MATCH (p:Person) WHERE "+where+" RETURN p.name, p.secret", nil)
+			statement := "MATCH (p:Person) WHERE " + where + " RETURN p.name, p.secret"
+			plain, err := exec.Execute(visibility.ctx, statement, nil)
 			require.NoError(t, err)
-			require.Equal(t, [][]any{{"Found", nil}}, matches.Rows, where)
+			require.Equal(t, [][]any{{"Found", nil}}, plain.Rows, where)
+			matches, err := exec.Execute(visibility.ctx, "PROFILE "+statement, nil)
+			require.NoError(t, err)
+			require.Equal(t, plain.Rows, matches.Rows, where)
+			scan := planOperatorOfType(executionPlanFromResult(t, matches).Root, profileKindNodeByLabelScan)
+			require.NotNil(t, scan, where)
+			require.EqualValues(t, visibility.read, scan.DBHits, "only authorized reads may appear in a filtered PROFILE: %s", where)
 		}
-		matches, err := exec.Execute(ctx, "MATCH (p:Person) WHERE p.secret CONTAINS 'private' RETURN count(p)", nil)
+		matches, err := exec.Execute(visibility.ctx, "MATCH (p:Person) WHERE p.secret CONTAINS 'private' RETURN count(p)", nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]any{{int64(0)}}, matches.Rows)
 	}

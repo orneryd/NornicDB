@@ -107,7 +107,7 @@ func TestLabelWhereProjectsPredicateBeforeHydratingWrites(t *testing.T) {
 	result, err := exec.Execute(queryprofile.WithObserver(ctx, reads), query, params)
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{int64(2)}}, result.Rows)
-	require.Equal(t, int64(1), reads.scanned(), "only the matching node should be delivered by the scan")
+	require.Equal(t, int64(3), reads.scanned(), "predicate reads are counted even when the scan rejects two candidates")
 	check, err := exec.Execute(ctx, "MATCH (n:Job) WHERE n.claimed = true RETURN n.rank, n.body", nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{int64(2), "keep"}}, check.Rows)
@@ -126,7 +126,7 @@ func TestFilteredCandidateDelivery(t *testing.T) {
 				_, err := exec.Execute(ctx, "CREATE INDEX item_v FOR (n:Item) ON (n.v)", nil)
 				require.NoError(t, err)
 			}
-			_, err := exec.Execute(ctx, "CREATE (:Item {v:1, body:'first'}), (:Item {v:2,body:'needle'}), (:Item {v:3,body:'third'})", nil)
+			_, err := exec.Execute(ctx, "CREATE (:Item {v:1, body:'first'}), (:Item {v:2,body:'needle'}), (:Item {v:3,body:'third'}), (:Other {v:4,body:'unrelated'})", nil)
 			require.NoError(t, err)
 			for _, pred := range []string{"n.body CONTAINS 'eed'", "n.body STARTS WITH 'nee'", "n.body =~ 'nee.*'", "n.v = $v"} {
 				t.Run(pred, func(t *testing.T) {
@@ -141,9 +141,14 @@ func TestFilteredCandidateDelivery(t *testing.T) {
 					if indexed {
 						counter := reads.Access(ctx, queryprofile.KindNodeByIDSeek, "")
 						rows, _ := counter.Values()
-						require.Equal(t, int64(1), rows)
+						if pred == "n.v = $v" {
+							require.GreaterOrEqual(t, rows, int64(1), "an equality seek may narrow the range")
+							require.LessOrEqual(t, rows, int64(3))
+						} else {
+							require.Equal(t, int64(3), rows, "all three index candidates are examined")
+						}
 					} else {
-						require.Equal(t, int64(1), reads.scanned())
+						require.Equal(t, int64(3), reads.scanned(), "filtered reads count all three label candidates and exclude the unrelated label")
 					}
 					count, err := exec.Execute(ctx, "MATCH (n:Item) WHERE "+where+" RETURN count(n)", map[string]any{"v": int64(2)})
 					require.NoError(t, err)
@@ -158,6 +163,27 @@ func TestFilteredCandidateDelivery(t *testing.T) {
 			require.Equal(t, [][]any{{int64(1), "first", nil}, {int64(2), "needle", true}, {int64(3), "third", nil}}, all.Rows)
 		})
 	}
+}
+
+func TestFilteredCandidateProfileRetainsManualVisibility(t *testing.T) {
+	ctx := t.Context()
+	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "filter")
+	for _, node := range []*storage.Node{
+		{ID: "keep", Labels: []string{"Item"}, Properties: map[string]any{"body": "needle", "key": "keep"}},
+		{ID: "miss", Labels: []string{"Item"}, Properties: map[string]any{"body": "different"}},
+		{ID: "hidden", Labels: []string{"Item"}, Properties: map[string]any{"body": "suppressed"}},
+	} {
+		_, err := store.CreateNode(ctx, node)
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.SetManualSuppression(ctx, storage.StoredEntityNodeKind, "hidden", true))
+	exec := NewStorageExecutor(store)
+	result, err := exec.Execute(ctx, "PROFILE MATCH (n:Item) WHERE n.body CONTAINS 'needle' RETURN n.key", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"keep"}}, result.Rows)
+	scan := planOperatorOfType(executionPlanFromResult(t, result).Root, profileKindNodeByLabelScan)
+	require.NotNil(t, scan)
+	require.EqualValues(t, 2, scan.DBHits, "the suppressed node must not affect PROFILE")
 }
 
 func TestFilteredLabelLeavesVolatilePredicateToRows(t *testing.T) {

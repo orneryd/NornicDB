@@ -565,10 +565,14 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.LabelPropertyFilter = nil
 	scan.ParallelPropertyFilter = false
-	if opts.ParallelPropertyFilter && opts.PropertyFilter != nil && !slices.Contains(opts.Projection, "has_embedding") && g.canFilterByLabels() {
+	scan.ObservePredicateRejection = nil
+	// A profiled stream accounts for visible candidates after both storage
+	// visibility and the complete graph policy have accepted the node.
+	if opts.ParallelPropertyFilter && opts.ObservePredicateRejection == nil && opts.PropertyFilter != nil &&
+		!slices.Contains(opts.Projection, "has_embedding") && g.canFilterByLabels() {
 		scan.ParallelPropertyFilter = true
 		scan.PropertyFilterProjection = opts.PropertyFilterProjection
-		if opts.Projection != nil {
+		if len(scan.PropertyFilterProjection) == 0 && opts.Projection != nil {
 			// Resolve authorization on the full kept image. A principal's access
 			// to managed embeddings can depend on properties outside the result.
 			scan.PropertyFilterProjection = opts.Projection
@@ -594,6 +598,9 @@ func (g *fineGrainedGraph) visitVisibleNode(node *storage.Node, opts storage.Str
 		return nil
 	}
 	if opts.PropertyFilter != nil && !opts.PropertyFilter(projected.Properties) {
+		if observe := opts.ObservePredicateRejection; observe != nil {
+			observe(projected.Labels)
+		}
 		g.hide(node, nil) // The storage scanner hands out none that its filter turns away.
 		return nil
 	}

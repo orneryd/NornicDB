@@ -85,11 +85,20 @@ func (opts StreamNodesOptions) keepsResidentNode(node *Node) bool {
 		return true
 	}
 	selection := opts.Projection
-	if selection == nil && len(opts.PropertyFilterProjection) > 0 {
+	if len(opts.PropertyFilterProjection) > 0 {
 		selection = opts.PropertyFilterProjection
 	}
 	properties := (QueryResultProjection{}).NodeProperties(node, selection)
-	return (opts.LabelPropertyFilter == nil || opts.LabelPropertyFilter(node, properties)) && (opts.PropertyFilter == nil || opts.PropertyFilter(properties))
+	if opts.LabelPropertyFilter != nil && !opts.LabelPropertyFilter(node, properties) {
+		return false
+	}
+	if opts.PropertyFilter != nil && !opts.PropertyFilter(properties) {
+		if observe := opts.ObservePredicateRejection; observe != nil {
+			observe(node.Labels)
+		}
+		return false
+	}
+	return true
 }
 
 func (opts StreamNodesOptions) copyResidentNode(node *Node) *Node {

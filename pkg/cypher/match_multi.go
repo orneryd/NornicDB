@@ -667,10 +667,8 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// read and one row each, before the residual label, property, WHERE,
 	// visibility and viewport decisions, so the record says what the scan read
 	// rather than what it admitted: the label scan of five nodes that this
-	// clause admits one of has read five. A read that narrows the population
-	// with a pushed-down property equality or a projection can reject an entity
-	// before this visitor sees it, and then the rows are only the entities the
-	// storage admitted; the record never claims an entity it did not receive.
+	// clause admits one of has read five. The pushed-down predicate reports
+	// its own rejected candidates through the same access record.
 	kind, detail := profileKindAllNodesScan, ""
 	if len(labels) > 0 {
 		kind, detail = profileKindNodeByLabelScan, labels[0]
@@ -736,7 +734,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// every residual label and property check.
 	queryReader := e.queryNodeReader(ctx, store)
 	var predicateKeys []string
-	if len(labels) == 1 && !hasViewport && !e.queryPropertyDecayEnabled() && canPushLabelPredicate(ctx, store) {
+	if len(labels) == 1 && !hasViewport && e.canPushNodePredicate(ctx, store) {
 		predicateKeys = labelScanPredicateKeys(ctx, whereVariable, whereClause)
 	}
 	if projection == nil && queryReader != nil && len(labels) > 0 && len(predicateKeys) == 0 {
@@ -764,6 +762,13 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 		opts.ParallelPropertyFilter = opts.ParallelPropertyFilter && !needed.known
 		if len(labels) > 0 {
 			opts.Label = labels[0]
+		}
+		if scanCounter != nil && len(predicateKeys) > 0 {
+			opts.ObservePredicateRejection = func(candidateLabels []string) {
+				if slices.Contains(candidateLabels, detail) {
+					scanCounter.Add(1, 1)
+				}
+			}
 		}
 		// A query row keeps its embedding metadata. The scan settles it from
 		// the same snapshot as the body it decoded, so the row costs no second

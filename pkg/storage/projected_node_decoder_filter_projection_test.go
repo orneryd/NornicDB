@@ -267,6 +267,18 @@ func TestProjectedNodeDecoderFilterProjectionToleratesUnreadValue(t *testing.T) 
 	node, err = whole.decode(key, malformed)
 	require.EqualError(t, err, keptErr.Error(), "the hint preserves the canonical full-body decode error")
 	require.Nil(t, node, "without the hint the whole body is decoded before the filter runs")
+
+	// Output demand must not decode the unreadable value for a rejected node.
+	projected := StreamNodesOptions{
+		Projection: []string{"content"}, PropertyFilterProjection: []string{"id"}, PropertyFilter: rejects,
+	}
+	node, err = newProjectedNodeDecoder(engine, nil, projected).decode(key, malformed)
+	require.NoError(t, err)
+	require.Nil(t, node)
+	projected.PropertyFilter = func(props map[string]any) bool { return props["id"] == int64(7) }
+	node, err = newProjectedNodeDecoder(engine, nil, projected).decode(key, malformed)
+	require.EqualError(t, err, keptErr.Error())
+	require.Nil(t, node)
 }
 
 // A value the hinted pass cannot skip is a scan error in that pass: the filter

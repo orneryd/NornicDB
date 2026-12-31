@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 
 	"github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
@@ -32,8 +33,8 @@ import (
 //     (PropertyStringEquals) at the first stored value whose bytes differ,
 //     without decoding it or the properties after it;
 //   - when the caller names the properties its filter reads
-//     (PropertyFilterProjection) for a scan without a projection, decodes those
-//     and, in the same token walk, finds the encoded span of every other value
+//     (PropertyFilterProjection), decodes those and, in the same token walk,
+//     finds the encoded span of every other requested value
 //     without decoding it, so a body the filter rejects costs them alone
 //     (#1682).
 //
@@ -52,11 +53,14 @@ type projectedNodeDecoder struct {
 	include     map[string]struct{}
 	filter      func(map[string]interface{}) bool
 	labelFilter func(*Node, map[string]any) bool
+	rejected    func([]string)
 	equals      map[string]string
-	// filterSelection is the required-property hint of a scan without a
-	// projection: the names PropertyFilter reads, so a rejected body costs
-	// those properties only. nil decodes the whole body before the filter.
+	// filterSelection selects only what PropertyFilter reads. A nil selection
+	// lets the filter inspect the ordinary projection.
 	filterSelection map[string]struct{}
+	// outputAfterFilter names the fields a kept physical projection still
+	// needs after reading the predicate fields.
+	outputAfterFilter map[string]struct{}
 	// hydration preserves the caller's body, query-metadata or full-vector
 	// read contract. Sidecars are read only after the filter keeps the body.
 	hydration  nodeItemHydration
@@ -118,11 +122,25 @@ func newProjectedNodeDecoder(b *BadgerEngine, txn *badger.Txn, opts StreamNodesO
 		include:     propertyProjectionSet(opts.Projection),
 		filter:      opts.PropertyFilter,
 		labelFilter: opts.LabelPropertyFilter,
+		rejected:    opts.ObservePredicateRejection,
 		equals:      opts.PropertyStringEquals,
 		scratch:     make(map[string]interface{}, len(opts.Projection)),
 	}
-	if opts.Projection == nil && (opts.PropertyFilter != nil || opts.LabelPropertyFilter != nil) && len(opts.PropertyFilterProjection) > 0 {
+	if (opts.PropertyFilter != nil || opts.LabelPropertyFilter != nil) && len(opts.PropertyFilterProjection) > 0 {
 		d.filterSelection = propertyProjectionSet(opts.PropertyFilterProjection)
+		for key := range d.equals {
+			d.filterSelection[key] = struct{}{}
+		}
+		if maps.Equal(d.filterSelection, d.include) {
+			d.filterSelection = nil
+		} else if b.projected && d.include != nil {
+			d.outputAfterFilter = make(map[string]struct{}, len(d.include))
+			for key := range d.include {
+				if _, read := d.filterSelection[key]; !read {
+					d.outputAfterFilter[key] = struct{}{}
+				}
+			}
+		}
 	}
 	if opts.WithEmbeddings {
 		d.hydration = nodeItemFullEmbeddings
@@ -238,25 +256,44 @@ func (d *projectedNodeDecoder) decodePhysicalItem(item *badger.Item) (*Node, boo
 	if err != nil || !used {
 		return node, used, err
 	}
-	if d.labelFilter != nil && !d.labelFilter(node, node.Properties) || d.filter != nil && !d.filter(node.Properties) {
+	if d.labelFilter != nil && !d.labelFilter(node, node.Properties) {
 		return nil, true, nil
 	}
-	if d.filterSelection != nil {
-		// A hinted scan without a projection returns the whole kept node.
-		// Re-read it only after the finite filter has accepted the row.
+	if d.filter != nil && !d.filter(node.Properties) {
+		if d.rejected != nil {
+			d.rejected(node.Labels)
+		}
+		return nil, true, nil
+	}
+	if d.filterSelection != nil && d.include == nil {
+		// A whole node is read only after the finite filter keeps it.
 		err = item.Value(func(value []byte) error {
 			var decodeErr error
 			node, decodeErr = d.b.decodeNodeProjected(d.txn, namespaceForNodeID(id), value, nil)
 			return decodeErr
 		})
-		if err != nil {
-			return nil, true, err
-		}
+	} else if len(d.outputAfterFilter) > 0 {
+		// Complete the existing node through the same item and snapshot.
+		node, _, err = d.b.readPhysicalProjectedNode(d.txn, item, id, d.outputAfterFilter, node, nil)
 	}
+	if err != nil {
+		return nil, true, err
+	}
+	d.dropPredicateOnlyProperties(node.Properties)
 	if d.hydration != nodeItemBodyOnly {
 		node, err = d.b.loadNodeEmbeddingState(embeddingRecordReader{txn: d.txn}, node, id, d.hydration == nodeItemFullEmbeddings)
 	}
 	return node, true, err
+}
+
+func (d *projectedNodeDecoder) dropPredicateOnlyProperties(properties map[string]any) {
+	if d.include != nil {
+		for key := range d.filterSelection {
+			if _, wanted := d.include[key]; !wanted {
+				delete(properties, key)
+			}
+		}
+	}
 }
 
 // decode returns the node of body (the value of node key key) with only the
@@ -272,9 +309,9 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	// One token walk per body. A scan without a projection whose caller named
-	// the filter's properties (#1682) decodes those in that walk and records
-	// the encoded span of every other value without decoding it, so a rejected
+	// One token walk per body. A scan whose caller named the filter's
+	// properties (#1682) decodes those in that walk and records the encoded
+	// spans of the requested output without decoding them, so a rejected
 	// node costs its required properties, never its node, its remaining values
 	// or its sidecar; the body the filter keeps decodes those spans, in stored
 	// order, through the same per-value owner, so its values and value decode
@@ -303,12 +340,25 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		}
 	}
 	if d.filter != nil && !d.filter(d.scratch) {
+		if d.rejected != nil {
+			if node != nil {
+				d.rejected(node.Labels)
+			} else {
+				var observed storedNodeLabels
+				// Read only the observer's labels. The scan does not
+				// consume other metadata of an already rejected body.
+				if err := decodeValue(envelope.metadata, &observed); err == nil {
+					d.rejected(observed.Labels)
+				}
+			}
+		}
 		return nil, nil
 	}
 	if d.filterSelection != nil {
 		if kept, err = d.decodeDeferredProperties(); err != nil || !kept {
 			return nil, err
 		}
+		d.dropPredicateOnlyProperties(d.scratch)
 	}
 	if node == nil {
 		node = &Node{}
@@ -378,7 +428,7 @@ func (d *projectedNodeDecoder) decodeProperties(data []byte) (bool, error) {
 			if err := skipUnselectedProperty(dec, &d.reader, rest[offset+n:]); err != nil {
 				return false, fmt.Errorf("decoding tokenized properties: skip key %d value: %w", token, err)
 			}
-			if d.filterSelection != nil {
+			if d.filterSelection != nil && property.wanted {
 				start := offset + n
 				d.deferred = append(d.deferred, deferredProperty{property: property, encoded: rest[start : start+before-d.reader.Len()]})
 			}

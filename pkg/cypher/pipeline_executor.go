@@ -1305,8 +1305,8 @@ func (e *StorageExecutor) prefetchedPipelineCandidates(ctx context.Context, node
 // pipelineLabelScanArguments are the filters and projection of the label
 // (or label-less) scan that seeds a MATCH no index narrows.
 func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string, keysOnly bool) {
-	if hint.needed.known || len(nodePattern.labels) == 1 && !e.queryPropertyDecayEnabled() &&
-		canPushLabelPredicate(ctx, e.getStorage(ctx)) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
+	if hint.needed.known || len(nodePattern.labels) == 1 &&
+		e.canPushNodePredicate(ctx, e.getStorage(ctx)) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
 		streamingWhere = whereClause
 	}
 	properties = nodePattern.properties

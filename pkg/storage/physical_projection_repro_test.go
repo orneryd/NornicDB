@@ -89,6 +89,26 @@ func TestPhysicalProjectionReadsOnlySelectedBytes(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, scanned)
 			require.Less(t, metric.Value()-before, int64(64<<10), "a rejected hinted label scan must not read an unrelated value")
+			for _, indexed := range []bool{false, true} {
+				options := StreamNodesOptions{
+					Prefix: "ns:", Label: "Doc", Projection: []string{"large"}, PropertyFilterProjection: []string{"small"},
+					PropertyFilter: func(properties map[string]any) bool { return properties["small"] == int64(999) },
+				}
+				if indexed {
+					options.CandidateIDs = []NodeID{id}
+					options.ParallelPropertyFilter = true
+				}
+				before = metric.Value()
+				scanned = nil
+				visit := func(n *Node) error { scanned = append(scanned, n); return nil }
+				require.NoError(t, engine.StreamNodesWithOptions(t.Context(), options, visit))
+				require.Empty(t, scanned)
+				require.Less(t, metric.Value()-before, int64(64<<10), "rejected candidates must not read the requested 2 MiB output")
+				options.PropertyFilter = func(properties map[string]any) bool { return properties["small"] == int64(7) }
+				require.NoError(t, engine.StreamNodesWithOptions(t.Context(), options, visit))
+				require.Len(t, scanned, 1)
+				require.Equal(t, map[string]any{"large": large}, scanned[0].Properties, "filter-only fields must not enter the result projection")
+			}
 			full, err := engine.GetNode(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, large, full.Properties["large"])

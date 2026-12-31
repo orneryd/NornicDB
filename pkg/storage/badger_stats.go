@@ -883,6 +883,10 @@ type StreamNodesOptions struct {
 	// ParallelPropertyFilter permits concurrent speculative calls to a pure
 	// property predicate. Delivery and failures remain in candidate order.
 	ParallelPropertyFilter bool
+	// ObservePredicateRejection reports a candidate read and rejected by
+	// PropertyFilter. The labels are borrowed and read-only. The callback must
+	// support concurrency when ParallelPropertyFilter is enabled.
+	ObservePredicateRejection func(labels []string)
 	// LabelPropertyFilter is a policy-aware predicate over labels and
 	// selected properties. Both inputs are borrowed until the call returns.
 	LabelPropertyFilter func(*Node, map[string]any) bool
@@ -891,11 +895,10 @@ type StreamNodesOptions struct {
 	CandidateIDs []NodeID
 	filterDB     *managedBadgerDB
 	// PropertyFilterProjection names the properties PropertyFilter reads, so an
-	// engine can settle the filter before it decodes the rest of a body. It
-	// applies to a scan without a Projection, whose row is the whole node: a
-	// Projection already names what the filter reads. Like PropertyFilter it
-	// is a hint an engine may ignore, and pending writes are not filtered,
-	// so the caller still tests every node it receives.
+	// engine can settle the filter before it decodes the requested output.
+	// Projection independently defines the output of the scan, including
+	// whole nodes when nil. Like PropertyFilter, the engine may ignore the
+	// hint and the caller still tests every node it receives.
 	PropertyFilterProjection []string
 	// PropertyStringEquals, for projected properties, lets the engine skip a
 	// node whose stored value of a property is not that string by comparing

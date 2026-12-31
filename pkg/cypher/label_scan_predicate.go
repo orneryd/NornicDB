@@ -5,18 +5,28 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// canPushLabelPredicate preserves mutation dependencies when rejected
-// candidates can affect a write, for example in a COUNT subquery.
-func canPushLabelPredicate(ctx context.Context, store storage.Engine) bool {
+// canPushNodePredicate preserves query visibility and mutation dependencies
+// when a rejected candidate could affect a write or a read observation.
+func (e *StorageExecutor) canPushNodePredicate(ctx context.Context, store storage.Engine) bool {
+	if engine := e.propertyViewEngine(); engine != nil && (engine.IsDecayEnabled() || engine.HasManualSuppressions()) {
+		return false
+	}
 	wrapper, native := nativeTransactionView(store)
-	if !native || wrapper.tx == nil || !wrapper.tx.MutationReadsTracked() {
+	if !native || wrapper.tx == nil {
+		return storage.SupportsFilteredSelection(auth.GraphSource(store))
+	}
+	if !wrapper.tx.MutationReadsTracked() {
 		return true
 	}
+	// An explicit snapshot has to hand out the candidates a statement
+	// could depend on. Storage can then verify the reads that the row
+	// consumer could not establish as unrelated to the write.
 	scope := storage.MutationReadScopeOf(ctx)
-	return scope != nil && (scope.After || scope.Candidates && !scope.Weighs)
+	return scope != nil && (scope.After || wrapper.owner == nil && scope.Candidates && !scope.Weighs)
 }
 
 // labelScanPredicateKeys identifies predicates that only read ordinary stored
@@ -199,6 +209,9 @@ func (e *StorageExecutor) candidateFilterOptions(ctx context.Context, whereVaria
 	}
 	if projection != nil {
 		opts.Projection = scanProjectionWithRequired(projection, keys)
+		if predicate != nil {
+			opts.PropertyFilterProjection = scanProjectionWithRequired(nil, keys)
+		}
 	} else {
 		// The row is the whole node, so name the properties the filter
 		// reads: the scan settles it on those and skips a node it rejects
