@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 )
 
 func TestIndexTombstone_WriteAndProbe(t *testing.T) {

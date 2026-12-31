@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // readStoredPresence selects acknowledged physical existence through the same

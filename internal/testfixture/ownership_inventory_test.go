@@ -229,7 +229,7 @@ func TestStorageFixtureConstructorInventory(t *testing.T) {
 				censusStoreTypes = append(censusStoreTypes, types.NewPointer(object.Type()))
 			}
 		}
-		if raw, e := imp.Import("github.com/dgraph-io/badger/v4"); e == nil {
+		if raw, e := imp.Import("github.com/orneryd/hbdb"); e == nil {
 			if object := raw.Scope().Lookup("DB"); object != nil {
 				censusStoreTypes = append(censusStoreTypes, types.NewPointer(object.Type()))
 			}

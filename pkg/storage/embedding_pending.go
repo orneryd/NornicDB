@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // PendingEmbeddingCounter counts MAIN in one snapshot. accept may filter

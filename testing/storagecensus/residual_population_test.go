@@ -15,7 +15,7 @@ func TestResidualPopulationFindsOutsidePackageWriter(t *testing.T) {
 	require.NoError(t, err)
 	path := filepath.Join(abs, "internal", "testfixture", "storagefault", "zz_residual_writer.go")
 	const source = `package storagefault
-import badger "github.com/dgraph-io/badger/v4"
+import badger "github.com/orneryd/hbdb"
 func ResidualUnorderedPut(txn *badger.Txn) error {
  return txn.Set([]byte{0x01, 'r', '7', '3'}, []byte("body"))
 }

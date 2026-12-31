@@ -11,8 +11,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/dgraph-io/badger/v4"
 	"github.com/google/uuid"
+	"github.com/orneryd/hbdb"
 )
 
 const v4WALBackupComplete = ".nornic-v4-wal-backup-complete"

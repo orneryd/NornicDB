@@ -24,7 +24,7 @@ type mutant struct {
 	entry string
 }
 
-const storageHeader = "package storage\n\nimport (\n\t\"context\"\n\n\tbadger \"github.com/dgraph-io/badger/v4\"\n)\n\nvar _ = badger.NewEntry\nvar _ context.Context\n\n"
+const storageHeader = "package storage\n\nimport (\n\t\"context\"\n\n\tbadger \"github.com/orneryd/hbdb\"\n)\n\nvar _ = badger.NewEntry\nvar _ context.Context\n\n"
 
 const commitCountLockBinding = "\tcw.beforeLarge = tx.acquireCommitPublicationLocked\n"
 const commitCountLockInline = "\tif err := tx.acquireCommitPublicationLocked(ctx); err != nil {\n\t\treturn tx.abortCommitLocked(err)\n\t}\n"

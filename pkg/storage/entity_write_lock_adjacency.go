@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // adjacencyReadAuthorityLocked selects the common committed view for full

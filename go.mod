@@ -12,7 +12,6 @@ require (
 	github.com/cucumber/gherkin/go/v26 v26.2.0
 	github.com/cucumber/godog v0.16.0
 	github.com/cucumber/messages/go/v34 v34.2.1
-	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/ebitengine/purego v0.11.3
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/google/pprof v0.0.0-20261118010117-084b33a85f63
@@ -28,6 +27,7 @@ require (
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.6
 	github.com/nicksnyder/go-i18n/v2 v2.7.0
 	github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd
+	github.com/orneryd/hbdb v1.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
@@ -172,5 +172,3 @@ require (
 	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
 )
-
-replace github.com/dgraph-io/badger/v4 => github.com/orneryd/hbdb/v4 v4.0.0-20261230215504-20ecaf1aefdf

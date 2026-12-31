@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // visitDirectConstraintNodes is a direct mutation's integrity population, before

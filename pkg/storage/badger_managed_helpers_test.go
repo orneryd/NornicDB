@@ -1,6 +1,6 @@
 package storage
 
-import "github.com/dgraph-io/badger/v4"
+import "github.com/orneryd/hbdb"
 
 // singleBatchWriter writes into txn only; a write that does not fit returns
 // badger.ErrTxnTooBig. Tests use it to drive commit-phase writers against a

@@ -1,6 +1,6 @@
 package storage
 
-import "github.com/dgraph-io/badger/v4"
+import "github.com/orneryd/hbdb"
 
 // ReviewSetDropTailFailure is available only to the external public-path probe.
 func ReviewSetDropTailFailure(b *BadgerEngine, hook func(string) error) {

@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // keyConstraintNodes captures the committed equality-index candidates and the

@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // ReadNodeForEmbedding returns an owned input and the body revision used for

@@ -3,7 +3,7 @@ package storage
 import (
 	"bytes"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // badgerIteratorOptions returns the options of every storage iterator:

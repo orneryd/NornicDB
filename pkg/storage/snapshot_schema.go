@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // SnapshotCarriesSchemaFormat identifies the first schema-capable recovery

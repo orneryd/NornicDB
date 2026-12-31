@@ -8,7 +8,7 @@ import (
 	"hash/maphash"
 	"strings"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 )
 
 var _ CountStoreReadEngine = (*BadgerEngine)(nil)

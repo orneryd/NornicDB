@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // cacheWriteScope projects immutable affected facts and physical-key aliases.

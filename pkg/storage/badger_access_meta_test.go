@@ -5,7 +5,7 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"

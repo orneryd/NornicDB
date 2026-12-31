@@ -5,7 +5,7 @@ import (
 	"container/heap"
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // pendingEmbeddingCandidates is a derived key catalog, not a second durable

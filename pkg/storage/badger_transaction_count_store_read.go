@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 )
 
 // Transaction-scoped count-store reads (B10). An explicit transaction reads its

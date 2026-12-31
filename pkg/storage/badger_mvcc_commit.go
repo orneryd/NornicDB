@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // writeMVCCHeadInTxn writes one entity kind's head, carrying an existing

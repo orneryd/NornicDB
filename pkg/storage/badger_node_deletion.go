@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"time"
 )
 

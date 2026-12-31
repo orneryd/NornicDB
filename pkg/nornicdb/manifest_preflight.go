@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/dgraph-io/badger/v4"
-	"github.com/dgraph-io/badger/v4/table"
+	"github.com/orneryd/hbdb"
+	"github.com/orneryd/hbdb/table"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 

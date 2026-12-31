@@ -6,7 +6,7 @@ import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 	"github.com/vmihailenco/msgpack/v5"
 )

@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // Commit admission (NOR-412). Where the journal writes records larger than

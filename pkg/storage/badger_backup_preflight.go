@@ -12,7 +12,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/dgraph-io/badger/v4/pb"
+	"github.com/orneryd/hbdb/pb"
 	"google.golang.org/protobuf/proto"
 )
 

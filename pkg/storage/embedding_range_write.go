@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // replaceEmbeddingRange plans the final range before visiting its old keys.

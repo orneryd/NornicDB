@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // MVCC version pruning: the one owner of which historical versions may go.

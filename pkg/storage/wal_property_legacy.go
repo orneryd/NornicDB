@@ -3,7 +3,7 @@ package storage
 import (
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // Lossless recovery sidecars contain named after-images. For an unstamped

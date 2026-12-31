@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/dgraph-io/badger/v4"
 	"github.com/google/uuid"
+	"github.com/orneryd/hbdb"
 )
 
 var walPropertyIdentityKey = append([]byte{prefixMVCCMeta}, []byte("wal-property-identity")...)
