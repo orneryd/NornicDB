@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -451,7 +450,12 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 	// offered is what the images this scan has read for the cache take of its
 	// byte budget.
 	var offered int64
-	err := b.withReadView(ctx, capture, func(txn *badger.Txn) error {
+	view, err := b.captureReadView(ctx, capture, readViewOptions{scope: scope, scopeKind: readPrefixScope})
+	if err != nil {
+		return err
+	}
+	options.filterDB = view.db
+	err = view.readAndClose(ctx, func(txn *badger.Txn) error {
 		if captureErr != nil {
 			return captureErr // the canceled capture retires the scan
 		}
@@ -500,6 +504,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				covers = false
 			}
 			resident = holds && labelled >= 0 && !covers && label != "" &&
+				(!options.ParallelPropertyFilter || labelled <= nodeSelectionAlone) &&
 				(b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)) &&
 				b.filteredLabelScans.repeats(scope, label)
 			keepWalk = resident
@@ -763,6 +768,12 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		if filtered == nil {
 			return tail.walk(ctx, b, it, scope, label, "", checkTombstones, nil, emit)
 		}
+		if options.ParallelPropertyFilter && !checkTombstones && !resident {
+			physical := options
+			physical.ApplyDecayFilter = false
+			physical.StripEmbeddings = false
+			return b.streamFilteredLabel(ctx, txn, physical, it, emit)
+		}
 		for it.Next() {
 			if err := cancel.check(ctx); err != nil {
 				return err
@@ -796,7 +807,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		}
 		walkedAll = keepWalk
 		return nil
-	}, readViewOptions{scope: scope, scopeKind: readPrefixScope})
+	})
 	if walkedAll {
 		b.filteredLabelScans.keepPopulation(scope, label, v, sourceTs, walked)
 		population = walked
@@ -846,50 +857,6 @@ func mergeWriteBehindEntities[T any, K comparable](committed, overlay []*T, touc
 		}
 	}
 	return out
-}
-
-// copyNodeForStrippedRead keeps the number of inline chunks when a
-// whole query row or a projection naming has_embedding drops the vectors
-// (EmbedMetaWithoutVectors). Only the detached result may gain metadata, never
-// the stored body or its cached image.
-func copyNodeForStrippedRead(node *Node, properties []string) *Node {
-	result := copyNodeWithoutEmbeddings(node)
-	if node != nil && len(node.ChunkEmbeddings) > 0 && (properties == nil || slices.Contains(properties, hasEmbeddingProperty)) {
-		result.ChunkEmbeddings = node.ChunkEmbeddings
-		result.EmbedMeta = EmbedMetaWithoutVectors(result)
-		result.ChunkEmbeddings = nil
-	}
-	return result
-}
-
-func projectCachedNodeForRead(node *Node, properties []string, stripEmbeddings bool) *Node {
-	if node == nil {
-		return nil
-	}
-	if properties == nil {
-		if stripEmbeddings {
-			return copyNodeForStrippedRead(node, nil)
-		}
-		return copyNode(node)
-	}
-	// Copy only returned fields, once. Labels and embedding metadata remain
-	// part of a stripped result; vector payloads and omitted properties do not.
-	source := *node
-	source.Properties = nil
-	var projected *Node
-	if stripEmbeddings {
-		projected = copyNodeForStrippedRead(&source, properties)
-	} else {
-		projected = copyNode(&source)
-	}
-
-	projected.Properties = make(map[string]any, len(properties))
-	for _, property := range properties {
-		if value, ok := node.Properties[property]; ok {
-			projected.Properties[property], _ = ownRetainedValue(value)
-		}
-	}
-	return projected
 }
 
 // AllNodes returns all nodes (implements Engine interface).

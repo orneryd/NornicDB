@@ -38,6 +38,8 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -240,6 +242,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// list — hydrate through the one identity admission, and a route that
 		// already answered the whole WHERE answers with no residual.
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
+			where: plan.where, variable: plan.pattern.variable,
 			policy:     nodeCandidateReadIdentity,
 			labels:     plan.pattern.labels,
 			properties: plan.pattern.properties,
@@ -253,6 +256,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		return nodes, plan.whereApplied || plan.limit.known, true, nil
 	case nodeCandidateIndexedProperty:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
+			where: plan.where, variable: plan.pattern.variable,
 			policy:     nodeCandidateReadIndexedProperty,
 			labels:     plan.pattern.labels,
 			projection: plan.projection,
@@ -267,6 +271,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// admits the pattern's labels as it read them: every candidate carries
 		// every pattern label.
 		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, plan.ids.ids(), nodeCandidateRead{
+			where: plan.where, variable: plan.pattern.variable,
 			policy:     nodeCandidateReadInline,
 			projection: plan.projection,
 			limit:      plan.limit,
@@ -277,6 +282,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		}
 	case nodeCandidateSeek:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, plan.ids.ids(), nodeCandidateRead{
+			where: plan.where, variable: plan.pattern.variable,
 			policy:     nodeCandidateReadSeek,
 			projection: plan.projection,
 			limit:      plan.limit,
@@ -339,8 +345,9 @@ const (
 // nodeCandidateRead is one route's request to hydrate the candidates it listed: the
 // admission applied to each node they name, and what is read of it.
 type nodeCandidateRead struct {
-	policy     nodeCandidateReadPolicy
-	projection []string
+	where, variable string
+	policy          nodeCandidateReadPolicy
+	projection      []string
 
 	// labels and properties are the pattern's resolved labels and its inline
 	// properties: the indexed-property route admits the labels alone, and with
@@ -376,7 +383,73 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		return []*storage.Node{}, nil
 	}
 	enough := req.limit.of(len(ids))
-	nodes := make([]*storage.Node, 0, enough)
+	var nodes []*storage.Node
+	accept := func(node *storage.Node) error {
+		switch req.policy {
+		case nodeCandidateReadIdentity:
+			if len(req.labels) > 0 && !mergeNodeHasLabels(node, req.labels) {
+				return nil
+			}
+			if len(req.properties) > 0 && !e.nodeMatchesProps(node, req.properties) {
+				return nil
+			}
+		case nodeCandidateReadSeek:
+			if !seek.admits(node) {
+				return nil
+			}
+		case nodeCandidateReadIndexedProperty:
+			if !mergeNodeHasLabels(node, req.labels) {
+				return nil
+			}
+		case nodeCandidateReadInline:
+			if len(seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, seek.patternLabels) {
+				return nil
+			}
+		}
+		if req.limit.known && !req.admits(node) {
+			return nil
+		}
+		if nodes = append(nodes, node); len(nodes) == enough {
+			return storage.ErrIterationStopped
+		}
+		return nil
+	}
+
+	if len(ids) > 1 && !req.limit.known && req.where != "" && !e.queryPropertyDecayEnabled() {
+		_, viewport := TemporalViewportFromContext(ctx)
+		source := auth.GraphSource(store)
+		tx, native := nativeTransactionView(store)
+		if !viewport && (native && tx.tx != nil || storage.SupportsFilteredSelection(source)) && canPushLabelPredicate(ctx, store) {
+			keys := labelScanPredicateKeys(ctx, req.variable, req.where)
+			if len(keys) > 0 {
+				metadata := e.queryNodeReader(ctx, store) != nil
+				projection := req.projection
+				if !metadata {
+					projection = nil
+				}
+				opts := e.candidateFilterOptions(ctx, req.variable, req.where, projection, keys, nil)
+				opts.CandidateIDs = ids
+				opts.QueryNodes = metadata
+				opts.StripEmbeddings = opts.QueryNodes
+				opts.WithEmbeddings = !opts.QueryNodes
+				counter := queryprofile.Access(ctx, profileKindNodeByIdSeek, "")
+				nodes = make([]*storage.Node, 0, min(enough, 64))
+				started := false
+				err := store.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error {
+					started = true
+					counter.Add(1, 1)
+					return accept(node)
+				})
+				if err == nil || err == storage.ErrIterationStopped {
+					return nodes, ctx.Err()
+				}
+				if started || err != storage.ErrNotImplemented {
+					return nil, err
+				}
+			}
+		}
+	}
+	nodes = make([]*storage.Node, 0, enough)
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -391,32 +464,11 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		if node == nil {
 			continue
 		}
-		switch req.policy {
-		case nodeCandidateReadIdentity:
-			if len(req.labels) > 0 && !mergeNodeHasLabels(node, req.labels) {
-				continue
+		if err := accept(node); err != nil {
+			if err == storage.ErrIterationStopped {
+				break
 			}
-			if len(req.properties) > 0 && !e.nodeMatchesProps(node, req.properties) {
-				continue
-			}
-		case nodeCandidateReadSeek:
-			if !seek.admits(node) {
-				continue
-			}
-		case nodeCandidateReadIndexedProperty:
-			if !mergeNodeHasLabels(node, req.labels) {
-				continue
-			}
-		case nodeCandidateReadInline:
-			if len(seek.patternLabels) >= 2 && !mergeNodeHasLabels(node, seek.patternLabels) {
-				continue
-			}
-		}
-		if req.limit.known && !req.admits(node) {
-			continue
-		}
-		if nodes = append(nodes, node); len(nodes) == enough {
-			break
+			return nil, err
 		}
 	}
 	if err := ctx.Err(); err != nil {

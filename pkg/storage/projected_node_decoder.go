@@ -47,11 +47,12 @@ import (
 // dropping and recreating a database cannot rename a previously stored body's
 // properties. The memo covers one scan in one database. Not concurrency-safe.
 type projectedNodeDecoder struct {
-	b       *BadgerEngine
-	txn     *badger.Txn
-	include map[string]struct{}
-	filter  func(map[string]interface{}) bool
-	equals  map[string]string
+	b           *BadgerEngine
+	txn         *badger.Txn
+	include     map[string]struct{}
+	filter      func(map[string]interface{}) bool
+	labelFilter func(*Node, map[string]any) bool
+	equals      map[string]string
 	// filterSelection is the required-property hint of a scan without a
 	// projection: the names PropertyFilter reads, so a rejected body costs
 	// those properties only. nil decodes the whole body before the filter.
@@ -112,14 +113,15 @@ type deferredProperty struct {
 // the in-memory dictionary.
 func newProjectedNodeDecoder(b *BadgerEngine, txn *badger.Txn, opts StreamNodesOptions) *projectedNodeDecoder {
 	d := &projectedNodeDecoder{
-		b:       b,
-		txn:     txn,
-		include: propertyProjectionSet(opts.Projection),
-		filter:  opts.PropertyFilter,
-		equals:  opts.PropertyStringEquals,
-		scratch: make(map[string]interface{}, len(opts.Projection)),
+		b:           b,
+		txn:         txn,
+		include:     propertyProjectionSet(opts.Projection),
+		filter:      opts.PropertyFilter,
+		labelFilter: opts.LabelPropertyFilter,
+		equals:      opts.PropertyStringEquals,
+		scratch:     make(map[string]interface{}, len(opts.Projection)),
 	}
-	if opts.Projection == nil && opts.PropertyFilter != nil && len(opts.PropertyFilterProjection) > 0 {
+	if opts.Projection == nil && (opts.PropertyFilter != nil || opts.LabelPropertyFilter != nil) && len(opts.PropertyFilterProjection) > 0 {
 		d.filterSelection = propertyProjectionSet(opts.PropertyFilterProjection)
 	}
 	if opts.WithEmbeddings {
@@ -236,7 +238,7 @@ func (d *projectedNodeDecoder) decodePhysicalItem(item *badger.Item) (*Node, boo
 	if err != nil || !used {
 		return node, used, err
 	}
-	if d.filter != nil && !d.filter(node.Properties) {
+	if d.labelFilter != nil && !d.labelFilter(node, node.Properties) || d.filter != nil && !d.filter(node.Properties) {
 		return nil, true, nil
 	}
 	if d.filterSelection != nil {
@@ -287,24 +289,32 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	filterSettled := false
-	if d.filterSelection != nil {
-		if !kept || !d.filter(d.scratch) {
-			return nil, nil
-		}
-		// Keep the selected values: the deferred decode reads only the values
-		// the filter did not already decode, into the same map.
-		if kept, err = d.decodeDeferredProperties(); err != nil {
-			return nil, err
-		}
-		filterSettled = true
-	}
-	if !kept || (!filterSettled && d.filter != nil && !d.filter(d.scratch)) {
+	if !kept {
 		return nil, nil
 	}
-	node := &Node{}
-	if err := d.decodeMetadata(envelope.metadata, node); err != nil {
-		return nil, err
+	var node *Node
+	if d.labelFilter != nil {
+		node = &Node{}
+		if err := d.decodeMetadata(envelope.metadata, node); err != nil {
+			return nil, err
+		}
+		if !d.labelFilter(node, d.scratch) {
+			return nil, nil
+		}
+	}
+	if d.filter != nil && !d.filter(d.scratch) {
+		return nil, nil
+	}
+	if d.filterSelection != nil {
+		if kept, err = d.decodeDeferredProperties(); err != nil || !kept {
+			return nil, err
+		}
+	}
+	if node == nil {
+		node = &Node{}
+		if err := d.decodeMetadata(envelope.metadata, node); err != nil {
+			return nil, err
+		}
 	}
 	node.Properties = make(map[string]interface{}, len(d.scratch))
 	for name, value := range d.scratch {

@@ -535,6 +535,23 @@ func (a FineGrainedAccess) nodeScanProjection(properties []string) []string {
 	return properties
 }
 
+// A label-based policy can authorize the filter projection before storage
+// hydrates the rest of a matching body. Conditional and ID-based policies
+// need the complete, namespace-local image and retain normal admission.
+func (g *fineGrainedGraph) canFilterByLabels() bool {
+	if g.reads != nil || !storage.SupportsFilteredSelection(g.engine) {
+		return false
+	}
+	for _, rules := range g.request.Access.grants {
+		for _, rule := range rules {
+			if s := rule.Scope; s.Kind == FineGrainedNode && (s.Predicate != nil || len(s.EntityIDs) != 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
 	if visit == nil {
 		return storage.ErrInvalidData
@@ -546,6 +563,22 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	scan.PropertyKeysOnly = false // Policy predicates may require values outside the projection.
 	scan.IDsOnly = false          // They are about labels and properties.
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
+	scan.LabelPropertyFilter = nil
+	scan.ParallelPropertyFilter = false
+	if opts.ParallelPropertyFilter && opts.PropertyFilter != nil && !slices.Contains(opts.Projection, "has_embedding") && g.canFilterByLabels() {
+		scan.ParallelPropertyFilter = true
+		scan.PropertyFilterProjection = opts.PropertyFilterProjection
+		if opts.Projection != nil {
+			// Resolve authorization on the full kept image. A principal's access
+			// to managed embeddings can depend on properties outside the result.
+			scan.PropertyFilterProjection = opts.Projection
+		}
+		scan.LabelPropertyFilter = func(node *storage.Node, properties map[string]any) bool {
+			target := g.request.nodeResource(g.databaseID, node)
+			target.EntityProperties = properties
+			return g.request.Access.Allows("graph.node.traverse", target) && opts.PropertyFilter(g.readProperties("graph.node.property.read", target))
+		}
+	}
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {
 		return g.visitVisibleNode(node, opts, visit)

@@ -112,3 +112,66 @@ func TestLabelWhereProjectsPredicateBeforeHydratingWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{int64(2), "keep"}}, check.Rows)
 }
+
+func TestFilteredCandidateDelivery(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		name := "label"
+		if indexed {
+			name = "range"
+		}
+		t.Run(name, func(t *testing.T) {
+			exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "filtered"), QueryCachePolicy{})
+			ctx := t.Context()
+			if indexed {
+				_, err := exec.Execute(ctx, "CREATE INDEX item_v FOR (n:Item) ON (n.v)", nil)
+				require.NoError(t, err)
+			}
+			_, err := exec.Execute(ctx, "CREATE (:Item {v:1, body:'first'}), (:Item {v:2,body:'needle'}), (:Item {v:3,body:'third'})", nil)
+			require.NoError(t, err)
+			for _, pred := range []string{"n.body CONTAINS 'eed'", "n.body STARTS WITH 'nee'", "n.body =~ 'nee.*'", "n.v = $v"} {
+				t.Run(pred, func(t *testing.T) {
+					where := pred
+					if indexed {
+						where = "n.v > 0 AND " + pred
+					}
+					reads := &readCounters{counters: map[string]*queryprofile.ReadCounter{}}
+					result, err := exec.Execute(queryprofile.WithObserver(ctx, reads), "MATCH (n:Item) WHERE "+where+" RETURN n.v", map[string]any{"v": int64(2)})
+					require.NoError(t, err)
+					require.Equal(t, [][]any{{int64(2)}}, result.Rows)
+					if indexed {
+						counter := reads.Access(ctx, queryprofile.KindNodeByIDSeek, "")
+						rows, _ := counter.Values()
+						require.Equal(t, int64(1), rows)
+					} else {
+						require.Equal(t, int64(1), reads.scanned())
+					}
+					count, err := exec.Execute(ctx, "MATCH (n:Item) WHERE "+where+" RETURN count(n)", map[string]any{"v": int64(2)})
+					require.NoError(t, err)
+					require.Equal(t, [][]any{{int64(1)}}, count.Rows)
+				})
+			}
+			changed, err := exec.Execute(ctx, "MATCH (n:Item) WHERE n.v > 0 AND n.body CONTAINS 'eed' SET n.saw=true RETURN count(n)", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{int64(1)}}, changed.Rows)
+			all, err := exec.Execute(ctx, "MATCH (n:Item) RETURN n.v, n.body, n.saw ORDER BY n.v", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{int64(1), "first", nil}, {int64(2), "needle", true}, {int64(3), "third", nil}}, all.Rows)
+		})
+	}
+}
+
+func TestFilteredLabelLeavesVolatilePredicateToRows(t *testing.T) {
+	var calls int64
+	withPluginFunctions(t, map[string]any{"inspection.value": func() int64 { calls++; return calls }})
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "once"), QueryCachePolicy{})
+	_, err := exec.Execute(t.Context(), "UNWIND range(1, 30) AS i CREATE (:Item {v:i})", nil)
+	require.NoError(t, err)
+	for _, query := range []string{
+		"MATCH (n:Item) WHERE n.v > 0 AND inspection.value() > 0 RETURN count(n)",
+		"MATCH (n:Item) WHERE n.v >= inspection.value() * 0 RETURN count(n)",
+	} {
+		calls = 0
+		require.EqualValues(t, 30, chainedVolatileCount(t, exec, query))
+		require.EqualValues(t, 30, calls)
+	}
+}

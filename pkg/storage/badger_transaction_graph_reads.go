@@ -783,6 +783,9 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	if visit == nil {
 		return ErrInvalidData
 	}
+	if opts.CandidateIDs != nil && !opts.scanDecodesFilter() {
+		return ErrNotImplemented
+	}
 	opts.IDsOnly = false // the transaction keeps the images that it hands out
 	if opts.QueryNodes && opts.Projection == nil && !opts.WithEmbeddings && opts.Label != "" && !opts.scanDecodesFilter() {
 		queryVisit := borrowQueryNodeScanVisitor(ctx, opts, visit)
@@ -868,6 +871,11 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 		return invokeVisit(node)
 	}
 
+	// Pending and locked records may supersede the pinned view. Let the
+	// caller use the transaction's point reader before delivering any row.
+	if opts.CandidateIDs != nil && (hasPending || tx.snapshotTx == nil || tx.entityLocks.latest != 0 || len(tx.entityLocks.endpoints) > 0) {
+		return ErrNotImplemented
+	}
 	var err error
 	if tx.engine != nil && tx.readsLiveWriteBehindLocked() {
 		// Write-behind reads are read-committed: the engine's latest
@@ -876,6 +884,10 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 		err = tx.engine.StreamNodesWithOptions(ctx, opts, emitCommitted)
 	} else if tx.snapshotTx != nil {
 		err = tx.withSnapshotViewLocked(func(txn *badger.Txn) error {
+			opts.filterDB = tx.badgerDB
+			if opts.CandidateIDs != nil {
+				return tx.engine.streamFilteredCandidates(ctx, tx.badgerDB, txn, opts, idCandidates(opts.CandidateIDs), nil, emitCommitted)
+			}
 			return tx.engine.streamNodesWithOptionsInTxn(ctx, txn, opts, nodeBodyCacheAdmit, emitCommitted)
 		})
 	} else {

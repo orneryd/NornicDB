@@ -1,6 +1,7 @@
 package cypher
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -102,6 +103,16 @@ func TestFineGrainedReadableIndexedLookupUsesSeek(t *testing.T) {
 		Access:     conditionalPolicy.ForRoles([]string{"reader"}),
 		DatabaseID: func(string) string { return "fgac-index-id" },
 	})
+	for _, ctx := range []context.Context{deniedCtx, conditionalCtx} {
+		for _, where := range []string{"p.name CONTAINS 'oun'", "p.name STARTS WITH 'F' AND p.secret IS NULL", "p.email > '' AND p.name =~ 'Fo.*'"} {
+			matches, err := exec.Execute(ctx, "MATCH (p:Person) WHERE "+where+" RETURN p.name, p.secret", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{"Found", nil}}, matches.Rows, where)
+		}
+		matches, err := exec.Execute(ctx, "MATCH (p:Person) WHERE p.secret CONTAINS 'private' RETURN count(p)", nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{int64(0)}}, matches.Rows)
+	}
 	conditional, err := exec.Execute(conditionalCtx, "PROFILE MATCH (p:Person {email: $e}) RETURN p.name", map[string]any{"e": "found@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{"Found"}}, conditional.Rows)

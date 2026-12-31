@@ -74,10 +74,22 @@ var (
 // themselves from QueryNodeSelectionOwner when they forward selections
 // without introducing another visibility decision.
 func SupportsQueryNodeSelection(engine Engine) bool {
+	return supportsNodeSelection(engine, false)
+}
+
+// SupportsFilteredSelection reports whether StreamNodesWithOptions honors
+// ordered candidate IDs through the complete native wrapper chain.
+func SupportsFilteredSelection(engine Engine) bool {
+	return supportsNodeSelection(engine, true)
+}
+
+func supportsNodeSelection(engine Engine, filtered bool) bool {
 	for {
 		switch e := engine.(type) {
 		case *BadgerEngine:
 			return true
+		case *MemoryEngine:
+			return filtered
 		case *NamespacedEngine:
 			engine = e.GetInnerEngine()
 		case *WALEngine:
@@ -326,6 +338,7 @@ func (tx *BadgerTransaction) ReadBufferedNodeProjection(ctx context.Context, ids
 
 // nodeSelectionRead is one ReadNodeSelection call.
 type nodeSelectionRead struct {
+	filtered   func(*badger.Txn) error
 	engine     *BadgerEngine
 	selection  NodeSelection
 	visibility readVisibility
@@ -455,6 +468,9 @@ func (r *nodeSelectionRead) capture(ctx context.Context, w *WriteBehindBuffer) {
 }
 
 func (r *nodeSelectionRead) run(ctx context.Context, txn *badger.Txn) error {
+	if r.filtered != nil {
+		return r.filtered(txn)
+	}
 	for position, state := range r.buffered {
 		if err := r.cancel.check(ctx); err != nil {
 			return err

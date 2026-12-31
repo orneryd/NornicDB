@@ -921,6 +921,9 @@ func (n *NamespacedEngine) StreamNodesWithOptions(ctx context.Context, opts Stre
 	}
 	physicalOpts := opts
 	physicalOpts.Prefix = n.scope + opts.Prefix
+	if opts.CandidateIDs != nil {
+		physicalOpts.CandidateIDs = qualifiedNodeIDs(n.scope, opts.CandidateIDs)
+	}
 	return n.inner.StreamNodesWithOptions(ctx, physicalOpts, func(node *Node) error {
 		return fn(n.toUserNode(node, nodeUserView{}))
 	})

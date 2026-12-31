@@ -53,7 +53,14 @@ type helperPool struct {
 // already. It never waits: a read that gets none goes on alone.
 func (p *helperPool) take(count, helping int) int {
 	wanted := int64(min(nodeSelectionWorkers-1-helping, count/nodeSelectionAlone))
-	if count <= nodeSelectionAlone || wanted <= 0 || p.busy.Load() >= p.limit() || p.pausing() {
+	if count <= nodeSelectionAlone {
+		return 0
+	}
+	return p.takeAvailable(wanted)
+}
+
+func (p *helperPool) takeAvailable(wanted int64) int {
+	if wanted <= 0 || p.busy.Load() >= p.limit() || p.pausing() {
 		return 0
 	}
 	for {
@@ -99,10 +106,11 @@ func collectionDue() bool {
 // transaction, a decoder and a point reader of its own.
 type nodeSelectionWorker struct {
 	*nodeSelectionRead
-	txn    *badger.Txn
-	scope  string
-	answer func(position int, node *Node) error
-	cancel bulkReadCancellation
+	txn        *badger.Txn
+	scope      string
+	answer     func(position int, node *Node) error
+	filterItem func(int, *badger.Item) error
+	cancel     bulkReadCancellation
 	// decoder keeps the property names of this read's snapshot.
 	decoder projectedNodeDecoder
 	point   badger.PointReader
@@ -345,7 +353,7 @@ func (w *nodeSelectionWorker) read(ctx context.Context, records []selectedNodeRe
 	// An item is used up before the next lookup, as one of the pass is.
 	for index, record := range records {
 		if err := w.cancel.check(ctx); err != nil {
-			return nil, err
+			return records[index:], err
 		}
 		w.key = writtenBodyKey(w.key[:0], prefixNode, string(w.ids[record.position]))
 		item, err := w.point.Get(w.txn, w.key)
@@ -353,10 +361,10 @@ func (w *nodeSelectionWorker) read(ctx context.Context, records []selectedNodeRe
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return records[index:], err
 		}
 		if err := w.deliver(ctx, record.position, item); err != nil {
-			return nil, err
+			return records[index:], err
 		}
 		if w.pauses(item) {
 			return records[index+1:], nil
@@ -378,7 +386,7 @@ func (w *nodeSelectionWorker) readRecords(ctx context.Context, records []selecte
 	delivered := false // the record the walk stands on, so that leaving it costs nothing
 	for len(records) > 0 && it.Valid() {
 		if err := w.cancel.check(ctx); err != nil {
-			return nil, false, err
+			return records, false, err
 		}
 		item := it.Item()
 		stored, wanted := item.Key()[1:], w.ids[records[0].position]
@@ -386,7 +394,7 @@ func (w *nodeSelectionWorker) readRecords(ctx context.Context, records []selecte
 		case string(stored) == string(wanted):
 			// The walk stays on this record: the ID can be selected again.
 			if err := w.deliver(ctx, records[0].position, item); err != nil {
-				return nil, false, err
+				return records, false, err
 			}
 			pauses := !delivered && w.pauses(item)
 			records, passed, spare, delivered = records[1:], 0, spare+nodeSelectionPassShare, true
@@ -418,6 +426,9 @@ func (w *nodeSelectionWorker) readRecords(ctx context.Context, records []selecte
 // deliver answers with what the selection asked of one stored record, unless the
 // visibility policy hides its node.
 func (w *nodeSelectionWorker) deliver(ctx context.Context, position int, item *badger.Item) error {
+	if w.filterItem != nil {
+		return w.filterItem(position, item)
+	}
 	filtered := w.visibility == visibleRead && w.engine.visibilityFiltered()
 	w.itemBytes = 0
 	if w.presence && !filtered {
