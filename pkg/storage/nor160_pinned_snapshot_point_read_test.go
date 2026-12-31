@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/orneryd/hbdb"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -320,7 +321,7 @@ func TestPinnedProjectedEndpointKeepsReadCutAndCountsCurrentLabels(t *testing.T)
 			name = "projected"
 		}
 		t.Run(name, func(t *testing.T) {
-			b, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: t.TempDir(), Projected: projected})
+			b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: t.TempDir(), Projected: projected}))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, b.Close()) })
 			ctx := t.Context()

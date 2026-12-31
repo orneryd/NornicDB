@@ -229,7 +229,7 @@ func TestStorageFixtureConstructorInventory(t *testing.T) {
 				censusStoreTypes = append(censusStoreTypes, types.NewPointer(object.Type()))
 			}
 		}
-		if raw, e := imp.Import("github.com/orneryd/hbdb"); e == nil {
+		if raw, e := imp.Import(hbdbImport); e == nil {
 			if object := raw.Scope().Lookup("DB"); object != nil {
 				censusStoreTypes = append(censusStoreTypes, types.NewPointer(object.Type()))
 			}
@@ -399,7 +399,7 @@ func TestStorageFixtureConstructorInventory(t *testing.T) {
 							fn, file string
 							c        allocationCall
 						}{key, relative, c})
-						if strings.HasPrefix(k, "github.com/dgraph-io/badger/") && (strings.HasSuffix(k, ".Open") || strings.HasSuffix(k, ".OpenManaged")) {
+						if k == hbdbImport+".Open" || k == hbdbImport+".OpenManaged" {
 							seeds[k] = true
 						}
 						if isTest {

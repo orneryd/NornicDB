@@ -12,6 +12,7 @@ import (
 	"testing"
 )
 
+const hbdbImport = "github.com/orneryd/hbdb"
 const storageImport = "github.com/orneryd/nornicdb/pkg/storage"
 const fixtureImport = "github.com/orneryd/nornicdb/internal/testfixture"
 
@@ -30,7 +31,7 @@ func constructorRegistrationGaps(set *token.FileSet, file *ast.File, localStorag
 			continue
 		}
 		name := filepath.Base(path)
-		if strings.HasPrefix(path, "github.com/dgraph-io/badger/") {
+		if path == hbdbImport {
 			name = "badger"
 		}
 		if spec.Name != nil {
