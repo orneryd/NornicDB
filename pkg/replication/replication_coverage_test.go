@@ -622,11 +622,12 @@ func TestMultiRegionReplicator_UncoveredWrapperMethods(t *testing.T) {
 
 	remote := &MockPeerConn{connected: true}
 	r.remoteConns["eu-west"] = remote
-	store := r.storage.(*MockStorage)
-	store.walPosition = 3
+	local.state = StateLeader
+	local.log = append(local.log, &RaftLogEntry{Index: 1, Command: &Command{Type: CmdCommitTransaction}})
+	local.lastApplied = 1
 	r.streamWALToRemoteRegions(context.Background())
 	assert.Equal(t, 1, remote.GetWALBatchCalls())
-	assert.Equal(t, uint64(3), r.walPosition)
+	assert.EqualValues(t, 1, r.remoteAck["eu-west"])
 
 	r.notifyRegionsOfFailover(context.Background())
 	time.Sleep(25 * time.Millisecond)

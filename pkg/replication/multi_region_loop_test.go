@@ -6,15 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
-
-// walPositionErrorStorage fails every WAL position lookup.
-type walPositionErrorStorage struct{ *MockStorage }
-
-func (walPositionErrorStorage) GetWALPosition() (uint64, error) {
-	return 0, errors.New("forced WAL position failure")
-}
 
 func newLoopMultiRegionReplicator(t *testing.T, leader bool) (*MultiRegionReplicator, *MockStorage, *MockPeerConn) {
 	t.Helper()
@@ -47,9 +41,9 @@ func TestMultiRegionReplicator_CrossRegionLoopStreamsWhileLeader(t *testing.T) {
 	t.Parallel()
 
 	r, store, remote := newLoopMultiRegionReplicator(t, true)
-	store.mu.Lock()
-	store.walPosition = 2
-	store.mu.Unlock()
+	_ = store
+	r.localRaft.log = append(r.localRaft.log, &RaftLogEntry{Index: 1, Command: &Command{Type: CmdCommitTransaction}})
+	r.localRaft.lastApplied = 1
 
 	loopDone := make(chan struct{})
 	go func() { defer close(loopDone); r.runCrossRegionReplication(context.Background()) }()
@@ -69,21 +63,62 @@ func TestMultiRegionReplicator_CrossRegionLoopStopsOnContext(t *testing.T) {
 	require.Zero(t, remote.GetWALBatchCalls())
 }
 
-// Nothing is streamed when the WAL has not advanced or its position can't be
-// read.
-func TestMultiRegionReplicator_StreamWALSkipsWithoutNewEntries(t *testing.T) {
-	t.Parallel()
-
-	r, store, remote := newLoopMultiRegionReplicator(t, true)
-	store.mu.Lock()
-	store.walPosition = 3
-	store.mu.Unlock()
-	r.walPosition = 3
-	r.streamWALToRemoteRegions(context.Background())
+// Pending local work is invisible to the regional sender. Entries imported
+// into this region are retired without creating a replication loop.
+func TestMultiRegionReplicator_StreamOnlyAppliedLocalEntries(t *testing.T) {
+	r, _, remote := newLoopMultiRegionReplicator(t, true)
+	r.localRaft.log = append(r.localRaft.log,
+		&RaftLogEntry{Index: 1, RegionalReplay: true, Command: &Command{RequestID: "imported"}},
+		&RaftLogEntry{Index: 2, Command: &Command{RequestID: "local"}},
+	)
+	r.localRaft.lastApplied = 1
+	r.streamWALToRemoteRegions(t.Context())
 	require.Zero(t, remote.GetWALBatchCalls())
+	require.EqualValues(t, 1, r.remoteAck["eu-west"])
 
-	r.storage = walPositionErrorStorage{store}
-	r.walPosition = 0
-	r.streamWALToRemoteRegions(context.Background())
-	require.Zero(t, remote.GetWALBatchCalls())
+	r.localRaft.lastApplied = 2
+	remote.walBatchErr = errors.New("send failed")
+	r.streamWALToRemoteRegions(t.Context())
+	require.EqualValues(t, 1, r.remoteAck["eu-west"])
+	remote.walBatchErr = nil
+	r.remoteConns["eu-west"] = remote
+	r.streamWALToRemoteRegions(t.Context())
+	require.EqualValues(t, 2, r.remoteAck["eu-west"])
+	require.Len(t, remote.lastWALBatch, 1)
+	require.Equal(t, "local", remote.lastWALBatch[0].Command.RequestID)
+}
+
+func TestMultiRegionRegistersLocalRaftRPCs(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Mode = ModeMultiRegion
+	cfg.NodeID = "regional-raft-rpc"
+	cfg.MultiRegion.LocalCluster.Bootstrap = true
+	cfg.MultiRegion.RegionID = "east"
+	store := NewMockStorage()
+	region, err := NewMultiRegionReplicator(cfg, store)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, region.Shutdown()) })
+
+	transport := NewClusterTransport(nil)
+	t.Cleanup(func() { require.NoError(t, transport.Close()) })
+	RegisterClusterHandlers(transport, region)
+	for _, request := range []ClusterMessageType{ClusterMsgVoteRequest, ClusterMsgAppendEntries, ClusterMsgForwardApply} {
+		require.NotNil(t, transport.handlers[request], "registration must reach local Raft for RPC %d", request)
+	}
+}
+
+func TestMultiRegionRejectsInvalidBatchBeforeApply(t *testing.T) {
+	region, _, _ := newLoopMultiRegionReplicator(t, true)
+	payload, err := storage.EncodeEntityTransaction(storage.EntityTransactionRequest{
+		Namespace: "test", LogicalID: "remote", Operations: []storage.Operation{{
+			Type: storage.OpCreateNode, Node: &storage.Node{ID: "test:remote"},
+		}},
+	})
+	require.NoError(t, err)
+	_, err = region.HandleWALBatch([]*WALEntry{
+		{Position: 1, Command: &Command{Type: CmdCommitTransaction, Data: payload}},
+		{Position: 2, Command: &Command{Type: CmdDeleteByPrefix}},
+	})
+	require.ErrorContains(t, err, "accepted entity transactions")
+	require.Len(t, region.localRaft.applyCh, 0)
 }

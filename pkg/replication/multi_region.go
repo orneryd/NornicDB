@@ -32,9 +32,9 @@ type MultiRegionReplicator struct {
 	work     lifecycle.WorkLifetime    // admission-free stop signal and outcomes of this replicator
 
 	// Cross-region replication
-	remoteConns     map[string]PeerConnection // regionID -> connection
-	remoteStreaming map[string]bool           // regionID -> actively streaming
-	walPosition     uint64                    // Last WAL position sent to remotes
+	remoteConns    map[string]PeerConnection // regionID -> connection
+	remoteDialNext map[string]int
+	remoteAck      map[string]uint64 // last accepted local Raft index by destination
 
 	// Transport for cross-region communication
 	transport Transport
@@ -61,11 +61,11 @@ func NewMultiRegionReplicator(config *Config, storage Storage) (*MultiRegionRepl
 	}
 
 	r := &MultiRegionReplicator{
-		config:          config,
-		storage:         storage,
-		localRaft:       localRaft,
-		remoteConns:     make(map[string]PeerConnection),
-		remoteStreaming: make(map[string]bool),
+		config:      config,
+		storage:     storage,
+		localRaft:   localRaft,
+		remoteConns: make(map[string]PeerConnection),
+		remoteAck:   make(map[string]uint64),
 	}
 
 	// First region listed is primary by default
@@ -136,6 +136,9 @@ func (r *MultiRegionReplicator) Start(ctx context.Context) (startErr error) {
 		}
 		r.transport = transport
 		r.localRaft.SetTransport(transport)
+		if ct, ok := transport.(*ClusterTransport); ok {
+			RegisterClusterHandlers(ct, r)
+		}
 	}
 
 	// Start local Raft cluster
@@ -152,134 +155,6 @@ func (r *MultiRegionReplicator) Start(ctx context.Context) (startErr error) {
 	r.started.Store(true)
 	r.config.logPrintf(ctx, slog.LevelInfo, "[MultiRegion %s] Started in region %s", r.config.NodeID, r.config.MultiRegion.RegionID)
 	return nil
-}
-
-// runCrossRegionReplication manages async WAL streaming to remote regions.
-func (r *MultiRegionReplicator) runCrossRegionReplication(ctx context.Context) {
-
-	// Connect to remote regions
-	r.connectToRemoteRegions(ctx)
-
-	// Start WAL streaming loop
-	ticker := time.NewTicker(100 * time.Millisecond) // Batch every 100ms for cross-region
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.work.Context().Done():
-			return
-		case <-ticker.C:
-			// Only stream if we're the local Raft leader
-			if r.localRaft.IsLeader() {
-				r.streamWALToRemoteRegions(ctx)
-			}
-		}
-	}
-}
-
-// connectToRemoteRegions establishes connections to remote region coordinators.
-func (r *MultiRegionReplicator) connectToRemoteRegions(ctx context.Context) {
-	r.mu.RLock()
-	transport := r.transport
-	r.mu.RUnlock()
-
-	if transport == nil {
-		r.config.logPrintf(ctx, slog.LevelWarn, "[MultiRegion %s] No transport configured for cross-region replication", r.config.NodeID)
-		return
-	}
-
-	for _, remote := range r.config.MultiRegion.RemoteRegions {
-		if len(remote.Addrs) == 0 {
-			continue
-		}
-
-		// Try to connect to first available address
-		for _, addr := range remote.Addrs {
-			conn, err := transport.Connect(ctx, addr)
-			if err != nil {
-				r.config.logPrintf(ctx, slog.LevelWarn, "[MultiRegion %s] Failed to connect to region %s at %s: %v",
-					r.config.NodeID, remote.RegionID, addr, err)
-				continue
-			}
-
-			r.mu.Lock()
-			r.remoteConns[remote.RegionID] = conn
-			r.remoteStreaming[remote.RegionID] = true
-			r.mu.Unlock()
-			r.config.logPrintf(ctx, slog.LevelInfo, "[MultiRegion %s] Connected to remote region %s at %s",
-				r.config.NodeID, remote.RegionID, addr)
-			break
-		}
-	}
-}
-
-// streamWALToRemoteRegions streams WAL entries to all connected remote regions.
-func (r *MultiRegionReplicator) streamWALToRemoteRegions(ctx context.Context) {
-	r.mu.RLock()
-	conns := make(map[string]PeerConnection, len(r.remoteConns))
-	for k, v := range r.remoteConns {
-		conns[k] = v
-	}
-	walPos := r.walPosition
-	r.mu.RUnlock()
-
-	if len(conns) == 0 {
-		return
-	}
-
-	// Get pending WAL entries from local storage
-	currentPos, err := r.storage.GetWALPosition()
-	if err != nil || currentPos <= walPos {
-		return
-	}
-
-	// Create WAL entries to send
-	entries := make([]*WALEntry, 0, currentPos-walPos)
-	for pos := walPos + 1; pos <= currentPos; pos++ {
-		entries = append(entries, &WALEntry{
-			Position:  pos,
-			Timestamp: time.Now().UnixNano(),
-			// Data would come from actual WAL storage
-		})
-	}
-
-	if len(entries) == 0 {
-		return
-	}
-
-	// Send to each remote region asynchronously
-	var wg sync.WaitGroup
-	for regionID, conn := range conns {
-		if !conn.IsConnected() {
-			continue
-		}
-
-		wg.Add(1)
-		go func(rid string, c PeerConnection) {
-			defer wg.Done()
-
-			sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second) // Longer timeout for cross-region
-			defer cancel()
-
-			resp, err := c.SendWALBatch(sendCtx, entries)
-			if err != nil {
-				r.config.logPrintf(ctx, slog.LevelError, "[MultiRegion %s] Failed to stream WAL to region %s: %v",
-					r.config.NodeID, rid, err)
-				return
-			}
-
-			r.config.logPrintf(ctx, slog.LevelInfo, "[MultiRegion %s] Streamed %d WAL entries to region %s (acked: %d)",
-				r.config.NodeID, len(entries), rid, resp.AckedPosition)
-		}(regionID, conn)
-	}
-	wg.Wait()
-
-	// Update WAL position
-	r.mu.Lock()
-	r.walPosition = currentPos
-	r.mu.Unlock()
 }
 
 // Apply applies a command through the local Raft cluster.

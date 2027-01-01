@@ -104,10 +104,17 @@ func RegisterClusterHandlers(t *ClusterTransport, r Replicator) {
 		})
 	}
 
+	// Multi-region owns regional delivery. Its local Raft instance owns
+	// election, append and client forwarding RPCs.
+	raftOwner := r
+	if region, ok := r.(*MultiRegionReplicator); ok {
+		raftOwner = region.localRaft
+	}
+
 	type raftVoteHandler interface {
 		HandleRaftVote(req *RaftVoteRequest) (*RaftVoteResponse, error)
 	}
-	if h, ok := r.(raftVoteHandler); ok {
+	if h, ok := raftOwner.(raftVoteHandler); ok {
 		t.RegisterHandler(ClusterMsgVoteRequest, func(ctx context.Context, nodeID string, msg *ClusterMessage) (*ClusterMessage, error) {
 			_ = ctx
 			_ = nodeID
@@ -130,7 +137,7 @@ func RegisterClusterHandlers(t *ClusterTransport, r Replicator) {
 	type raftAppendHandler interface {
 		HandleRaftAppendEntries(req *RaftAppendEntriesRequest) (*RaftAppendEntriesResponse, error)
 	}
-	if h, ok := r.(raftAppendHandler); ok {
+	if h, ok := raftOwner.(raftAppendHandler); ok {
 		t.RegisterHandler(ClusterMsgAppendEntries, func(ctx context.Context, nodeID string, msg *ClusterMessage) (*ClusterMessage, error) {
 			_ = ctx
 			_ = nodeID
@@ -154,7 +161,7 @@ func RegisterClusterHandlers(t *ClusterTransport, r Replicator) {
 	type forwardApplyHandler interface {
 		HandleForwardApply(ctx context.Context, cmd *Command, timeout time.Duration) error
 	}
-	if h, ok := r.(forwardApplyHandler); ok {
+	if h, ok := raftOwner.(forwardApplyHandler); ok {
 		t.RegisterHandler(ClusterMsgForwardApply, func(ctx context.Context, nodeID string, msg *ClusterMessage) (*ClusterMessage, error) {
 			_ = nodeID
 			var request forwardApplyRequest

@@ -46,9 +46,10 @@ const CurrentCodecVersion uint32 = 1
 
 // RaftLogEntry represents an entry in the Raft log.
 type RaftLogEntry struct {
-	Index   uint64   `json:"index"`
-	Term    uint64   `json:"term"`
-	Command *Command `json:"command"`
+	Index          uint64   `json:"index"`
+	Term           uint64   `json:"term"`
+	Command        *Command `json:"command"`
+	RegionalReplay bool     `json:"regional_replay,omitempty"`
 }
 
 // VoteRequest is sent by candidates to request votes.
@@ -210,11 +211,12 @@ func (r *RaftReplicator) peerCount() int {
 
 // applyFuture represents a pending apply operation.
 type applyFuture struct {
-	cmd      *Command
-	index    uint64
-	term     uint64
-	errCh    chan error
-	accepted *raftAcceptedOutcome
+	cmd            *Command
+	index          uint64
+	term           uint64
+	errCh          chan error
+	accepted       *raftAcceptedOutcome
+	regionalReplay bool
 }
 
 // rpcRequest represents an incoming RPC request.
@@ -943,7 +945,7 @@ func (r *RaftReplicator) processApply(ctx context.Context, future *applyFuture, 
 	// Retain the role/term lease through append and future registration.
 	// Shutdown and leadership changes cannot pass a half-transferred command.
 	r.logMu.Lock()
-	entry := &RaftLogEntry{Index: r.log[len(r.log)-1].Index + 1, Term: term, Command: future.cmd}
+	entry := &RaftLogEntry{Index: r.log[len(r.log)-1].Index + 1, Term: term, Command: future.cmd, RegionalReplay: future.regionalReplay}
 	r.log = append(r.log, entry)
 	future.index, future.term = entry.Index, term
 	r.futuresMu.Lock()
