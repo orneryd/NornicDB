@@ -240,10 +240,9 @@ func kvHas(w kvWriter, key []byte) (bool, error) {
 // edgeTypeCountWriteMu across the follow-up transaction.
 //
 // The engine's write barrier is taken earlier, at the start of Commit
-// (commitReleaseWrite). An ordinary commit takes the count locks just before
-// its Badger commit; a large commit before its first batch, ahead of the
-// exclusive commit gate (lock order: write barrier, count locks, commit
-// gate). Idempotent.
+// (commitReleaseWrite). A commit takes the count locks just before its Badger
+// commit, a large one before its last batch (lock order: write barrier, turn of
+// large commits, count locks, commit gate). Idempotent.
 func (tx *BadgerTransaction) acquireCommitPublicationLocked(ctx context.Context) error {
 	if tx.commitCountsHeld {
 		return nil

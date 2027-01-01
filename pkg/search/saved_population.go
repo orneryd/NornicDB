@@ -294,11 +294,25 @@ func (s *Service) nodeIndexedAsStoredLocked(node *storage.Node) bool {
 	if indexed && (!slices.Equal(savedLabels, labels) || savedTyped != typed || savedType != nodeType) {
 		return false
 	}
-	if !s.nodeVectorStateUnchangedLocked(node) {
+	if s.vectorEnabled.Load() && !s.nodeVectorStateUnchangedLocked(node) {
 		return false
 	}
+	if !s.bm25Enabled.Load() {
+		return true
+	}
 	text, found := s.nodeTextStateLocked(node)
-	return text.unchanged || !found && text.size == 0
+	if found || text.size == 0 {
+		return text.unchanged || !found
+	}
+	// BM25 only stores a document if the analyzer emitted a token. A
+	// punctuation-only value still has bytes, but its absence is exact.
+	text.prepare(s, id)
+	for _, part := range text.parts {
+		if len(part.words) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // loadSavedGraph reads the saved graph and completes it for the loaded vectors.

@@ -487,7 +487,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// posting counts can prove a zero/single candidate seek before reading it.
 	eagerInlineStart := false
 	if len(seedNodes) == 0 && !endBound && whereClause == "" && !matches.IsChained && len(matches.StartNode.properties) > 0 {
-		seek, planned, err := e.planPatternPropertySeek(ctx, matches.StartNode, e.getStorage(ctx))
+		seek, planned, err := e.planPatternPropertySeek(ctx, matches.StartNode, e.getStorage(ctx), nil)
 		if err != nil {
 			return nil, err
 		}

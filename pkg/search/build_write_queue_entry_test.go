@@ -272,11 +272,10 @@ func (e *nodeReadParkEngine) IterateNodes(fn func(*storage.Node) bool) error {
 }
 
 func (e *nodeReadParkEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.MemoryEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeNodes: func() error { e.park(); return nil }}, nil
+	return openHookedReadSnapshot(ctx, e.MemoryEngine, func() error {
+		e.park()
+		return nil
+	}, nil)
 }
 
 // TestBuildBaselineIsOneStoragePoint: the build reads its nodes and its

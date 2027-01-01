@@ -612,6 +612,7 @@ func (idx *CompositeIndex) resetForReading() {
 	idx.sortedNonNilKeys = nil
 	idx.keysDirty = true
 	idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil // a running build holds old keys
+	idx.releaseCompositeOrderLocked()
 	idx.orderedRevision++
 	idx.fullIndex = make(map[string][]NodeID)
 	idx.prefixIndex = make(map[string][]NodeID)

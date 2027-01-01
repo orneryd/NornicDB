@@ -188,9 +188,9 @@ func largeCommitWithLateName(t *testing.T, engine *BadgerEngine) *BadgerTransact
 	return tx
 }
 
-// A large commit that fails at any of its batches — the property-name
-// tokens ahead of the first batch, a later batch, or the last batch, which
-// deletes the intent — leaves nothing behind, and the same commit succeeds
+// A large commit that fails at any of its batches — the first, a later one, or
+// the last, which deletes the intent — leaves nothing behind but the names of its
+// new properties, which it made durable before, and the same commit succeeds
 // afterwards.
 func TestLargeCommit_FailureAtAnyBatchRollsBack(t *testing.T) {
 	probe := openLargeCommitTestEngine(t, t.TempDir())
@@ -212,9 +212,6 @@ func TestLargeCommit_FailureAtAnyBatchRollsBack(t *testing.T) {
 		err := largeCommitWithLateName(t, engine).Commit()
 		restore()
 		require.ErrorIs(t, err, injected, "batch %d of %d", failAt, total)
-		if failAt == 1 {
-			require.ErrorIs(t, err, errPersistingTokens, "the first batch writes the statement's new property names")
-		}
 		require.Zero(t, countBigNodes(t, engine))
 		_, err = engine.GetNode(t.Context(), "test:late")
 		require.ErrorIs(t, err, ErrNotFound)
@@ -287,7 +284,7 @@ func TestManagedBadger_OpenFailsWhenRecoveryCannotWrite(t *testing.T) {
 		t.Skip("Badger read-only mode is unsupported on Windows")
 	}
 	m, opts := managedStoreWithValue(t)
-	lc, err := m.beginLargeCommitContext(context.Background())
+	lc, err := m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.NoError(t, err)
 	batch := lc.openBatch()
 	require.NoError(t, batch.Set([]byte("k"), []byte("x")))
@@ -318,7 +315,7 @@ func TestManagedBadger_LargeCommitCannotStartOnReadOnlyStore(t *testing.T) {
 	m, err := fixtureowner.OwnResult[*managedBadgerDB](t, nil)(openManagedBadger(opts.WithReadOnly(true)))
 	require.NoError(t, err)
 	defer m.Close()
-	_, err = m.beginLargeCommitContext(context.Background())
+	_, err = m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.ErrorContains(t, err, "rolling back")
 	require.Error(t, m.oracle.failure())
 	require.NoError(t, m.View(func(txn *badger.Txn) error {

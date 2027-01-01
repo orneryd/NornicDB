@@ -228,6 +228,7 @@ func (cw *commitWriter) discard() {
 		cw.positionalCountsHeld = false
 		cw.engine.edgeTypeCountWriteMu.Unlock()
 	}
+	cw.releaseLargeTurn()
 	cw.engine.pendingEmbeddingAdds.Delete(cw.txn)
 	cw.batchWriter.discard()
 }

@@ -95,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Other saves go on while a large one is written (N152-1104).** A transaction too large for
+  one write batch of the store (more than about 50,000 stored entries or 4.8 MiB), such as the
+  vectors of a long text or the deletion of many nodes, held up every other save until it was
+  done, a login too. Other saves are now written and visible meanwhile. The large one still
+  becomes visible all at once, after them. Saves of the same nodes and relationships still wait
+  for it, and so does a second large transaction. The stored format is unchanged.
 - **Kept versions outlive a kill and a restore (N152-1239).** With version history on, the first
   start after the server was killed, and every restore of a backup, set everything that had been
   changed back to an older version. `db.temporal.asOf` then returned no rows for the earlier
