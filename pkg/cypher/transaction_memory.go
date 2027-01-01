@@ -12,6 +12,7 @@ import (
 	"weak"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // Transaction memory limits (#1343), with Neo4j's settings and errors:
@@ -775,6 +776,26 @@ func (s *memoryScope) addCharged(n, allocation int64) (int64, error) {
 // give returns n bytes an account took and didn't spend.
 func (s *memoryScope) give(n int64) {
 	s.tracker.used.Add(-n)
+}
+
+// withReadMemory lets storage reads charge the statement of ctx what they keep for
+// themselves (storage.WithReadMemory).
+func withReadMemory(ctx context.Context) context.Context {
+	scope := memoryScopeFromContext(ctx)
+	if scope == nil {
+		return ctx
+	}
+	return storage.WithReadMemory(ctx, func(bytes int64) error {
+		if bytes < 0 {
+			scope.give(-bytes)
+			return nil
+		}
+		taken, err := scope.addCharged(bytes, bytes)
+		if err != nil {
+			scope.give(taken) // the read ends and keeps nothing
+		}
+		return err
+	})
 }
 
 // growRows adds the estimated size of rows (rowEstimator).

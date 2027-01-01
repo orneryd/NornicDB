@@ -586,6 +586,9 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 		// Its held-read capability must not open an ordinary commit read.
 		mode = purgePrefixVersions
 	}
+	if !wholeNamespace {
+		b.prefixDrops.partial.Store(true)
+	}
 	if err := b.db.DropPrefix(context.Background(), prefixDropOptions{mode: mode, deletedEdgePrefix: prefix}, dropPrefixes...); err != nil {
 		return 0, 0, nil, localizedError(localization.StorageClientDropPrefixFailed(prefixNode, err), err)
 	}

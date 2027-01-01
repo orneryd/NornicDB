@@ -157,16 +157,19 @@ func relationshipConstraintValueKey(ctx context.Context, value interface{}, incl
 	if !ok || err != nil {
 		return nil, false, err
 	}
+	return key, relationshipConstraintKey(key, includeComposite), nil
+}
+
+func relationshipConstraintKey(key interface{}, includeComposite bool) bool {
 	switch v := key.(type) {
 	case float64:
-		return key, v == v, nil // NaN is not an equality/map key.
+		return v == v // NaN is not an equality/map key.
 	case int64, uint64, string, bool:
-		return key, true, nil
+		return true
 	case compositeIndexKey, temporalIndexKey, durationIndexKey:
-		return key, includeComposite, nil
-	default:
-		return nil, false, nil
+		return includeComposite
 	}
+	return false
 }
 
 func (idx *relationshipUniqueIndex) prepareEdgeKeys(ctx context.Context, edge *Edge, keys *preparedCompositeNodeKeys) error {
@@ -175,10 +178,11 @@ func (idx *relationshipUniqueIndex) prepareEdgeKeys(ctx context.Context, edge *E
 	}
 	if len(idx.properties) == 1 {
 		var err error
-		keys.value, keys.hasValue, err = relationshipConstraintValueKey(ctx, edge.Properties[idx.properties[0]], false)
+		keys.value, keys.hasValue, err = keyToFile(ctx, edge.Properties[idx.properties[0]])
 		if err != nil {
 			return err
 		}
+		keys.hasValue = keys.hasValue && relationshipConstraintKey(keys.value.key, false)
 		return ctx.Err()
 	}
 	values := make([]interface{}, len(idx.properties))

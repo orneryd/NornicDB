@@ -352,18 +352,23 @@ func RowIdentities(ctx context.Context, database string, rows []FulltextRow) ([]
 // RowNodes materializes the nodes of rows, in their order, as Entity does, but
 // together and with only properties. The nodes belong to the caller.
 func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, properties []string) ([]*storage.Node, error) {
-	return d.rowNodes(ctx, rows, append([]string{}, properties...), false)
+	return d.rowNodes(ctx, rows, storage.NodeSelection{Properties: append([]string{}, properties...)}, false)
+}
+
+// RowValues is RowNodes for a caller that uses no more than the ID and the values: labels
+// and timestamps can be missing.
+func (d FulltextDocuments) RowValues(ctx context.Context, rows []FulltextRow, properties []string) ([]*storage.Node, error) {
+	return d.rowNodes(ctx, rows, storage.NodeSelection{Properties: append([]string{}, properties...), ValuesOnly: true}, false)
 }
 
 // RowWholeNodes is RowNodes with all properties, and with the vectors unless
 // metadata says that the caller does without.
 func (d FulltextDocuments) RowWholeNodes(ctx context.Context, rows []FulltextRow, metadata bool) ([]*storage.Node, error) {
-	return d.rowNodes(ctx, rows, nil, metadata)
+	return d.rowNodes(ctx, rows, storage.NodeSelection{}, metadata)
 }
 
-func (d FulltextDocuments) rowNodes(ctx context.Context, rows []FulltextRow, properties []string, metadata bool) ([]*storage.Node, error) {
-	nodes := make([]*storage.Node, len(rows))
-	selection := storage.NodeSelection{Properties: properties}
+func (d FulltextDocuments) rowNodes(ctx context.Context, rows []FulltextRow, selection storage.NodeSelection, metadata bool) ([]*storage.Node, error) {
+	nodes, properties := make([]*storage.Node, len(rows)), selection.Properties
 	var positions []int
 	for index, row := range rows {
 		if err := hitCancellation(ctx, index); err != nil {

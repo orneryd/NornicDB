@@ -57,6 +57,7 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 		if staged := view.compositeIndexes[name]; staged != nil && reflect.DeepEqual(index.Properties, staged.Properties) {
 			staged.mu.RLock()
 			index.values = cloneSchemaIndexValues(staged.values)
+			index.fractions = staged.fractions
 			index.keysDirty = true
 			index.orderedRevision++
 			index.unfilled.Store(staged.unfilled.Load())

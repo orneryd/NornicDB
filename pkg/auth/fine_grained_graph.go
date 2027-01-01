@@ -505,6 +505,7 @@ func (g *fineGrainedGraph) ReadNodeSelection(ctx context.Context, selection stor
 		properties = []string{}
 	}
 	selection.Presence, selection.Properties = false, g.request.Access.nodeScanProjection(properties)
+	selection.ValuesOnly = false // the decision needs the labels
 	if slices.Contains(properties, "has_embedding") {
 		// Whether the embedding state may be read depends on every property.
 		selection.Properties = nil

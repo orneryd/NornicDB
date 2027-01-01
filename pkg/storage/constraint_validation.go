@@ -229,6 +229,8 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 		idx := uc.index
 		stagedIndex := staged[nodePropertyKey{label: uc.Label, property: uc.Property}].index
 		idx.values, idx.sharedValues = stagedIndex.values, stagedIndex.sharedValues
+		idx.fractions = stagedIndex.fractions
+		schema.putInByHandLocked(idx)
 		idx.incompleteValues = nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true

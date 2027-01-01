@@ -124,6 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wrote such a value, for example a count, or when one `MERGE` had two `ON CREATE SET` or two
   `ON MATCH SET`, or created a path whose properties read a variable of the same path. Each
   clause keeps the check of what it has read.
+- **A word search with very many hits takes their values from indexes (N152-1068).** A search
+  that returns, groups or filters by short properties read the whole record of every hit. If each
+  property that it uses has an index of its own, the values now come from these indexes: 100,000
+  hits with records of 3 KB took 1.9 to 5.3 s and take 0.7 to 2.3 s. Nothing stored changes.
 - **Texts that wait for their embedding start no walk over all nodes any more (N152-1402).** While
   the queue looked for its next text it could meet one that waited for its next attempt or was in
   work. It then read every node of the store with all its vectors, and held its lock for that

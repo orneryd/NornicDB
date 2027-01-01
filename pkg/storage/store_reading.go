@@ -352,7 +352,7 @@ type chunkPostings struct {
 // indexPostingKeys is the value of an index of one property, or the prepared keys of one
 // of several.
 type indexPostingKeys struct {
-	value     any
+	value     filingKey
 	composite *preparedCompositeNodeKeys
 }
 
@@ -396,7 +396,8 @@ func (c *indexChunk) add(index int, id NodeID, keys *preparedCompositeNodeKeys) 
 	p := &c.postings[index]
 	switch {
 	case keys.hasValue:
-		value, size := ownedValue(keys.value)
+		value, size := keys.value, int64(0)
+		value.key, size = ownedValue(value.key)
 		p.keys = append(p.keys, indexPostingKeys{value: value})
 		c.texts += size
 	case keys.prefixCount > 0:
@@ -570,7 +571,7 @@ func (r *storeReading) fileNodes(indexes *nodeIndexReading, chunk indexChunk) er
 		for n, id := range postings.ids {
 			key := &postings.keys[n]
 			if constraint != nil && !indexes.shared[i] {
-				if holder, held := otherHolder(idx, key.value, id); held {
+				if holder, held := otherHolder(idx, key.value.key, id); held {
 					// Both nodes and the constraint were accepted when they were written, so
 					// they do not keep the store closed. Both are filed as holders of the
 					// value below: any other write of it is refused until none is left.
@@ -588,9 +589,8 @@ func (r *storeReading) fileNodes(indexes *nodeIndexReading, chunk indexChunk) er
 
 // otherHolder is another node that has the value, as a uniqueness rule compares it.
 func otherHolder(idx *CompositeIndex, value any, id NodeID) (NodeID, bool) {
-	switch value.(type) {
-	case nanIndexKey, nonNilUnorderedIndexKey:
-		return "", false // equal to nothing
+	if equalToNothing(value) {
+		return "", false
 	}
 	for _, holder := range idx.values[value] {
 		if holder != id {

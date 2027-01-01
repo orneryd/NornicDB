@@ -68,6 +68,7 @@ func moveUniqueIndexPopulation(source, target *PropertyIndex) {
 	source.mu.Lock()
 	defer source.mu.Unlock()
 	target.values, source.values = source.values, nil
+	target.fractions, target.besideCommits = source.fractions, source.besideCommits
 	target.sharedValues, source.sharedValues = source.sharedValues, nil
 	target.incompleteValues, source.incompleteValues = source.incompleteValues, nil
 	source.sortedNonNilKeys = nil

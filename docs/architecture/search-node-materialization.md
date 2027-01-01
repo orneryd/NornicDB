@@ -173,3 +173,34 @@ This preserves property suppression: the result carries the selected visible
 property map, and later normal-query reads still use the canonical visibility
 owner with the original timestamps. It does not bypass decay checks or fetch a
 newer node after ranking.
+
+## Values from indexes
+
+A statement can use no more of its hits than some properties: no labels, no whole node. The search then
+says so (`search.HitNodeValues`, `storage.NodeSelection.ValuesOnly`), and the one read of many nodes may
+take these properties from the equality indexes on them instead of the stored records:
+
+```cypher
+CREATE INDEX passage_id FOR (n:Passage) ON (n.id);
+CREATE INDEX passage_item FOR (n:Passage) ON (n.item);
+
+CALL db.retrieve({query: $w, types: ['Passage'], limit: 1000000, minRRFScore: 0, matches: false})
+YIELD node, score
+RETURN node.id, node.item, score
+```
+
+- Every property that is used needs an index of its own, or a `UNIQUE` rule on it alone. With one that
+  has none, all records are read.
+- It starts at 1,024 hits whose properties are not in the cache. The indexes are walked as long as that
+  costs less than the records it saves. An index that helps nothing costs the read about a tenth, and
+  one that lists fractions alone up to 14 %.
+- An index answers for texts, `true` and `false`, and integers up to 2^53. Once a number with a fraction
+  part or a float such as `1.0` was stored in the property, it answers for no number until the next start,
+  because `1` and `1.0` share an entry. Dates, lists, points and all other values come from the records, and
+  so does a hit without the property.
+- The values are those of the moment at which the search looks. Nodes that were changed since, or whose
+  change has not reached the indexes yet, are read from their records.
+- For Go programs: an index into which a program has put entries itself, on the live schema, answers for
+  nothing until it is created anew or the server starts again. `RefreshUniqueConstraintValuesForEngine`, the
+  `Backfill` functions, `PropertyIndexInsert` and `ApplyUniqueValue` do that.
+- With decay, hidden nodes or fine-grained rights every record is read, because its labels decide.
