@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"sync"
@@ -598,15 +599,11 @@ func (d *idDictionary) edgePendingWriter(id EdgeID) (*txnCounterState, bool) {
 // nextNode/nextEdge atomics are authoritative for the engine's lifetime;
 // a crash between commit and persistence loses at most the unflushed
 // window of allocated numIDs, reconciled at next engine open.
-func (d *idDictionary) persistCounters(db badgerKV, nodeMax, edgeMax uint64) {
+func (d *idDictionary) persistCounters(ctx context.Context, db badgerKV, nodeMax, edgeMax uint64) {
 	if db == nil || (nodeMax == 0 && edgeMax == 0) {
 		return
 	}
-	update := db.Update
-	if managed, ok := db.(*managedBadgerDB); ok {
-		update = managed.updateMetadata
-	}
-	_ = update(func(txn *badger.Txn) error {
+	write := func(txn *badger.Txn) error {
 		if nodeMax > 0 {
 			var buf [8]byte
 			binary.BigEndian.PutUint64(buf[:], nodeMax)
@@ -622,7 +619,17 @@ func (d *idDictionary) persistCounters(db badgerKV, nodeMax, edgeMax uint64) {
 			}
 		}
 		return nil
-	})
+	}
+	if managed, ok := db.(*managedBadgerDB); ok {
+		// The IDs are already durable. Keep their metadata tail independent
+		// of the request while retaining the caller's observation context.
+		if ctx.Done() != nil {
+			ctx = context.WithoutCancel(ctx)
+		}
+		_ = managed.updateCounters(ctx, write)
+		return
+	}
+	_ = db.Update(write)
 }
 
 // moveTxnCounters re-stages from's counter high-water marks against to, a

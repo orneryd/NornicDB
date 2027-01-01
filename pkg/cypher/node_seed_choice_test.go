@@ -607,7 +607,7 @@ func TestNodeSeedChoiceTransactionEstimate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, used)
 	require.GreaterOrEqual(t, estimate, int64(plan.ids.len()), "the estimate is an upper bound of the transaction's lookup")
-	inline, ok, err := txe.planPatternPropertySeek(ctx, np, wrapper)
+	inline, ok, err := txe.planPatternPropertySeek(ctx, np, wrapper, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	var seeks nodeIndexSeekSet
@@ -975,6 +975,8 @@ func TestNodeSeedChoiceCompositeInTransactionRows(t *testing.T) {
 	}{
 		{"MATCH (n:R1771TxComposite {kind: 'k', shard: 1}) RETURN n.id ORDER BY n.id", []string{"1", "101", "107", "109", "111", "113", "115", "117", "119", "2", "5"}},
 		{"MATCH (n:R1771TxComposite {kind: 'k', shard: 0}) RETURN n.id ORDER BY n.id", []string{"102", "103", "104", "106", "108", "110", "112", "114", "116", "118", "120", "4", "6"}},
+		{"MATCH (n:R1771TxComposite) WHERE n.kind = 'k' AND n.shard = 1 RETURN n.id ORDER BY n.id", []string{"1", "101", "107", "109", "111", "113", "115", "117", "119", "2", "5"}},
+		{"MATCH (n:R1771TxComposite {kind: 'k'}) WHERE n.shard = 0 RETURN n.id ORDER BY n.id", []string{"102", "103", "104", "106", "108", "110", "112", "114", "116", "118", "120", "4", "6"}},
 		{"MATCH (n:R1771TxComposite {kind: 'k'}) RETURN count(n)", []string{"24"}},
 		{"MATCH (n:R1771TxComposite {kind: 'k', shard: 1}) WHERE n.id = 113 RETURN n.id", []string{"113"}},
 		{"MATCH (n:R1771TxComposite {kind: 'k', shard: 0}) WHERE n.id = 105 RETURN n.id", []string{}},
@@ -1014,6 +1016,9 @@ func TestNodeSeedChoiceCompositeEstimateSeesAcknowledgedWrites(t *testing.T) {
 		require.NoError(t, engine.FlushWriteBehind(ctx))
 		_, err = exec.Execute(ctx, "UNWIND range(1, $n) AS i CREATE (:R1771Acked {id: i, kind: 'hot', shard: 0})", map[string]interface{}{"n": int64(pending)})
 		require.NoError(t, err)
+		pendingRows, err := exec.Execute(ctx, "MATCH (n:R1771Acked) WHERE n.kind = 'hot' AND n.shard = 0 RETURN count(n)", nil)
+		require.NoError(t, err)
+		require.Equal(t, []string{fmt.Sprint(pending)}, seedRowKeys(pendingRows.Rows))
 		statements := []string{
 			"MATCH (n:R1771Acked {kind: $k, shard: $s}) WHERE n.id = $id RETURN n.id",
 			"MERGE (n:R1771Acked {kind: $k, shard: $s, id: $id}) RETURN n.id",

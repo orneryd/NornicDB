@@ -26,13 +26,22 @@ type fieldRow struct {
 	readers []string
 }
 
-// ownedFieldClasses are the classes of fields that hold entity counts, quota
-// usage, suppression state or runtime publication order: only their owners change them.
-var ownedFieldClasses = map[string]bool{"entity-count": true, "derived-count": true, "quota": true, "suppression": true, "publication-order": true}
+const postingPositionClass = "derived posting positions"
+
+// Only the declared owners may change these fields.
+var ownedFieldClasses = map[string]bool{
+	"entity-count": true, "derived-count": true, "quota": true, "suppression": true,
+	"publication-order": true, postingPositionClass: true,
+}
 
 // Author: declared-list-owners lane (Claude), 2026-10-30: one row per
 // ownership group that several fields share.
 var (
+	// Posting maintenance is private to CompositeIndex under its mu. The
+	// ordered ID slices remain authoritative. Both key forms append ordinals;
+	// only removal and rebuild change the deletion bitmap and prefix counts.
+	postingDeletionOwners = []string{"pkg/storage.postingPositions.remove", "pkg/storage.postingPositions.rebuild"}
+	postingOrdinalOwners  = append([]string{"pkg/storage.filePosting[interface{}]", "pkg/storage.filePosting[string]"}, postingDeletionOwners...)
 	// Exact empty-range indexes share one transaction-local publication owner.
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
 	// A transaction indexes its pending creates in operation order under tx.mu.
@@ -84,6 +93,19 @@ var fieldClasses = map[string]fieldRow{
 		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
 		"pkg/storage.CompositeIndex.resetForReading", "pkg/storage.BadgerTransaction.StageSchemaChanges",
 	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
+	// These in-memory offsets are rebuilt from the value, full-key and
+	// prefix postings. They carry neither entity counts nor publication cuts.
+	"pkg/storage.postingPositions.slots": {class: postingPositionClass, owners: postingOrdinalOwners, readers: []string{
+		"pkg/storage.postingPositions.home", "pkg/storage.postingPositions.find",
+		"pkg/storage.unfilePosting[interface{}]", "pkg/storage.unfilePosting[string]",
+	}},
+	"pkg/storage.postingPositions.lastOrdinal": {class: postingPositionClass, owners: postingOrdinalOwners},
+	"pkg/storage.postingPositions.deletedWords": {class: postingPositionClass, owners: postingDeletionOwners, readers: []string{
+		"pkg/storage.postingPositions.find", "pkg/storage.postingPositions.indexAfterDeletion",
+	}},
+	"pkg/storage.postingPositions.deletedTree": {class: postingPositionClass, owners: postingDeletionOwners, readers: []string{
+		"pkg/storage.postingPositions.indexAfterDeletion",
+	}},
 	// How many keys wait beside an ordered index's sorted list to be merged
 	// into it; it sizes that index's own reads and counts no entities.
 	"pkg/storage.sortedKeyPieces.count": {class: "ordered index noted keys"},

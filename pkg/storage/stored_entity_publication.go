@@ -460,8 +460,11 @@ func (b *BadgerEngine) InitializeStoredEntityObserver(namespace string, initiali
 			return err
 		}
 	}
-	b.db.commitGate.Lock()
-	defer b.db.commitGate.Unlock()
+	unlock, err := b.db.lockStore(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	b.db.oracle.stage.apply(0)
 	var observer, countObserver StoredEntityObserver
 	err = b.withView(func(txn *badger.Txn) error {

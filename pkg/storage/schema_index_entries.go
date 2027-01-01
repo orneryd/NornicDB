@@ -51,6 +51,9 @@ func (idx *CompositeIndex) replaceNode(ctx context.Context, nodeID NodeID, oldPr
 		return err
 	}
 
+	if len(idx.Properties) > 1 {
+		idx.compositeOrderMutationLocked(nodeID, &oldKeys, &newKeys, oldProperties, newProperties)
+	}
 	if changes.history == nil {
 		idx.moveNodeKeysLocked(nodeID, &oldKeys, &newKeys)
 		return nil

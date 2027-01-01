@@ -1742,6 +1742,12 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
 		return nil, false, false, err
 	}
+	if page, used, err := e.collectCachedCompositePage(ctx, nodePattern, whereClause, hint); err != nil {
+		return nil, false, false, err
+	} else if used {
+		e.markOuterIndexTopKUsed()
+		return page, true, true, nil
+	}
 	plan, used, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used {
 		return nil, false, false, err
@@ -1750,6 +1756,12 @@ func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Conte
 	// residual predicates and declines whole entities, writes and viewports.
 	if projection, safe, _ := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint); safe {
 		plan.projection = projection
+	}
+	if page, used, err := e.collectCompositeProjectedPage(ctx, plan, hint); err != nil {
+		return nil, false, false, err
+	} else if used {
+		e.markOuterIndexTopKUsed()
+		return page, true, true, nil
 	}
 	if hint.needed.known && plan.candidateCount() > hint.needed.rows {
 		plan.limit = hint.needed

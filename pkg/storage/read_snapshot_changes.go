@@ -70,6 +70,7 @@ type publishedEntityLog struct {
 // burst of writes can be larger than the copy it adds to.
 const (
 	publishedEntityChangeBytes = 64 << 20
+	durableNodeChangeBytes     = 2 << 20
 	publishedEntityEntryBytes  = 96
 	publishedEntityNameBytes   = 32 // a string and its share of a slice that grows
 	publishedEntityCommitBytes = 96 // a kept report without its entities, the same way
@@ -101,9 +102,23 @@ func KeepsPublishedChanges(engine Engine) bool {
 // their commit and have none after it are left out, where the commit names them
 // all (AffectedFact.Named).
 func NewPublishedEntityChanges(engine Engine, relationships bool, names ...string) (*PublishedEntityChanges, error) {
+	return newPublishedEntityChanges(engine, relationships, false, names)
+}
+
+// NewDurableNodeChanges follows physical node publications for one engine view.
+// A caller following an asynchronous store must decline any snapshot with a
+// pending node overlay. Those acknowledged rows have no PublishedCut yet.
+func NewDurableNodeChanges(engine Engine) (*PublishedEntityChanges, error) {
+	return newPublishedEntityChanges(engine, false, true, nil)
+}
+
+func newPublishedEntityChanges(engine Engine, relationships, durableOnly bool, names []string) (*PublishedEntityChanges, error) {
 	view, proven := resolveEventView(engine)
-	if !proven || view.publisher.writeBehindEnabled() {
+	if !proven || (!durableOnly && view.publisher.writeBehindEnabled()) {
 		return nil, nil
+	}
+	if durableOnly && (view.depth != 1 || strings.ContainsRune(view.namespaces[0], ':')) {
+		return nil, nil // Raw and nested readers can span multiple schema owners.
 	}
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	db, err := view.publisher.beginHelperTxn()
@@ -115,8 +130,12 @@ func NewPublishedEntityChanges(engine Engine, relationships bool, names ...strin
 	for depth := view.depth - 1; depth >= 0; depth-- {
 		scope += view.namespaces[depth] + ":"
 	}
+	maxBytes := publishedEntityChangeBytes
+	if durableOnly {
+		maxBytes = durableNodeChangeBytes
+	}
 	registry := &view.publisher.nodePresences
-	return registry.addPublished(view.publisher, db.oracle, scope, relationships, names), nil
+	return registry.addPublished(view.publisher, db.oracle, scope, relationships, names, maxBytes), nil
 }
 
 // Cut samples the publication timestamp without opening a data read. Equal
@@ -190,6 +209,20 @@ func (s *namespacedEntityReadSnapshot) PublishedCut() PublishedEntityCut {
 // longer covered. A later change to the same ID can include an extra point
 // lookup; its image will still come from the caller's pinned snapshot.
 func (c *PublishedEntityChanges) Between(from, at PublishedEntityCut) ([]NodeID, []EdgeID, bool) {
+	return c.between(from, at, -1)
+}
+
+// NodeIDsBetween reads a bounded complete node delta. It declines a cut that
+// lost coverage or needs more point reads than limit permits.
+func (c *PublishedEntityChanges) NodeIDsBetween(from, at PublishedEntityCut, limit int) ([]NodeID, bool) {
+	if c.log.relationships {
+		return nil, false
+	}
+	nodes, _, complete := c.between(from, at, limit)
+	return nodes, complete
+}
+
+func (c *PublishedEntityChanges) between(from, at PublishedEntityCut, limit int) ([]NodeID, []EdgeID, bool) {
 	registry := &c.publisher.nodePresences
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -205,6 +238,9 @@ func (c *PublishedEntityChanges) Between(from, at PublishedEntityCut) ([]NodeID,
 	for id, version := range log.changed {
 		if version <= from.version {
 			continue
+		}
+		if limit >= 0 && len(nodes)+len(edges) >= limit {
+			return nil, nil, false
 		}
 		id = strings.TrimPrefix(id, log.scope)
 		if log.relationships {

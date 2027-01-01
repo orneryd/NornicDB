@@ -42,6 +42,23 @@ func (h *indexedOrderHeap) Pop() interface{} {
 	return value
 }
 
+// retain keeps the best limit nodes seen so far.
+func (h *indexedOrderHeap) retain(node *storage.Node, limit int) {
+	if h.Len() < limit {
+		heap.Push(h, node)
+	} else if h.compare(node, h.nodes[0]) < 0 {
+		h.nodes[0] = node
+		heap.Fix(h, 0)
+	}
+}
+
+func (e *StorageExecutor) compareIndexedOrderNodes(a, b *storage.Node, specs []nodeOrderSpec) int {
+	if cmp := e.compareNodeOrderSpecs(a, b, specs); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(string(a.ID), string(b.ID))
+}
+
 // collectIndexedOrderWindow applies filtering and all sort keys before
 // truncation. A primary-key group may be much larger than the requested page;
 // only the best limit nodes are retained while every boundary tie is examined.
@@ -60,10 +77,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 		return nil, false, nil
 	}
 	compareWithinGroup := func(a, b *storage.Node) int {
-		if cmp := e.compareNodeOrderSpecs(a, b, specs); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(string(a.ID), string(b.ID))
+		return e.compareIndexedOrderNodes(a, b, specs)
 	}
 	// The window keeps only a page of the ordered index. Internal system
 	// nodes (labels starting with "_") are not MATCH rows, so they are
@@ -143,12 +157,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 					}
 					continue
 				}
-				if groupTop.Len() < remaining {
-					heap.Push(groupTop, node)
-				} else if compareWithinGroup(node, groupTop.nodes[0]) < 0 {
-					groupTop.nodes[0] = node
-					heap.Fix(groupTop, 0)
-				}
+				groupTop.retain(node, remaining)
 			}
 			if !distinctPrimary {
 				if err := ctxsort.Sort(ctx, groupTop.nodes, compareWithinGroup, false); err != nil {

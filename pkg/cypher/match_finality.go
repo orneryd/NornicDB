@@ -131,9 +131,8 @@ func (a readAccount) giveBack() {
 }
 
 // askedCondition asks a condition of one row after the other, with a failure slot of its
-// own where its failure has to be told from the store's. Four places ask so: the ordered
-// read of nodes, the ordered walk from the end, the WHERE of a path, and a start node
-// alone. TestWhoseFailureItIs lists them.
+// own where its failure has to be told from the store's. TestWhoseFailureItIs lists
+// the callers and the separate failure of a condition on a start node alone.
 type askedCondition struct {
 	ctx     context.Context    // to ask with
 	outer   *expressionFailure // the slot of the read

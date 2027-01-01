@@ -2392,6 +2392,7 @@ func (s *Service) setPersistenceEnabledNow(enabled bool) {
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	s.mu.Lock()
 	s.closeVectorFileStoreLocked()
@@ -2468,6 +2469,7 @@ func (s *Service) closeResources() error {
 	s.buildMu.RLock()
 	defer s.buildMu.RUnlock()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	// The cluster generation and index retire through the owner, leaving no
 	// index: a clustering finishing later is superseded, admissions find no
@@ -2587,6 +2589,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if s.population.work == nil {
 		s.population.saveFailed = false // this save writes again what an earlier one could not
 	}
+	fence := s.populationFence()
 	for _, writer := range s.persistWriters(ftPath, vPath, hnswPath, vfs) {
 		if err := ctx.Err(); err != nil {
 			return
@@ -2597,6 +2600,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
 	savedFileStep("saved settings")
 	s.completeSavedRecord()
+	s.recordLifetimeOutcome("search population certificate save", s.certifySavedPopulation(ctx, fence))
 }
 
 type persistWriter struct {
@@ -2697,6 +2701,12 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 	return failed
 }
 
+// vectorNodeTablesLocked returns the live associations without copying them.
+// The caller keeps indexMu held until it finishes using the maps.
+func (s *Service) vectorNodeTablesLocked() vectorNodeTables {
+	return vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+}
+
 // saveVectorStore saves the vectors with the associations and, when hnswPath is
 // set, the graph of the same turn of indexMu. Writers wait for the capture only,
 // not for the disk. Publish the graph through the store's saved-file writer
@@ -2704,7 +2714,7 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.mu.RLock()
-	tables := vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+	tables := s.vectorNodeTablesLocked()
 	vfs.noteNodeTables(tables, true, nil)
 	s.mu.RUnlock()
 	capture, err := vfs.captureCheckpoint(&tables)
@@ -3515,6 +3525,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 	}
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(string(node.ID))
 	// The node's text and vectors change together; the cluster generation
 	// accounts for the change against the node as it was before it.
 	defer s.endClusterNodeChangeLocked(string(node.ID), s.beginClusterNodeChangeLocked(string(node.ID)))
@@ -3788,6 +3799,7 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 // vector IDs never become orphaned when embeddings change shape over time.
 func (s *Service) removeNodeLocked(nodeIDStr string) {
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(nodeIDStr)
 	defer s.endClusterNodeChangeLocked(nodeIDStr, s.beginClusterNodeChangeLocked(nodeIDStr))
 	s.removeNodeEntriesLocked(nodeIDStr, true)
 }
@@ -4348,6 +4360,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 			continue
 		}
 		before := s.beginClusterNodeChangeLocked(nodeID)
+		s.notePopulationNodeLocked(nodeID)
 		s.noteChangeLocked(nodeID)
 		s.removeVectorLocked(propID)
 		if s.servingGPUIndex() != nil {
@@ -4516,6 +4529,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	if err := s.beginPopulationPersistence(); err != nil {
 		return err
 	}
+	if w := s.population.work; w.record != "" && !s.indexMemoryBudgetConfigured() {
+		var err error
+		w.durableNodes, err = storage.NewDurableNodeChanges(s.engine)
+		if err != nil {
+			return err
+		}
+	}
 	snapshot, closeSnapshot, snapErr := s.openBuildSnapshot(ctx)
 	if snapErr != nil {
 		return snapErr
@@ -4599,7 +4619,11 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	// shared with first live use. Integrity is not database source equality.
 	var sourceStamp string
 	if fulltextPath != "" || vectorPath != "" || hnswPath != "" {
-		var err error
+		schemaRevision, err := storage.ReadSchemaRevision(s.engine)
+		if err != nil {
+			return err
+		}
+		s.population.work.schemaRevision = schemaRevision
 		sourceStamp, err = s.vectorSourceStamp(ctx, snapshot)
 		if err != nil {
 			return err
@@ -4612,12 +4636,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		// cannot prove fallback traversal observed one state. sourceStamp
 		// still admits an already-certified saved tuple without traversal.
 		w.baseline = populationRecord{SourceStamp: sourceStamp, VectorSettings: s.vectorSourcePolicy()}
-	}
-	var storageNodeCount int64
-	if n, err := s.engine.NodeCount(ctx); err == nil {
-		storageNodeCount = n
-		if n > 0 {
-			s.buildTotalNodes.Store(n)
+		if native, ok := snapshot.(storage.PublishedEntitySnapshot); ok && w.durableNodes != nil && sourceStamp != "" {
+			policy, err := storage.ReadNodeIndexPolicyStamp(ctx, native, vecOn)
+			if err != nil && !errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+				return err
+			}
+			w.sourceCut, w.sourcePolicy = native.PublishedCut(), policy
 		}
 	}
 
@@ -4762,7 +4786,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
 	}
-	certified := sourceUnchanged && textCertified && vectorsCertified
+	// Populated BM25 uses labels and types stored in the vector tuple. A
+	// text-only build without that metadata still reconstructs its node hits.
+	textMetadataAvailable := vectorsAdmitted || !fulltextLoaded || s.fulltext().Count() == 0
+	certified := sourceUnchanged && textCertified && vectorsCertified && textMetadataAvailable
 	compareSaved := comparable && !certified && (vectorsAdmitted || fulltextLoaded)
 	if (fulltextLoaded || vectorsAdmitted) && !certified && !compareSaved {
 		// No complete saved population can be trusted or verified.
@@ -4795,6 +4822,15 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		forceHNSWRebuild = true
 		if err := s.savedFiles.removeIVFPQBundle(s.ivfpqPersistenceBasePath(vectorPath, hnswPath)); err != nil {
 			s.recordLifetimeOutcome("IVFPQ removal", err)
+		}
+	}
+	var storageNodeCount int64
+	if !certified {
+		if n, err := s.engine.NodeCount(ctx); err == nil {
+			storageNodeCount = n
+			if n > 0 {
+				s.buildTotalNodes.Store(n)
+			}
 		}
 	}
 	vectorCount := s.EmbeddingCount()

@@ -612,6 +612,12 @@ func (sm *SchemaManager) preparePendingConstraints(constraints []Constraint) {
 	}
 }
 
+// HasPendingWriteSource reports whether index reads for this schema can merge
+// a write-behind view into their committed postings.
+func (sm *SchemaManager) HasPendingWriteSource() bool {
+	return sm.pendingWrites.Load() != nil
+}
+
 // beginPendingRead locks the attached source's pending writes and returns
 // their view for sm's namespace; endPendingRead unlocks them. Without an
 // attached source the view is zero and nothing is locked.
