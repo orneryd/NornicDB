@@ -55,18 +55,14 @@ func (e *edgeStreamGateEngine) StreamEdges(ctx context.Context, fn func(edge *st
 // OpenReadSnapshot parks the build's relationship read through its snapshot,
 // once, as StreamEdges parks a read of the engine itself.
 func (e *edgeStreamGateEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.MemoryEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeEdges: func() error {
+	return openHookedReadSnapshot(ctx, e.MemoryEngine, nil, func() error {
 		parked := false
 		e.once.Do(func() { parked = true; close(e.entered) })
 		if parked {
 			<-e.release
 		}
 		return nil
-	}}, nil
+	})
 }
 
 func edgeStreamCallerOnStack(name string) bool {

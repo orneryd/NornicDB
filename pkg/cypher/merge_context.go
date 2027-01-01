@@ -5,22 +5,20 @@ package cypher
 
 import (
 	"context"
-	"github.com/orneryd/nornicdb/internal/cyphertext"
-	"github.com/orneryd/nornicdb/internal/queryprofile"
-
+	"maps"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// patternPropertyRead is one candidate ID set the inline pattern-property seek
-// can read: label's arity-1 index on property under value, the property's
-// indexes on every one of labels (anyLabel, for a pattern without labels),
-// or the composite index read of the pattern's values (props) for the
-// composite's first covered properties.
+// patternPropertyRead reads one candidate ID set: a scalar index for one label
+// or several labels (anyLabel), or a composite index for which inline and
+// WHERE equalities supply the leading values.
 type patternPropertyRead struct {
 	label     string
 	labels    []string
@@ -119,15 +117,21 @@ func (r *patternPropertyReads) add(read patternPropertyRead) {
 // filter that drops them anyway.
 const patternPropertyIntersectFactor = 16
 
-// planPatternPropertySeek plans the pattern's inline seek: the reads the
-// pattern's indexed inline properties are served by. planned is false when no
-// index serves one.
-func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo nodePatternInfo, store storage.Engine) (nodeIndexSeek, bool, error) {
+// planPatternPropertySeek plans the index reads that serve a pattern's
+// inline equality predicates and any stable WHERE equalities that complete a
+// composite prefix. The complete pattern and WHERE remain residual filters.
+func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo nodePatternInfo, store storage.Engine, where *nodeSeekPlan) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
 	if len(nodeInfo.properties) == 0 {
-		return nodeIndexSeek{}, false, nil
+		if len(nodeInfo.labels) == 0 || where == nil {
+			return nodeIndexSeek{}, false, nil
+		}
+		forms := where.points(ctx)
+		if forms.equality == nil && len(forms.equalityConjuncts) == 0 {
+			return nodeIndexSeek{}, false, nil
+		}
 	}
 	if e.fineGrainedGraph != nil && len(nodeInfo.labels) == 0 {
 		return nodeIndexSeek{}, false, nil
@@ -137,65 +141,21 @@ func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo 
 		return nodeIndexSeek{}, false, nil
 	}
 
-	// One read per inline equality that an index can serve; each narrows the
-	// result by intersection. The first read is kept in place, so the usual
-	// one-property lookup allocates no list (patternPropertyReads).
+	// One read per usable index. Intersect selective inline postings with
+	// the leading equality range, using the existing composite lookup for
+	// both committed and transaction-local candidates.
 	var reads patternPropertyReads
-
-	// Composite indexes answer a whole equality prefix in one lookup, which
-	// is far narrower than intersecting one set per property. Use the longest
-	// covered leading prefix: all index properties → LookupFull, otherwise
-	// the leading k properties → LookupPrefix. The residual nodeMatchesProps
-	// step still enforces every non-indexed predicate.
+	var compositeScratch [4]*storage.CompositeIndex
 	for _, label := range nodeInfo.labels {
-		if !schema.HasMultiPropertyIndexForLabel(label) {
-			continue // no composite index of two or more properties on the label
-		}
-		indexes, err := schema.SeekableCompositeIndexesForLabel(ctx, label)
+		indexes, err := schema.AppendSeekableMultiPropertyIndexes(ctx, label, compositeScratch[:0])
 		if err != nil {
 			return nodeIndexSeek{}, false, err
 		}
 		for _, idx := range indexes {
-			if idx == nil || len(idx.Properties) < 2 {
-				// Arity-1 indexes are served by the per-property loop below,
-				// whose authoritative-miss logic handles values an index can't
-				// key (lists, maps) without a false negative.
-				continue
+			properties, covered := e.compositeSeekPrefix(ctx, idx, nodeInfo.properties, where)
+			if covered > 0 {
+				reads.add(patternPropertyRead{composite: idx, props: properties, covered: covered, full: covered == len(idx.Properties), authoritative: true})
 			}
-			covered := 0
-			for covered < len(idx.Properties) {
-				if _, ok := nodeInfo.properties[idx.Properties[covered]]; !ok {
-					break
-				}
-				covered++
-			}
-			if covered == 0 {
-				continue
-			}
-			permitted := true
-			for i := 0; i < covered; i++ {
-				if !e.canUseNodePropertyIndexForFGAC(ctx, label, idx.Properties[i]) {
-					permitted = false
-					break
-				}
-			}
-			if !permitted {
-				continue
-			}
-			// Every covered value must be a scalar the index files under an
-			// equality-exact key; otherwise a miss is not authoritative and
-			// the caller's scan must decide.
-			authoritative := true
-			for i := 0; i < covered; i++ {
-				if !propertyIndexMissIsAuthoritative(nodeInfo.properties[idx.Properties[i]]) {
-					authoritative = false
-					break
-				}
-			}
-			if !authoritative {
-				continue
-			}
-			reads.add(patternPropertyRead{composite: idx, props: nodeInfo.properties, covered: covered, full: covered == len(idx.Properties), authoritative: true})
 		}
 	}
 
@@ -230,6 +190,55 @@ func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo 
 		seek.inline = reads.all
 	}
 	return seek, true, nil
+}
+
+// compositeSeekPrefix combines inline equalities with necessary WHERE
+// equalities in index order. Stop at the first missing field. An equality
+// over a row, a function result, or an OR alternative stays in the residual
+// predicate because it cannot safely determine this candidate population.
+func (e *StorageExecutor) compositeSeekPrefix(ctx context.Context, index *storage.CompositeIndex, inline map[string]interface{}, where *nodeSeekPlan) (properties map[string]interface{}, covered int) {
+	properties = inline
+	hasWhereValues := false
+	for _, field := range index.Properties {
+		value, exists := inline[field]
+		if !exists {
+			if where == nil {
+				break
+			}
+			value, exists = e.compositeWhereEqualityValue(ctx, where.points(ctx), field)
+			if !exists {
+				break
+			}
+			if !hasWhereValues {
+				properties = maps.Clone(inline)
+				if properties == nil {
+					properties = make(map[string]interface{}, len(index.Properties))
+				}
+				hasWhereValues = true
+			}
+			properties[field] = value
+		}
+		if !e.canUseNodePropertyIndexForFGAC(ctx, index.Label, field) || !propertyIndexMissIsAuthoritative(value) {
+			return nil, 0
+		}
+		covered++
+	}
+	return properties, covered
+}
+
+func (e *StorageExecutor) compositeWhereEqualityValue(ctx context.Context, forms *pointSeekForms, property string) (interface{}, bool) {
+	terms := forms.equalityConjuncts
+	if forms.equality != nil {
+		terms = []*equalitySeekTerm{forms.equality}
+	}
+	for _, term := range terms {
+		if term.property == property && isStableSeekScalar(term.operand.text) {
+			if value, ok := e.seekStableScalar(ctx, term.operand); ok && propertyIndexMissIsAuthoritative(value) {
+				return value, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // patternPropertyIndexLabel returns the pattern label whose index on property
@@ -338,7 +347,14 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 		switch {
 		case read.composite != nil:
 			var buf [4]interface{}
-			ids, err = compositeIndexLookup(ctx, store, schema, read.composite, read.compositeValues(buf[:0]), read.full)
+			var answered bool
+			ids, answered, err = readNodeIndex(ctx, store, schema, nodeIndexRead{
+				label: read.composite.Label, composite: read.composite, full: read.full,
+			}, read.compositeValues(buf[:0])...)
+			if err == nil && !answered {
+				// An index retired after planning cannot prove a miss.
+				continue
+			}
 		case read.anyLabel:
 			wrapper, transactional := nativeTransactionView(store)
 			pinned := transactional && wrapper.owner != nil

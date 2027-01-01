@@ -67,6 +67,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
 	defer s.indexChanged()
+	s.retirePopulationProof()
 	// Lock order: pipelineMu -> indexMu -> clusterStateMu -> mu -> leaf locks.
 	s.pipelineMu.Lock()
 	defer s.pipelineMu.Unlock()

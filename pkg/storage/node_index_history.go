@@ -307,6 +307,11 @@ func (idx *CompositeIndex) leaveSchema() {
 	if idx == nil || idx.dropped.Swap(true) {
 		return
 	}
+	if len(idx.Properties) > 1 {
+		idx.mu.Lock()
+		idx.releaseCompositeOrderLocked()
+		idx.mu.Unlock()
+	}
 	h := idx.history.Load()
 	if h == nil {
 		return

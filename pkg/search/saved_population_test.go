@@ -1095,19 +1095,31 @@ func TestStopSavesTheIndexes(t *testing.T) {
 	for _, saving := range []bool{true, false} {
 		t.Run(fmt.Sprintf("saving %t", saving), func(t *testing.T) {
 			engine, svc, dir := savedCorpus(t, count)
-			engine.store(t, svc, corpusNode(count))
+			added := corpusNode(count)
+			engine.store(t, svc, added)
 			if saving {
 				svc.BeginShutdownSaving()
 			} else {
 				svc.BeginShutdown()
 			}
 			require.NoError(t, svc.Close())
-			_, did := startFromSaved(t, engine, dir)
-			want := comparison{compared: true, kept: count + 1, graphLoaded: true, graphKept: true}
-			if !saving {
-				want.kept, want.again = count, 1
+			reopened, did := startFromSaved(t, engine, dir)
+			if saving {
+				require.Equal(t, comparison{graphLoaded: true}, did)
+				require.Zero(t, reopened.buildProcessed.Load(), "the certified shutdown save skips the source walk")
+			} else {
+				require.Equal(t, comparison{compared: true, kept: count, again: 1, graphLoaded: true, graphKept: true}, did)
 			}
-			require.Equal(t, want, did)
+
+			require.Equal(t, count+1, reopened.fulltext().Count())
+			require.Equal(t, count+1, reopened.EmbeddingCount())
+			hits := reopened.fulltext().Search(fmt.Sprintf("number%d", count), 1)
+			require.Len(t, hits, 1)
+			require.Equal(t, string(added.ID), hits[0].ID)
+			require.NotNil(t, reopened.vectorFileStore)
+			key := reopened.nodeNamedVector[string(added.ID)]["v"]
+			require.NotEmpty(t, key)
+			require.True(t, reopened.vectorFileStore.holds(key, added.NamedEmbeddings["v"]))
 		})
 	}
 }

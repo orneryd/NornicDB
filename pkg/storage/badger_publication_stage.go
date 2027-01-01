@@ -50,11 +50,15 @@ import (
 type commitPublication struct {
 	metadata     bool
 	syncMetadata bool // synchronize metadata while the commit gate is exclusive
-	cacheScope   *cacheWriteScope
-	keys         []any
-	owner        *commitWriter // prepares images and reserves notifications at the physical owner
-	run          func()
-	ts           uint64 // assigned by register, before any publication can run
+	// besideLarge: the commit may land while a large commit is written. It holds
+	// the locks of every entity it changes, or writes metadata that no large
+	// commit writes. The zero value waits.
+	besideLarge bool
+	cacheScope  *cacheWriteScope
+	keys        []any
+	owner       *commitWriter // prepares images and reserves notifications at the physical owner
+	run         func()
+	ts          uint64 // assigned by register, before any publication can run
 }
 
 type stagedPublication struct {

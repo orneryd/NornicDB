@@ -12,24 +12,41 @@ import (
 // A corrupt/hidden/missing row is absent, just as it is in that stream. No
 // physical body cache is consulted or filled with an old snapshot's image.
 func (s *badgerReadSnapshot) ReadNode(ctx context.Context, id NodeID) (*Node, error) {
-	return s.readNode(ctx, id, fullNodeStreamOptions(""))
+	return s.readNode(ctx, id, fullNodeStreamOptions(""), nodeBodyCacheAdmit)
 }
 
 // GetQueryNode reads metadata at this snapshot without loading stored vectors.
 func (s *badgerReadSnapshot) GetQueryNode(ctx context.Context, id NodeID) (*Node, error) {
-	return s.readNode(ctx, id, StreamNodesOptions{QueryNodes: true, ApplyDecayFilter: true})
+	return s.readNode(ctx, id, StreamNodesOptions{QueryNodes: true, ApplyDecayFilter: true}, nodeBodyCacheAdmit)
 }
 
-func (s *badgerReadSnapshot) readNode(ctx context.Context, id NodeID, opts StreamNodesOptions) (*Node, error) {
+// ReadPublishedSearchNode reads the same stored-inclusive image as the node
+// checkpoint population without admitting a cold body into the live cache.
+func ReadPublishedSearchNode(ctx context.Context, view PublishedEntitySnapshot, id NodeID) (*Node, error) {
+	if reader, ok := view.(interface {
+		readPublishedSearchNode(context.Context, NodeID) (*Node, error)
+	}); ok {
+		return reader.readPublishedSearchNode(ctx, id)
+	}
+	return nil, ErrReadSnapshotUnsupported
+}
+
+func (s *badgerReadSnapshot) readPublishedSearchNode(ctx context.Context, id NodeID) (*Node, error) {
+	return s.readNode(ctx, id, StreamNodesOptions{WithEmbeddings: true}, nodeBodyCacheNoAdmit)
+}
+
+func (s *badgerReadSnapshot) readNode(ctx context.Context, id NodeID, opts StreamNodesOptions, admission nodeBodyCacheAdmission) (*Node, error) {
 	return snapshotEntity(ctx, s.view, id, s.prefix, s.nodesTouched, s.overlayNodes,
 		func(node *Node) NodeID { return node.ID }, copyNode,
-		func(node *Node) bool { return s.b.filterEntityByDecay(visibleRead, node, DecayScoringTime()) },
+		func(node *Node) bool {
+			return opts.ApplyDecayFilter && s.b.filterEntityByDecay(visibleRead, node, DecayScoringTime())
+		},
 		func(txn *badger.Txn) (*Node, error) {
 			item, err := txn.Get(nodeKey(id))
 			if err != nil {
 				return nil, err
 			}
-			node, err := s.b.readStreamNodeItem(ctx, txn, item, opts, nodeBodyCacheAdmit, nil, DecayScoringTime(), false)
+			node, err := s.b.readStreamNodeItem(ctx, txn, item, opts, admission, nil, DecayScoringTime(), false)
 			if err != nil {
 				return nil, err
 			}
@@ -109,6 +126,18 @@ func (s *namespacedEntityReadSnapshot) GetQueryNode(ctx context.Context, id Node
 
 func (s *namespacedEntityReadSnapshot) ReadNode(ctx context.Context, id NodeID) (*Node, error) {
 	node, err := s.reader.ReadNode(ctx, s.n.PrefixNodeID(id))
+	if err != nil || node == nil {
+		return nil, err
+	}
+	return s.n.toUserNode(node, nodeUserView{}), nil
+}
+
+func (s *namespacedEntityReadSnapshot) readPublishedSearchNode(ctx context.Context, id NodeID) (*Node, error) {
+	reader, ok := s.reader.(PublishedEntitySnapshot)
+	if !ok {
+		return nil, ErrReadSnapshotUnsupported
+	}
+	node, err := ReadPublishedSearchNode(ctx, reader, s.n.PrefixNodeID(id))
 	if err != nil || node == nil {
 		return nil, err
 	}

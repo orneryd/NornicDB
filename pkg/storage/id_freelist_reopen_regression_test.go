@@ -1,9 +1,12 @@
 package storage
 
 import (
+	"context"
+	"encoding/binary"
 	"testing"
 	"time"
 
+	"github.com/orneryd/hbdb"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
@@ -47,12 +50,12 @@ func TestFreelistReopenFloorsCountersAtRetiredNumbers(t *testing.T) {
 			// Execute the real post-commit counter owner in the completion order of
 			// two concurrent commits: the lower allocation's tail finishes last.
 			if kind == freelistKindNode {
-				b.idDict.persistCounters(b.db, high, 0)
-				b.idDict.persistCounters(b.db, low, 0)
+				b.idDict.persistCounters(t.Context(), b.db, high, 0)
+				b.idDict.persistCounters(t.Context(), b.db, low, 0)
 				require.NoError(t, b.DeleteNode(t.Context(), "test:high"))
 			} else {
-				b.idDict.persistCounters(b.db, 0, high)
-				b.idDict.persistCounters(b.db, 0, low)
+				b.idDict.persistCounters(t.Context(), b.db, 0, high)
+				b.idDict.persistCounters(t.Context(), b.db, 0, low)
 				require.NoError(t, b.DeleteEdge(t.Context(), "test:high"))
 			}
 			_, err := b.PruneMVCCVersions(t.Context(), MVCCPruneOptions{})
@@ -84,4 +87,32 @@ func TestFreelistReopenFloorsCountersAtRetiredNumbers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The counter is metadata for an entity already committed. Request cancellation
+// and the original semantic decision cannot reject or announce this tail.
+func TestIDCounterTailRetainsAcceptedCompletion(t *testing.T) {
+	engine := createMVCCBadgerEngine(t)
+	request, cancel := context.WithCancel(t.Context())
+	called := false
+	request = WithPublicationDecision(request, func(context.Context, PublicationIdentity, func() error) error {
+		called = true
+		return ErrConflict
+	})
+	cancel()
+
+	const highWater = uint64(41)
+	engine.idDict.persistCounters(request, engine.db, highWater, 0)
+	require.False(t, called)
+	require.NoError(t, engine.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get(idCounterNodeKey)
+		if err != nil {
+			return err
+		}
+		return item.Value(func(value []byte) error {
+			require.Len(t, value, 8)
+			require.Equal(t, highWater, binary.BigEndian.Uint64(value))
+			return nil
+		})
+	}))
 }

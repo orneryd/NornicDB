@@ -75,11 +75,12 @@ func NewNodePresence(engine Engine, numberOf func(NodeID) (uint32, bool)) *NodeP
 	return presence
 }
 
-// lastAssigned is the highest version given to a commit so far.
+// lastAssigned is the highest version given to a commit so far, a large one that
+// is still being written included.
 func (o *commitOracle) lastAssigned() uint64 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.nextTs - 1
+	return max(o.nextTs, o.blockNext) - 1
 }
 
 // nodePresences are the memories a store's commits report to.
@@ -171,14 +172,15 @@ func (p *nodePresences) add(presence *NodePresence) {
 
 // addPublished registers the bounded snapshot consumers with the same
 // physical owner as node-presence readers.
-func (p *nodePresences) addPublished(engine *BadgerEngine, oracle *commitOracle, scope string, relationships bool, names []string) *PublishedEntityChanges {
+func (p *nodePresences) addPublished(engine *BadgerEngine, oracle *commitOracle, scope string, relationships bool, names []string, maxBytes int) *PublishedEntityChanges {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.prunePublished()
 	find := func() *publishedEntityLog {
 		for _, ref := range p.published {
 			existing := ref.Value()
-			if existing != nil && existing.oracle == oracle && existing.scope == scope && existing.relationships == relationships && slices.Equal(existing.names, names) {
+			if existing != nil && existing.oracle == oracle && existing.scope == scope && existing.relationships == relationships &&
+				existing.maxBytes == maxBytes && slices.Equal(existing.names, names) {
 				return existing
 			}
 		}
@@ -192,7 +194,7 @@ func (p *nodePresences) addPublished(engine *BadgerEngine, oracle *commitOracle,
 		log = find()
 	}
 	if log == nil {
-		log = &publishedEntityLog{oracle: oracle, scope: scope, relationships: relationships, names: names, maxBytes: publishedEntityChangeBytes}
+		log = &publishedEntityLog{oracle: oracle, scope: scope, relationships: relationships, names: names, maxBytes: maxBytes}
 		// Every later commit reports to the log. Those before it are published,
 		// kept, or not after unpublished.missed.
 		log.floor = oracle.published.Load()
@@ -272,10 +274,9 @@ func (p *nodePresences) report(oracle *commitOracle, ts uint64, scope cacheWrite
 // DropPrefix that retains snapshots, as DROP DATABASE uses, is a large commit too.
 // A view opens at the published version (commitOracle.registerReadLocked) and
 // shows nothing newer. Published stays below every version that is assigned and
-// not finished (commitOracle.finish), and a commit reports while it holds one: its
-// own, which it finishes when it returns, or for a large commit that of the intent,
-// which release finishes afterwards and which is lower than those of all its
-// batches. So when the first view that includes the commit opens, the report is
+// not finished (commitOracle.finish), and below the open block of a large commit
+// (commitOracle.openBlock). An ordinary commit reports before it finishes its
+// version, a large one before release lands its block. So when the first view that includes the commit opens, the report is
 // done, and the reader finds it under the lock both take (NodePresence.mu).
 //
 // The physical ones change what older versions show: DropAll and the purging

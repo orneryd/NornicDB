@@ -706,7 +706,9 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 	}
 
 	if wholeNamespace {
-		if err := b.completeNamespaceDrop(ctx, intent, lifecycle); err != nil {
+		// The durable intent and destructive prefix pass have committed. Client
+		// cancellation cannot abandon the schema/intent tombstones or reset.
+		if err := b.completeNamespaceDrop(context.WithoutCancel(ctx), intent, lifecycle); err != nil {
 			return 0, 0, nil, err
 		}
 	}

@@ -720,6 +720,11 @@ type CompositeIndex struct {
 	// Membership offsets into the large fullIndex and prefixIndex postings.
 	sharedFull, sharedPrefixes map[string]*postingPositions
 
+	// A single bounded ordered group is created on demand and maintained
+	// alongside its equality postings.
+	compositeOrder         *compositeOrderGroup
+	buildingCompositeOrder bool
+
 	mu contextRWMutex
 }
 
@@ -1042,25 +1047,36 @@ func (sm *SchemaManager) GetCompositeIndexesForLabel(label string) []*CompositeI
 // cancellation reports that error and no candidates rather than the indexes it
 // had already collected.
 func (sm *SchemaManager) SeekableCompositeIndexesForLabel(ctx context.Context, label string) ([]*CompositeIndex, error) {
+	return sm.seekableCompositeIndexAppend(ctx, label, 1, nil)
+}
+
+// AppendSeekableMultiPropertyIndexes appends the filled indexes of label
+// that have at least two properties. Scalar index planning owns arity-one
+// indexes. A caller may supply scratch space to avoid allocating for the
+// usual small number of composite indexes. Cancellation returns no result.
+func (sm *SchemaManager) AppendSeekableMultiPropertyIndexes(ctx context.Context, label string, out []*CompositeIndex) ([]*CompositeIndex, error) {
+	return sm.seekableCompositeIndexAppend(ctx, label, 2, out)
+}
+
+func (sm *SchemaManager) seekableCompositeIndexAppend(ctx context.Context, label string, minArity int, out []*CompositeIndex) ([]*CompositeIndex, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return nil, err
 	}
 	defer sm.mu.RUnlock()
 
-	var indexes []*CompositeIndex
 	var cancellation bulkReadCancellation
 	for _, idx := range sm.compositeIndexes {
 		if err := cancellation.check(ctx); err != nil {
 			return nil, err
 		}
-		if idx != nil && idx.Label == label && !idx.unfilled.Load() {
-			indexes = append(indexes, idx)
+		if idx != nil && idx.Label == label && len(idx.Properties) >= minArity && !idx.unfilled.Load() {
+			out = append(out, idx)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return indexes, nil
+	return out, nil
 }
 
 // BackfillCompositeIndex fills a newly created composite index from the

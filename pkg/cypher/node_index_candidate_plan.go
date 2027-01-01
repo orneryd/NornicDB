@@ -376,6 +376,11 @@ type nodeCandidateRead struct {
 	limit   rowBound
 	admits  func(*storage.Node) bool
 	deliver func(*storage.Node) error
+
+	// An ordered read considers every candidate and retains only the best
+	// limit admitted nodes. stop ends an attempted read on a residual error.
+	ordered *indexedOrderHeap
+	stop    func() bool
 }
 
 // readNodeCandidates hydrates one route's listed candidates: it reads each ID's
@@ -394,7 +399,7 @@ type nodeCandidateRead struct {
 // routes: the admission of a WHERE point seek, and the pattern labels the inline
 // route keeps.
 func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, ids []storage.NodeID, req nodeCandidateRead, seek *nodeIndexSeek) ([]*storage.Node, error) {
-	if req.policy == nodeCandidateReadSeek && len(ids) == 0 {
+	if len(ids) == 0 {
 		// No posting entry is the seek's own empty answer, and it reports it
 		// without a read.
 		return []*storage.Node{}, nil
@@ -403,6 +408,9 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 	var nodes []*storage.Node
 	if req.deliver == nil {
 		nodes = make([]*storage.Node, 0, enough)
+	}
+	if req.ordered != nil {
+		req.ordered.nodes = nodes
 	}
 	delivered := 0
 	for _, id := range ids {
@@ -441,6 +449,13 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 			}
 		}
 		if req.limit.known && !req.admits(node) {
+			if req.stop != nil && req.stop() {
+				return nil, nil
+			}
+			continue
+		}
+		if req.ordered != nil {
+			req.ordered.retain(node, enough)
 			continue
 		}
 		if req.deliver != nil {
@@ -457,6 +472,12 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if req.ordered != nil {
+		nodes = req.ordered.nodes
+		if err := ctxsort.Sort(ctx, nodes, req.ordered.compare, false); err != nil {
+			return nil, err
+		}
 	}
 	return nodes, nil
 }

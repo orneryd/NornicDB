@@ -121,16 +121,17 @@ func TestNodePresenceWithNumbersItDoesNotHave(t *testing.T) {
 // report does not matter, only their versions do.
 func TestNodePresenceDecidesByVersion(t *testing.T) {
 	ids, numbers := []NodeID{"docs:n1"}, []uint32{1}
-	const base = 1000 // later than the commits that opened the store
-	start := func(t *testing.T) (*NodePresence, func(view uint64) bool, func(view uint64)) {
+	start := func(t *testing.T) (*NodePresence, uint64, func(view uint64) bool, func(view uint64)) {
 		presence := numberedPresence(t, NewNamespacedEngine(createTestBadgerEngine(t), "docs"))
-		require.Less(t, presence.floor, uint64(base))
-		return presence,
+		// Managed stores may reserve sparse timestamp ranges on open.
+		// All injected events are relative to this observer's actual floor.
+		base := presence.floor + 1
+		return presence, base,
 			func(view uint64) bool { return presence.known(base+view, ids, numbers)[0] },
 			func(view uint64) { presence.remember(base+view, []int{0}, ids, numbers) }
 	}
 	t.Run("one change", func(t *testing.T) {
-		presence, known, remember := start(t)
+		presence, base, known, remember := start(t)
 		require.False(t, known(10))
 		presence.note("docs:n1", base+15) // deleted while the read at 10 runs
 		require.False(t, known(20))
@@ -143,7 +144,7 @@ func TestNodePresenceDecidesByVersion(t *testing.T) {
 		require.False(t, known(14), "the change came after this view")
 	})
 	t.Run("a change the view does not include", func(t *testing.T) {
-		presence, known, remember := start(t)
+		presence, base, known, remember := start(t)
 		remember(10)
 		presence.note("docs:n1", base+30)
 		require.False(t, known(25))
@@ -155,7 +156,7 @@ func TestNodePresenceDecidesByVersion(t *testing.T) {
 		require.False(t, known(25))
 	})
 	t.Run("versions reported out of order", func(t *testing.T) {
-		presence, known, remember := start(t)
+		presence, base, known, remember := start(t)
 		presence.note("docs:n1", base+30)
 		presence.note("docs:n1", base+20)
 		require.False(t, known(25))
@@ -166,7 +167,7 @@ func TestNodePresenceDecidesByVersion(t *testing.T) {
 		require.False(t, known(29))
 	})
 	t.Run("a commit whose nodes are not known", func(t *testing.T) {
-		presence, known, remember := start(t)
+		presence, base, known, remember := start(t)
 		remember(10)
 		presence.note("docs:n1", base+45)
 		presence.note("", base+40)
@@ -180,7 +181,7 @@ func TestNodePresenceDecidesByVersion(t *testing.T) {
 		require.False(t, known(44))
 	})
 	t.Run("more changes than are listed", func(t *testing.T) {
-		presence, known, remember := start(t)
+		presence, base, known, remember := start(t)
 		remember(10)
 		presence.note("docs:n1", base+20)
 		require.False(t, known(20))

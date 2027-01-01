@@ -81,7 +81,7 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 	if view != nil {
 		source = view
 	}
-	stamp, err := storage.ReadIndexSourceStamp(ctx, source)
+	stamp, err := storage.ReadNodeIndexSourceStamp(ctx, source, s.vectorEnabled.Load())
 	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 		return "", nil
 	}
@@ -105,7 +105,7 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		admitted := compare && store.recordsItsVectors()
+		admitted := compare && store.recordsItsVectors(nil)
 		if !admitted {
 			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
 		}
