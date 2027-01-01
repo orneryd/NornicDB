@@ -12,7 +12,7 @@ ARG LLAMA_CPU_IMAGE=timothyswt/llama-cpu-libs:v1.2.0@sha256:cf0ae8acd18d87cfd632
 # =============================================================================
 # Stage 1: UI (skipped in headless mode)
 # =============================================================================
-FROM node:26.13.1-alpine AS ui
+FROM node:26.15.1-alpine AS ui
 ARG HEADLESS=false
 WORKDIR /ui
 COPY ui/package*.json ./
@@ -34,7 +34,7 @@ FROM ${LLAMA_CPU_IMAGE} AS llama
 # =============================================================================
 # Stage 3: Go build
 # =============================================================================
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 ARG HEADLESS=false
 WORKDIR /build
 
