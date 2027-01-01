@@ -842,6 +842,8 @@ type SearchResult struct {
 	RRFScore   float64 `json:"rrf_score,omitempty"`
 	VectorRank int     `json:"vector_rank"`
 	BM25Rank   int     `json:"bm25_rank"`
+	// RerankScore is the reranker's score, null when no reranker scored the result.
+	RerankScore search.RerankScore `json:"rerank_score"`
 
 	Relationship *SearchRelationship `json:"relationship,omitempty"`
 }
@@ -883,6 +885,8 @@ func mapSingleSearchResult(r search.SearchResult) *SearchResult {
 			RRFScore:   r.RRFScore,
 			VectorRank: r.VectorRank,
 			BM25Rank:   r.BM25Rank,
+
+			RerankScore: r.RerankScore,
 		}
 	}
 	result := &SearchResult{
@@ -895,6 +899,8 @@ func mapSingleSearchResult(r search.SearchResult) *SearchResult {
 		RRFScore:   r.RRFScore,
 		VectorRank: r.VectorRank,
 		BM25Rank:   r.BM25Rank,
+
+		RerankScore: r.RerankScore,
 	}
 	result.GroupKey = r.GroupKey
 	result.Phase = r.Phase

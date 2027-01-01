@@ -96,15 +96,15 @@ func TestRerankerRejectsUnusableResponseAtWireOwner(t *testing.T) {
 	require.Nil(t, results)
 }
 
-// A disabled reranker passes candidates through in their order.
+// A disabled reranker judges nothing.
 func TestDisabledRerankerPassesThrough(t *testing.T) {
 	var reranker *Reranker
 	candidates := []Candidate{{ID: "a", Content: "alpha", Score: 0.4}, {ID: "b", Content: "beta", Score: 0.3}}
 	results, err := reranker.Rerank(context.Background(), "query", candidates)
 	require.NoError(t, err)
-	require.Equal(t, []RankedCandidate{
-		{ID: "a", Content: "alpha", OriginalRank: 1, NewRank: 1, BiScore: 0.4, CrossScore: 0.4, FinalScore: 0.4},
-		{ID: "b", Content: "beta", OriginalRank: 2, NewRank: 2, BiScore: 0.3, CrossScore: 0.3, FinalScore: 0.3},
+	require.Equal(t, []RerankAnswer{
+		{ID: "a", OriginalRank: 1},
+		{ID: "b", OriginalRank: 2},
 	}, results)
 }
 
@@ -113,7 +113,8 @@ func TestRerankerRequiresExplicitAPIKey(t *testing.T) {
 	require.ErrorContains(t, err, "requires an API key")
 }
 
-func TestRerankerMinScoreMarksRawResult(t *testing.T) {
+// The configured minimum is the search service's to apply: the adapter passes on every score.
+func TestRerankerPassesOnScoresBelowItsMinimum(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{{"index": 0, "relevance_score": 0.2}},
@@ -124,6 +125,6 @@ func TestRerankerMinScoreMarksRawResult(t *testing.T) {
 	require.NoError(t, err)
 	results, err := reranker.Rerank(context.Background(), "query", []Candidate{{ID: "a", Content: "alpha", Score: 0.4}})
 	require.NoError(t, err)
-	require.Len(t, results, 1)
-	require.True(t, results[0].Filtered)
+	require.Equal(t, []RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: Scored(0.2)}}, results)
+	require.Equal(t, 0.5, reranker.MinimumScore())
 }

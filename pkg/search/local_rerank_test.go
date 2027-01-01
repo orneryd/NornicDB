@@ -74,7 +74,7 @@ func TestLocalReranker_RerankDisabledPassThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 1 || results[0].ID != "a" || results[0].FinalScore != 0.7 {
+	if len(results) != 1 || results[0].ID != "a" || results[0].Verdict.Judged() {
 		t.Fatalf("nil reranker pass-through = %#v", results)
 	}
 
@@ -85,7 +85,7 @@ func TestLocalReranker_RerankDisabledPassThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 1 || results[0].ID != "a" || results[0].FinalScore != 0.7 {
+	if len(results) != 1 || results[0].ID != "a" || results[0].Verdict.Judged() {
 		t.Fatalf("disabled reranker pass-through = %#v", results)
 	}
 }
@@ -105,7 +105,7 @@ func TestLocalReranker_Rerank_EmptyCandidates(t *testing.T) {
 	}
 }
 
-func TestLocalReranker_Rerank_ReordersByScore(t *testing.T) {
+func TestLocalReranker_Rerank_ScoresGiveTheOrder(t *testing.T) {
 	scorer := mockScorer{
 		"q|docA": 0.2,
 		"q|docB": 0.9,
@@ -127,16 +127,21 @@ func TestLocalReranker_Rerank_ReordersByScore(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("got %d results, want 3", len(results))
 	}
-	// Order should be B (0.9), C (0.5), A (0.2)
+	// Every score is passed on; runRerank makes the order B (0.9), C (0.5), A (0.2).
+	outcome := NewService(nil, DefaultVectorDimensions, nil).rerankWith(t.Context(), r, "q", candidates, rerankRunOptions{})
+	ranked := outcome.results(candidates)
+	if len(ranked) != 3 {
+		t.Fatalf("got %d rows, want 3", len(ranked))
+	}
 	eps := 1e-5
-	if results[0].ID != "b" || results[0].FinalScore < 0.9-eps || results[0].FinalScore > 0.9+eps {
-		t.Errorf("first result: id=%s score=%.4f, want id=b score=0.90", results[0].ID, results[0].FinalScore)
+	if ranked[0].ID != "b" || ranked[0].FinalScore < 0.9-eps || ranked[0].FinalScore > 0.9+eps {
+		t.Errorf("first result: id=%s score=%.4f, want id=b score=0.90", ranked[0].ID, ranked[0].FinalScore)
 	}
-	if results[1].ID != "c" || results[1].FinalScore < 0.5-eps || results[1].FinalScore > 0.5+eps {
-		t.Errorf("second result: id=%s score=%.4f, want id=c score=0.50", results[1].ID, results[1].FinalScore)
+	if ranked[1].ID != "c" || ranked[1].FinalScore < 0.5-eps || ranked[1].FinalScore > 0.5+eps {
+		t.Errorf("second result: id=%s score=%.4f, want id=c score=0.50", ranked[1].ID, ranked[1].FinalScore)
 	}
-	if results[2].ID != "a" || results[2].FinalScore < 0.2-eps || results[2].FinalScore > 0.2+eps {
-		t.Errorf("third result: id=%s score=%.4f, want id=a score=0.20", results[2].ID, results[2].FinalScore)
+	if ranked[2].ID != "a" || ranked[2].FinalScore < 0.2-eps || ranked[2].FinalScore > 0.2+eps {
+		t.Errorf("third result: id=%s score=%.4f, want id=a score=0.20", ranked[2].ID, ranked[2].FinalScore)
 	}
 }
 
@@ -258,8 +263,8 @@ func TestLocalReranker_RerankAllFilteredStaysVisibleForValidation(t *testing.T) 
 	seen := make(map[string]bool, len(results))
 	for _, result := range results {
 		seen[result.ID] = true
-		if !result.Filtered || math.Abs(result.FinalScore-0.1) > 1e-6 {
-			t.Fatalf("expected provider score and filter decision, got %#v", results)
+		if math.Abs(result.Verdict.Score.Value-0.1) > 1e-6 {
+			t.Fatalf("expected the scorer's score, got %#v", results)
 		}
 	}
 	if !seen["a"] || !seen["b"] {

@@ -389,7 +389,7 @@
   },
   "pkg/search/rerank.go:CrossEncoder.Rerank": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "8e9a540c3d987d904999ea3301da94d6d81edbe8cf1e7429be2cf8952e9a1d23"
+    "sha256": "1f103685bc3a0951496e246ce970c5dba6a8688780ac25629552a0d586620103"
   },
   "pkg/search/stemmer/stemmer.go:CheckResultLine": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
@@ -446,6 +446,10 @@
   "pkg/voyage/multimodal_request.go:newJSONWriter": {
     "reason": "Writes the texts of a multimodal request; its two numbers are declared model values and written as integers.",
     "sha256": "762305e1f9dd5e8edb81152e8f752da33b2323bca88c67f74ce689ac31aa913d"
+  },
+  "pkg/voyage/rerank_verdict.go:RerankScore.UnmarshalJSON": {
+    "reason": "Reads the reranker's score of a search answer, a number or null, into its declared float64; no graph property and no untyped number.",
+    "sha256": "cbc593eb4c634cb8cae06355b19787016137e1953b4906dbc6df4654ee0cf2e6"
   },
   "plugins/heimdall/plugin.go:WatcherPlugin.buildSynthesisPrompt": {
     "reason": "Narrative synthesis prompt rendering, not graph property import/result transport.",

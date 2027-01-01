@@ -47,7 +47,7 @@ The cross-encoder can capture fine-grained semantic relationships that bi-encode
 
 ## Server Configuration
 
-When reranking is **enabled**, the server loads the configured reranker at startup (local GGUF asynchronously, external API immediately). Search requests then use Stage-2 reranking when `opts.RerankEnabled` is true (set from config for HTTP and gRPC search).
+When reranking is **enabled**, the server loads the configured reranker at startup (local GGUF asynchronously, external API immediately). Searches over HTTP and gRPC, and `db.rretrieve` in Cypher, always ask for Stage-2 reranking (`opts.RerankEnabled`), and the search service decides: it reranks when a reranker is configured and enabled. A Go caller sets `RerankEnabled` itself.
 
 ### Environment Variables
 
@@ -61,15 +61,24 @@ When reranking is **enabled**, the server loads the configured reranker at start
 | `NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_CHARS` | `2048` | Maximum characters (Unicode code points, not bytes) sent for one candidate (identifying properties + passage), so the same setting gives the same amount of text for Latin, Cyrillic or CJK content. Managed vector hits send the matched chunk extended with its neighbouring chunks up to this budget; lexical-only hits send a query-centered window. `NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_BYTES` is deprecated: it is honoured when the new variable is unset and its value is read as a character count |
 
 The document character limit applies before calling a local or hosted reranker.
-For a one-shot search, `rerankTopK` bounds the provider work and returned rows.
+For a one-shot search, `rerankTopK` bounds the provider work and the rows of each
+query chunk that is reranked; a long question is searched in several. `limit`
+bounds the rows of the whole answer. After a chunk that couldn't reach the
+reranker the others are searched without a rerank, so they give as many rows as a
+search without a reranker.
 A ranked continuation first fuses the retrieval results, then reranks the fused
-candidates in windows of up to `rerankTopK` rows. A single query chunk keeps
-the provider's order.
+candidates in windows of up to `rerankTopK` rows.
+
+Every kind of reranker follows the same rules. Its scores decide the order, and
+equal scores keep the given one. A reranker that answers with an order but no
+scores, as a language model may, decides the order too, and its hits show no
+score. Candidates below a configured minimum score are left out.
 
 For a long query, the provider scores each new window against every retained
 query chunk separately. Identical chunks share a single request per window.
-Each candidate keeps its highest eligible score across
-chunks. Equal scores preserve retrieval order. A window takes at most
+Each candidate keeps its highest score across
+chunks. As soon as the answer to one chunk is only an order, each candidate's
+best place in any answer decides, for all candidates of the window, and its best score is shown. A window takes at most
 `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` provider calls (32 by default), each with
 one chunk and the same eligible candidates. If any call fails or returns an
 invalid response, the entire window keeps its retrieval order and scores.
@@ -78,12 +87,10 @@ The continuation reports a fallback.
 A window is the batch its candidates were first admitted in. A deeper pull
 adds windows for newly retrieved rows. The stream retains the decisions under
 the original query, so accepted windows keep their order and scores without
-further provider calls. Retained decisions - ranked, filtered, omitted by a
-valid subset, or in a batch that failed - are rebuilt without provider input,
-so a deeper pull neither repeats the work nor turns a wholly omitted window
-into a failed rerank. `rerankMinScore` applies inside each window: excluded
+further provider calls, and a candidate that a minimum rejected doesn't come
+back, whatever a deeper pull retrieves. `rerankMinScore` applies inside each window: excluded
 rows do not consume page slots, so page counts and the reported total include
-only rows above the threshold.
+only rows at or above the threshold, and rows that no reranker scored.
 
 Local GGUF rerankers default to llama.cpp rank pooling (`4`), non-causal
 attention (`1`), and disabled flash attention (`0`). Override these with
@@ -151,9 +158,11 @@ NORNICDB_HEIMDALL_ENABLED=true \
 If every result has the same score (e.g. 0.49) or ordering is worse than with reranking off:
 
 1. **Check model output dimension:** Set `NORNICDB_RERANK_DEBUG=1` and run a search. Logs show `dims=1`, `raw_logit`, and `score` per candidate. A non-scalar classifier head is rejected during model loading with its selected pooling type in the error.
-2. **Fallback:** When the reranker produces nearly identical scores (range &lt; 0.05), NornicDB automatically falls back to RRF order and scores so search quality matches "reranking off" until you fix the model or config.
+2. **Fallback:** When the reranker scores several hits of a search nearly the same (range &lt; 0.05), NornicDB keeps the RRF order, so the order matches "reranking off" until you fix the model or config. If the configured minimum left some hits out, the reranker's order is used. `rerankMinScore` still applies. `fallback_reason` is then `rerank_scores_flat`, unless another reason says more, `score` is the RRF score, and `rerank_score` still shows what the reranker said. `db.rerank` always uses the reranker's order.
 
 ### External Providers (ollama / openai / http)
+
+Before its first rerank a search asks whether the provider can be reached, at the API URL with `/health` in place of `/rerank` and with the same API key; a cursor asks again for each page that reranks, and can ask twice for a first page that its start doesn't fill. The provider needn't have that address: any answer below 500, after redirects, will do. With no answer in five seconds or a 5xx, that part of the search isn't reranked, and the `fallback_reason` is `rerank_failed`, unless another reason says more. `db.rerank` doesn't ask first.
 
 Use an HTTP rerank API (Cohere, HuggingFace TEI, or a custom/Ollama adapter). Set provider and API URL; for authenticated APIs, set the API key.
 
@@ -197,6 +206,10 @@ opts.RerankMinScore = 0.3 // Filter low-confidence results
 results, err := svc.Search(ctx, query, embedding, opts)
 ```
 
+`RerankEnabled` is a wish: the search reranks if the service has a reranker when it begins to rank, and
+keeps that one to its end. A cursor takes it at its start, and the one that is installed then whenever
+it needs more hits, also for the rest of a first page.
+
 ### Configure the Reranker Programmatically
 
 When you build the server yourself (e.g. tests or custom binary), you can set the reranker via `db.SetSearchReranker(...)`. For **HTTP/API** rerankers use `CrossEncoder`:
@@ -226,6 +239,34 @@ Go embedding migration: `Service.SetCrossEncoder` is retired. Pass a
 replacement and removal advance the revision used by search and Cypher result
 caches; reinstalling the same comparable provider preserves cached results.
 
+### A Reranker of Your Own (Go)
+
+A type that implements `search.Reranker` can be given to `SetReranker`. Its `Rerank` only
+reports what was said about each candidate, in any sequence: a score, or, if there are no
+scores, a place in an order. It may leave candidates out.
+
+```go
+answers = append(answers, search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankScored(score)})
+// or, for an order without scores (place starts at 1)
+answers = append(answers, search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankPlaced(place)})
+```
+
+Don't sort, filter or make up scores: the search does all that, the same for every reranker.
+For a minimum score of its own, the type has a method `MinimumScore() float64`; candidates that
+it scored lower are left out, and 0 means none. Answer about at least one candidate: an empty
+answer is a failure. Without `OriginalRank` the ID has to name exactly one candidate.
+`IsAvailable` is asked once for each search, before its first rerank, and by a cursor again for each
+page that reranks (at most twice for the first); a question in several query chunks is a search for each chunk until one
+can't reach the reranker. `false` is reported as `rerank_failed`, unless another reason says more.
+`RerankCandidates` doesn't ask. `Enabled` can be asked for a search that then reranks nothing, too, so it
+has to be cheap.
+
+Don't change the settings of a reranker that is installed: give `SetReranker` a new one. Answers that
+a cache has kept would stay otherwise.
+
+Until version 1.5.6, `Rerank` returned `[]search.RerankResult` with `CrossScore`, `FinalScore` and
+`Filtered`. Such a type has to be adapted as above.
+
 ## CrossEncoderConfig Options (HTTP/API)
 
 | Option     | Default                                | Description                        |
@@ -236,7 +277,7 @@ caches; reinstalling the same comparable provider preserves cached results.
 | `Model`    | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Model name                         |
 | `TopK`     | `100`                                  | How many candidates to rerank      |
 | `Timeout`  | `30s`                                  | Request timeout                    |
-| `MinScore` | `0.0`                                  | Minimum score threshold            |
+| `MinScore` | `0.0`                                  | Minimum score; 0 is none           |
 
 ## Supported Reranking Services
 

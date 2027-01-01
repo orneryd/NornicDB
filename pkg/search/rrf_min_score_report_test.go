@@ -84,7 +84,7 @@ func TestSearchReportsAPageCutShortByMinRRFScore(t *testing.T) {
 	require.Len(t, cut.Results, 40)
 	require.True(t, cut.FallbackTriggered)
 	require.Equal(t, SearchFallbackMinRRFScore, cut.FallbackReason)
-	require.Equal(t, map[string]string{"X-NornicDB-Search-Fallback-Reason": "min_rrf_score"}, cut.ResponseHeaders())
+	require.Equal(t, map[string]string{"X-NornicDB-Search-Method": cut.SearchMethod, "X-NornicDB-Search-Fallback-Reason": "min_rrf_score"}, cut.ResponseHeaders())
 
 	full := search(30, 0.01)
 	require.Len(t, full.Results, 30)

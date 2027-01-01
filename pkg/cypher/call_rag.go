@@ -71,14 +71,26 @@ func (e *StorageExecutor) callDbRerank(ctx context.Context, args []interface{}) 
 		Rows:    make([][]interface{}, 0, len(reranked)),
 	}
 	for _, r := range reranked {
+		// cross_score is the reranker's alone. final_score is the candidate's own where
+		// the reranker gave no score; final_score_source says so, and whether the row's
+		// place still comes from the reranker.
+		var crossScore interface{}
+		source := "candidate"
+		switch {
+		case r.Scored:
+			crossScore, source = r.CrossScore, "reranker"
+		case r.Placed:
+			source = "reranker_order"
+		}
 		result.Rows = append(result.Rows, []interface{}{
 			r.ID,
 			r.Content,
 			r.OriginalRank,
 			r.NewRank,
 			r.BiScore,
-			r.CrossScore,
+			crossScore,
 			r.FinalScore,
+			source,
 		})
 	}
 	return result, nil
@@ -260,7 +272,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 			return nil, localizedError(localization.CypherSubqueriesRAGFailClosedInvalid("minSimilarity"), nil)
 		}
 	}
-	if forceRerank {
+	if forceRerank || useConfiguredRerank {
 		opts.RerankEnabled = true
 	}
 	if v, ok := toInt(firstPresent(req, "rerankTopK", "rerank_top_k")); ok && v > 0 {
@@ -330,9 +342,6 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		}
 		return renderPage(page)
 	}
-	if useConfiguredRerank && svc != nil {
-		opts.RerankEnabled = svc.RerankerAvailable(ctx)
-	}
 	if procedure == "" && !continuationRequested {
 		// Matches nobody yields are not looked for: that needs the whole text.
 		opts.SkipMatches = opts.SkipMatches || !demand.yields("matches")
@@ -399,11 +408,6 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 
 		searchQuery := func(ctx context.Context, text string, queryEmbedding []float32, searchOpts *search.SearchOptions) (*search.SearchResponse, error) {
 			service := ensureSearchService(queryEmbedding)
-			// Continuation owns reranking after chunk fusion. Preserve its
-			// per-chunk switch instead of applying the one-shot TopK cap here.
-			if useConfiguredRerank && !continuationRequested {
-				searchOpts.RerankEnabled = service.RerankerAvailable(ctx)
-			}
 			return service.Search(ctx, text, queryEmbedding, searchOpts)
 		}
 		chunkQuery := func(readerCtx context.Context, text string) ([]string, error) {
@@ -439,6 +443,9 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !response.MayBeKept() {
+		keptStatements(ctx, (*resultNotes).cannotKeep)
 	}
 	if opts.Graph {
 		if graphPage {
@@ -499,6 +506,8 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 				row[position] = r.BM25Rank
 			case 10:
 				row[position] = search.SearchMatchValues(r.Matches)
+			case 11:
+				row[position] = r.RerankScore.Any()
 			default:
 				row[position] = shared[column-5]
 			}
@@ -521,7 +530,7 @@ func mapContinuationPage(page *search.SearchContinuationPage, database string, e
 			"score": result.Score, "rrf_score": result.RRFScore,
 			"vector_rank": int64(result.VectorRank), "bm25_rank": int64(result.BM25Rank),
 			"group_key": result.GroupKey, "phase": result.Phase,
-			"matches": search.SearchMatchValues(result.Matches),
+			"matches": search.SearchMatchValues(result.Matches), "rerank_score": result.RerankScore.Any(),
 		}
 		if entity != nil {
 			if err := entity(&result, mapped); err != nil {
@@ -542,7 +551,7 @@ func mapContinuationPage(page *search.SearchContinuationPage, database string, e
 					"score": passage.Score, "rrf_score": passage.RRFScore,
 					"vector_rank": int64(passage.VectorRank), "bm25_rank": int64(passage.BM25Rank),
 					"phase":   passage.Phase,
-					"matches": search.SearchMatchValues(passage.Matches),
+					"matches": search.SearchMatchValues(passage.Matches), "rerank_score": passage.RerankScore.Any(),
 				}
 				for key, value := range continuationResultMetadata(passage) {
 					passages[passageIndex].(map[string]interface{})[key] = value

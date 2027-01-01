@@ -18,13 +18,10 @@ type kalmanPartialReranker struct{}
 func (kalmanPartialReranker) Name() string                     { return "kalman-partial" }
 func (kalmanPartialReranker) Enabled() bool                    { return true }
 func (kalmanPartialReranker) IsAvailable(context.Context) bool { return true }
-func (kalmanPartialReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (kalmanPartialReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	for index := range candidates {
 		if candidates[index].ID == "c" {
-			return []RerankResult{{
-				ID: candidates[index].ID, OriginalRank: index + 1,
-				BiScore: candidates[index].Score, CrossScore: 0.005, FinalScore: 0.005,
-			}}, nil
+			return []RerankAnswer{{ID: candidates[index].ID, OriginalRank: index + 1, Verdict: RerankScored(0.005)}}, nil
 		}
 	}
 	return nil, nil
@@ -35,7 +32,7 @@ type kalmanFailingReranker struct{ calls *int }
 func (r kalmanFailingReranker) Name() string                     { return "kalman-failing" }
 func (r kalmanFailingReranker) Enabled() bool                    { return true }
 func (r kalmanFailingReranker) IsAvailable(context.Context) bool { return true }
-func (r kalmanFailingReranker) Rerank(context.Context, string, []RerankCandidate) ([]RerankResult, error) {
+func (r kalmanFailingReranker) Rerank(context.Context, string, []RerankCandidate) ([]RerankAnswer, error) {
 	*r.calls++
 	return nil, fmt.Errorf("forced provider failure")
 }
@@ -55,14 +52,13 @@ func TestKalmanSearchAdapterPreservesCanonicalRerankOrder(t *testing.T) {
 		{ID: "b", Content: "beta", Score: 0.02},
 		{ID: "c", Content: "gamma", Score: 0.01},
 	}
-	outcome := service.runRerank(ctx, kalmanPartialReranker{}, query, candidates, rerankRunOptions{providerLimit: 3})
+	outcome := service.rerankWith(ctx, kalmanPartialReranker{}, query, candidates, rerankRunOptions{providerLimit: 3})
 	if outcome.Method != rerankMethodApplied || outcome.FallbackTriggered {
 		t.Fatalf("unexpected owner outcome: method=%q fallback=%v reason=%q", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason)
 	}
 
-	results := make([]SearchResult, len(outcome.Results))
-	for index := range outcome.Results {
-		result := outcome.Results[index]
+	results := make([]SearchResult, len(outcome.rows))
+	for index, result := range outcome.results(candidates) {
 		results[index] = SearchResult{ID: result.ID, NodeID: storage.NodeID(result.ID), Score: result.FinalScore}
 	}
 	response := &SearchResponse{
@@ -111,7 +107,7 @@ func TestKalmanSearchAdapterPreservesCanonicalFallbackOrderAfterStabilityHistory
 		{ID: "b", Content: "beta", Score: 2.0 / 62.0},
 		{ID: "c", Content: "gamma", Score: 2.0 / 63.0},
 	}
-	outcome := service.runRerank(ctx, kalmanFailingReranker{calls: &calls}, "fallback", candidates, rerankRunOptions{providerLimit: 3})
+	outcome := service.rerankWith(ctx, kalmanFailingReranker{calls: &calls}, "fallback", candidates, rerankRunOptions{providerLimit: 3})
 	if outcome.Method != rerankMethodOriginal || !outcome.FallbackTriggered || outcome.FallbackReason != SearchFallbackRerankFailed {
 		t.Fatalf("unexpected owner outcome: method=%q fallback=%v reason=%q", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason)
 	}
@@ -142,8 +138,8 @@ func TestKalmanSearchAdapterPreservesCanonicalFallbackOrderAfterStabilityHistory
 		}
 	}
 
-	results := make([]SearchResult, len(outcome.Results))
-	for index, result := range outcome.Results {
+	results := make([]SearchResult, len(outcome.rows))
+	for index, result := range outcome.results(candidates) {
 		results[index] = SearchResult{ID: result.ID, NodeID: storage.NodeID(result.ID), Score: result.FinalScore}
 	}
 	fallbackResponse := &SearchResponse{

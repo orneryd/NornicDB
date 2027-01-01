@@ -1,9 +1,12 @@
 package search
 
 import (
+	"cmp"
 	"context"
 	"math"
-	"sort"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -22,356 +25,420 @@ const (
 //
 // Completeness contract: when reranking is enabled, the provider input and the
 // final output population are the bounded candidates this call submitted.
-// Results contains each eligible candidate from that population at most once,
+// The rows hold each eligible candidate from that population at most once,
 // up to the requested result limit. A single search submits its TopK prefix
-// and is capped there; a ranked continuation submits the windows its candidates
-// were first admitted in and concatenates their outcomes, so its page covers
-// the whole fused prefix without a global rerank.
-// Provider-ranked candidates come first in provider order; a valid unique
-// subset is completed by omitted candidates from the same prefix in their
-// original order. Candidates beyond the submitted population are not part of
-// this outcome.
-// A continuation's memo retains each candidate's decision - ranked, omitted by
-// a valid subset, or in a batch that failed - so a window it already decided
-// submits nothing and is completed from those decisions. A retained failure is
-// reported as rerank_failed again, and a window the provider omitted wholly is
-// completed in its own order rather than read as an empty provider response.
-// Candidates explicitly below a configured minimum score are ineligible.
-// The request minimum governs rerank output, and for explicit candidates every
-// outcome, through selectEligibleRerankResults. An outcome may therefore be
+// and is capped there; a ranked continuation submits one window at a time and
+// keeps what each one decided (searchDecisions), so its pages cover the whole fused
+// prefix without a global rerank.
+// Judged candidates come first, in the reranker's order (orderJudgedRows); the
+// candidates that a valid subset left out follow in their given order. Scores that are
+// alike leave all of them in their given order (rerankScoresAlike). Candidates
+// beyond the submitted population are not part of this outcome.
+// A candidate that the reranker scored below a minimum (rerankMinimum) has no row. The
+// request minimum also governs the rows without a score, and for explicit candidates every
+// outcome, through selectEligibleRows. An outcome may therefore be
 // empty; that is an authoritative eligibility decision, not a failed search to
 // replace with retrieval fallback.
 // Invalid or empty provider output returns the bounded prefix in original
 // order and reports rerank_failed. Consumers preserve this list order;
 // scores are data, not a second ordering contract.
 type rerankOutcome struct {
-	Results           []RerankResult
+	rows              []rerankedRow
 	Method            string
 	FallbackTriggered bool
 	FallbackReason    SearchFallbackReason
-	excludedIDs       []string
+	judged            []judgedHit
 	failure           error
+	unreachable       bool
+}
+
+// rerankedRow is one candidate of an outcome: its position in the candidates, the score it
+// was given, and what the reranker said about it, also when the original order was kept.
+type rerankedRow struct {
+	index   int
+	given   float64
+	verdict RerankVerdict
 }
 
 type rerankRunOptions struct {
 	providerLimit int
 	// providerChunks is the admitted split of a continuation query. An
-	// unsplit search sends its original query, which remains the memo key.
+	// unsplit search sends its original query.
 	providerChunks []string
 	resultLimit    int
 	minScore       float64
-	memo           *rerankMemo
-	// minimumGovernsCandidates applies minScore to an original-order outcome
-	// too. Explicit candidates carry caller scores on the minimum's scale;
-	// search candidates carry fused scores, which a rerank minimum doesn't
-	// govern, so a search fallback is returned unfiltered with its reason.
-	minimumGovernsCandidates bool
-	// continuationWindow marks this call as one bounded window of a ranked
-	// continuation, the batch its candidates were first admitted in. A
-	// flat-score verdict is not evidence about the provider there: a window may
-	// hold a single provider input (no order to derive, though its score and
-	// filtering still stand) and may rebuild scores recalled from an earlier
-	// provider batch, which the memo orders by provider ordinal rather than by
-	// one score scale. Only the ranked continuation window producer sets it.
-	continuationWindow bool
-	// memoizedCandidates is how many of a continuation window's candidates
-	// the memo already ranked, so their scores came from an earlier provider
-	// batch. Ignored unless continuationWindow is set.
-	memoizedCandidates int
+	// explicitCandidates marks candidates that a caller gave (db.rerank), not a
+	// search. They are asked to be put in the reranker's order, so its scores are
+	// never too much alike for that. And they carry caller scores on the
+	// minimum's scale, so minScore applies to an outcome without a reranker's scores,
+	// too; search candidates carry fused scores, which a rerank minimum doesn't
+	// govern, so without any reranker's score they are returned unfiltered with the reason.
+	explicitCandidates bool
+}
+
+// rerankBinding is the reranker of one piece of work: one Service.Search, a cursor's start, or
+// one pull that needs new hits, each with all its steps. It is complete when it is made, and never
+// leaves the service: no options, context or answer carry it, and an open cursor holds none.
+type rerankBinding struct {
+	reranker       Reranker
+	asked, missing bool
+}
+
+// bindReranker takes the reranker that the service has now, nil if none is wanted, there or enabled.
+// An adapter is foreign code: it is asked without the lock.
+func (s *Service) bindReranker(wanted bool) *rerankBinding {
+	if !wanted {
+		return nil
+	}
+	s.mu.RLock()
+	bound := &rerankBinding{reranker: s.reranker}
+	s.mu.RUnlock()
+	if bound.reranker == nil || !bound.reranker.Enabled() {
+		return nil
+	}
+	return bound
+}
+
+// reachable asks the reranker once, when the first rerank is about to call it. If it can't be
+// reached it isn't called, and the outcome is that of a failed call.
+func (s *Service) reachable(ctx context.Context, bound *rerankBinding) bool {
+	if !bound.asked {
+		if bound.asked, bound.missing = true, !bound.reranker.IsAvailable(ctx); bound.missing {
+			s.logPrintf("⚠️ Reranking failed (%s): %v", bound.reranker.Name(), "it can't be reached")
+		}
+	}
+	return !bound.missing
+}
+
+// judgedHit is what one rerank says about a hit of a search that it scored, also when the
+// hit has no row: whoever knows all reranks of the search can then take the best score. A hit
+// that was not scored is here only if its own score was below the request minimum.
+type judgedHit struct {
+	id    string
+	score RerankScore
+	below bool // a minimum
+}
+
+// rerankMinimum is both minimum values: the one that the reranker is configured with, 0 for
+// none, and the one of the request, which applies if it is positive. Both are inclusive.
+type rerankMinimum struct{ configured, asked float64 }
+
+func (m rerankMinimum) belowConfigured(score float64) bool {
+	return m.configured != 0 && score < m.configured
+}
+
+func (m rerankMinimum) below(score float64) bool {
+	return m.belowConfigured(score) || m.asked > 0 && score < m.asked
+}
+
+// orderScore is the score to show for the row's place: the reranker's where its scores
+// ordered the rows, else the one the candidate was given.
+func (o rerankOutcome) orderScore(row rerankedRow) float64 {
+	return rerankOrderScore(o.Method, row.given, row.verdict.Score)
+}
+
+// rerankedMethod is the name of a search method after a reranker ordered its results.
+func rerankedMethod(method string) string {
+	return strings.TrimSuffix(method, "+"+rerankMethodApplied) + "+" + rerankMethodApplied
+}
+
+// results is the outcome as RerankCandidates returns it.
+func (o rerankOutcome) results(candidates []RerankCandidate) []RerankResult {
+	if len(o.rows) == 0 {
+		return nil
+	}
+	results := make([]RerankResult, len(o.rows))
+	for position, row := range o.rows {
+		candidate, score := candidates[row.index], row.verdict.Score
+		results[position] = RerankResult{
+			ID: candidate.ID, Content: candidate.Content, OriginalRank: row.index + 1, NewRank: position + 1,
+			BiScore: candidate.Score, CrossScore: score.Value, FinalScore: o.orderScore(row),
+			Scored: score.Given, Placed: row.verdict.Place > 0,
+		}
+	}
+	return results
+}
+
+func rerankOrderScore(method string, given float64, score RerankScore) float64 {
+	if method == rerankMethodApplied && score.Given {
+		return score.Value
+	}
+	return given
+}
+
+// strongerReason returns the reason to report of two parts of one search. A failure, and
+// then a minimum that wasn't applied, is never hidden by a reason that says less; of equal
+// ones the first is kept.
+func strongerReason(first, second SearchFallbackReason) SearchFallbackReason {
+	if fallbackReasonWeight(second) > fallbackReasonWeight(first) {
+		return second
+	}
+	return first
+}
+
+// failedReasonWeight is where the reasons of something that failed begin.
+const failedReasonWeight = 6
+
+// fallbackReasonWeight orders the reasons: first what failed, because the caller can expect it to
+// be different the next time, then what this search never had, then what was merely decided.
+// A search that was given no vector can only say that there is no embedder; who asked the
+// embedder and got nothing knows better.
+func fallbackReasonWeight(reason SearchFallbackReason) int {
+	switch reason {
+	case SearchFallbackNone:
+		return 0
+	case SearchFallbackQueryEmbeddingFailed, SearchFallbackHybridSearchFailed:
+		return failedReasonWeight + 1
+	case SearchFallbackRerankFailed:
+		return failedReasonWeight
+	case SearchFallbackQueryEmbeddingUnavailable:
+		return 5
+	case SearchFallbackNoEmbedder:
+		return 4
+	case SearchFallbackRerankMinScoreNotApplied:
+		return 3
+	case SearchFallbackRerankNoCandidates:
+		return 2
+	}
+	return 1
 }
 
 // runRerank is the single owner of provider invocation, validation, filtering,
-// completeness, ordering and truthful outcome reporting.
-func (s *Service) runRerank(ctx context.Context, reranker Reranker, query string, candidates []RerankCandidate, options rerankRunOptions) (outcome rerankOutcome) {
-	if reranker == nil || !reranker.Enabled() {
-		return originalrerankOutcome(candidates, options, SearchFallbackNone)
+// completeness, ordering and truthful outcome reporting. It is an error only if the request was
+// cancelled; a provider's own timeout is an outage.
+func (s *Service) runRerank(ctx context.Context, bound *rerankBinding, query string, candidates []RerankCandidate, options rerankRunOptions) (outcome rerankOutcome, err error) {
+	defer func() { err = ctx.Err() }()
+	if bound == nil || len(candidates) == 0 {
+		return originalRerankOutcome(candidates, options, SearchFallbackNone), nil
 	}
-	if len(candidates) == 0 {
-		return originalrerankOutcome(candidates, options, SearchFallbackNone)
-	}
-
-	providerLimit := options.providerLimit
-	if providerLimit <= 0 || providerLimit > len(candidates) {
-		providerLimit = len(candidates)
-	}
+	reranker := bound.reranker
 	// The caller providerLimit bounds both provider work and this outcome's
 	// caller-visible population: a single search passes its TopK, a ranked
 	// continuation passes one window. Bound the canonical population here so
-	// validation, subset completion, filtering, fallback, memo rebinding and
+	// validation, subset completion, filtering, fallback and
 	// every projection all share that contract. A provider subset can only be
 	// completed from the candidates it was eligible to rank.
-	candidates = candidates[:providerLimit]
-
-	var raw []RerankResult
-	var pending []RerankCandidate
-	var pendingPositions []int
-	rankable := 0
-	// retainedFailure records that a candidate's retained decision is a failed
-	// batch: the window reports that failure and submits nothing again.
-	retainedFailure := false
-	if options.memo == nil {
-		allRankable := true
-		for index := 0; index < providerLimit; index++ {
-			if candidates[index].Content == "" {
-				allRankable = false
-				break
-			}
-		}
-		if allRankable {
-			pending = candidates[:providerLimit]
-			rankable = providerLimit
-		} else {
-			pending = make([]RerankCandidate, 0, providerLimit)
-			pendingPositions = make([]int, 0, providerLimit)
-			for index := 0; index < providerLimit; index++ {
-				if candidates[index].Content == "" {
-					continue
-				}
-				rankable++
-				pending = append(pending, candidates[index])
-				pendingPositions = append(pendingPositions, index)
-			}
-		}
-	} else {
-		raw = make([]RerankResult, 0, providerLimit)
-		pending = make([]RerankCandidate, 0, providerLimit)
-		pendingPositions = make([]int, 0, providerLimit)
-		for index := 0; index < providerLimit; index++ {
-			candidate := candidates[index]
-			if entry, ok := options.memo.get(query, candidate.ID); ok {
-				rankable++
-				retainedFailure = retainedFailure || entry.failed
-				if entry.returned {
-					result := entry.bind(candidate, index)
-					result.NewRank = int(entry.providerOrder) + 1
-					raw = append(raw, result)
-				}
-				continue
-			}
-			if candidate.Content == "" {
-				continue
-			}
-			rankable++
-			pending = append(pending, candidate)
-			pendingPositions = append(pendingPositions, index)
-		}
-	}
-	if rankable == 0 {
-		return originalrerankOutcome(candidates, options, SearchFallbackRerankNoCandidates)
-	}
-	// Nothing was submitted: the memo already decided every candidate of this
-	// window, so its retained decisions are the canonical result and there is
-	// no provider response to validate. A retained failure is reported again;
-	// otherwise the window completes in its own order, because a valid subset
-	// response that omitted these candidates is a decision, not an empty
-	// response to reject.
-	if len(pending) == 0 && options.memo != nil {
-		// Rebuild the window in provider order: the memo's ordinal is the only
-		// order comparable across provider batches, and it is what the window
-		// was first ranked in.
-		sort.SliceStable(raw, func(i, j int) bool { return raw[i].NewRank < raw[j].NewRank })
-		if retainedFailure && len(raw) == 0 {
-			return originalrerankOutcome(candidates, options, SearchFallbackRerankFailed)
-		}
-		outcome := completererankOutcome(candidates, raw, rankable, options)
-		if retainedFailure {
-			outcome.FallbackTriggered = true
-			outcome.FallbackReason = SearchFallbackRerankFailed
-		}
-		return outcome
+	if options.providerLimit > 0 && options.providerLimit < len(candidates) {
+		candidates = candidates[:options.providerLimit]
 	}
 
-	if len(pending) > 0 {
-		providerResults, err := rerankProviderWindow(ctx, reranker, query, options.providerChunks, pending)
-		if err != nil {
-			s.logPrintf("⚠️ Reranking failed (%s): %v", reranker.Name(), err)
-			retainFailedRerankBatch(options.memo, query, pending)
-			return failedrerankOutcome(candidates, options, reranker.Name(), err)
-		}
-
-		if options.memo == nil {
-			raw = providerResults
-		}
-		var returned []bool
-		if options.memo != nil {
-			returned = make([]bool, len(pending))
-		}
-		for resultIndex := range providerResults {
-			result := providerResults[resultIndex]
-			pendingIndex := rerankResultCandidateIndex(result, pending)
-			fullIndex := pendingIndex
-			if pendingPositions != nil {
-				fullIndex = pendingPositions[pendingIndex]
-			}
-			result.OriginalRank = fullIndex + 1
-			result.ID = candidates[fullIndex].ID
-			result.Content = candidates[fullIndex].Content
-			result.BiScore = candidates[fullIndex].Score
-			if options.memo != nil {
-				returned[pendingIndex] = true
-				entry := options.memo.put(query, candidates[fullIndex], result, true)
-				result.NewRank = int(entry.providerOrder) + 1
-				raw = append(raw, result)
-			} else {
-				raw[resultIndex] = result
-			}
-		}
-		if options.memo != nil {
-			for index, candidate := range pending {
-				if !returned[index] {
-					_ = options.memo.putUnranked(query, candidate, false)
-				}
+	// Only candidates with text are submitted.
+	submitted := candidates
+	var positions []int // of the submitted ones, nil if that is all
+	if slices.ContainsFunc(candidates, func(candidate RerankCandidate) bool { return candidate.Content == "" }) {
+		submitted = make([]RerankCandidate, 0, len(candidates))
+		positions = make([]int, 0, len(candidates))
+		for index, candidate := range candidates {
+			if candidate.Content != "" {
+				submitted = append(submitted, candidate)
+				positions = append(positions, index)
 			}
 		}
 	}
-
-	// A memo combines provider results from successive continuation depths.
-	// Its explicit provider ordinal preserves the canonical order without
-	// deriving a new order from scores that may not be comparable across calls.
-	if options.memo != nil {
-		sort.SliceStable(raw, func(i, j int) bool { return raw[i].NewRank < raw[j].NewRank })
+	if len(submitted) == 0 {
+		return originalRerankOutcome(candidates, options, SearchFallbackRerankNoCandidates), nil
 	}
-	if err := validateRerankResults(raw, candidates); err != nil {
+
+	if !options.explicitCandidates && !s.reachable(ctx, bound) {
+		outcome = originalRerankOutcome(candidates, options, SearchFallbackRerankFailed)
+		outcome.unreachable = true
+		return outcome, nil
+	}
+
+	s.logPrintf("🔄 Reranking %d new candidates (query_len=%d reranker=%s)...", len(submitted), len(query), reranker.Name())
+	start := time.Now()
+	judged, err := askReranker(ctx, reranker, query, options.providerChunks, submitted)
+	if err != nil {
 		s.logPrintf("⚠️ Reranking failed (%s): %v", reranker.Name(), err)
-		retainFailedRerankBatch(options.memo, query, pending)
-		return failedrerankOutcome(candidates, options, reranker.Name(), err)
+		outcome = originalRerankOutcome(candidates, options, SearchFallbackRerankFailed)
+		outcome.failure = localizedError(localization.SearchRerankFailed(reranker.Name()), err)
+		return outcome, nil
 	}
-
-	return completererankOutcome(candidates, raw, rankable, options)
+	if len(judged) == 0 {
+		// It answered, but judged nothing.
+		return originalRerankOutcome(candidates, options, SearchFallbackRerankNoCandidates), nil
+	}
+	for position := range judged {
+		row := &judged[position]
+		if positions != nil {
+			row.index = positions[row.index]
+		}
+		row.given = candidates[row.index].Score
+	}
+	minimum := rerankMinimum{asked: options.minScore}
+	if configured, ok := reranker.(RerankMinimum); ok {
+		minimum.configured = configured.MinimumScore()
+	}
+	if outcome = completeRerankOutcome(candidates, judged, minimum, options); outcome.Method == rerankMethodApplied {
+		s.logPrintf("✅ Reranking complete: %d results in %v (%s)", len(outcome.rows), time.Since(start), reranker.Name())
+	}
+	return outcome, nil
 }
 
-// rerankProviderWindow scores one fused candidate window. Validate each
-// response before retaining any decisions. If a chunk fails the caller
-// falls back for the whole window, never for just part of the query.
-func rerankProviderWindow(ctx context.Context, reranker Reranker, query string, chunks []string, candidates []RerankCandidate) ([]RerankResult, error) {
+// askReranker asks the reranker about the candidates and returns the rows it judged, in its
+// order. Each query chunk is one question; judgedMerge makes one answer of theirs. If a
+// chunk fails the caller falls back for the whole window, never for just part of the query.
+func askReranker(ctx context.Context, reranker Reranker, query string, chunks []string, candidates []RerankCandidate) ([]rerankedRow, error) {
 	if len(chunks) == 0 {
 		chunks = []string{query}
 	}
-	var best []RerankResult
-	if len(chunks) > 1 {
-		best = make([]RerankResult, len(candidates))
-	}
+	var merged judgedMerge
 	for _, chunk := range chunks {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		// PROFILE observes each actual provider invocation, including failed calls.
 		queryprofile.Callback(ctx, "rerank provider", "")
-		results, err := reranker.Rerank(ctx, chunk, candidates)
+		answers, err := reranker.Rerank(ctx, chunk, candidates)
 		if err != nil {
 			return nil, err
 		}
-		if err := validateRerankResults(results, candidates); err != nil {
+		rows, err := judgedRows(answers, candidates)
+		if err != nil {
 			return nil, err
 		}
+		byPlace := orderJudgedRows(rows)
 		if len(chunks) == 1 {
-			return results, nil // Preserve provider order for an unsplit query.
+			return rows, nil
 		}
-		for _, result := range results {
-			index := rerankResultCandidateIndex(result, candidates)
-			previous := best[index]
-			// Prefer the strongest eligible match. An explicit exclusion
-			// survives if no chunk returned an eligible score for this row.
-			if previous.OriginalRank == 0 || (previous.Filtered && !result.Filtered) ||
-				(previous.Filtered == result.Filtered && result.FinalScore > previous.FinalScore) {
-				result.OriginalRank = index + 1
-				best[index] = result
+		merged.add(rows, byPlace, len(candidates))
+	}
+	return merged.result(), nil
+}
+
+// orderJudgedRows puts judged rows into the reranker's order and reports whether places
+// decided it. As soon as one row has a place, the reranker gave an order, and places decide:
+// rows with one come first. Otherwise the scores do. Equal rows keep their given order.
+func orderJudgedRows(rows []rerankedRow) (byPlace bool) {
+	byPlace = slices.ContainsFunc(rows, func(row rerankedRow) bool { return row.verdict.Place > 0 })
+	slices.SortFunc(rows, func(left, right rerankedRow) int {
+		if left.verdict.Place != right.verdict.Place {
+			if left.verdict.Place == 0 {
+				return 1
+			}
+			if right.verdict.Place == 0 {
+				return -1
+			}
+			return cmp.Compare(left.verdict.Place, right.verdict.Place)
+		}
+		if !byPlace || left.verdict.Place == 0 {
+			if order := cmp.Compare(right.verdict.Score.Value, left.verdict.Score.Value); order != 0 {
+				return order
 			}
 		}
-	}
-
-	// Compact in fused order so ties stay stable. The ordinary subset path
-	// completes candidates omitted by every chunk.
-	merged := best[:0]
-	for _, result := range best {
-		if result.OriginalRank != 0 {
-			merged = append(merged, result)
-		}
-	}
-	sort.SliceStable(merged, func(i, j int) bool { return merged[i].FinalScore > merged[j].FinalScore })
-	return merged, nil
+		return cmp.Compare(left.index, right.index)
+	})
+	return byPlace
 }
 
-// retainFailedRerankBatch keeps a failed provider batch as every candidate's
-// retained decision, so a deeper pull rebuilds those candidates in fused order
-// instead of repeating the call that failed.
-func retainFailedRerankBatch(memo *rerankMemo, query string, pending []RerankCandidate) {
-	for _, candidate := range pending {
-		memo.putUnranked(query, candidate, true)
+// judgedMerge makes one answer of the answers to several query chunks about the same
+// candidates. If all of them are scores, a candidate's best score decides. If one of them
+// is only an order, its best place in any answer does, for all candidates: the place in an
+// answer of scores is the one that follows from them. The best score a reranker really gave
+// is kept in both cases.
+type judgedMerge struct {
+	best    []rerankedRow // by candidate; Place 0: not judged yet
+	byPlace bool
+}
+
+func (m *judgedMerge) add(rows []rerankedRow, byPlace bool, candidates int) {
+	if m.best == nil {
+		m.best = make([]rerankedRow, candidates)
+	}
+	m.byPlace = m.byPlace || byPlace
+	for position, row := range rows {
+		best := &m.best[row.index]
+		best.index = row.index
+		best.verdict.Score = best.verdict.Score.Better(row.verdict.Score)
+		best.verdict.Place = bestChunkRank(best.verdict.Place, position+1)
 	}
 }
 
-func completererankOutcome(candidates []RerankCandidate, raw []RerankResult, rankable int, options rerankRunOptions) rerankOutcome {
-	const (
-		candidateUnused uint8 = iota
-		candidateUsed
-		candidateIneligible
-	)
-	var localState [128]uint8
-	state := localState[:]
-	if len(candidates) > len(localState) {
-		state = make([]uint8, len(candidates))
-	} else {
-		state = state[:len(candidates)]
-	}
-	// Complete in place. Provider output is owner scratch, so reusing it avoids
-	// a second result-sized allocation before appending the untouched tail.
-	results := raw[:0]
-	excludedIDs := make([]string, 0)
-	providerFiltered := false
-	var scoreMin, scoreMax float64
-	for _, result := range raw {
-		index := rerankResultCandidateIndex(result, candidates)
-		if result.Filtered {
-			providerFiltered = true
-			state[index] = candidateIneligible
-			excludedIDs = append(excludedIDs, candidates[index].ID)
+func (m *judgedMerge) result() []rerankedRow {
+	rows := m.best[:0]
+	for _, row := range m.best {
+		if row.verdict.Place == 0 {
 			continue
 		}
-		candidate := candidates[index]
-		result.ID = candidate.ID
-		result.Content = candidate.Content
-		result.OriginalRank = index + 1
-		result.BiScore = candidate.Score
-		if len(results) == 0 {
-			scoreMin, scoreMax = result.FinalScore, result.FinalScore
-		} else {
-			scoreMin = math.Min(scoreMin, result.FinalScore)
-			scoreMax = math.Max(scoreMax, result.FinalScore)
+		if !m.byPlace {
+			row.verdict.Place = 0
 		}
-		results = append(results, result)
-		state[index] = candidateUsed
+		rows = append(rows, row)
 	}
-	// Explicit filtering is a meaningful provider decision even when every row
-	// is removed or the surviving scores are equal. Flat-score fallback applies
-	// only when the provider made no eligibility decision at all.
-	flatVerdict := rerankScoresFlat(len(results), rankable, func() float64 { return scoreMax - scoreMin })
-	// A continuation window has no flat-score evidence when it held one provider
-	// input, or when some of its scores came from an earlier provider batch.
-	if options.continuationWindow && (rankable == 1 || options.memoizedCandidates > 0) {
-		flatVerdict = false
-	}
-	if !providerFiltered && flatVerdict {
-		return originalrerankOutcome(candidates, options, SearchFallbackRerankScoresFlat)
-	}
+	orderJudgedRows(rows)
+	return rows
+}
 
+// completeRerankOutcome makes the outcome of the rows that the reranker judged, in its order.
+func completeRerankOutcome(candidates []RerankCandidate, judged []rerankedRow, minimum rerankMinimum, options rerankRunOptions) rerankOutcome {
+	var localSeen [128]bool
+	seen := localSeen[:min(len(candidates), len(localSeen))]
+	if len(candidates) > len(localSeen) {
+		seen = make([]bool, len(candidates))
+	}
+	outcome := rerankOutcome{Method: rerankMethodApplied}
+	if !options.explicitCandidates {
+		given := 0
+		for _, row := range judged {
+			if row.verdict.Score.Given {
+				given++
+			}
+		}
+		outcome.judged = make([]judgedHit, 0, given)
+	}
+	rows := judged[:0]
+	scores, places, cut := 0, false, false
+	var lowest, highest float64
+	for _, row := range judged {
+		seen[row.index] = true
+		below := false
+		if score := row.verdict.Score; score.Given {
+			below = minimum.below(score.Value)
+			if !options.explicitCandidates {
+				outcome.judged = append(outcome.judged, judgedHit{candidates[row.index].ID, score, below})
+			}
+			if minimum.belowConfigured(score.Value) {
+				cut = true
+				continue
+			}
+			if scores == 0 {
+				lowest, highest = score.Value, score.Value
+			}
+			lowest, highest = math.Min(lowest, score.Value), math.Max(highest, score.Value)
+			scores++
+		}
+		places = places || row.verdict.Place > 0
+		if !below {
+			rows = append(rows, row)
+		}
+	}
+	// Scores alike decide only which order a search uses. An order that the reranker gave
+	// is an order however close the scores are, and so is one after the configured minimum
+	// left candidates out: that is a meaningful decision of its own.
+	keepOrder := !options.explicitCandidates && !places && !cut && rerankScoresAlike(scores, lowest, highest)
 	for index, candidate := range candidates {
-		if state[index] != candidateUnused {
-			continue
+		if !seen[index] {
+			rows = append(rows, rerankedRow{index: index, given: candidate.Score})
 		}
-		results = append(results, passThroughRerankResult(candidate, index))
 	}
-	// MinScore applies to the completed within-TopK population, not only to
-	// rows the provider returned, so omitted pass-through candidates cannot
-	// bypass the same eligibility contract.
-	results, excludedIDs = selectEligibleRerankResults(results, excludedIDs, options)
-	return rerankOutcome{Results: results, Method: rerankMethodApplied, excludedIDs: excludedIDs}
+	if keepOrder {
+		slices.SortFunc(rows, func(left, right rerankedRow) int { return cmp.Compare(left.index, right.index) })
+		outcome.Method, outcome.FallbackReason = rerankMethodOriginal, SearchFallbackRerankScoresFlat
+	}
+	if scores == 0 && !cut && !options.explicitCandidates && options.minScore > 0 {
+		// The reranker gave only an order: there is no score to compare.
+		options.minScore = 0
+		outcome.FallbackReason = SearchFallbackRerankMinScoreNotApplied
+	}
+	outcome.FallbackTriggered = outcome.FallbackReason != SearchFallbackNone
+	outcome.selectEligibleRows(rows, candidates, options)
+	return outcome
 }
 
-// originalrerankOutcome keeps the candidates' order and scores. Without rerank
+// originalRerankOutcome keeps the candidates' order and scores. Without rerank
 // output only explicit candidates are subject to the request minimum.
-func originalrerankOutcome(candidates []RerankCandidate, options rerankRunOptions, reason SearchFallbackReason) rerankOutcome {
-	if !options.minimumGovernsCandidates {
+func originalRerankOutcome(candidates []RerankCandidate, options rerankRunOptions, reason SearchFallbackReason) rerankOutcome {
+	if !options.explicitCandidates {
 		options.minScore = 0
 	}
 	count := len(candidates)
@@ -379,134 +446,82 @@ func originalrerankOutcome(candidates []RerankCandidate, options rerankRunOption
 		// Without a minimum no row past the limit can be selected.
 		count = options.resultLimit
 	}
-	results := make([]RerankResult, count)
-	for index := range results {
-		results[index] = passThroughRerankResult(candidates[index], index)
+	rows := make([]rerankedRow, count)
+	for index := range rows {
+		rows[index] = rerankedRow{index: index, given: candidates[index].Score}
 	}
-	results, excludedIDs := selectEligibleRerankResults(results, nil, options)
-	return rerankOutcome{
-		Results:           results,
-		Method:            rerankMethodOriginal,
-		FallbackTriggered: reason != SearchFallbackNone,
-		FallbackReason:    reason,
-		excludedIDs:       excludedIDs,
-	}
-}
-
-func failedrerankOutcome(candidates []RerankCandidate, options rerankRunOptions, reranker string, cause error) rerankOutcome {
-	outcome := originalrerankOutcome(candidates, options, SearchFallbackRerankFailed)
-	outcome.failure = localizedError(localization.SearchRerankFailed(reranker), cause)
+	outcome := rerankOutcome{Method: rerankMethodOriginal, FallbackTriggered: reason != SearchFallbackNone, FallbackReason: reason}
+	outcome.selectEligibleRows(rows, candidates, options)
 	return outcome
 }
 
-// selectEligibleRerankResults is the one request-minimum and result-limit
-// step of every rerank outcome. A positive minimum is an inclusive floor on
-// each row's FinalScore: the provider's score for a ranked row, and the
-// candidate's own score for a row kept in its original position (an omitted
-// row of rerank output, or an explicit candidate on a fallback). Rows below it
-// are excluded before the limit applies; ranks are then numbered in the
-// returned order.
-func selectEligibleRerankResults(results []RerankResult, excludedIDs []string, options rerankRunOptions) ([]RerankResult, []string) {
-	if options.minScore > 0 {
-		eligible := results[:0]
-		for _, result := range results {
-			if result.FinalScore < options.minScore {
-				excludedIDs = append(excludedIDs, result.ID)
-				continue
+// selectEligibleRows compares the rows without a reranker's score, by their own, with the
+// request minimum (a row that a scored answer left out, or an explicit candidate), and applies
+// the result limit to the rows that are left. Scored rows below a minimum are already out.
+func (o *rerankOutcome) selectEligibleRows(rows []rerankedRow, candidates []RerankCandidate, options rerankRunOptions) {
+	own := rerankMinimum{asked: options.minScore}
+	o.rows = rows[:0]
+	for _, row := range rows {
+		if !row.verdict.Score.Given && own.below(row.given) {
+			if !options.explicitCandidates {
+				o.judged = append(o.judged, judgedHit{id: candidates[row.index].ID, below: true})
 			}
-			eligible = append(eligible, result)
+		} else if options.resultLimit <= 0 || len(o.rows) < options.resultLimit {
+			o.rows = append(o.rows, row)
 		}
-		results = eligible
-	}
-	results = limitRerankResults(results, options.resultLimit)
-	for index := range results {
-		results[index].NewRank = index + 1
-	}
-	return results, excludedIDs
-}
-
-func passThroughRerankResult(candidate RerankCandidate, index int) RerankResult {
-	return RerankResult{
-		ID: candidate.ID, Content: candidate.Content,
-		OriginalRank: index + 1, NewRank: index + 1,
-		BiScore: candidate.Score, CrossScore: candidate.Score, FinalScore: candidate.Score,
 	}
 }
 
-func limitRerankResults(results []RerankResult, limit int) []RerankResult {
-	if limit > 0 && len(results) > limit {
-		return results[:limit]
-	}
-	return results
-}
-
-// validateRerankResults is the single acceptance boundary for every reranker.
-// Providers may return a unique subset, but every returned item must identify
+// judgedRows is the single acceptance boundary for every reranker, and returns the rows it
+// judged. A reranker may answer about a unique subset, but every answer must identify
 // exactly one input candidate and the whole batch must be valid or none applies.
-func validateRerankResults(results []RerankResult, candidates []RerankCandidate) error {
-	if len(results) == 0 {
-		return invalidRerankResults()
+func judgedRows(answers []RerankAnswer, candidates []RerankCandidate) ([]rerankedRow, error) {
+	if len(answers) == 0 {
+		return nil, invalidRerankAnswer()
 	}
-
 	var localSeen [128]bool
-	seen := localSeen[:]
+	seen := localSeen[:min(len(candidates), len(localSeen))]
 	if len(candidates) > len(localSeen) {
 		seen = make([]bool, len(candidates))
-	} else {
-		seen = seen[:len(candidates)]
 	}
-
-	for _, result := range results {
-		index := rerankResultCandidateIndex(result, candidates)
-		if index < 0 || seen[index] {
-			return invalidRerankResults()
+	rows := make([]rerankedRow, 0, len(answers))
+	var byID map[string]int
+	for _, answer := range answers {
+		index := answer.OriginalRank - 1
+		if answer.OriginalRank == 0 {
+			// A reranker may omit OriginalRank; its ID then has to name exactly one candidate.
+			if byID == nil {
+				byID = make(map[string]int, len(candidates))
+				for at, candidate := range candidates {
+					if _, twice := byID[candidate.ID]; twice {
+						at = -1
+					}
+					byID[candidate.ID] = at
+				}
+			}
+			var named bool
+			if index, named = byID[answer.ID]; !named {
+				index = -1
+			}
 		}
-		if err := validateRerankScore(result.CrossScore); err != nil {
-			return err
-		}
-		if err := validateRerankScore(result.FinalScore); err != nil {
-			return err
+		if index < 0 || index >= len(candidates) || candidates[index].ID != answer.ID || seen[index] {
+			return nil, invalidRerankAnswer()
 		}
 		seen[index] = true
-	}
-	return nil
-}
-
-func rerankResultCandidateIndex(result RerankResult, candidates []RerankCandidate) int {
-	index := result.OriginalRank - 1
-	if result.OriginalRank == 0 {
-		// Legacy/custom rerankers may omit OriginalRank. Resolve their ID only
-		// when it identifies exactly one candidate; built-in adapters always
-		// preserve the provider's raw index in OriginalRank.
-		index = uniqueRerankCandidateIndex(candidates, result.ID)
-	}
-	if index < 0 || index >= len(candidates) || candidates[index].ID != result.ID {
-		return -1
-	}
-	return index
-}
-
-func uniqueRerankCandidateIndex(candidates []RerankCandidate, id string) int {
-	index := -1
-	for i := range candidates {
-		if candidates[i].ID != id {
-			continue
+		if !answer.Verdict.Score.Given {
+			answer.Verdict.Score = RerankScore{} // whatever stands in it
 		}
-		if index >= 0 {
-			return -1
+		score := answer.Verdict.Score
+		if score.Given && (math.IsNaN(score.Value) || math.IsInf(score.Value, 0)) || answer.Verdict.Place < 0 {
+			return nil, invalidRerankAnswer()
 		}
-		index = i
+		if answer.Verdict.Judged() {
+			rows = append(rows, rerankedRow{index: index, verdict: answer.Verdict})
+		}
 	}
-	return index
+	return rows, nil
 }
 
-func invalidRerankResults() error {
+func invalidRerankAnswer() error {
 	return localizedError(localization.SearchRerankResponseUnrecognized(), nil)
-}
-
-func validateRerankScore(score float64) error {
-	if math.IsNaN(score) || math.IsInf(score, 0) {
-		return invalidRerankResults()
-	}
-	return nil
 }

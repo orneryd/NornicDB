@@ -342,12 +342,16 @@ func grpcContinuationResponse(page *search.SearchContinuationPage, projected *se
 
 func grpcSearchHit(r search.SearchResult) *gen.SearchHit {
 	props, _ := structpb.NewStruct(r.Properties)
+	var rerankScore *float64
+	if r.RerankScore.Given {
+		rerankScore = &r.RerankScore.Value
+	}
 	return &gen.SearchHit{
 		NodeId: string(r.NodeID), Labels: r.Labels, Properties: props,
 		Score: float32(r.Score), RrfScore: float32(r.RRFScore),
 		VectorRank: int32(r.VectorRank), Bm25Rank: int32(r.BM25Rank),
 		Phase: r.Phase, GroupKey: r.GroupKey, Passages: grpcSearchPassages(r.Passages),
-		Matches: grpcSearchMatches(r.Matches),
+		Matches: grpcSearchMatches(r.Matches), RerankScore: rerankScore,
 	}
 }
 

@@ -627,7 +627,7 @@ type controlledRetrievalReranker struct {
 
 func (*controlledRetrievalReranker) Name() string                         { return "controlled-retrieval" }
 func (*controlledRetrievalReranker) IsAvailable(ctx context.Context) bool { return ctx.Err() == nil }
-func (r *controlledRetrievalReranker) Rerank(ctx context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *controlledRetrievalReranker) Rerank(ctx context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

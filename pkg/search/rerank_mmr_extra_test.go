@@ -16,7 +16,7 @@ import (
 
 type coverageReranker struct {
 	enabled bool
-	results []RerankResult
+	results []RerankAnswer
 	err     error
 	seen    []RerankCandidate
 }
@@ -32,15 +32,11 @@ type identityOrderedReranker struct {
 func (r *recordingReranker) Name() string                     { return "recording_reranker" }
 func (r *recordingReranker) Enabled() bool                    { return true }
 func (r *recordingReranker) IsAvailable(context.Context) bool { return true }
-func (r *recordingReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *recordingReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	r.calls = append(r.calls, append([]RerankCandidate(nil), candidates...))
-	results := make([]RerankResult, len(candidates))
+	results := make([]RerankAnswer, len(candidates))
 	for i, candidate := range candidates {
-		results[i] = RerankResult{
-			ID:         candidate.ID,
-			BiScore:    candidate.Score,
-			FinalScore: 1 - float64(i)/10,
-		}
+		results[i] = RerankAnswer{ID: candidate.ID, Verdict: RerankScored(1 - float64(i)/10)}
 	}
 	return results, nil
 }
@@ -48,7 +44,7 @@ func (r *recordingReranker) Rerank(_ context.Context, _ string, candidates []Rer
 func (r *identityOrderedReranker) Name() string                     { return "identity_ordered_reranker" }
 func (r *identityOrderedReranker) Enabled() bool                    { return true }
 func (r *identityOrderedReranker) IsAvailable(context.Context) bool { return true }
-func (r *identityOrderedReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *identityOrderedReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	r.calls = append(r.calls, append([]RerankCandidate(nil), candidates...))
 	ordered := append([]RerankCandidate(nil), candidates...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -64,9 +60,9 @@ func (r *identityOrderedReranker) Rerank(_ context.Context, _ string, candidates
 		}
 		return priority(ordered[i].ID) < priority(ordered[j].ID)
 	})
-	results := make([]RerankResult, len(ordered))
+	results := make([]RerankAnswer, len(ordered))
 	for index, candidate := range ordered {
-		results[index] = RerankResult{ID: candidate.ID, FinalScore: 1 - float64(index)/10}
+		results[index] = RerankAnswer{ID: candidate.ID, Verdict: RerankScored(1 - float64(index)/10)}
 	}
 	return results, nil
 }
@@ -76,7 +72,7 @@ func (r *coverageReranker) Enabled() bool { return r.enabled }
 func (r *coverageReranker) IsAvailable(ctx context.Context) bool {
 	return r.enabled
 }
-func (r *coverageReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *coverageReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	r.seen = append([]RerankCandidate(nil), candidates...)
 	return r.results, r.err
 }
@@ -186,9 +182,10 @@ func TestSearchRerankExtraApplyStage2Branches(t *testing.T) {
 		{ID: "nornic:a", RRFScore: 0.9, VectorRank: 1, BM25Rank: 2, OriginalScore: 0.9},
 		{ID: "nornic:b", RRFScore: 0.8, VectorRank: 2, BM25Rank: 1, OriginalScore: 0.8},
 	}
-	rerank := func(results []rrfResult, opts *SearchOptions, reranker Reranker, want SearchFallbackReason) []rrfResult {
+	var outcome rerankOutcome
+	rerank := func(results []rrfResult, opts *SearchOptions, reranker Reranker, want SearchFallbackReason) (out []rrfResult) {
 		t.Helper()
-		out, outcome := mustRank(svc.applyStage2Rerank(ctx, "query", results, opts, nil, reranker))
+		out, outcome = mustRank(svc.stage2With(ctx, "query", results, opts, nil, reranker))
 		require.Equal(t, want, outcome.FallbackReason)
 		return out
 	}
@@ -210,17 +207,23 @@ func TestSearchRerankExtraApplyStage2Branches(t *testing.T) {
 	require.Len(t, failing.seen, 1)
 
 	extended := append(append([]rrfResult(nil), base...), rrfResult{ID: "nornic:c", RRFScore: 0.7, VectorRank: 3, BM25Rank: 3, OriginalScore: 0.7})
-	bounded := &coverageReranker{enabled: true, results: []RerankResult{{ID: "nornic:b", BiScore: 0.8, FinalScore: 0.97}, {ID: "nornic:a", BiScore: 0.9, FinalScore: 0.2}}}
-	require.Equal(t, []rrfResult{
-		{ID: "nornic:b", RRFScore: 0.97, VectorRank: 2, BM25Rank: 1, OriginalScore: 0.8},
-		{ID: "nornic:a", RRFScore: 0.2, VectorRank: 1, BM25Rank: 2, OriginalScore: 0.9},
-	}, rerank(extended, &SearchOptions{RerankTopK: 2}, bounded, SearchFallbackNone))
+	bounded := &coverageReranker{enabled: true, results: []RerankAnswer{{ID: "nornic:b", Verdict: RerankScored(0.97)}, {ID: "nornic:a", Verdict: RerankScored(0.2)}}}
+	judged := func(want ...[2]float64) {
+		t.Helper()
+		require.Len(t, outcome.rows, len(want))
+		for index, row := range outcome.rows {
+			require.Equal(t, want[index], [2]float64{outcome.orderScore(row), row.verdict.Score.Value})
+		}
+	}
+	require.Equal(t, []rrfResult{base[1], base[0]}, rerank(extended, &SearchOptions{RerankTopK: 2}, bounded, SearchFallbackNone))
+	judged([2]float64{0.97, 0.97}, [2]float64{0.2, 0.2})
 	require.Len(t, bounded.seen, 2)
 
-	flat := &coverageReranker{enabled: true, results: []RerankResult{{ID: "nornic:b", BiScore: 0.8, FinalScore: 0.51}, {ID: "nornic:a", BiScore: 0.9, FinalScore: 0.50}}}
+	flat := &coverageReranker{enabled: true, results: []RerankAnswer{{ID: "nornic:b", Verdict: RerankScored(0.51)}, {ID: "nornic:a", Verdict: RerankScored(0.50)}}}
 	require.Equal(t, base, rerank(base, &SearchOptions{}, flat, SearchFallbackRerankScoresFlat))
+	judged([2]float64{0.9, 0.50}, [2]float64{0.8, 0.51})
 
-	reranker := &coverageReranker{enabled: true, results: []RerankResult{{ID: "nornic:b", BiScore: 0.8, FinalScore: 0.95}, {ID: "missing", BiScore: 0.1, FinalScore: 0.2}, {ID: "nornic:a", BiScore: 0.9, FinalScore: 0.1}}}
+	reranker := &coverageReranker{enabled: true, results: []RerankAnswer{{ID: "nornic:b", Verdict: RerankScored(0.95)}, {ID: "missing", Verdict: RerankScored(0.2)}, {ID: "nornic:a", Verdict: RerankScored(0.1)}}}
 	require.Equal(t, base, rerank(base, &SearchOptions{RerankMinScore: 0.15}, reranker, SearchFallbackRerankFailed))
 }
 
@@ -260,7 +263,7 @@ func TestStage2RerankUsesWinningPassageAndBoundsFallbackContent(t *testing.T) {
 		{ID: "nornic:bm25", RRFScore: 0.8, BM25Rank: 1},
 		{ID: "nornic:prefix", RRFScore: 0.7},
 	}
-	mustRank(svc.applyStage2Rerank(context.Background(), "alpha tango", results, &SearchOptions{RerankMaxChars: 96}, nil, reranker))
+	mustRank(svc.stage2With(context.Background(), "alpha tango", results, &SearchOptions{RerankMaxChars: 96}, nil, reranker))
 
 	require.Len(t, reranker.calls, 1)
 	require.Len(t, reranker.calls[0], 3)

@@ -21,15 +21,15 @@ import (
 
 type stubInferenceManager struct{}
 type malformedReranker struct {
-	results []search.RerankResult
+	results []search.RerankAnswer
 	err     error
 }
 
 func (r malformedReranker) Name() string                     { return "malformed" }
 func (r malformedReranker) Enabled() bool                    { return true }
 func (r malformedReranker) IsAvailable(context.Context) bool { return true }
-func (r malformedReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankResult, error) {
-	return append([]search.RerankResult(nil), r.results...), r.err
+func (r malformedReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankAnswer, error) {
+	return append([]search.RerankAnswer(nil), r.results...), r.err
 }
 
 type stubVectorEmbedder struct {
@@ -714,16 +714,17 @@ func TestCallDbRerankCandidates(t *testing.T) {
 
 	res, err := exec.Execute(ctx, "CALL db.rerank({query: 'alpha', candidates: [{id: 'a', content: 'alpha text', score: 0.9}, {id: 'b', content: 'beta text', score: 0.4}]})", nil)
 	require.NoError(t, err)
-	require.Equal(t, []string{"id", "content", "original_rank", "new_rank", "bi_score", "cross_score", "final_score"}, res.Columns)
+	require.Equal(t, []string{"id", "content", "original_rank", "new_rank", "bi_score", "cross_score", "final_score", "final_score_source"}, res.Columns)
 	require.Len(t, res.Rows, 2)
 	assert.Equal(t, "a", res.Rows[0][0])
+	assert.Equal(t, []interface{}{0.9, nil, 0.9, "candidate"}, res.Rows[0][4:], "no reranker is configured")
 }
 
 func TestCallDbRerankCompletionThenMinScore(t *testing.T) {
 	for _, testCase := range []struct {
 		name       string
 		query      string
-		provider   []search.RerankResult
+		provider   []search.RerankAnswer
 		minScore   float64
 		wantIDs    []string
 		wantScores []float64
@@ -731,7 +732,7 @@ func TestCallDbRerankCompletionThenMinScore(t *testing.T) {
 		{
 			name:       "completed candidate below minimum is removed",
 			query:      "CALL db.rerank({query: 'q', rerankTopK: 2, rerankMinScore: 0.5, candidates: [{id: 'a', content: 'a', score: 0.1}, {id: 'b', content: 'b', score: 0.2}, {id: 'c', content: 'c', score: 0.8}]}) YIELD id, final_score RETURN id, final_score",
-			provider:   []search.RerankResult{{ID: "b", OriginalRank: 2, CrossScore: 0.95, FinalScore: 0.95}},
+			provider:   []search.RerankAnswer{{ID: "b", OriginalRank: 2, Verdict: search.RerankScored(0.95)}},
 			minScore:   0.5,
 			wantIDs:    []string{"b"},
 			wantScores: []float64{0.95},
@@ -739,7 +740,7 @@ func TestCallDbRerankCompletionThenMinScore(t *testing.T) {
 		{
 			name:       "pass-through candidate can be the only survivor",
 			query:      "CALL db.rerank({query: 'q', rerankTopK: 2, rerankMinScore: 0.5, candidates: [{id: 'a', content: 'a', score: 0.8}, {id: 'b', content: 'b', score: 0.2}, {id: 'c', content: 'c', score: 0.1}]}) YIELD id, final_score RETURN id, final_score",
-			provider:   []search.RerankResult{{ID: "b", OriginalRank: 2, CrossScore: 0.4, FinalScore: 0.4}},
+			provider:   []search.RerankAnswer{{ID: "b", OriginalRank: 2, Verdict: search.RerankScored(0.4)}},
 			minScore:   0.5,
 			wantIDs:    []string{"a"},
 			wantScores: []float64{0.8},
@@ -747,7 +748,7 @@ func TestCallDbRerankCompletionThenMinScore(t *testing.T) {
 		{
 			name:       "zero minimum keeps completed candidates",
 			query:      "CALL db.rerank({query: 'q', rerankTopK: 2, rerankMinScore: 0, candidates: [{id: 'a', content: 'a', score: 0.1}, {id: 'b', content: 'b', score: 0.2}, {id: 'c', content: 'c', score: 0.8}]}) YIELD id, final_score RETURN id, final_score",
-			provider:   []search.RerankResult{{ID: "b", OriginalRank: 2, CrossScore: 0.95, FinalScore: 0.95}},
+			provider:   []search.RerankAnswer{{ID: "b", OriginalRank: 2, Verdict: search.RerankScored(0.95)}},
 			wantIDs:    []string{"b", "a"},
 			wantScores: []float64{0.95, 0.1},
 		},
@@ -779,9 +780,9 @@ func TestCallDbRerankCompletionThenMinScore(t *testing.T) {
 func TestCallDbRerankProviderFailuresReturnError(t *testing.T) {
 	for name, provider := range map[string]*malformedReranker{
 		"timeout":   {err: context.DeadlineExceeded},
-		"duplicate": {results: []search.RerankResult{{ID: "a", OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: "a", OriginalRank: 1, CrossScore: 0.1, FinalScore: 0.1}}},
-		"negative":  {results: []search.RerankResult{{OriginalRank: -1, CrossScore: 0.9, FinalScore: 0.9}}},
-		"nan":       {results: []search.RerankResult{{ID: "c", OriginalRank: 3, CrossScore: math.NaN(), FinalScore: math.NaN()}}},
+		"duplicate": {results: []search.RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.9)}, {ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.1)}}},
+		"negative":  {results: []search.RerankAnswer{{OriginalRank: -1, Verdict: search.RerankScored(0.9)}}},
+		"nan":       {results: []search.RerankAnswer{{ID: "c", OriginalRank: 3, Verdict: search.RerankScored(math.NaN())}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			engine := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")

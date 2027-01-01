@@ -48,7 +48,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -65,24 +64,36 @@ import (
 // ranking. The Service owns the fail-open: a search keeps its fused order and
 // reports the fallback (SearchFallbackRerankFailed), and RerankCandidates
 // returns that canonical failure through its existing error result. A disabled
-// reranker passes candidates through unchanged.
+// built-in reranker answers about every candidate without a verdict.
 type Reranker interface {
 	// Name identifies the reranker implementation for observability.
 	// Examples: "cross_encoder", "heimdall_llm".
 	Name() string
 
-	// Enabled indicates whether reranking is configured/enabled.
+	// Enabled indicates whether reranking is configured/enabled. Keep it cheap: a
+	// search with RerankEnabled can ask also if it then reranks nothing.
 	Enabled() bool
 
-	// IsAvailable is an optional health check. Implementations should keep this
-	// cheap; Search() should not call it on the hot path.
+	// IsAvailable reports whether the reranker can be reached. Keep it cheap: a search
+	// asks once before its first Rerank, and a cursor again for each page that needs one, at most
+	// twice for the first. A question in several query chunks is a search for each, until one
+	// can't reach the reranker.
 	IsAvailable(ctx context.Context) bool
 
-	// Rerank returns the raw provider-selected candidate indices in provider
-	// order. A unique in-range subset is valid. Implementations preserve every
-	// returned entry; search.Service alone validates it and completes a valid
-	// subset with omitted candidates in their original order.
-	Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error)
+	// Rerank returns what the reranker said about the candidates: for each one it
+	// answered about, a score (RerankScored) or, if it gave only an order, a place
+	// in it (RerankPlaced). Any subset of the candidates, each at most once, in any
+	// sequence, but not none: an empty answer is a failure. To judge nobody, answer
+	// with an empty verdict. With many candidates set OriginalRank, or each one is
+	// looked for by its ID. An implementation doesn't sort, filter, complete or make up
+	// anything; runRerank alone does that, the same for every reranker.
+	Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error)
+}
+
+// RerankMinimum is implemented by a reranker that is configured with a minimum score.
+// runRerank leaves out candidates that it scored lower; 0 is no minimum.
+type RerankMinimum interface {
+	MinimumScore() float64
 }
 
 // CrossEncoderConfig configures the cross-encoder reranker.
@@ -106,7 +117,7 @@ type CrossEncoderConfig struct {
 	// Timeout for reranking requests
 	Timeout time.Duration
 
-	// MinScore is the minimum rerank score to include (0-1)
+	// MinScore is the minimum rerank score to include; 0 includes every score
 	MinScore float64
 }
 
@@ -127,6 +138,9 @@ type CrossEncoder struct {
 	config *CrossEncoderConfig
 	client *http.Client
 }
+
+// MinimumScore is the configured minimum, which runRerank applies.
+func (ce *CrossEncoder) MinimumScore() float64 { return ce.config.MinScore }
 
 func (ce *CrossEncoder) Name() string { return "cross_encoder" }
 
@@ -151,33 +165,59 @@ func NewCrossEncoder(config *CrossEncoderConfig) *CrossEncoder {
 // RerankCandidate represents a document to be reranked.
 type RerankCandidate = voyage.Candidate
 
-// RerankResult is a reranked document with new score.
-type RerankResult = voyage.RankedCandidate
+// RerankAnswer is a reranker's answer about one candidate, RerankVerdict what it says, and
+// RerankScore the score in it, or none.
+type (
+	RerankAnswer  = voyage.RerankAnswer
+	RerankVerdict = voyage.RerankVerdict
+	RerankScore   = voyage.RerankScore
+)
 
-func rerankResultForIndex(candidates []RerankCandidate, index, newRank int, score float64) RerankResult {
-	result := RerankResult{
-		OriginalRank: index + 1,
-		NewRank:      newRank,
-		CrossScore:   score,
-		FinalScore:   score,
-	}
-	if index >= 0 && index < len(candidates) {
-		candidate := candidates[index]
-		result.ID = candidate.ID
-		result.Content = candidate.Content
-		result.BiScore = candidate.Score
-	}
-	return result
+// RerankScored is the verdict of a reranker that scored the candidate.
+func RerankScored(score float64) RerankVerdict { return voyage.Scored(score) }
+
+// RerankPlaced is the verdict of a reranker that gave an order without scores; place
+// starts at 1.
+func RerankPlaced(place int) RerankVerdict { return voyage.Placed(place) }
+
+// RerankResult is one row of RerankCandidates, in the order to show them.
+type RerankResult struct {
+	ID           string
+	Content      string
+	OriginalRank int
+	NewRank      int
+	// BiScore is the score the candidate was given.
+	BiScore float64
+	// CrossScore is the reranker's score. It means nothing unless Scored is true.
+	CrossScore float64
+	// FinalScore is CrossScore if the reranker gave one, else BiScore.
+	FinalScore float64
+	// Filtered is always false: a candidate below a minimum isn't returned.
+	Filtered bool `json:"-"`
+	// Scored says that the reranker gave the candidate a score.
+	Scored bool
+	// Placed says that the row's place comes from an order that the reranker gave.
+	Placed bool
 }
 
-// Rerank takes a query and candidates, returns reranked results.
-func (ce *CrossEncoder) Rerank(ctx context.Context, query string, candidates []RerankCandidate) (_ []RerankResult, err error) {
+// rerankAnswerForIndex is the answer about the candidate at index. An index outside the
+// candidates stays visible for runRerank, which rejects the whole answer.
+func rerankAnswerForIndex(candidates []RerankCandidate, index int, verdict RerankVerdict) RerankAnswer {
+	answer := RerankAnswer{OriginalRank: index + 1, Verdict: verdict}
+	if index >= 0 && index < len(candidates) {
+		answer.ID = candidates[index].ID
+	}
+	return answer
+}
+
+// Rerank asks the service for the candidates' scores and passes on what it answered.
+func (ce *CrossEncoder) Rerank(ctx context.Context, query string, candidates []RerankCandidate) (_ []RerankAnswer, err error) {
 	if ce == nil || ce.config == nil || !ce.config.Enabled {
 		return voyage.PassThrough(candidates), nil
 	}
 
 	if len(candidates) == 0 {
-		return []RerankResult{}, nil
+		return []RerankAnswer{}, nil
 	}
 
 	defer func() {
@@ -226,9 +266,7 @@ func (ce *CrossEncoder) Rerank(ctx context.Context, query string, candidates []R
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if ce.config.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+ce.config.APIKey)
-	}
+	ce.authorize(req)
 
 	resp, err := ce.client.Do(req)
 	if err != nil {
@@ -256,57 +294,25 @@ func (ce *CrossEncoder) Rerank(ctx context.Context, query string, candidates []R
 		return nil, localizedError(localization.SearchRerankResponseParseFailed(err), err)
 	}
 
-	scores, err := acceptIndexedRerankScores(result.Results, result.Scores, result.Rankings, len(candidates))
+	accepted, err := rerankwire.AcceptCrossEncoder(result.Results, result.Scores, result.Rankings, len(candidates))
 	if err != nil {
 		return nil, err
 	}
-
-	// Preserve every provider entry, including duplicates and invalid indices,
-	// for the shared Service validator.
-	results := make([]RerankResult, len(scores))
-	for i, score := range scores {
-		results[i] = rerankResultForIndex(candidates, score.index, i+1, score.score)
+	answers := make([]RerankAnswer, len(accepted))
+	for i, item := range accepted {
+		answers[i] = rerankAnswerForIndex(candidates, item.Index, RerankScored(item.Score))
 	}
-
-	// Sort by cross-encoder score descending
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].CrossScore > results[j].CrossScore
-	})
-
-	// Assign new ranks and mark provider filtering. Service validates before it
-	// removes filtered entries, so malformed low-score entries cannot disappear.
-	for i := range results {
-		results[i].NewRank = i + 1
-		results[i].Filtered = results[i].CrossScore < ce.config.MinScore
-	}
-
-	return results, nil
+	return answers, nil
 }
 
-type indexedRerankScore struct {
-	index int
-	score float64
-}
-
-func acceptIndexedRerankScores(results []rerankwire.IndexedResult, scores []rerankwire.Required[float64], rankings []rerankwire.IndexedResult, population int) ([]indexedRerankScore, error) {
-	accepted, err := rerankwire.AcceptCrossEncoder(results, scores, rankings, population)
-	if err != nil {
-		return nil, err
-	}
-	normalized := make([]indexedRerankScore, len(accepted))
-	for index, result := range accepted {
-		normalized[index] = indexedRerankScore{index: result.Index, score: result.Score}
-	}
-	return normalized, nil
-}
-
-// IsAvailable checks if the reranking service is available.
+// IsAvailable reports whether the server of the reranker can be reached: it answers at all, and not
+// with a failure of its own (5xx), as one does that is still loading. It needn't have a health
+// address, and whether the key is right is for the rerank to show.
 func (ce *CrossEncoder) IsAvailable(ctx context.Context) bool {
 	if !ce.config.Enabled {
 		return false
 	}
 
-	// Try a simple health check or minimal rerank request
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -323,6 +329,7 @@ func (ce *CrossEncoder) IsAvailable(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	ce.authorize(req)
 
 	resp, err := ce.client.Do(req)
 	if err != nil {
@@ -330,7 +337,14 @@ func (ce *CrossEncoder) IsAvailable(ctx context.Context) bool {
 	}
 	defer resp.Body.Close()
 
-	return resp.StatusCode == http.StatusOK
+	return resp.StatusCode < http.StatusInternalServerError
+}
+
+// authorize gives every request to the server the same key.
+func (ce *CrossEncoder) authorize(req *http.Request) {
+	if ce.config.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+ce.config.APIKey)
+	}
 }
 
 // Config returns the current configuration.

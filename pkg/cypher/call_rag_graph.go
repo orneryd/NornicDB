@@ -73,7 +73,7 @@ func (e *StorageExecutor) graphSearchResult(ctx context.Context, response *searc
 			kind, node, relationship, start, end,
 			r.Score, r.RRFScore, r.VectorRank, r.BM25Rank,
 			response.SearchMethod, response.FallbackTriggered, string(response.FallbackReason),
-			chunksSearched, chunksTotal, search.SearchMatchValues(r.Matches),
+			chunksSearched, chunksTotal, search.SearchMatchValues(r.Matches), r.RerankScore.Any(),
 		})
 	}
 	return result, nil
@@ -96,6 +96,7 @@ func (e *StorageExecutor) graphSearchPage(ctx context.Context, response *search.
 			"kind": kind, "node": node, "relationship": relationship, "start": start, "end": end,
 			"score": r.Score, "rrf_score": r.RRFScore,
 			"vector_rank": int64(r.VectorRank), "bm25_rank": int64(r.BM25Rank), "matches": search.SearchMatchValues(r.Matches),
+			"rerank_score": r.RerankScore.Any(),
 		})
 	}
 	page := map[string]interface{}{

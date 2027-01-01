@@ -64,13 +64,7 @@ func (e *continuationExecution) issue(ctx context.Context, requested, population
 // observe consumes the issued step, including initial and growing full-depth
 // steps. Index coverage proves the allowed candidate pool complete; only the
 // retriever's own exhaustion evidence proves the eligible ranked population.
-func (e *continuationExecution) observe(ctx context.Context, step continuationStep, response *SearchResponse, count int, stepErr error) error {
-	if stepErr != nil {
-		return stepErr
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func (e *continuationExecution) observe(step continuationStep, response *SearchResponse, count int) {
 	e.completed = step
 	if e.count >= 0 && count <= e.count {
 		e.nonGrowing++
@@ -96,7 +90,6 @@ func (e *continuationExecution) observe(ctx context.Context, step continuationSt
 		// stop on its established plateau policy without losing collection rows.
 		e.status = continuationStatus{terminal: true, reason: SearchContinuationCandidateComplete}
 	}
-	return nil
 }
 
 func (e *continuationExecution) response(response *SearchResponse) *SearchResponse {

@@ -70,6 +70,9 @@ func NewLLMReranker(cfg *LLMRerankerConfig, llm LLMFunc) *LLMReranker {
 	return &LLMReranker{cfg: cfg, llm: llm}
 }
 
+// MinimumScore is the configured minimum, which runRerank applies.
+func (r *LLMReranker) MinimumScore() float64 { return r.cfg.MinScore }
+
 func (r *LLMReranker) Name() string { return "heimdall_llm" }
 
 func (r *LLMReranker) Enabled() bool {
@@ -81,16 +84,14 @@ func (r *LLMReranker) IsAvailable(ctx context.Context) bool {
 	return r.Enabled()
 }
 
-// Rerank takes a query and candidates, returns reranked results.
-//
-// An LLM call error is an error (see Reranker). Parsed output is preserved in
-// full for search.Service to validate before applying MinScore filtering.
-func (r *LLMReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+// Rerank asks the model and passes on what it answered: scores, or only an order.
+// An LLM call error is an error (see Reranker).
+func (r *LLMReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	if !r.Enabled() {
 		return voyage.PassThrough(candidates), nil
 	}
 	if len(candidates) == 0 {
-		return []RerankResult{}, nil
+		return []RerankAnswer{}, nil
 	}
 
 	// Limit candidates defensively.
@@ -124,18 +125,18 @@ func (r *LLMReranker) Rerank(ctx context.Context, query string, candidates []Rer
 		return nil, err
 	}
 	if len(accepted) == 0 {
-		return []RerankResult{}, nil
+		return []RerankAnswer{}, nil
 	}
 
-	// Build reranked results.
-	results := make([]RerankResult, 0, len(accepted))
-	for newRank, item := range accepted {
-		result := rerankResultForIndex(candidates, item.Index, newRank+1, item.Score)
-		result.Filtered = item.ScorePresent && r.cfg.MinScore > 0 && item.Score < r.cfg.MinScore
-		results = append(results, result)
+	answers := make([]RerankAnswer, len(accepted))
+	for position, item := range accepted {
+		verdict := RerankPlaced(position + 1)
+		if item.ScorePresent {
+			verdict = RerankScored(item.Score)
+		}
+		answers[position] = rerankAnswerForIndex(candidates, item.Index, verdict)
 	}
-
-	return results, nil
+	return answers, nil
 }
 
 func (r *LLMReranker) buildPrompt(query string, candidates []RerankCandidate) string {

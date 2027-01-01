@@ -786,9 +786,10 @@ func TestBuildEmbedConfigFromResolved_Branches(t *testing.T) {
 	require.Equal(t, "http://localhost:11434", cfg.APIURL)
 }
 
-func TestSetSearchFallbackReasonHeader(t *testing.T) {
+func TestSetSearchHeaders(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	setSearchFallbackReasonHeader(recorder, search.SearchFallbackQueryEmbeddingFailed)
+	setSearchHeaders(recorder, &search.SearchResponse{SearchMethod: "bm25_only", FallbackReason: search.SearchFallbackQueryEmbeddingFailed})
+	require.Equal(t, "bm25_only", recorder.Header().Get("X-NornicDB-Search-Method"))
 	require.Equal(t, "query_embedding_failed", recorder.Header().Get("X-NornicDB-Search-Fallback-Reason"))
 }
 

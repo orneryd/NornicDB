@@ -107,7 +107,7 @@ func TestRRFHybridSearchUsesRankedBM25ResultsAsVectorEntryPoints(t *testing.T) {
 	generator := &lexicalEntryCandidateGenerator{}
 	svc.vectorPipeline = NewVectorSearchPipeline(generator, &IdentityExactScorer{})
 
-	_, err := svc.rrfHybridSearch(context.Background(), "ranked terms", []float32{1, 0}, DefaultSearchOptions())
+	_, err := svc.rrfHybridSearch(context.Background(), "ranked terms", []float32{1, 0}, DefaultSearchOptions(), nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"lexical-first", "lexical-second"}, generator.entries)
 	require.Equal(t, 1, fulltext.calls, "entry points must reuse the normal BM25 retrieval")
@@ -126,7 +126,7 @@ func TestRRFHybridSearch_ParallelRetrievalPreservesSequentialRanking(t *testing.
 
 	expected, err := sequentialHybridReference(svc, query, embedding, opts)
 	require.NoError(t, err)
-	actual, err := svc.rrfHybridSearch(context.Background(), query, embedding, opts)
+	actual, err := svc.rrfHybridSearch(context.Background(), query, embedding, opts, nil)
 	require.NoError(t, err)
 	require.Equal(t, expected.results, actual.Results)
 	require.Equal(t, expected.vectorCandidates, actual.Metrics.VectorCandidates)
@@ -178,7 +178,7 @@ func sequentialHybridReference(
 		return sequentialHybridReferenceResult{}, err
 	}
 	fusedResults := svc.fuseRRF(vectorResults, bm25Results, opts)
-	results, err := svc.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	results, err := svc.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true}, nil)
 	if err != nil {
 		return sequentialHybridReferenceResult{}, err
 	}
@@ -214,7 +214,7 @@ func TestRRFHybridSearch_ParallelRetrievalJoinsBM25(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := svc.rrfHybridSearch(context.Background(), "query", []float32{1, 0, 0, 0}, DefaultSearchOptions())
+			_, err := svc.rrfHybridSearch(context.Background(), "query", []float32{1, 0, 0, 0}, DefaultSearchOptions(), nil)
 			done <- err
 		}()
 		<-bm25Started
@@ -246,7 +246,7 @@ func TestRRFHybridSearch_ParallelRetrievalJoinsBM25(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			_, err := svc.rrfHybridSearch(ctx, "query", []float32{1, 0, 0, 0}, DefaultSearchOptions())
+			_, err := svc.rrfHybridSearch(ctx, "query", []float32{1, 0, 0, 0}, DefaultSearchOptions(), nil)
 			done <- err
 		}()
 		<-bm25Started
@@ -293,7 +293,7 @@ func TestRRFHybridSearch_ParallelRetrievalJoinsBM25(t *testing.T) {
 		go func() {
 			opts := DefaultSearchOptions()
 			opts.Limit = 10
-			_, err := svc.rrfHybridSearch(context.Background(), "parallel retrieval", []float32{1, 0, 0, 0}, opts)
+			_, err := svc.rrfHybridSearch(context.Background(), "parallel retrieval", []float32{1, 0, 0, 0}, opts, nil)
 			done <- err
 		}()
 

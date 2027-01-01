@@ -86,15 +86,18 @@ type benchmarkBatchRerankStub struct {
 	received []search.RerankCandidate
 }
 
-func (s *benchmarkBatchRerankStub) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (*benchmarkBatchRerankStub) Name() string                     { return "stub" }
+func (*benchmarkBatchRerankStub) Enabled() bool                    { return true }
+func (*benchmarkBatchRerankStub) IsAvailable(context.Context) bool { return true }
+func (s *benchmarkBatchRerankStub) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	s.received = candidates
 	if s.err != nil {
 		return nil, s.err
 	}
-	results := make([]search.RerankResult, 0, len(candidates))
+	results := make([]search.RerankAnswer, 0, len(candidates))
 	for _, candidate := range candidates {
 		if score, ok := s.scores[candidate.ID]; ok {
-			results = append(results, search.RerankResult{ID: candidate.ID, CrossScore: score})
+			results = append(results, search.RerankAnswer{ID: candidate.ID, Verdict: search.RerankScored(score)})
 		}
 	}
 	return results, nil
