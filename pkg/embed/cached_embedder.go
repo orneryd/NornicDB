@@ -23,7 +23,6 @@ package embed
 import (
 	"container/list"
 	"context"
-	"errors"
 	"hash/fnv"
 	"slices"
 	"strconv"
@@ -236,17 +235,18 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 	if len(missTexts) > 0 {
 		embeddings, failure := embedMisses(missTexts)
 		if failure == nil {
-			failure = CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions())
-		}
-		if failure != nil && !errors.Is(failure, ErrNotSent) {
-			return nil, failure
+			if err := CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions()); err != nil {
+				return nil, err
+			}
+		} else if len(embeddings) != len(missTexts) {
+			return nil, failure // nobody can tell which text each vector is of
 		}
 
 		// Add to results and cache
 		c.mu.Lock()
 		for j, embedding := range embeddings {
-			if embedding == nil {
-				continue // its request did not leave
+			if failure != nil && CheckEmbeddings([][]float32{embedding}, 1, c.base.Dimensions()) != nil {
+				continue // its request was not answered, or not with a usable vector
 			}
 			i := misses[j]
 			results[i] = slices.Clone(embedding)

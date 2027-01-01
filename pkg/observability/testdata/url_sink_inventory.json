@@ -243,7 +243,7 @@
   "pkg/embed/embed.go:*OllamaEmbedder.Embed 4fbd6082ace4a3b01297ac1999e15b00281aed8e81ab839465b350d814ad0cf1": "return nil, &ProviderError{Provider: \"ollama\", StatusCode: resp.StatusCode, Body: observability.RedactText(string(bodyBytes), credentials...)}",
   "pkg/embed/embed.go:*OllamaEmbedder.Embed#N1 79d49f15b98d9de67f12df855ef848c7d08109e686595ec5119d150d0cd0e42e": "return nil, err",
   "pkg/embed/embed.go:*OllamaEmbedder.Embed#N2 79d49f15b98d9de67f12df855ef848c7d08109e686595ec5119d150d0cd0e42e": "return nil, err",
-  "pkg/embed/embed.go:*OllamaEmbedder.EmbedBatch bb4138a7527a18734e354d68ccef1b9bda0295ca3c0cfa8a718d61d080f2c8f0": "return answered(vectors, err), err",
+  "pkg/embed/embed.go:*OllamaEmbedder.EmbedBatch b23bc6a8e2cb26123b4d208ee83588ca28cbae4981ccc66bbc1beeabd160fb36": "return vectors, err",
   "pkg/embed/embed.go:*OllamaEmbedder.EmbedBatch be5bdbd3744ea011b24c4b2e94e163ed394e994697d74128f0dd8b15f283b4ae": "return nil, &ProviderError{Provider: \"ollama\", StatusCode: resp.StatusCode, Body: observability.RedactText(string(raw), credentials...)}",
   "pkg/embed/embed.go:*OllamaEmbedder.EmbedBatch#N1 79d49f15b98d9de67f12df855ef848c7d08109e686595ec5119d150d0cd0e42e": "return nil, err",
   "pkg/embed/embed.go:*OllamaEmbedder.EmbedBatch#N2 79d49f15b98d9de67f12df855ef848c7d08109e686595ec5119d150d0cd0e42e": "return nil, err",

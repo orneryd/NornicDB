@@ -103,6 +103,7 @@ type EmbedWorker struct {
 	providerWriteMu sync.RWMutex
 
 	nodeRetries   map[storage.NodeID]*nodeEmbeddingRetry // claimMu: retry ownership until an accepted outcome
+	providerTurns map[string]*providerTurn               // claimMu: by database, while its provider fails
 	retrySequence uint64                                 // claimMu: FIFO failure order, independent of deadline
 	retryCount    atomic.Int64                           // of nodeRetries, for a write (nodeWritten)
 
@@ -130,8 +131,9 @@ type EmbedWorkerConfig struct {
 	ScanInterval time.Duration // Recovery scan interval (default: 15m, minimum: 30s)
 	BatchDelay   time.Duration // Minimum delay after each provider request (default: 500ms)
 	MaxRetries   int           // DLQ retries after the initial attempt; then terminal (default: 3)
-	// ProviderRetryBackoff and ProviderRetryBackoffMax control per-node DLQ
-	// backoff for provider and persistence failures. MAIN is never held back.
+	// ProviderRetryBackoff and ProviderRetryBackoffMax are the first and the longest wait after
+	// failures in a row: of a node, and of a provider that is out of order, which nobody asks
+	// until then (providerTurn).
 	ProviderRetryBackoff    time.Duration // default: 2s
 	ProviderRetryBackoffMax time.Duration // default: 1m
 	// TriggerDebounceDelay is the pause of the writes after which the worker is woken, so that
@@ -1078,9 +1080,12 @@ func (ew *EmbedWorker) processNextReadyBatch() (bool, error) {
 		provider, err := ew.resolveAttemptEmbedder(node)
 		if err != nil || !provider.Loaded() {
 			if err == nil {
-				err = errors.New("embedding provider is not configured")
+				err = embed.ErrNoProvider
+			} else {
+				err = fmt.Errorf("%w: %w", embed.ErrNoProvider, err)
 			}
-			progressed = ew.failNodeEmbedding(node, err) || progressed
+			ew.endCall(ew.ctx, provider, []*storage.Node{node}, time.Now(), err)
+			progressed = ew.stepBehind(node, err) || progressed
 			ew.releaseNodeClaim(node.ID)
 			continue
 		}
@@ -1417,7 +1422,7 @@ func (ew *EmbedWorker) releaseNodeClaim(nodeID storage.NodeID, nextJob ...*calle
 // Uses efficient streaming iteration if available, falls back to AllNodes.
 func (ew *EmbedWorker) findNodeWithoutEmbedding(ctx context.Context) (*storage.Node, error) {
 	return storage.FindAdmittedEmbeddingCandidate(ctx, ew.storage, func(id storage.NodeID) bool {
-		return !ew.decide(id, nil).passedOver()
+		return !ew.decide(id, nil).passedOver() && ew.providerWaitLocked(id).IsZero()
 	})
 }
 

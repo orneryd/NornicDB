@@ -21,6 +21,9 @@ type nodeEmbeddingRetry struct {
 	retryAt  time.Time
 	order    uint64
 	failures int
+
+	since     time.Time // the first failure
+	uncounted int       // of failures, those that don't count against the text
 }
 
 func (ew *EmbedWorker) dropNodeEmbeddingRetryLocked(id storage.NodeID) {
@@ -268,7 +271,7 @@ func (ew *EmbedWorker) recordNodeFailureLocked(node *storage.Node, failure error
 	}
 	state := ew.nodeRetries[node.ID]
 	if state == nil {
-		state = &nodeEmbeddingRetry{revision: node.EmbeddingRevision()}
+		state = &nodeEmbeddingRetry{revision: node.EmbeddingRevision(), since: time.Now()}
 		ew.nodeRetries[node.ID] = state
 		ew.retryCount.Store(int64(len(ew.nodeRetries)))
 	}
@@ -279,6 +282,18 @@ func (ew *EmbedWorker) recordNodeFailureLocked(node *storage.Node, failure error
 	}
 	ew.retrySequence++
 	state.order = ew.retrySequence // Every failure rejoins the DLQ tail.
+	delay := ew.retryBackoff(state.failures)
+	if requested, ok := retryDelay(failure); ok && requested > delay {
+		delay = requested
+	}
+	state.retryAt = time.Now().Add(delay)
+	// Crossing the allowance requests a durable failure marker; it does not
+	// retire this retry. Only accepted outcome delivery transfers ownership.
+	return state.failures-state.uncounted > limit
+}
+
+// retryBackoff is the wait after so many failures in a row.
+func (ew *EmbedWorker) retryBackoff(failures int) time.Duration {
 	base, cap := ew.config.ProviderRetryBackoff, ew.config.ProviderRetryBackoffMax
 	if base <= 0 {
 		base = time.Second
@@ -290,20 +305,14 @@ func (ew *EmbedWorker) recordNodeFailureLocked(node *storage.Node, failure error
 		}
 	}
 	delay := base
-	for i := 1; i < state.failures && delay < cap; i++ {
+	for i := 1; i < failures && delay < cap; i++ {
 		if delay > cap/2 {
 			delay = cap
 		} else {
 			delay *= 2
 		}
 	}
-	if requested, ok := retryDelay(failure); ok && requested > delay {
-		delay = requested
-	}
-	state.retryAt = time.Now().Add(delay)
-	// Crossing the allowance requests a durable failure marker; it does not
-	// retire this retry. Only accepted outcome delivery transfers ownership.
-	return state.failures > limit
+	return delay
 }
 
 func (ew *EmbedWorker) failNodeEmbedding(node *storage.Node, failure error) bool {
@@ -351,7 +360,7 @@ func (ew *EmbedWorker) clearNodeEmbeddingRetriesLocked() {
 		} // release owns its requeue
 		ew.addNodeToPendingEmbeddings(id)
 	}
-	ew.nodeRetries = nil
+	ew.nodeRetries, ew.providerTurns = nil, nil
 	ew.retryCount.Store(0)
 	// Resets retire active caller bindings. Durable markers keep those
 	// attempts parked until a caller authorizes another retry.
@@ -370,6 +379,7 @@ func (ew *EmbedWorker) clearNodeEmbeddingRetriesLocked() {
 func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (next storage.NodeID, mark storage.EmbeddingMark, _ error) {
 	// MAIN is the storage pending index. A body update restores a DLQ ID to
 	// that index; detect it even when the update did not call Enqueue.
+	ew.endProviderWaitsLocked(now, nil)
 	blockedMain, searchedAll := false, false
 	ew.searchEndedEarly = false
 	var unreadable error
@@ -444,7 +454,7 @@ func (ew *EmbedWorker) nextEmbeddingNodeID(now time.Time, mainOnly bool) (next s
 	if _, indexed := ew.storage.(EmbeddingIndexManager); (blockedMain || !indexed) && !searches && len(ew.nodeRetries)+len(ew.claimedNodes) > 0 {
 		var fresh storage.NodeID
 		scanErr := ew.storage.StreamNodesWithOptions(ew.ctx, storage.StreamNodesOptions{WithEmbeddings: true}, func(node *storage.Node) error {
-			if _, claimed := ew.claimedNodes[string(node.ID)]; claimed || slices.Contains(written, node.ID) || ew.decide(node.ID, node) != embeddingSend {
+			if _, claimed := ew.claimedNodes[string(node.ID)]; claimed || slices.Contains(written, node.ID) || ew.decide(node.ID, node) != embeddingSend || !ew.providerWaitLocked(node.ID).IsZero() {
 				return nil
 			}
 			if ew.nodeRetries[node.ID] != nil {
@@ -483,7 +493,7 @@ func (ew *EmbedWorker) dueRetryLocked(now time.Time) (due storage.NodeID) {
 	var order uint64
 	for id, state := range ew.nodeRetries {
 		_, claimed := ew.claimedNodes[string(id)]
-		if !claimed && ew.decide(id, nil) == embeddingSend && !now.Before(state.retryAt) && (due == "" || state.order < order) {
+		if !claimed && ew.decide(id, nil) == embeddingSend && ew.providerWaitLocked(id).IsZero() && !now.Before(state.retryAt) && (due == "" || state.order < order) {
 			due, order = id, state.order
 		}
 	}
@@ -498,16 +508,16 @@ func (ew *EmbedWorker) nodeEmbeddingRetryDelay(delay time.Duration) time.Duratio
 	if ew.searchEndedEarly {
 		delay = min(delay, time.Second)
 	}
+	until := func(next time.Time) { delay = min(delay, max(time.Until(next), 100*time.Millisecond)) }
 	for id, state := range ew.nodeRetries {
-		if _, claimed := ew.claimedNodes[string(id)]; claimed || ew.decide(id, nil) != embeddingSend {
+		if _, claimed := ew.claimedNodes[string(id)]; claimed || ew.decide(id, nil) != embeddingSend || !ew.providerWaitLocked(id).IsZero() {
 			continue
 		}
-		remaining := time.Until(state.retryAt)
-		if remaining < 100*time.Millisecond {
-			remaining = 100 * time.Millisecond
-		}
-		if remaining < delay {
-			delay = remaining
+		until(state.retryAt)
+	}
+	for _, turn := range ew.providerTurns {
+		if !turn.until.IsZero() {
+			until(turn.until)
 		}
 	}
 	return delay
@@ -541,6 +551,9 @@ func (ew *EmbedWorker) claimNodeBatch(limit int, selections ...embeddingSelectio
 			break
 		}
 		nodes = append(nodes, node)
+		if len(nodes) == 1 {
+			limit = ew.textsForCall(node.ID, limit)
+		}
 	}
 	return nodes, progressed, nil
 }

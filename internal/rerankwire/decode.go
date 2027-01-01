@@ -133,14 +133,19 @@ func typed(values []TypedResult) input {
 	return input{kind: typedInput, typed: values}
 }
 
-// DecodeResponse is the only JSON decoding entry point exposed to provider
-// adapters. All adapters therefore share decodeEnvelope's grammar and
-// decodeBoundJSON's field-binding rules.
+// DecodeResponse reads and decodes an answer.
 func DecodeResponse(reader io.Reader, value any) error {
 	raw, err := io.ReadAll(reader)
 	if err != nil {
 		return err
 	}
+	return Decode(raw, value)
+}
+
+// Decode is the only JSON decoding entry point exposed to provider
+// adapters. All adapters therefore share decodeEnvelope's grammar and
+// decodeBoundJSON's field-binding rules.
+func Decode(raw []byte, value any) error {
 	valueJSON, err := decodeEnvelope(raw)
 	if err != nil {
 		return err

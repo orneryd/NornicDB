@@ -627,7 +627,7 @@ func TestServiceThatRefusesAfterASlowCaller(t *testing.T) {
 				if text, err := io.ReadAll(r.Body); err == nil && strings.Contains(string(text), "of a caller") {
 					delivered.Add(1)
 				}
-				http.Error(w, "too late", http.StatusRequestTimeout)
+				http.Error(w, "too late", http.StatusBadRequest)
 			}))
 			t.Cleanup(server.Close)
 			s := openSendingServer(t, func(*recordingEmbedder) embed.Embedder {

@@ -412,6 +412,10 @@ func (c *Client) postBody(ctx context.Context, path string, body []byte, respons
 		if !isRetryable(err) {
 			break
 		}
+		var refused apiError
+		if providerbatch.Asks(ctx) && errors.As(err, &refused) && refused.RetryAfter > c.retryBackoff*time.Duration(attempt+1) {
+			break // the queue keeps the wait that the answer asks for
+		}
 	}
 	return lastErr
 }
@@ -436,9 +440,12 @@ func (e apiError) Retryable() bool {
 	return e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500
 }
 
+// HTTPStatus is for embed.FaultOf.
+func (e apiError) HTTPStatus() int { return e.StatusCode }
+
 // RetryDelay returns the server-requested cooldown, when Voyage supplied a
 // Retry-After header. Queue-level retry coordination uses this after the
-// client's bounded in-request retries are exhausted.
+// client's bounded in-request retries are exhausted, or at once if this is longer than their pause.
 func (e apiError) RetryDelay() time.Duration { return e.RetryAfter }
 
 func (c *Client) postOnce(ctx context.Context, path string, body []byte, response any, clean func(string) string) (err error) {
@@ -484,7 +491,7 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
-	if err := rerankwire.DecodeResponse(resp.Body, response); err != nil {
+	if err := providerbatch.ReadAnswer(resp.Body, response, rerankwire.Decode); err != nil {
 		return fmt.Errorf("decode voyage response: %w", observability.RedactError(err, observability.ClientCredentials(c.baseURL, c.apiKey)...))
 	}
 	return nil

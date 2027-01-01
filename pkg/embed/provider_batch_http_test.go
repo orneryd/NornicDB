@@ -25,6 +25,8 @@ type batchHTTPMock struct {
 	sizes   []int
 	paths   []string
 	status  int
+	after   int  // so many requests are answered before status
+	lasting bool // status stays
 	missing bool
 	latency time.Duration
 }
@@ -64,7 +66,9 @@ func (m *batchHTTPMock) serve(w http.ResponseWriter, r *http.Request) {
 	m.sizes = append(m.sizes, len(texts))
 	m.paths = append(m.paths, r.URL.Path)
 	status := m.status
-	if status != 400 {
+	if len(m.sizes) <= m.after {
+		status = 0
+	} else if status != 400 && !m.lasting {
 		m.status = 0
 	}
 	m.mu.Unlock()
@@ -289,6 +293,53 @@ func TestProviderHTTPPartialAndTransientErrors(t *testing.T) {
 				require.Equal(t, []int{2}, mock.sizes)
 			}
 		})
+	}
+}
+
+// What was answered before a request of the call was refused comes with the error, and only whole
+// documents do.
+func TestProviderHTTPAnsweredDocumentsOfARefusedCall(t *testing.T) {
+	const count = 80
+	texts := make([]string, count)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("%d|", i) + strings.Repeat("word ", 6000)
+	}
+	for _, provider := range []string{"voyage/text", "voyage/contextualized", "openai/text"} {
+		for _, wrap := range []string{"bare", "cached", "traced"} {
+			if wrap == "bare" && provider == "openai/text" {
+				continue // it has no call for several documents; its wrappers cut them for it
+			}
+			for _, status := range []int{400, 429, 503} {
+				t.Run(fmt.Sprintf("%s/%s/%d", provider, wrap, status), func(t *testing.T) {
+					name, mode, _ := strings.Cut(provider, "/")
+					mock := &batchHTTPMock{status: status, after: 2, lasting: true}
+					e := newBatchProvider(t, name, mode, mock)
+					switch wrap {
+					case "cached":
+						e = embed.NewCachedEmbedder(e, 1000)
+					case "traced":
+						e = embed.NewTracedEmbedder(e)
+					}
+					documents, err := e.(embed.DocumentBatchChunkEmbedder).EmbedDocumentBatchChunks(context.Background(), texts, 512, 0)
+					require.Error(t, err)
+					require.LessOrEqual(t, len(mock.sizes), 2+3, "nothing is asked after the refused request and the repetitions of the client")
+					require.Len(t, documents, count)
+					whole := 0
+					for i, document := range documents {
+						if document == nil {
+							continue
+						}
+						require.Equal(t, whole, i, "the documents of the requests before")
+						whole++
+						require.Len(t, document.Embeddings, len(document.Chunks))
+						require.Equal(t, []float32{float32(i), 1}, document.Embeddings[0])
+						require.NotContains(t, document.Embeddings, []float32(nil))
+					}
+					require.Positive(t, whole)
+					require.Less(t, whole, count)
+				})
+			}
+		}
 	}
 }
 

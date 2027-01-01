@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
@@ -198,14 +199,38 @@ func (ew *EmbedWorker) sendNodes(provider embed.Background, nodes []*storage.Nod
 			properties[i] = ew.providerProperties(node)
 		}
 	}
+	inCall := 0 // the texts of the last call
 	answered := func(i int, document *embed.DocumentChunkResult, err error) {
+		if err != nil && embed.FaultOf(err) != embed.FaultOfText {
+			if inCall > 1 { // it says nothing about any of them
+				ew.handBack(nodes[i].ID, false)
+				progressed = true
+				return
+			}
+			progressed = ew.stepBehind(nodes[i], err) || progressed
+			ew.releaseNodeClaim(nodes[i].ID)
+			return
+		}
 		progressed = ew.persistEmbeddedNode(nodes[i], sources[i], documentNodeEmbeddingResult(document, err), provider) || progressed
 		ew.releaseNodeClaim(nodes[i].ID)
 	}
 	call := func(indexes []int) ([]*embed.DocumentChunkResult, []int, error) {
-		question := &submission{ew: ew, ctx: ctx, nodes: selected(nodes, indexes), subjects: selected(subjects, indexes), allProperties: structured}
+		called := selected(nodes, indexes)
+		if allowed := ew.beginCall(provider, called); allowed < len(indexes) {
+			for _, index := range indexes[allowed:] {
+				ew.handBack(nodes[index].ID, false)
+			}
+			progressed = true
+			return nil, indexes[:allowed], nil
+		}
+		inCall = len(indexes)
+		began := time.Now()
+		question := &submission{ew: ew, ctx: ctx, nodes: called, subjects: selected(subjects, indexes), allProperties: structured}
 		documents, err := ew.callProvider(ctx, provider, question.ask, question.nodes, selected(texts, indexes), selected(properties, indexes), batch)
 		if len(question.refused) == 0 && !errors.Is(err, embed.ErrNotSent) {
+			if question.allowed > 0 {
+				ew.endCall(ctx, provider, called, began, err)
+			}
 			return documents, nil, err
 		}
 		// Not sent, and no node is the reason: the server stops, or the request had ended
@@ -263,8 +288,18 @@ func (ew *EmbedWorker) callIsolated(indexes []int, call func(indexes []int) (doc
 	}
 	if err == nil && len(documents) != len(indexes) {
 		err = fmt.Errorf("embedding document count mismatch: got %d, expected %d", len(documents), len(indexes))
+	} else if err != nil && len(indexes) > 1 && len(documents) == len(indexes) { // the requests before the one that failed
+		unanswered := make([]int, 0, len(indexes))
+		for i, index := range indexes {
+			if documents[i] != nil {
+				answered(index, documents[i], nil)
+			} else {
+				unanswered = append(unanswered, index)
+			}
+		}
+		indexes = unanswered
 	}
-	if retryable, classified := embeddingErrorRetryability(err); err != nil && len(indexes) > 1 && !(classified && retryable) {
+	if retryable, classified := embeddingErrorRetryability(err); err != nil && len(indexes) > 1 && !(classified && retryable) && embed.FaultOf(err) == embed.FaultOfText {
 		mid := len(indexes) / 2
 		ew.callIsolated(indexes[:mid], call, answered)
 		ew.callIsolated(indexes[mid:], call, answered)

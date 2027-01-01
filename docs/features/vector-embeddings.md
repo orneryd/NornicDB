@@ -225,9 +225,35 @@ so a reset never rebuilds the pending queue of another database or namespace.
 
 ### Recover Terminal Failures
 
-Transient provider failures remain in the durable pending queue and retry
-after a provider-wide exponential cooldown. Request-validation errors are
-parked instead of blocking other nodes. List and retry those terminal failures:
+What happens to a node whose text got no vector depends on what the provider says:
+
+- **The provider is away or refuses everybody:** no connection, an answer that breaks off, 401, 402,
+  403, 404, 409, 425, 429, 502, 503, 504. No text counts this as its own failure. The provider is
+  left alone for 2, 4, 8 ... up to 60 seconds, or for as long as it asks for (`Retry-After`, at
+  most 15 minutes; only Voyage's is read), for new texts too. After that it gets a call with one
+  text, and with each success the calls double until they are full again. Databases with another
+  provider go on.
+- **The text is refused:** 400, 413, 422 and any other 4xx, or no usable vector. This counts, and
+  after `NORNICDB_EMBED_MAX_RETRIES` retries the text is given up. A wrong setting that the
+  provider answers in this way, such as another number of dimensions, therefore gives texts up
+  as well: correct it, and then retry them as below. A failed save of the vectors counts too.
+- **Nobody can know:** 408, 500 and any other 5xx, the time limit, or an answer that can't be
+  read, such as the page of a proxy. This does not count either.
+
+These waits are the earliest time of the next try, as new texts go first. With several workers
+each can ask with one text if the provider answers slowly. If many texts in a row fail while others
+would not, those behind them wait as well. A provider that is exchanged in the settings of a
+database is asked when the wait is over. A restart, or a reset of the worker, forgets the wait.
+Relationships have their own worker, which waits 30 seconds after a failure.
+
+A text that fails by itself in the first or the last way goes behind the others, and is never given
+up. It is tried ever more rarely. It is counted in `pending` of `/nornicdb/embed/stats`, which stays
+above 0, and each try by itself in `failed`. It is not in the list of failures below. Which text it
+is and why it fails is in the server's log, at each try by itself: `Failed to embed node <id>, it
+stays pending and is tried again in <time> at the earliest: <answer>`. A call for several texts that
+fails has one line without their IDs, as it says nothing about any of them.
+
+List and retry the texts that were given up:
 
 ```bash
 curl 'http://localhost:7474/nornicdb/embed/failures?limit=100' \

@@ -1,10 +1,51 @@
 package embed
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/http"
+
+	"github.com/orneryd/nornicdb/internal/providerbatch"
 )
+
+// Fault says whose failure it is that a text got no vector.
+type Fault uint8
+
+const (
+	FaultOfText     Fault = iota // the text's or its request's: it is refused again
+	FaultOfProvider              // the provider's, its limit's, its key's, or that of the way to it: every text fares alike
+	FaultUnknown                 // nobody can know: a provider that is out of order says the same as one that can't take this text
+)
+
+// ErrNoProvider reports that there is no provider to send a text to.
+var ErrNoProvider = errors.New("embedding provider is not configured")
+
+// FaultOf is the one place that judges a failure, for every provider. An error that says
+// nothing more counts against the text.
+func FaultOf(err error) Fault {
+	var answer interface{ HTTPStatus() int }
+	var network net.Error
+	switch {
+	case errors.As(err, &answer):
+		switch status := answer.HTTPStatus(); status {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooEarly,
+			http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return FaultOfProvider
+		default:
+			if status == http.StatusRequestTimeout || status >= 500 {
+				return FaultUnknown
+			}
+		}
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout(), errors.Is(err, providerbatch.ErrUnreadable):
+		return FaultUnknown // a long text can take too long, and a proxy can answer
+	case errors.Is(err, ErrNoProvider), network != nil, errors.Is(err, providerbatch.ErrNoAnswer):
+		return FaultOfProvider
+	}
+	return FaultOfText
+}
 
 // ProviderError reports a failed remote embedding request and whether retrying
 // the same request can reasonably succeed without changing its input.
@@ -17,6 +58,9 @@ type ProviderError struct {
 func (e *ProviderError) Error() string {
 	return fmt.Sprintf("%s returned %d: %s", e.Provider, e.StatusCode, e.Body)
 }
+
+// HTTPStatus is for FaultOf.
+func (e *ProviderError) HTTPStatus() int { return e.StatusCode }
 
 // Retryable reports whether the status represents a transient failure.
 func (e *ProviderError) Retryable() bool {

@@ -64,6 +64,13 @@ func (db *DB) decideNodeEmbedding(id storage.NodeID, node *storage.Node) embeddi
 	return db.decideEmbedding(database, node)
 }
 
+// searchAnew has the search for work look again for nodes that it has passed over.
+func searchAnew(engine storage.Engine) {
+	if store := unwrapToBadgerEngine(engine); store != nil {
+		store.InvalidatePendingEmbeddingsIndex()
+	}
+}
+
 // databaseStatusChanged is told by the catalog (multidb.DatabaseManager.OnStatusChange).
 // For a database that can't be used any more it returns when no request can leave for it.
 // One that can be used from now on has its waiting nodes and relationships taken up.
@@ -78,9 +85,7 @@ func (db *DB) databaseStatusChanged(database string, online bool) {
 	// The search for work has passed over them and looks at its other candidates first.
 	if catalog := db.embedStoreCatalog.Load(); catalog != nil {
 		if engine, err := catalog.OpenGraphStore(database); err == nil {
-			if store := unwrapToBadgerEngine(engine); store != nil {
-				store.InvalidatePendingEmbeddingsIndex()
-			}
+			searchAnew(engine)
 		}
 	}
 	if queue != nil {

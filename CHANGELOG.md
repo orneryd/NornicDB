@@ -119,6 +119,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted. It happened when more than 64 relationships had the same value: `count(r)` and
   `sum(...)` were too high, without an error. The stored data was right all the time. Nothing has
   to be rebuilt; each start makes these indexes from the stored relationships.
+- **An outage of the embedding provider costs no text its embedding (N152-1388).** After four
+  failed attempts, about 20 seconds, a text was given up for good, also when the provider was
+  away or limited its requests. Now the provider is left alone for a growing time, and the texts
+  wait for it. For
+  `NORNICDB_EMBED_MAX_RETRIES` only a refusal of the text itself counts, and a failed save.
+- **Texts that were answered before a later request of the same call failed keep their vectors
+  (N152-1389).** They were thrown away and paid for again.
 - **Other saves go on while a large one is written (N152-1104).** A transaction too large for
   one write batch of the store (more than about 50,000 stored entries or 4.8 MiB), such as the
   vectors of a long text or the deletion of many nodes, held up every other save until it was

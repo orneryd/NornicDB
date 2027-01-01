@@ -26,6 +26,12 @@ func WithQuestion(ctx context.Context, ask func() error) context.Context {
 	return context.WithValue(ctx, questionKey{}, ask)
 }
 
+// Asks reports whether the requests of ctx are of automatic embedding, whose queue keeps
+// the wait that a provider asks for. Nobody waits behind any other request.
+func Asks(ctx context.Context) bool {
+	return ctx.Value(questionKey{}) != nil
+}
+
 // Question is the question of ctx, for one that is asked together with it. Without one the
 // answer is yes.
 func Question(ctx context.Context) func() error {

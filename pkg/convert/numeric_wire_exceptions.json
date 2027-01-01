@@ -201,15 +201,15 @@
   },
   "pkg/embed/embed.go:OllamaEmbedder.Embed": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "2bb83588cf1921bee35cff7699161ffeb98f2779845c00d12dd24836737edca0"
+    "sha256": "7a2d64cd490070d5753f02fcd3e2a416cb37f3767d24b87f5545579185517650"
   },
   "pkg/embed/embed.go:OllamaEmbedder.EmbedBatch": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "04e8e03ee5b7e503094fdd0c81698e603686abef7dfee281a5be5f70da6432c5"
+    "sha256": "9dc95599cb0268530ba86e263a44133054fc54390b4ed6fa1cf0cd3decc36901"
   },
   "pkg/embed/embed.go:OpenAIEmbedder.embedBatchRequest": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "1a64b3cdba2b75774f9d14c7df2ae503a8ecf0cab53be168f8279d4738512619"
+    "sha256": "edb58db478805ab918a36623883d29629833ef26f3b1ad4b9004899080f54537"
   },
   "pkg/embeddingutil/helpers.go:BuildEmbedText": {
     "reason": "Narrative embedding text generation, not a property JSON round trip.",

@@ -2,7 +2,6 @@ package embed
 
 import (
 	"context"
-	"errors"
 	"reflect"
 
 	"github.com/orneryd/nornicdb/internal/providerbatch"
@@ -118,13 +117,4 @@ func call[T any](ctx context.Context, provider Embedder, send func() (T, error))
 		return send()
 	}
 	return providerbatch.Send(ctx, send)
-}
-
-// answered is what the requests before one that did not leave have brought. With any other
-// error a call has no result.
-func answered[T any](results []T, err error) []T {
-	if errors.Is(err, ErrNotSent) {
-		return results
-	}
-	return nil
 }

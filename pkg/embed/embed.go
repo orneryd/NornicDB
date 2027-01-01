@@ -183,6 +183,10 @@ type EmbeddingSpaceProvider interface {
 
 // DocumentBatchChunkEmbedder embeds several documents in a bounded provider
 // request while preserving one chunk result per input document.
+//
+// A call can need several requests. If one of them fails, the result comes with the error and
+// holds each document that was answered as a whole by then; the others are nil. The batch calls
+// of the providers in this package keep to that.
 type DocumentBatchChunkEmbedder interface {
 	EmbedDocumentBatchChunks(ctx context.Context, texts []string, maxTokens, overlap int) ([]*DocumentChunkResult, error)
 }
@@ -215,7 +219,7 @@ func embedLocallyChunkedDocuments(
 		return results, nil
 	}
 	embeddings, usage, err := embedBatch(ctx, allChunks)
-	if err != nil && len(answered(embeddings, err)) == 0 {
+	if err != nil && len(embeddings) != len(allChunks) {
 		return nil, err
 	}
 	if len(embeddings) != len(allChunks) {
@@ -598,7 +602,7 @@ func (e *OllamaEmbedder) Embed(ctx context.Context, text string) (_ []float32, e
 	}
 
 	var ollamaResp ollamaResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+	if err := providerbatch.ReadAnswer(resp.Body, &ollamaResp, json.Unmarshal); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", observability.RedactError(err, credentials...))
 	}
 	recordEmbeddingUsage(ctx, "ollama", e.Model(), 1, ollamaResp.PromptEvalCount)
@@ -645,7 +649,7 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		for i, text := range texts {
 			vector, err := e.Embed(ctx, text)
 			if err != nil {
-				return answered(vectors, err), err
+				return vectors, err
 			}
 			vectors[i] = vector
 		}
@@ -685,7 +689,7 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		Embeddings      [][]float32 `json:"embeddings"`
 		PromptEvalCount int         `json:"prompt_eval_count"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+	if err := providerbatch.ReadAnswer(resp.Body, &wire, json.Unmarshal); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", observability.RedactError(err, credentials...))
 	}
 	recordEmbeddingUsage(ctx, "ollama", e.Model(), len(texts), wire.PromptEvalCount)
@@ -1009,10 +1013,7 @@ func (e *OpenAIEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		}
 		return err
 	})
-	if err != nil {
-		return answered(results, err), err
-	}
-	return results, nil
+	return results, err
 }
 
 func (e *OpenAIEmbedder) embedBatchRequest(ctx context.Context, texts []string) (_ [][]float32, err error) {
@@ -1061,7 +1062,7 @@ func (e *OpenAIEmbedder) embedBatchRequest(ctx context.Context, texts []string) 
 	}
 
 	var openaiResp openaiResponse
-	if err := json.NewDecoder(resp.Body).Decode(&openaiResp); err != nil {
+	if err := providerbatch.ReadAnswer(resp.Body, &openaiResp, json.Unmarshal); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", observability.RedactError(err, credentials...))
 	}
 
