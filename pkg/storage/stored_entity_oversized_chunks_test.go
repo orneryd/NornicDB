@@ -2,13 +2,14 @@ package storage
 
 import (
 	"hash/maphash"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestStoredEntityOversizedChunkCapture(t *testing.T) {
-	for _, scenario := range []string{"carry", "memo-carry", "memo-missing", "memo-mismatch", "staged-replace", "staged-delete", "staged-corrupt", "source-changed", "different-snapshot", "full-observer", "metadata-count", "mixed-width"} {
+	for _, scenario := range []string{"carry", "memo-carry", "memo-missing", "memo-mismatch", "staged-replace", "staged-delete", "staged-corrupt", "source-changed", "full-observer", "metadata-count", "mixed-width"} {
 		t.Run(scenario, func(t *testing.T) {
 			const id NodeID = "test:wide"
 			f := newCommitImagesFixture(t, false)
@@ -22,7 +23,10 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 				vectors[1] = vectors[1][:64]
 			}
 			f.embed(id, vectors)
-			if scenario != "full-observer" {
+			// A count-only capture reads no staged record, so the scenarios that
+			// change one use the capture that decodes both images.
+			decodes := scenario == "full-observer" || scenario == "metadata-count" || strings.HasPrefix(scenario, "staged-")
+			if !decodes {
 				require.NoError(t, f.base.InitializeStoredEntityObserver("test", func(s StoredEntitySnapshot) (StoredEntityObserver, error) {
 					return s.ObserveCounts(func(string, int64, int64) (func(), error) { return nil, nil }), nil
 				}, nil))
@@ -37,7 +41,6 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 					n.Properties["text"] = "beta"
 				}
 			})
-			require.NotZero(t, tx.operations[len(tx.operations)-1].chunkSourceReadTS)
 			var cached []float32
 			switch scenario {
 			case "memo-carry", "memo-missing", "memo-mismatch":
@@ -60,8 +63,6 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 				encoded, err := encodeValue(meta)
 				require.NoError(t, err)
 				tx.bufferSet(key, encoded)
-			case "different-snapshot":
-				tx.operations[len(tx.operations)-1].chunkSourceReadTS++
 			case "staged-replace":
 				replacement, err := encodeValue(vectors[1])
 				require.NoError(t, err)
@@ -91,7 +92,7 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 			if scenario == "carry" {
 				require.Zero(t, f.counts.decodes.Load(), "a carried oversized vector already read at this cut must not decode twice")
 			}
-			if scenario == "full-observer" || scenario == "different-snapshot" {
+			if decodes && scenario != "staged-delete" {
 				require.Positive(t, f.counts.decodes.Load())
 			}
 			want := vectors

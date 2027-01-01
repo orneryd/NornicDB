@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -130,7 +132,6 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 		zipOutput = io.MultiWriter(file, digest)
 	}
 	archive := zip.NewWriter(zipOutput)
-	var err error
 	var comment string
 	if root, ok := UnwrapEngine(stores[""]).(*BadgerEngine); ok && root.encryptedStorage() {
 		comment = backupArchiveEncryptedSource
@@ -138,7 +139,17 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 			return errors.Join(err, archive.Close())
 		}
 	}
-	for id, engine := range stores {
+	ids := slices.Sorted(maps.Keys(stores)) // the root is ""
+	members := make([]Engine, len(ids))
+	for i, id := range ids {
+		members[i] = stores[id]
+	}
+	views, err := takeDatabaseBackupMoment(ctx, members)
+	if err != nil {
+		return errors.Join(err, archive.Close())
+	}
+	defer views.release()
+	for i, id := range ids {
 		if err = ctx.Err(); err != nil {
 			break
 		}
@@ -152,12 +163,7 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 			err = createErr
 			break
 		}
-		backup, ok := engine.(NativeBackupStreamer)
-		if !ok {
-			err = fmt.Errorf("backing up %s: %w", name, ErrNotImplemented)
-			break
-		}
-		write := func(dst io.Writer) error { return backup.BackupTo(ctx, dst) }
+		write := func(dst io.Writer) error { return views[i].writeTo(ctx, dst) }
 		var backupErr error
 		if len(key) == 0 {
 			backupErr = write(writer)
@@ -168,6 +174,7 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 			err = fmt.Errorf("backing up %s: %w", name, backupErr)
 			break
 		}
+		views[i].release() // the store may drop the old versions now
 	}
 	if err = errors.Join(err, archive.Close()); err != nil || digest == nil {
 		return err

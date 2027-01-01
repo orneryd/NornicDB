@@ -46,10 +46,13 @@ var (
 	gdsGraphListColumns                          = append([]ProcedureColumn{{Name: "degreeDistribution", Type: "MAP"}}, gdsGraphDropColumns...)
 	gdsGraphDropColumns                          = []ProcedureColumn{{Name: "graphName", Type: "STRING"}, {Name: "database", Type: "STRING"}, {Name: "databaseLocation", Type: "STRING"}, {Name: "memoryUsage", Type: "STRING"}, {Name: "sizeInBytes", Type: "INTEGER"}, {Name: "nodeCount", Type: "INTEGER"}, {Name: "relationshipCount", Type: "INTEGER"}, {Name: "configuration", Type: "MAP"}, {Name: "density", Type: "FLOAT"}, {Name: "creationTime", Type: "ZONED DATETIME"}, {Name: "modificationTime", Type: "ZONED DATETIME"}, {Name: "schema", Type: "MAP"}, {Name: "schemaWithOrientation", Type: "MAP"}}
 	gdsGraphProjectColumns                       = []ProcedureColumn{{Name: "nodeProjection", Type: "MAP"}, {Name: "relationshipProjection", Type: "MAP"}, {Name: "graphName", Type: "STRING"}, {Name: "nodeCount", Type: "INTEGER"}, {Name: "relationshipCount", Type: "INTEGER"}, {Name: "projectMillis", Type: "INTEGER"}}
-	gdsFastRPStreamColumns                       = []ProcedureColumn{{Name: "nodeId", Type: "STRING"}, {Name: "embedding", Type: "LIST<FLOAT>"}}
+	gdsFastRPStreamColumns                       = []ProcedureColumn{{Name: "nodeId", Type: "STRING | INTEGER"}, {Name: "embedding", Type: "LIST<FLOAT>"}}
+	gdsLouvainStreamColumns                      = []ProcedureColumn{{Name: "nodeId", Type: "STRING | INTEGER"}, {Name: "communityId", Type: "INTEGER"}, {Name: "intermediateCommunityIds", Type: "LIST<INTEGER>"}}
+	gdsNodeSimilarityStreamColumns               = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "similarity", Type: "FLOAT"}, {Name: "shared", Type: "LIST<MAP>"}}
+	gdsNodeSimilarityRowsStreamColumns           = append([]ProcedureColumn{{Name: "node1", Type: "STRING | LIST<STRING>"}, {Name: "node2", Type: "STRING"}}, gdsNodeSimilarityStreamColumns[2:]...)
 	gdsFastRPStatsColumns                        = []ProcedureColumn{{Name: "nodeCount", Type: "INTEGER"}, {Name: "preProcessingMillis", Type: "INTEGER"}, {Name: "computeMillis", Type: "INTEGER"}, {Name: "configuration", Type: "MAP"}}
-	linkPredictionColumns                        = []ProcedureColumn{{Name: "node1", Type: "STRING"}, {Name: "node2", Type: "STRING"}, {Name: "score", Type: "FLOAT"}}
-	gdsLinkPredictionPredictStreamColumns        = []ProcedureColumn{{Name: "node1", Type: "STRING"}, {Name: "node2", Type: "STRING"}, {Name: "score", Type: "FLOAT"}, {Name: "topology_score", Type: "FLOAT"}, {Name: "semantic_score", Type: "FLOAT"}, {Name: "reason", Type: "STRING"}}
+	linkPredictionColumns                        = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "score", Type: "FLOAT"}}
+	gdsLinkPredictionPredictStreamColumns        = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "score", Type: "FLOAT"}, {Name: "topology_score", Type: "FLOAT"}, {Name: "semantic_score", Type: "FLOAT"}, {Name: "reason", Type: "STRING"}}
 	pathWeightColumns                            = []ProcedureColumn{{Name: "path", Type: "PATH"}, {Name: "weight", Type: "FLOAT"}}
 	nodeScoreColumns                             = []ProcedureColumn{{Name: "node", Type: "NODE"}, {Name: "score", Type: "FLOAT"}}
 	nodeCommunityColumns                         = []ProcedureColumn{{Name: "node", Type: "NODE"}, {Name: "community", Type: "INTEGER"}}
@@ -82,6 +85,7 @@ var (
 	queryStatisticsRetrieveColumns = []ProcedureColumn{{Name: "section", Type: "STRING", Description: "The section retrieved."}, {Name: "data", Type: "MAP", Description: "Data pertaining to the retrieved statistics."}}
 	queryStatisticsStatusColumns   = []ProcedureColumn{{Name: "section", Type: "STRING", Description: "String with the message \"QUERIES\"."}, {Name: "status", Type: "STRING", Description: "The status of the QueryCollector: \"idle\" or \"collecting\"."}, {Name: "data", Type: "MAP", Description: "data :: MAP"}}
 	dbClearQueryCachesColumns      = []ProcedureColumn{{Name: "value", Type: "STRING", Description: "Information about the number of cleared query caches."}}
+	embeddingControlColumns        = []ProcedureColumn{{Name: "paused", Type: "BOOLEAN", Description: "Whether automatic embedding is paused."}, {Name: "pending", Type: "INTEGER", Description: "The number of nodes that wait to be embedded, those included that are being embedded."}}
 	dbmsInfoColumns                = []ProcedureColumn{
 		{Name: "id", Type: "STRING", Description: "The id of the DBMS."},
 		{Name: "name", Type: "STRING", Description: "The name of the DBMS."},

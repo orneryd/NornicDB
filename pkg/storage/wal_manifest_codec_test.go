@@ -56,7 +56,7 @@ func TestWALManifestCodecSuppliesVersionForOlderDocuments(t *testing.T) {
 	require.Contains(t, string(encoded), `"version": 1`)
 	require.Contains(t, string(encoded), `"segments": null`)
 
-	require.Equal(t, "{\n  \"version\": 1,\n  \"segments\": null\n}\n", string(encoded), "publication preserves release wire bytes")
+	require.Equal(t, "{\n  \"version\": 1,\n  \"segments\": null,\n  \"checksum\": 1691872309\n}\n", string(encoded), "publication preserves the wire bytes of v1.5.6 and adds one line at the end")
 	_, err = accessWALManifest(dir, walPublishManifest, nil)
 	require.ErrorContains(t, err, "manifest is nil")
 }

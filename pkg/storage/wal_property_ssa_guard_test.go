@@ -139,7 +139,7 @@ func bufferedBodySSAProducers(functions []*ssa.Function, commit types.Type, tran
 							if callee == nil && !common.IsInvoke() && alias(arg) {
 								flag(instruction)
 							}
-							if root != roots[0] && callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil && callee.Object().Pkg().Path() == "github.com/dgraph-io/badger/v4" && alias(arg) {
+							if root != roots[0] && callee != nil && callee.Object() != nil && callee.Object().Pkg() != nil && callee.Object().Pkg().Path() == "github.com/orneryd/hbdb" && alias(arg) {
 								switch callee.Name() {
 								case "Set", "SetEntry", "NewEntry":
 									flag(instruction)

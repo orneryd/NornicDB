@@ -284,12 +284,28 @@ func (index *fulltextLiteralIndex) replace(ctx context.Context, id string, docum
 	return nil
 }
 
+// literalsPay reports whether the view is large enough for a literal index.
+func (v *fulltextContents) literalsPay() bool { return !v.temporary() && len(v.documents) >= 128 }
+
+// literalIndex is the view's index for a question, or nil where the question looks at
+// every document. Only a view that a question has populated is indexed by one.
 func (v *fulltextDocumentView) literalIndex(ctx context.Context) (*fulltextLiteralIndex, error) {
-	if v.temporary() || len(v.documents) < 128 {
+	if !v.literalsPay() {
 		return nil, nil
 	}
-	if v.literals != nil {
-		return v.literals, nil
+	if v.literals == nil && !v.prepared {
+		if err := v.buildLiterals(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return v.literals, nil
+}
+
+// buildLiterals indexes all documents of a view that is large enough and has no index.
+// replace keeps it current from then on.
+func (v *fulltextContents) buildLiterals(ctx context.Context) error {
+	if v.literals != nil || !v.literalsPay() {
+		return nil
 	}
 	width := literalSignatureWidth(int(v.bodyBytes / int64(len(v.documents))))
 	blocks := (len(v.documents) + 63) / 64
@@ -297,11 +313,11 @@ func (v *fulltextDocumentView) literalIndex(ctx context.Context) (*fulltextLiter
 	workspace := &literalBuildWorkspace{bodies: make(map[string]literalSignature), chunks: make(map[string]*literalSignature)}
 	for id, document := range v.documents {
 		if err := index.replace(ctx, id, document, workspace); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	v.literals = index
-	return index, nil
+	return nil
 }
 
 // FulltextLiteralOperation describes conservative positive candidate selection.

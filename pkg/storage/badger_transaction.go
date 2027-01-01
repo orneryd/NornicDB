@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -40,10 +40,7 @@ type BadgerTransaction struct {
 	// capture is the commit's change-capture decision (changeCaptureLocked):
 	// made once, then used by its store-limit check, its application and every
 	// retry of that application (NOR-412).
-	capture changeCaptureDecision
-	// endpointsDecided records a prepared commit's one buffered-aware endpoint
-	// check, taken before its durable decision; publication does not repeat it.
-	endpointsDecided               bool
+	capture                        changeCaptureDecision
 	clientDetached                 atomic.Bool
 	commitLogicalID                string
 	commitReleaseAcceptedAuthority func()
@@ -65,6 +62,10 @@ type BadgerTransaction struct {
 	// mutation value expressions; the commit conflict/publication owner
 	// validates them (transaction_mutation_sources.go).
 	mutationSources mutationSourceDependencies
+	// mixedReadCut is set when MERGE uses a newer locked holder
+	// without moving its observed snapshot. Normal reads never need the
+	// write-population check; the atomic flag keeps their fast path lock-free.
+	mixedReadCut atomic.Bool
 
 	// changeCapture holds the database's change log while a capturing
 	// commit runs (change_capture.go, #937).
@@ -103,6 +104,10 @@ type BadgerTransaction struct {
 	indexRepairCurrentLabel    string
 	indexRepairCurrentLabelGen uint64
 	indexRepairCurrentLabelMin int64
+	// labelNodes and indexPasts are what the transaction has asked for its reads
+	// by property indexes (schema_property_index_cost.go).
+	labelNodes map[string]int64
+	indexPasts map[*PropertyIndex]*transactionIndexPast
 	// indexHold keeps the index entries of the transaction's snapshot
 	// (nodeIndexHistory) until it commits or closes, and indexFills is the
 	// number of index fills before that snapshot (nodeIndexFills).
@@ -142,6 +147,8 @@ type BadgerTransaction struct {
 	// schemaAdmission owns the live manager's compound DDL admission from
 	// before this transaction's snapshot until native publication or rollback.
 	schemaAdmission *SchemaManager
+	onlineNodeIndex *onlineNodeIndexBuild
+
 	// walMutationAdmission is the journal mutation admission an autocommit
 	// schema statement's begin took before this transaction's exclusive
 	// lifecycle lease (WALEngine.BeginTransaction). Its commit reuses it, and
@@ -164,6 +171,8 @@ type BadgerTransaction struct {
 	// while excluding MVCC versions reserved but not yet physically committed.
 	snapshotTx    *badger.Txn
 	beginPresence *transactionBeginPresence
+	// Query-derived read phases own projected OWN images until statement close.
+	mutationReadPhases *MutationReadPhase
 
 	// badgerDB is the engine's Badger handle the transaction began on; the
 	// engine clears its own reference on Close.
@@ -187,17 +196,32 @@ type BadgerTransaction struct {
 	commitLease          *writeBarrierLease
 	commitCountsHeld     bool
 	commitEdgeTypeCounts bool
+	// What else the commit in progress has acquired for the transaction, each
+	// recorded where it is acquired and cleared where the commit settles it. The
+	// end of the transaction gives back the rest (giveBackCommitLocked), so no
+	// caller keeps a deferred cleanup that reads the transaction. versionWriter
+	// is the native transaction the MVCC version is reserved under,
+	// countersWriter the one whose dictionary entries are being committed, and
+	// handover the commit being put together for the write-behind buffer.
+	versionWriter  *badger.Txn
+	countersWriter *badger.Txn
+	handover       *bufferedCommit
+	// buffered is set the moment the write-behind buffer has taken the commit.
+	// counterMax are the numeric-ID high-water marks a written commit still owes
+	// the store (nodes, relationships).
+	buffered   bool
+	counterMax [2]uint64
 
 	// Parent engine for constraint validation
 	engine *BadgerEngine
 
 	// Track operations for constraint validation
 	pendingNodes map[NodeID]*Node
-	// nodeHeadCache memoizes commit-time endpoint head lookups within one
-	// validation pass: bulk edge commits repeat endpoints per edge and the
-	// engine read is a Badger point read each time. Nil until the first
-	// cached lookup; discarded with the transaction.
+	// nodeHeadCache memoizes endpoint heads at nodeHeadCacheTs. A protected
+	// write-behind rebase can retain the memo only when validation opens the
+	// same physical cut. Ordinary validation always starts with an empty memo.
 	nodeHeadCache    map[NodeID]MVCCHead
+	nodeHeadCacheTs  uint64
 	pendingIndex     *pendingNodeIndex
 	pendingEdges     map[EdgeID]*Edge
 	pendingAdjacency map[NodeID]map[EdgeID]*Edge
@@ -227,14 +251,13 @@ type BadgerTransaction struct {
 	// still keeps is not decoded again for byte-identical stored bytes.
 	// Released at close.
 	chunkDecodes embeddingChunkDecodes
-	// readingWriteTarget is set while UpdateGraphNode reads its target's
+	// readingWriteTarget is set while an update or a delete reads its target's
 	// committed predecessor. Of the transaction's own reads, only that read
 	// uses chunkDecodes, and only when it reads the pinned snapshot
 	// (readPinnedSnapshotNodeLocked) with vectors.
 	readingWriteTarget bool
-	// Only populated while reading an update target and cleared before staging.
-	chunkReadSource   *Node
-	chunkSourceReadTS uint64
+	// comparisonRead routes all committed reads through this owned captured cut.
+	comparisonRead bool
 	// embeddingAbsence is this transaction's one retained "the pinned snapshot
 	// holds no embedding record" proof, with the count of the node reads that
 	// may take it (snapshotEmbeddingAbsence.recordsAbsent). It is keyed by that
@@ -251,9 +274,13 @@ type BadgerTransaction struct {
 	// none is left (resolveConnectedDeletesLocked). Nil until the first one.
 	connectedDeletes map[NodeID]*Node
 	// snapshotLabelNodes retains completed, immutable label streams for the
-	// lifetime of this pinned snapshot. Bounded/aborted streams are never
-	// cached, so LIMIT preserves early termination and memory proportionality.
+	// lifetime of this pinned snapshot, up to the bound of
+	// snapshotLabelPopulation. Bounded/aborted streams are never cached, so
+	// LIMIT preserves early termination and memory proportionality.
 	snapshotLabelNodes map[snapshotLabelCacheKey][]*Node
+	// snapshotLabelPopulationBytes is what those streams and the projected
+	// ones hold together.
+	snapshotLabelPopulationBytes int64
 	// snapshotLabelNodeByID indexes the whole nodes of those completed label
 	// streams by ID, so a write to a node the statement just read from the
 	// snapshot (MATCH (n:L) SET ...) doesn't read the node again
@@ -286,14 +313,17 @@ type BadgerTransaction struct {
 	snapshotOutgoingAdjacency snapshotAdjacencyCache
 	snapshotIncomingAdjacency snapshotAdjacencyCache
 	operations                []Operation
+	// endedOperations is how many operations the transaction had when it ended.
+	endedOperations int
 	// Lazy index of live create operations in operations[:createsIndexedThrough].
 	pendingCreatePositions map[NodeID]int
 	createsIndexedThrough  int
 
 	// Buffered writes - collected during transaction, flushed at commit
 	// This batches all writes together for better performance while maintaining ACID guarantees
-	pendingWrites  map[string][]byte // key -> value for Set operations
-	pendingDeletes map[string]bool   // key -> true for Delete operations
+	pendingWrites    map[string][]byte // key -> value for Set operations
+	pendingDeletes   map[string]bool   // key -> true for Delete operations
+	reusedNumericIDs map[entityWriteLockIdentity]uint64
 	// pendingLabelCountDeltas keeps derived count metadata out of Badger's
 	// optimistic user transaction. Independent node writes commonly share a
 	// label, but they must not conflict merely because their derived counters
@@ -326,11 +356,6 @@ type BadgerTransaction struct {
 	// the session-end flush without weakening the durability contract users
 	// actually rely on (explicit tx commit and session close).
 	commitMode EntityCommitMode
-	// bufferedStagingTransferred marks a commit that handed its staged maps
-	// and operations to the write-behind buffer (commitBufferedLocked);
-	// closeLocked then drops them instead of allocating fresh maps the
-	// dead transaction will never use.
-	bufferedStagingTransferred bool
 	// Prepared images are immutable while the detached native continuation
 	// retains entity authority. Reuse them for buffered publication accounting.
 	preparedEntityCommit *PreparedEntityCommit
@@ -559,117 +584,6 @@ func (tx *BadgerTransaction) IsActive() bool {
 	return tx.clientOwnershipError(transactionRead) == nil && tx.Status == TxStatusActive
 }
 
-func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
-	tx.mutationSources = mutationSourceDependencies{}
-	tx.bodyReader = nil
-	tx.preparedEntityCommit = nil
-	tx.clearIndexRepairLabelProbesLocked()
-	tx.indexHold.release()
-	tx.unpublished = nil
-	tx.beginPresence.release()
-	tx.beginPresence = nil
-	tx.inflightAtBegin.release()
-	tx.inflightAtBegin = nil
-	if tx.badgerTx != nil && tx.engine != nil && tx.engine.idDict != nil {
-		// Drop any staged counter state. Safe whether the txn
-		// committed (flushTxnCounters already cleared it) or is being
-		// rolled back (we don't persist counters for aborted work).
-		tx.engine.idDict.discardTxnCounters(tx.badgerTx)
-	}
-	if tx.badgerTx != nil && tx.engine != nil && tx.engine.propKeyDict != nil {
-		tx.engine.propKeyDict.discardTxnCounters(tx.badgerTx)
-	}
-	if discard && tx.badgerTx != nil {
-		tx.badgerTx.Discard()
-	}
-	if tx.snapshotTx != nil {
-		tx.snapshotTx.Discard()
-		tx.snapshotTx = nil
-	}
-	if tx.badgerReadHeld {
-		tx.badgerDB.endRead(tx.badgerReadTs)
-		tx.badgerReadHeld = false
-		if tx.engine != nil {
-			tx.engine.pruneIndexScopeFromOracle(tx.badgerDB)
-		}
-	}
-	// After a commit's publication to the constraint cache, so a MERGE
-	// waiting for a key finds the committed node.
-	tx.releaseMergeAdmissionLocked()
-	tx.releaseEntityWriteLocksLocked()
-	tx.releaseWriteBarrierLocked()
-	tx.clearSnapshotCachesLocked()
-	tx.chunkDecodes.release()
-	tx.pendingAdjacency = nil
-	if tx.bufferedStagingTransferred {
-		// The write-behind buffer owns the staged state; the transaction is
-		// dead after close, so leaving the fields nil saves six fresh-map
-		// allocations per buffered autocommit.
-		tx.pendingWrites = nil
-		tx.pendingDeletes = nil
-		tx.pendingLabelCountDeltas = nil
-		tx.pendingNodeCountDelta = 0
-		tx.pendingEdgeTypeCountDeltas = nil
-		tx.pendingEdgeTypeLabelCountDeltas = nil
-	} else {
-		tx.pendingWrites = make(map[string][]byte)
-		tx.pendingDeletes = make(map[string]bool)
-		tx.pendingLabelCountDeltas = make(map[namespaceLabel]int64)
-		tx.pendingNodeCountDelta = 0
-		tx.pendingEdgeTypeCountDeltas = make(map[namespaceEdgeType]int64)
-		tx.pendingEdgeTypeLabelCountDeltas = make(map[edgeTypeLabelDelta]int64)
-	}
-	tx.Status = status
-	tx.closedErr = closedErr
-	tx.releaseSnapshotReaderLocked()
-	if schema := tx.schemaAdmission; schema != nil {
-		tx.schemaAdmission = nil
-		schema.tokenAdmission.Unlock()
-		schema.schemaMutationMu.Unlock()
-	}
-	if admission := tx.walMutationAdmission; admission != nil {
-		tx.walMutationAdmission = nil
-		admission.releaseHeld()
-	}
-}
-
-// clearSnapshotCachesLocked drops what the transaction cached from its
-// snapshot.
-func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
-	tx.clearIndexRepairLabelProbesLocked()
-	tx.indexesPublished, tx.unpublished = false, nil
-	tx.snapshotEquality = nil
-	tx.snapshotLabelNodes = nil
-	tx.snapshotProjectedLabelNodes = nil
-	tx.snapshotOutgoingAdjacency.clear()
-	tx.snapshotIncomingAdjacency.clear()
-	tx.snapshotLabelPrefixNodes = nil
-	tx.snapshotLabelPrefixNodeBytes = nil
-	tx.snapshotLabelPrefixBytes = 0
-	tx.snapshotPrefixNodeByID = nil
-	tx.snapshotLabelNodeByID = nil
-	tx.snapshotNodeLabels = nil
-	tx.snapshotNodeLabelBytes = 0
-	tx.snapshotPrefixNodeBytesByID = nil
-	tx.snapshotPrefixNodeOrder = nil
-	tx.snapshotPrefixNodeBytes = 0
-	tx.snapshotEdgeByID = nil
-	tx.snapshotEdgeBytesByID = nil
-	tx.snapshotEdgeOrder = nil
-	tx.snapshotEdgeBytes = 0
-}
-
-// releaseSnapshotReaderLocked ends the transaction's registration as an
-// active snapshot reader. Commit calls it once conflict validation has
-// passed, since nothing after that reads at the snapshot; close calls it
-// otherwise.
-func (tx *BadgerTransaction) releaseSnapshotReaderLocked() {
-	if tx.snapshotDeregister != nil {
-		tx.snapshotDeregister()
-		tx.snapshotDeregister = nil
-	}
-}
-
 // Namespace returns the database namespace this transaction is pinned to,
 // or "" if no namespaced write has been recorded yet. Once set, every
 // subsequent write must share this namespace.
@@ -823,6 +737,9 @@ func (tx *BadgerTransaction) ensureOperationAllowedLocked(operation transactionO
 			return ErrMVCCSnapshotGracefulCancel
 		}
 	}
+	if tx.comparisonRead && operation != transactionRead {
+		return ErrHistoricalReadOnly
+	}
 	switch operation {
 	case transactionDataWrite:
 		if tx.schemaTransaction {
@@ -910,27 +827,6 @@ func (tx *BadgerTransaction) bufferDelete(key []byte) {
 	tx.pendingDeletes[keyStr] = true
 }
 
-// bufferSetEdgeBetweenIndexes stages both exact relationship lookup indexes.
-// Allocates numeric IDs for endpoints + edge via the engine's id
-// dictionary. Any allocation failure propagates as a returned error.
-func (tx *BadgerTransaction) bufferSetEdgeBetweenIndexes(edge *Edge) error {
-	startNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.StartNode))
-	if err != nil {
-		return err
-	}
-	endNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), NodeID(edge.EndNode))
-	if err != nil {
-		return err
-	}
-	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, tx.staged(), EdgeID(edge.ID))
-	if err != nil {
-		return err
-	}
-	tx.bufferSet(edgeBetweenIndexKey(startNum, endNum, edge.Type, edgeNum), []byte(edge.ID))
-	tx.bufferSet(edgeBetweenHeadKey(startNum, endNum, edge.Type), []byte(edge.ID))
-	return nil
-}
-
 // bufferDeleteEdgeBetweenIndexes stages set removal and conservatively clears
 // the head so later reads can self-heal from the set or legacy outgoing index.
 // A missing numID means no index entry exists — nothing to delete.
@@ -977,13 +873,10 @@ func (tx *BadgerTransaction) flushBufferedWrites(ctx context.Context, w *batchWr
 		if tx.pendingDeletes[keyStr] {
 			continue
 		}
-		key := []byte(keyStr)
 		if tx.commitW != nil {
-			tx.commitW.rawCache.add(tx.engine, key, tx.pendingWrites[keyStr])
+			addPhysicalCacheKey(&tx.commitW.rawCache, tx.engine, keyStr, value)
 		}
-		if err := w.write(ctx, func(txn *badger.Txn) error {
-			return tx.engine.setKeyWithPendingHint(txn, key, value)
-		}); err != nil {
+		if err := w.writeStagedPut(ctx, tx.engine, keyStr, value); err != nil {
 			return fmt.Errorf("flushing write for key %s: %w", keyStr, err)
 		}
 	}
@@ -1075,6 +968,9 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	if !tx.acceptedApplication {
 		initializeCreationTimes(&node.CreatedAt, &node.UpdatedAt)
 	}
+	if !fresh {
+		tx.recordReusedNumericID(bufferedNodeEntity, string(node.ID))
+	}
 	// Serialize node (may store embeddings separately if too large)
 	_, embeddingsSeparate, err := tx.engine.writeCreatedNode(tx.badgerTx, tx.staged(), nodeKey(node.ID), node)
 	if err != nil {
@@ -1096,6 +992,9 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	}
 
 	// Track for read-your-writes and constraint validation
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, len(tx.operations), false, false); err != nil {
+		return "", err
+	}
 	nodeCopy := copyNode(node)
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
@@ -1163,7 +1062,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// Check if node exists
 	var oldNode *Node
 	anchorEligible := false
-	var chunkReadTS uint64
 	createOpIdx := -1
 	pending, priorStaged := tx.pendingNodes[node.ID]
 	if priorStaged {
@@ -1173,23 +1071,12 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		createOpIdx = tx.pendingCreateNodeOperationIndexLocked(node.ID)
 	} else {
 		var err error
-		tx.readingWriteTarget = true
-		if committedImage {
-			oldNode, err = tx.getCommittedNodeReadLocked(ctx, node.ID, true, storedRead)
-		} else {
-			oldNode, err = tx.getCommittedNodeLocked(ctx, node.ID)
-		}
-		tx.readingWriteTarget = false
-		if oldNode != nil && tx.chunkReadSource == oldNode {
-			chunkReadTS = tx.chunkSourceReadTS
-		}
-		tx.chunkReadSource = nil
-		tx.chunkSourceReadTS = 0
+		oldNode, err = tx.readWriteTargetLocked(ctx, node.ID)
 		if err == ErrNotFound {
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
 			}
-			return tx.missingWriteTargetLocked(bufferedNodeEntity, string(node.ID))
+			return tx.missingWriteTargetLocked(ctx, bufferedNodeEntity, string(node.ID))
 		}
 		if err != nil {
 			return fmt.Errorf("reading node: %w", err)
@@ -1308,12 +1195,14 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	// relationships stored at it then.
 
 	// Track for read-your-writes
-	var nodeCopy *Node
-	if carriedVectors {
-		nodeCopy = copyNodeWithChunks(node, oldNode.ChunkEmbeddings)
-	} else {
-		nodeCopy = copyNode(node)
+	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, createOpIdx, false, false); err != nil {
+		return err
 	}
+	chunks := oldNode.ChunkEmbeddings
+	if !carriedVectors {
+		chunks = copyChunkVectors(node.ChunkEmbeddings)
+	}
+	nodeCopy := privateImage(node, chunks, oldNode.Properties)
 	if body != node {
 		// The codec promoted a body-only image; the pending full image must
 		// carry the same stored origin, including when it carries vectors.
@@ -1337,9 +1226,10 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 
 	// Predecessor validation reads labels and properties from the caller's
 	// immutable observation. Keep its provenance without retaining the
-	// caller's vectors or embedding publication state.
+	// caller's vectors or embedding publication state. An observation of the
+	// very version staging read is that predecessor: one image serves both.
 	var observed *Node
-	if before := updateRequest.Before; before != nil {
+	if before := updateRequest.Before; before != nil && !(anchorEligible && before.readsSameStoredBody(oldNode)) {
 		observed = &Node{ID: before.ID, Labels: before.Labels, Properties: before.Properties}
 		observed.SetRuntimeMetadata(before.RuntimeMetadata())
 	}
@@ -1351,8 +1241,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		OldNode:            oldNode,
 		nodeObservedBefore: observed,
 		nodeAnchorEligible: anchorEligible,
-		nodePriorStaged:    priorStaged,
-		chunkSourceReadTS:  chunkReadTS,
 	})
 
 	return nil
@@ -1392,8 +1280,12 @@ func (tx *BadgerTransaction) scanCommittedEmbeddingKeysLocked(ctx context.Contex
 // from reads still connects its endpoints, and a delete that skipped it left
 // it dangling. Bodies come from the stored records, as the engine's own
 // cascade reads them (nodeDeletionEdges).
-func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID NodeID) ([]*Edge, error) {
+func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID NodeID, headers bool) ([]*Edge, error) {
 	var edges []*Edge
+	var projection []compactEdgeProjection
+	if headers {
+		projection = []compactEdgeProjection{{AnyEndpoints: true, Include: map[string]struct{}{}}}
+	}
 	listed := make(map[EdgeID]struct{})
 	include := func(edge *Edge) {
 		listed[edge.ID] = struct{}{}
@@ -1436,8 +1328,8 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 	// still take precedence over that captured stored view.
 	// A node whose write lock is held reads committed incidence after a
 	// later commit as well (NOR-213), including during delete preparation.
-	if tx.engine.writeBehind != nil || tx.readsLockedAdjacencyLatestLocked(nodeID) {
-		incident, err := readAdjacentEdges(ctx, tx.engine, AdjacentEdgeRead{Direction: AdjacentBoth, Node: nodeID}, nil, storedRead)
+	if tx.readsLiveWriteBehindLocked() || tx.readsLockedAdjacencyLatestLocked(nodeID) {
+		incident, err := readAdjacentEdges(ctx, tx.engine, AdjacentEdgeRead{Direction: AdjacentBoth, Node: nodeID, Headers: headers}, nil, storedRead)
 		if err != nil {
 			return nil, err
 		}
@@ -1485,7 +1377,7 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 			if skip(edgeID) {
 				continue
 			}
-			edge, err := tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, edgeID)
+			edge, err := tx.engine.loadEdgeForAdjacencyTombstoneInTxn(bodies, edgeID, projection...)
 			if errors.Is(err, ErrNotFound) {
 				continue
 			}
@@ -1505,31 +1397,6 @@ func (tx *BadgerTransaction) incidentEdgesLocked(ctx context.Context, nodeID Nod
 		return committed(view, tx.badgerTx)
 	})
 	return edges, err
-}
-
-// bufferRemoveEdgeBookkeepingBuffered buffers an edge's primary-key and index
-// deletions, marks it deleted, removes it from the pending set, and adjusts the
-// per-type counter, for each relationship a node delete cascades
-// (incidentEdgesLocked): committed, buffered or staged (#741) alike. The
-// delete's operation records the relationship (its DeletedEdgeFacts) for the
-// positional counters, which the commit derives.
-func (tx *BadgerTransaction) bufferRemoveEdgeBookkeepingBuffered(edge *Edge) {
-	tx.bufferDelete(edgeKey(edge.ID))
-	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
-		tx.bufferDelete(outKey)
-	}
-	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
-		tx.bufferDelete(inKey)
-	}
-	if typeKey := tx.engine.edgeTypeIndexKeyStringLookup(edge.Type, edge.ID); typeKey != nil {
-		tx.bufferDelete(typeKey)
-	}
-	tx.bufferDeleteEdgeBetweenIndexes(edge)
-
-	tx.deletedEdges[edge.ID] = struct{}{}
-	tx.removePendingEdgeLocked(edge.ID)
-
-	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, -1)
 }
 
 // DeleteGraphNode stages node deletion using the selected relationship policy.
@@ -1576,10 +1443,11 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 	// Capture old node state for constraint bookkeeping (e.g., unique value unregister).
 	var oldNode *Node
 	if pending, exists := tx.pendingNodes[nodeID]; exists {
-		oldNode = copyNode(pending)
+		// As in updateGraphNode, the pending image belongs to the transaction.
+		oldNode = pending
 	} else {
 		var err error
-		oldNode, err = tx.getCommittedNodeLocked(ctx, nodeID)
+		oldNode, err = tx.readWriteTargetLocked(ctx, nodeID)
 		if err == ErrNotFound {
 			return ErrNotFound
 		}
@@ -1591,6 +1459,9 @@ func (tx *BadgerTransaction) DeleteGraphNode(ctx context.Context, nodeID NodeID,
 		}
 	}
 
+	if err := tx.beforeMutationPhaseNodeDeleteLocked(nodeID, mode == RejectConnected); err != nil {
+		return err
+	}
 	if mode == RejectConnected {
 		if tx.connectedDeletes == nil {
 			tx.connectedDeletes = make(map[NodeID]*Node)
@@ -1639,6 +1510,9 @@ func (tx *BadgerTransaction) recordNodeDeletionLocked(nodeID NodeID, result node
 	tx.pendingNodeChangedLocked(tx.pendingNodes[nodeID], nil)
 	delete(tx.pendingNodes, nodeID)
 	tx.deletedNodes[nodeID] = struct{}{}
+	// History reads cascaded bodies at materialization. Index publication projects
+	// its own predecessor values at commit, so an open delete keeps no bodies.
+	result.edges = nil
 	operation := result.operation(nodeID)
 	operation.Timestamp = time.Now()
 	tx.operations = append(tx.operations, operation)
@@ -1676,7 +1550,7 @@ func (tx *BadgerTransaction) IncidentEdges(ctx context.Context, nodeID NodeID) (
 	if err := tx.pinNamespaceFromIDLocked(string(nodeID)); err != nil {
 		return nil, err
 	}
-	edges, err := tx.incidentEdgesLocked(ctx, nodeID)
+	edges, err := tx.incidentEdgesLocked(ctx, nodeID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1684,7 +1558,9 @@ func (tx *BadgerTransaction) IncidentEdges(ctx context.Context, nodeID NodeID) (
 	for i, edge := range edges {
 		edges[i] = copyEdge(edge)
 		tx.markWriteOwnedReadOriginLocked(edges[i])
-		tx.noteDeliveredLocked(ctx, edges[i], nil, current)
+		if err := tx.noteDeliveredLocked(ctx, edges[i], nil, current); err != nil {
+			return nil, err
+		}
 	}
 	return edges, nil
 }
@@ -1759,7 +1635,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 		visible bool
 	}
 	resolve := tx.visibleNodeLabelsLocked
-	var batch map[EdgeID]struct{}
+	var batch map[EdgeID]bool
 	var singleNoOp [1]bool
 	noOps := singleNoOp[:]
 	if len(edges) > 1 {
@@ -1768,6 +1644,14 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 			if cached, ok := endpoints[id]; ok {
 				return cached.labels, cached.visible, nil
 			}
+			// References may use an earlier validated member of this batch.
+			// A hidden no-op candidate is not an admitted endpoint.
+			if rel, ok := physicalEndpointEdge(id); ok {
+				if admitted, earlier := batch[rel]; earlier {
+					tx.engine.idDict.noteEdgeEndpoint(id)
+					return nil, admitted, nil
+				}
+			}
 			labels, visible, err := tx.visibleNodeLabelsLocked(ctx, id)
 			if err != nil {
 				return nil, false, err
@@ -1775,19 +1659,24 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 			endpoints[id] = endpoint{labels: labels, visible: visible}
 			return labels, visible, nil
 		}
-		batch = make(map[EdgeID]struct{}, len(edges))
+		batch = make(map[EdgeID]bool, len(edges))
 		noOps = make([]bool, len(edges))
 	}
+	var immediateWrites int
 	for i, edge := range edges {
 		noOp, err := tx.validateNewEdgeLocked(ctx, edge, resolve, batch, minted)
 		if err != nil {
 			return err
 		}
 		noOps[i] = noOp
+		if !noOp && len(edge.Properties) > 0 {
+			immediateWrites++
+		}
 		if batch != nil {
-			batch[edge.ID] = struct{}{}
+			batch[edge.ID] = !noOp
 		}
 	}
+	tx.reserveEdgeWrites(immediateWrites)
 	for i, edge := range edges {
 		if noOps[i] {
 			tx.stageHiddenEdgeCreateLocked(edge)
@@ -1808,7 +1697,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 // committed edge has its ID (ErrAlreadyExists). Storage is read for every ID
 // but a minted one (CreateMintedEdge): stable imports may use UUID-shaped IDs
 // too, so an ID's shape proves nothing.
-func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Edge, endpoint func(context.Context, NodeID) ([]string, bool, error), batch map[EdgeID]struct{}, minted bool) (noOp bool, err error) {
+func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Edge, endpoint func(context.Context, NodeID) ([]string, bool, error), batch map[EdgeID]bool, minted bool) (noOp bool, err error) {
 	// A nil edge is invalid data and an empty ID an invalid ID, as in the
 	// engines' CreateEdge.
 	if edge == nil {
@@ -1834,49 +1723,34 @@ func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Ed
 			return false, ErrAlreadyExists
 		}
 	}
-	if _, deleted := tx.deletedEdges[edge.ID]; deleted || minted || tx.offlineImport != nil {
-		_, visible, err := endpoint(ctx, edge.StartNode)
-		if err != nil {
-			return false, err
+	if _, deleted := tx.deletedEdges[edge.ID]; !deleted && !minted && tx.offlineImport == nil {
+		existing, err := tx.getCommittedEdgeLocked(ctx, edge.ID)
+		if err == nil {
+			if !tx.engine.filterEntityByDecay(visibleRead, existing, DecayScoringTime()) {
+				return false, ErrAlreadyExists
+			}
+			// A MERGE may add ON CREATE SET properties after CreateEdge. Defer
+			// semantic identity to the commit owner, which sees that final staged
+			// image. Until then this is a transaction-visible candidate only.
+			return true, nil
 		}
-		if !visible {
-			return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+		if !errors.Is(err, ErrNotFound) {
+			return false, fmt.Errorf("checking edge existence: %w", err)
 		}
-		_, visible, err = endpoint(ctx, edge.EndNode)
-		if err != nil {
-			return false, err
-		}
-		if !visible {
-			return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
-		}
-		return false, nil
-	}
-	existing, err := tx.getCommittedEdgeLocked(ctx, edge.ID)
-	if err == nil {
-		if !tx.engine.filterEntityByDecay(visibleRead, existing, DecayScoringTime()) {
-			return false, ErrAlreadyExists
-		}
-		// A MERGE may add ON CREATE SET properties after CreateEdge. Defer
-		// semantic identity to the commit owner, which sees that final staged
-		// image. Until then this is a transaction-visible candidate only.
-		return true, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return false, fmt.Errorf("checking edge existence: %w", err)
 	}
 	_, visible, err := endpoint(ctx, edge.StartNode)
 	if err != nil {
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.StartNode))
 	}
 	_, visible, err = endpoint(ctx, edge.EndNode)
 	if err != nil {
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
+		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.EndNode))
 	}
 	return false, nil
 }
@@ -1947,6 +1821,9 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 		initializeCreationTimes(&edge.CreatedAt, &edge.UpdatedAt)
 	}
 	tx.engine.NotePropertyKeysInNamespace(namespaceForEdgeID(edge.ID), edge.Properties)
+	if !minted && tx.offlineImport == nil {
+		tx.recordReusedNumericID(bufferedEdgeEntity, string(edge.ID))
+	}
 	delete(tx.cancelledEdgeWrites, edge.ID)
 	_, recreated := tx.deletedEdges[edge.ID]
 	if !recreated && len(edge.Properties) == 0 && !tx.engine.GetSchema().HasWriteRules() {
@@ -1963,6 +1840,9 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, 1)
 
 	// Track for read-your-writes
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edge.ID, false); err != nil {
+		return err
+	}
 	edgeCopy := copyEdge(edge)
 	delete(tx.deletedEdges, edge.ID)
 	tx.setPendingEdgeLocked(edgeCopy)
@@ -2044,7 +1924,7 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionEdgeChanged(string(edge.ID)), ErrConflict)
 			}
-			return tx.missingWriteTargetLocked(bufferedEdgeEntity, string(edge.ID))
+			return tx.missingWriteTargetLocked(ctx, bufferedEdgeEntity, string(edge.ID))
 		}
 		if errors.Is(err, ErrConflict) {
 			return err
@@ -2068,12 +1948,12 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.StartNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.StartNode))
 		}
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.EndNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
+			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingEndpointWriteTargetLocked(ctx, edge.EndNode))
 		}
 
 		if oldOutKey := tx.engine.outgoingIndexKeyStringLookup(oldEdge.StartNode, edge.ID); oldOutKey != nil {
@@ -2093,7 +1973,7 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			return fmt.Errorf("incoming index: %w", err)
 		}
 		tx.bufferSet(newInKey, []byte{})
-		if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+		if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 			return fmt.Errorf("edge-between index: %w", err)
 		}
 	}
@@ -2116,24 +1996,24 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 			tx.bufferSet(newTypeKey, []byte{})
 		}
 		if oldEdge.StartNode == edge.StartNode && oldEdge.EndNode == edge.EndNode {
-			if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+			if err := tx.engine.writeEdgeBetweenIndexesInTxn(tx.staged(), edge); err != nil {
 				return fmt.Errorf("edge-between index: %w", err)
 			}
 		}
 	}
 
-	header, err := tx.stageEdgeBodyLocked(edge)
+	frame, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
-		tx.bufferSet(outKey, header)
-	}
-	if inKey := tx.engine.incomingIndexKeyStringLookup(edge.EndNode, edge.ID); inKey != nil {
-		tx.bufferSet(inKey, header)
+	if err := tx.engine.setAdjacencyValuesInTxn(tx.staged(), edge, frame.data); err != nil {
+		return err
 	}
 
 	// Track for read-your-writes.
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edge.ID, false); err != nil {
+		return err
+	}
 	edgeCopy := copyEdge(edge)
 	tx.setPendingEdgeLocked(edgeCopy)
 	tx.bufferEdgeReplacementCountDeltasLocked(oldEdge, edge)
@@ -2192,6 +2072,19 @@ func (tx *BadgerTransaction) DeleteEdge(ctx context.Context, edgeID EdgeID) erro
 		return nil
 	}
 
+	if tx.engine.idDict.hasRelationshipEndpoints(tx.namespace) {
+		links, err := tx.incidentEdgesLocked(ctx, physicalEndpointSlot(edgeID), true)
+		if err != nil {
+			return err
+		}
+		// A self-reference disappears with this edge. Only other links
+		// would survive and become dangling references.
+		for _, link := range links {
+			if link.ID != edgeID {
+				return ErrRelationshipReferenced
+			}
+		}
+	}
 	// Get edge to delete its indexes
 	var edge *Edge
 	if pending, exists := tx.pendingEdges[edgeID]; exists {
@@ -2231,6 +2124,9 @@ func (tx *BadgerTransaction) DeleteEdge(ctx context.Context, edgeID EdgeID) erro
 	}
 
 	// Track deletion
+	if err := tx.beforeMutationPhaseEdgeChangeLocked(edgeID, true); err != nil {
+		return err
+	}
 	tx.removePendingEdgeLocked(edgeID)
 	tx.deletedEdges[edgeID] = struct{}{}
 
@@ -2346,7 +2242,11 @@ func (tx *BadgerTransaction) OperationCount() int {
 	defer tx.mu.Unlock()
 	// A RejectConnected deletion left for the commit to finish counts:
 	// the commit deletes the node or fails.
-	return len(tx.operations) + len(tx.connectedDeletes)
+	return tx.operationCountLocked()
+}
+
+func (tx *BadgerTransaction) operationCountLocked() int {
+	return tx.endedOperations + len(tx.operations) + len(tx.connectedDeletes)
 }
 
 // RequiresCommitValidation reports whether a transaction with no physical
@@ -2502,6 +2402,16 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	if err != nil {
 		return err
 	}
+	// The overlay epoch also changes when a commit is merely acknowledged.
+	// At the same registered physical cut, the existing reader and writer
+	// still cover the required snapshot and keep their conflict read sets.
+	// Accepted replays and hidden-edge no-ops can depend on this pass for
+	// validation independently of the physical snapshot.
+	if !tx.acceptedApplication && len(tx.edgeCreateNoOps) == 0 && tx.badgerReadHeld && tx.snapshotTx != nil && badgerReadTs == tx.badgerReadTs {
+		snapshotTx.Discard()
+		tx.badgerDB.endRead(badgerReadTs)
+		return ctx.Err()
+	}
 	next := tx.badgerDB.newTxnAt(badgerReadTs, true)
 	if tx.engine.idDict != nil {
 		tx.engine.idDict.moveTxnCounters(tx.badgerTx, next)
@@ -2521,7 +2431,7 @@ func (tx *BadgerTransaction) rebaseBadgerAfterDrainLocked(ctx context.Context) e
 	tx.badgerReadHeld = true
 	tx.badgerTx = next
 	tx.clearSnapshotCachesLocked()
-	return tx.validateSnapshotIsolationConflicts(ctx)
+	return tx.validateSnapshotIsolationConflictsWithHeadMemo(ctx, true)
 }
 
 // ConstraintViolationError is returned when a constraint is violated.

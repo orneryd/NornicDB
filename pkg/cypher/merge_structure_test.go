@@ -85,9 +85,8 @@ func TestSplitMergeClauseActions(t *testing.T) {
 	require.Equal(t, "(m:Q {s: 'ON MATCH SET'})", parts.pattern)
 	require.Equal(t, 2, parts.onCreate.len())
 	require.Equal(t, "m.d = 4", parts.onCreate.assignments(1))
-	require.Equal(t, "SET m.a = 1 SET m.d = 4", parts.onCreate.setText())
-	require.Equal(t, "SET m.b = 2, m.c = 3", parts.onMatch.setText())
-	require.Equal(t, "", mergeActionClauses{}.setText())
+	require.Equal(t, "m.a = 1", parts.onCreate.assignments(0))
+	require.Equal(t, "m.b = 2, m.c = 3", parts.onMatch.assignments(0))
 	require.Equal(t, []string{"m.b = 2", "m.c = 3"}, mergeActionAssignments(parts.onMatch))
 	require.Equal(t, mergeClauseActions{pattern: "(n)"}, splitMergeClauseActions(t.Context(), " (n) ", nil))
 	// More actions than the stack buffer holds.

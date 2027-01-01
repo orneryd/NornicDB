@@ -331,7 +331,11 @@ func (v *VectorFileStore) relocateCheckpoint(base string) error {
 	if err := v.checkpointHealthLocked(); err != nil {
 		return err
 	}
-	meta := v.checkpointMetadataLocked()
+	tables, err := v.nodeTablesLocked()
+	if err != nil {
+		return err
+	}
+	meta := v.checkpointMetadataLocked(tables)
 	if err := v.stageCheckpointPrefixLocked(base, meta); err != nil {
 		return err
 	}
@@ -359,7 +363,8 @@ func (v *VectorFileStore) stageCheckpointPrefixLocked(base string, meta VectorFi
 }
 
 // installCheckpointLocked is the one in-memory tuple installation, after Load
-// admission or a successful owned publication. The caller holds mu.
+// admission or a successful owned publication, whose file has the tables of the nodes.
+// The caller holds mu.
 func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 	v.idToOrdinal = meta.IDToOrdinal
 	if v.idToOrdinal == nil {
@@ -374,9 +379,8 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
 	}
 	v.layout++
+	_ = v.dropRowCodesLocked()
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
-	v.nodeLabels, v.nodeTypes = meta.NodeLabels, meta.NodeTypes
-	v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors = meta.NodeNamedVectors, meta.NodePropertyVectors, meta.NodeChunkVectors
 	v.nodeMetadataPersisted, v.nodeTypesPersisted = meta.NodeMetadataPersisted, meta.NodeTypesPersisted
 	v.generation = meta.Generation
 	v.checkpointLoaded = true

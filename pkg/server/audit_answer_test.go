@@ -176,6 +176,7 @@ var routeKinds = map[audit.Change][]string{
 		"/admin/retention/policies/defaults", "/admin/retention/holds", "/admin/retention/holds/{id}",
 		"/admin/retention/erasures", "/admin/retention/erasures/{id}/process", "/admin/retention/sweep",
 		"/gdpr/export", "/gdpr/{database}/export", "/gdpr/delete", "/gdpr/{database}/delete",
+		"/nornicdb/embed/pause", "/nornicdb/embed/resume",
 	},
 	audit.DataChange: {
 		"/api/bifrost/workspace", "/api/bifrost/conversations", "/api/bifrost/conversations/",
@@ -193,6 +194,7 @@ var routeKinds = map[audit.Change][]string{
 		"/graphql/playground", "/nornicdb/search", "/nornicdb/similar", "/nornicdb/graph/{database}/neighborhood",
 		"/nornicdb/graph/{database}/expand", "/nornicdb/graph/{database}/path", "/nornicdb/graph/{database}/temporal",
 		"/nornicdb/graph/{database}/diff", "/nornicdb/decay", "/nornicdb/embed/stats", "/nornicdb/embed/failures",
+		"/nornicdb/embed/status",
 		"/admin/stats", "/admin/config", "/admin/gpu/status", "/admin/gpu/test", "/admin/retention/status",
 	},
 }

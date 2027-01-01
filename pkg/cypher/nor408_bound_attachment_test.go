@@ -206,7 +206,7 @@ func TestNOR408BoundAttachmentChainedAdapter(t *testing.T) {
 		node, err := work.GetNode(t.Context(), "n0")
 		require.NoError(t, err)
 		rows, handled := exec.pipelineApplyChainedMatch(t.Context(), []pipelineRow{{"d": node}},
-			"MATCH (sibling:PDDocument)-[:ATTACHMENT_OF]->(:PDDocument)<-[:ATTACHMENT_OF]-(d) WHERE sibling.id <> d.id")
+			matchClauseShapeFor(t.Context(), "MATCH (sibling:PDDocument)-[:ATTACHMENT_OF]->(:PDDocument)<-[:ATTACHMENT_OF]-(d) WHERE sibling.id <> d.id"))
 		require.True(t, handled)
 		require.Len(t, rows, 1)
 		require.Equal(t, int64(1), rows[0]["sibling"].(*storage.Node).Properties["id"])

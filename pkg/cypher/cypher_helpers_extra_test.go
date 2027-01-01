@@ -308,33 +308,6 @@ func TestCypherHelpers_CreatePipelineAndCreateHelpers(t *testing.T) {
 	assert.Contains(t, keys, "b")
 }
 
-func TestCypherHelpers_NodeLookupCacheHelpers(t *testing.T) {
-	exec := &StorageExecutor{
-		nodeLookupCache: make(map[string]*storage.Node, 1000),
-	}
-	key := makeLookupKey("Person", map[string]interface{}{"name": "alice", "age": 30})
-	assert.True(t, strings.HasPrefix(key, "Person:"))
-	assert.Contains(t, key, "name=alice")
-	assert.Contains(t, key, "age=30")
-	assert.Equal(t, "Person", makeLookupKey("Person", nil))
-
-	n := &storage.Node{ID: "n1"}
-	exec.cacheNodeLookup("Person", map[string]interface{}{"name": "alice"}, n)
-	got := exec.lookupCachedNode("Person", map[string]interface{}{"name": "alice"})
-	require.NotNil(t, got)
-	assert.Equal(t, storage.NodeID("n1"), got.ID)
-
-	// eviction branch
-	exec.nodeLookupCache = make(map[string]*storage.Node, 10002)
-	for i := 0; i < 10002; i++ {
-		exec.nodeLookupCache[makeLookupKey("X", map[string]interface{}{"i": i})] = &storage.Node{ID: storage.NodeID("x")}
-	}
-	exec.cacheNodeLookup("Person", map[string]interface{}{"name": "bob"}, &storage.Node{ID: "n2"})
-	assert.LessOrEqual(t, len(exec.nodeLookupCache), 1001)
-	exec.invalidateNodeLookupCache()
-	assert.Len(t, exec.nodeLookupCache, 0)
-}
-
 func TestCypherHelpers_UnwindMergeChainPlanCacheHelpers(t *testing.T) {
 	exec := NewStorageExecutor(newTestMemoryEngine(t))
 	mutation := "MERGE (t:TranslatedText {translationId: row.translationId, language: row.language}) ON CREATE SET t.translatedText = row.translatedText ON MATCH SET t.translatedText = row.translatedText"
@@ -690,14 +663,14 @@ func TestCypherHelpers_TraversalAndShortestPathHelpers(t *testing.T) {
 	require.NoError(t, err)
 
 	// Invalid pattern branch for executeMatchWithRelationshipsWithPathSeeded.
-	_, err = exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "this is not a pattern", "", []returnItem{{expr: "a", alias: "a"}}, nil, nil, nil, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	_, err = exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "this is not a pattern", "", []returnItem{{expr: "a", alias: "a"}}, nil, nil, nil, "", pipelineMatchPhysicalHint{})
 	require.Error(t, err)
 
 	// Valid traversal branch.
 	r, err := exec.executeMatchWithRelationshipsWithPathSeeded(context.Background(), "(a:A)-[r:KNOWS]->(b:B)", "", []returnItem{
 		{expr: "a.name", alias: "aName"},
 		{expr: "b.name", alias: "bName"},
-	}, nil, nil, nil, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	}, nil, nil, nil, "", pipelineMatchPhysicalHint{})
 	require.NoError(t, err)
 	require.NotEmpty(t, r.Rows)
 
@@ -956,7 +929,7 @@ func TestCypherHelpers_CallCompatRelationshipQueries(t *testing.T) {
 
 	// Vector relationship query: unsupported parameter type.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $q)", map[string]interface{}{"q": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -1888,7 +1861,7 @@ func TestCypherHelpers_VectorParsingAndQueryBranches(t *testing.T) {
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('doc_idx', 2, $query)", map[string]interface{}{"query": []interface{}{1, "x"}})
 	require.ErrorContains(t, err, "argument query must be numeric coordinates, not String")
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('doc_idx', 2, 123)", map[string]interface{}{"bad": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -1930,7 +1903,7 @@ func TestCypherHelpers_VectorAndFulltextRelationshipQueryBranches(t *testing.T) 
 
 	// A parameter of another type is the query argument's own error.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $query)", map[string]interface{}{"query": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 
 	// A non-numeric element is named by its type, not as an unnamed parameter.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, $query)", map[string]interface{}{"query": []interface{}{1, "x"}})
@@ -1938,7 +1911,7 @@ func TestCypherHelpers_VectorAndFulltextRelationshipQueryBranches(t *testing.T) 
 
 	// A literal third argument of an unsupported type names its type too.
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx', 2, 123)", nil)
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 	require.NotContains(t, err.Error(), "parameter $")
 }
 
@@ -2024,7 +1997,7 @@ func TestCypherHelpers_VectorRelationshipQuery_AdditionalBranches(t *testing.T) 
 	// the statement also supplied parameters.
 	for _, params := range []map[string]interface{}{nil, {"q": []float32{1, 0}}} {
 		_, err = exec.Execute(ctx, "CALL db.index.vector.queryRelationships('idx_dot', 5, 123)", params)
-		require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Integer")
+		require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER")
 		require.NotContains(t, err.Error(), "parameter $")
 	}
 

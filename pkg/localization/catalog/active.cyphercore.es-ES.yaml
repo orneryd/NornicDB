@@ -154,6 +154,8 @@
   other: "Se esperaba un valor de cadena para `string.join`, pero se obtuvo: {{.Value}}; considere convertirlo en cadena con toString()."
 - id: cyphercore.replace_limit_negative
   other: "El límite debe ser mayor o igual que 0."
+- id: cyphercore.padded_text_too_long
+  other: "Una cadena no puede tener más de {{.Maximum}} caracteres, pero se indicó una longitud de {{.Length}}"
 - id: cyphercore.format_template_value_count
   other: "format(): la plantilla toma {{.Expected}} valores pero se dieron {{.Given}}"
 - id: cyphercore.format_template_value_type
@@ -230,6 +232,12 @@
   other: "Especificación de trim desconocida. Los valores válidos son: LEADING, TRAILING, BOTH."
 - id: cyphercore.normalize_form_invalid
   other: "la forma normal de normalize() debe ser NFC, NFD, NFKC o NFKD; se recibió: {{.Form}}"
+- id: cyphercore.python_json_profile_unknown
+  other: "el perfil de apoc.convert.toPythonJson() debe ser python-canonical o python-sorted; se recibió: {{.Profile}}"
+- id: cyphercore.python_json_value_too_deep
+  other: "apoc.convert.toPythonJson() no puede escribir listas y mapas anidados a más de {{.Limit}} niveles"
+- id: cyphercore.python_json_value_unsupported
+  other: "apoc.convert.toPythonJson() no puede escribir {{.Type}} en el perfil {{.Profile}}"
 - id: cyphercore.procedure_output_shadows_variable
   other: "la salida del procedimiento {{.Variable}} oculta una variable existente"
 - id: cyphercore.variable_declared_in_outer_scope

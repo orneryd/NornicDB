@@ -3,7 +3,7 @@ package storage
 import (
 	"bytes"
 
-	"github.com/dgraph-io/badger/v4/experimental/columnar"
+	"github.com/orneryd/hbdb/experimental/columnar"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

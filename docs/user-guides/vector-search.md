@@ -28,7 +28,7 @@ NornicDB provides vector search with:
 
 Open **Embeddings** in the browser to compare database generation settings. Each standard database has an immediate On/Off switch, name/status filters, and save feedback. Database administrators can change these settings without restarting. System databases are excluded; configure each constituent of a composite database separately.
 
-Turning generation off does not delete existing embeddings. Work already claimed may finish. Turning it on requests a background pending-index scan, including eligible records written while generation was off. Label inclusion/exclusion rules still apply. The server must have an enabled, configured embedding worker; a database switch does not start or configure the provider.
+Turning generation off does not delete existing embeddings. Work already claimed may finish. Relationships and the retries of failed nodes wait as well. To stop generation in all databases at once, use [Pause and Resume Automatic Embedding](../features/vector-embeddings.md#pause-and-resume-automatic-embedding); a database is embedded only if it is on and the server is not paused. Turning it on requests a background pending-index scan, including eligible records written while generation was off. Label inclusion/exclusion rules still apply, for new nodes and for retries. A stopped database is not embedded until it is started. The server must have an enabled, configured embedding worker; a database switch does not start or configure the provider.
 
 The API uses the same setting. `PATCH` changes only submitted overrides and preserves other settings:
 
@@ -547,6 +547,55 @@ Recall depends on embedding distribution, graph beam, and rescoring depth;
 measure the full corpus before choosing a compressed mode. Native ARM64 int8
 scoring and portable Go scoring use the same exact signed-integer accumulation.
 CUDA/Vulkan construction still requires device validation on those platforms.
+
+### Vectors in files and exact searches
+
+With `NORNICDB_PERSIST_SEARCH_INDEXES=true` and a data directory the vectors stay in a
+file, four bytes for each number, and are read through the operating system's file
+cache. An exact search (`params.exact=true`, and every search by dot product or
+Euclidean distance) goes over all of them, and so does any search while the vector
+graph is being built. What follows holds for these. A search through an index on a
+property also compares all vectors that lie at that property, so that it finds those that
+the graph misses; for that it always reads the vectors themselves.
+
+Hits with the same cosine come in the order of their IDs, and with a limit the lowest IDs
+are taken: in exact searches, in searches by property, in every search while there is no
+graph, and in searches for relationships. With a graph and no property, the graph decides
+which of many equal nodes it finds.
+
+One case is an exception: an indexed search with a filter, or for a label that few nodes
+have, when the vectors for its index lie partly at a property and partly under a name, or
+when nodes have vectors under several names. It can miss nodes with a better score or a
+lower ID, and return its hits out of the order of scores and IDs. An exact search does
+neither.
+
+- **While the file fits in memory** a search reads the vectors themselves.
+- **When it does not fit** (Linux), the server makes an int8 code of each vector in the
+  background, beside the searches. A search then goes over the codes and reads
+  only the vectors that can be hits. Hits, order and scores are the same. This is decided
+  for each part of the file: for the parts that are in memory the search reads the vectors
+  themselves. It also reads some of the other parts now and then, and more of them as long
+  as they stay, so that a shortage that is over leaves nothing behind. As long as they do
+  not stay, memory is short, and it goes over the codes of all parts.
+  Searches do not wait until codes are made: until they are ready, and for vectors written
+  since, the vectors themselves are read, which takes as long as without codes. Codes are
+  made for 1,024 vectors at a time, so the last ones of the file may have none.
+
+A code takes one byte for each number, filled up to a multiple of four, and eight more, so
+with 2,048 numbers a quarter of the vector. The codes use that space on the same disk while
+the server runs. They lie in a file without a name, so a directory listing does not show
+them, and they are made again after a restart when they are needed. If they cannot be made,
+for example because the disk is full, the server gives their space back, logs a warning
+once and goes on without them until it is restarted or the vector file is compacted. In an
+encrypted store they are encrypted like the vectors, which adds a few bytes to each. A
+damaged vector there, or in any store one that is cut off at the end of the file, ends a
+search with an error when the vector is read. Over codes a search reads the vectors that
+can be hits, and some more beside them; damage in the others is not noticed by it.
+
+Every hit needs its own vector for the exact score, so the codes help most when few
+vectors are hits. The more there are, the more is read; when half of the vectors are
+hits, a search can take as long as without codes. On other systems than Linux exact
+searches always read the vectors themselves.
 
 ### Dimensions
 

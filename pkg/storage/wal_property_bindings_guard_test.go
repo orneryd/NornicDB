@@ -89,7 +89,7 @@ func TestBufferedWALBindingOwner(t *testing.T) {
 		"transport_field":      `func bypass(d *WALBufferedCommitData, writes map[string][]byte) { d.Writes = writes }`,
 		"wire_var_alias":       `func bypass(d *walBufferedCommitPayload) { var writes = d.Writes; writes["x"] = nil }`,
 		"transport_var_alias":  `func bypass(d *WALBufferedCommitData) { var writes = d.Writes; writes["x"] = nil }`,
-		"raw_transport_apply":  `import "github.com/dgraph-io/badger/v4"; func bypass(b *BadgerEngine, d *WALBufferedCommitData) error { return b.db.Update(func(tx *badger.Txn) error { return tx.Set([]byte("x"), d.Writes["x"]) }) }`,
+		"raw_transport_apply":  `import "github.com/orneryd/hbdb"; func bypass(b *BadgerEngine, d *WALBufferedCommitData) error { return b.db.Update(func(tx *badger.Txn) error { return tx.Set([]byte("x"), d.Writes["x"]) }) }`,
 		"alternate_wal_writer": `func bypass(w *WAL, d *WALBufferedCommitData) error { return w.Append(OpBufferedCommit, d) }`,
 		"other_wal_prepare":    `func bypass(w *WAL) error { return w.prepareUnboundWALRecordLocked(OpBufferedCommit) }`,
 		"other_wal_encoder":    `import ("bytes"; "time"); func bypass(w *WAL, b *bytes.Buffer) { w.encodeNextRecordLocked(b, OpBufferedCommit, nil, 0, time.Time{}, "test") }`,

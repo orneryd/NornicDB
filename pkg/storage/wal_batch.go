@@ -263,6 +263,9 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 	if b.wal.work.Closing() {
 		return 0, 0, ErrWALClosed
 	}
+	if err := b.wal.readyActiveLocked(); err != nil {
+		return 0, 0, err
+	}
 
 	// Assign sequence numbers and write all entries using atomic format,
 	// through the WAL's one record order (encodeNextRecordLocked).
@@ -306,7 +309,7 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 
 	// Keep segment retirement with the journal's canonical owner. A bounded
 	// anchor batch must not bypass the rollover policy of ordinary appends.
-	if err := b.wal.maybeRotateLocked(lastSeq); err != nil {
+	if err := b.wal.maybeRotateLocked(); err != nil {
 		return 0, 0, fmt.Errorf("wal batch: rotate failed: %w", err)
 	}
 

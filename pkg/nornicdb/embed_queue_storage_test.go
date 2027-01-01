@@ -25,6 +25,7 @@ func TestEmbeddingQueueStoreScanStopsAcrossLayouts(t *testing.T) {
 	db.SetEmbeddingStoreCatalog(manager)
 	require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "dedicated"}))
 	queue := db.embeddingQueueStorage().(*embeddingQueueStorage)
+	require.True(t, storage.SearchesPendingEmbeddings(queue), "the queue of a server walks over all nodes")
 	for _, id := range []storage.NodeID{"nornic:failed", "dedicated:failed"} {
 		engine, err := queue.storeForNode(id)
 		require.NoError(t, err)

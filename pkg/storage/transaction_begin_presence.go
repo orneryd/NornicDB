@@ -6,7 +6,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -193,9 +193,14 @@ func (b *BadgerEngine) beginTransactionSnapshot(ctx context.Context, db *managed
 	return db.newTxnAt(view.readTs, false), view.readTs, presence, nil
 }
 
+func (tx *BadgerTransaction) missingEndpointWriteTargetLocked(ctx context.Context, endpoint NodeID) error {
+	kind, id := endpointEntity(endpoint)
+	return tx.missingWriteTargetLocked(ctx, kind, id)
+}
+
 // missingWriteTargetLocked distinguishes an observed target deleted by a
 // peer from a target absent at begin or deleted by this frame itself.
-func (tx *BadgerTransaction) missingWriteTargetLocked(kind bufferedEntityKind, id string) error {
+func (tx *BadgerTransaction) missingWriteTargetLocked(ctx context.Context, kind bufferedEntityKind, id string) error {
 	var key []byte
 	if kind == bufferedNodeEntity {
 		if _, ownDelete := tx.deletedNodes[NodeID(id)]; ownDelete {
@@ -208,7 +213,7 @@ func (tx *BadgerTransaction) missingWriteTargetLocked(kind bufferedEntityKind, i
 		}
 		key = edgeKey(EdgeID(id))
 	}
-	found, present, err := tx.beginPresence.readBufferedBeginPresence(kind, id)
+	found, present, err := tx.beginPresence.readBufferedBeginPresence(ctx, kind, id)
 	if err != nil {
 		return err
 	}

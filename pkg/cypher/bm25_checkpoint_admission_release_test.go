@@ -109,7 +109,7 @@ func nor283DamageCheckpoint(t *testing.T, path, kind string) {
 	case "wrong_version", "missing_version", "empty_version", "malformed_version", "older_version",
 		"missing_terms", "missing_document", "document_count", "document_mapping", "document_length",
 		"total_length", "average_length", "missing_posting", "posting_document", "posting_frequency",
-		"duplicate_posting", "wrong_term", "wrong_lexicon":
+		"duplicate_posting", "wrong_term":
 		var snapshot map[string]interface{}
 		payload := bytes.NewReader(data)
 		require.NoError(t, msgpack.NewDecoder(payload).Decode(&snapshot))
@@ -152,9 +152,9 @@ func nor283MutateDecodedCheckpoint(t *testing.T, snapshot map[string]interface{}
 	case "older_version":
 		snapshot["v"] = "2.0.0"
 	case "missing_terms":
-		delete(snapshot, "terms")
+		delete(snapshot, "vocabulary")
 	case "missing_document":
-		delete(snapshot["docs"].(map[string]interface{}), "nornic:doc-a")
+		delete(snapshot["records"].(map[string]interface{}), "nornic:doc-a")
 	case "document_count":
 		snapshot["doc_count"] = 3
 	case "document_mapping":
@@ -165,13 +165,14 @@ func nor283MutateDecodedCheckpoint(t *testing.T, snapshot map[string]interface{}
 		snapshot["total_doc_len"] = int64(1000)
 	case "average_length":
 		snapshot["avg_doc_len"] = float64(1000)
-	case "wrong_lexicon":
-		// Keep the array sorted and its size unchanged, so the old loader's
-		// cache-order/size check cannot repair this missing prefix-search term.
-		snapshot["lexicon"].([]interface{})[0] = "aaaa-not-an-indexed-term"
 	default:
-		terms := snapshot["terms"].(map[string]interface{})
-		term := terms["orchard"].(map[string]interface{})
+		var term map[string]interface{}
+		for _, entry := range snapshot["vocabulary"].([]interface{}) {
+			if state := entry.(map[string]interface{}); state["w"] == "orchard" {
+				term = state
+			}
+		}
+		require.NotNil(t, term)
 		postings := term["p"].([]interface{})
 		require.NotEmpty(t, postings)
 		switch kind {
@@ -184,14 +185,7 @@ func nor283MutateDecodedCheckpoint(t *testing.T, snapshot map[string]interface{}
 		case "duplicate_posting":
 			term["p"] = append(postings, postings[0])
 		case "wrong_term":
-			delete(terms, "orchard")
-			terms["not-orchard"] = term
-			lexicon := snapshot["lexicon"].([]interface{})
-			for i, name := range lexicon {
-				if name == "orchard" {
-					lexicon[i] = "not-orchard"
-				}
-			}
+			term["w"] = "not-orchard"
 		default:
 			t.Fatalf("unknown decoded corruption %q", kind)
 		}
@@ -208,7 +202,7 @@ func TestNOR283RejectedCheckpointReleaseMatrix(t *testing.T) {
 		"corrupt", "truncated", "wrong_version", "missing_version", "empty_version", "malformed_version", "older_version",
 		"missing_terms", "missing_document", "document_count", "document_mapping", "document_length",
 		"total_length", "average_length", "missing_posting", "posting_document", "posting_frequency",
-		"duplicate_posting", "wrong_term", "wrong_lexicon",
+		"duplicate_posting", "wrong_term",
 	})
 }
 
@@ -234,9 +228,6 @@ func nor283ReleaseMatrix(t *testing.T, kinds []string) {
 
 func nor283ReleaseCase(t *testing.T, traversal, lifecycle, kind, entry string) {
 	t.Helper()
-	if kind == "wrong_lexicon" {
-		t.Setenv("NORNICDB_BM25_PREFIX_MAX_EXPANSIONS", "100")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	dir := t.TempDir()

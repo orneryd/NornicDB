@@ -142,12 +142,15 @@ func (e *StorageExecutor) newPathSearch(ctx context.Context, a *pathSearchAutoma
 // the slot's variable, the slot's labels and its predicates.
 func (s *pathSearch) slotHolds(slot int, node *storage.Node) bool {
 	held := &s.a.slots[slot]
+	if s.a.edgeEndpoints && held.explicit && held.relationship != isRelationshipDescriptor(node) {
+		return false
+	}
 	if slot == s.a.final && (s.target != nil && node.ID != s.target.ID || s.ends != nil && !s.ends[node.ID]) {
 		return false
 	}
 	if held.variable != "" && !held.list {
 		if bound, exists := s.row[held.variable]; exists {
-			if boundNode, ok := bound.(*storage.Node); !ok || boundNode == nil || boundNode.Identity() != s.nativeNode(node).Identity() {
+			if boundNode := pathEndpointDescriptor(bound); boundNode == nil || boundNode.Identity() != s.nativeNode(node).Identity() {
 				return false
 			}
 		}
@@ -156,6 +159,17 @@ func (s *pathSearch) slotHolds(slot int, node *storage.Node) bool {
 		if !nodeHasLabel(node, label) {
 			return false
 		}
+	}
+	if held.relationship && len(held.predicates) > 0 {
+		rel := s.traversal.edgeEndpoints[node.ID]
+		if rel == nil {
+			rel = s.e.selectedRelationship(s.ctx, node)
+			if rel == nil {
+				return false
+			}
+			s.traversal.edgeEndpoints[node.ID] = rel
+		}
+		return s.predicatesHold(held.variable, rel, held.predicates)
 	}
 	return s.predicatesHold(held.variable, node, held.predicates)
 }
@@ -325,6 +339,9 @@ func (s *pathSearch) begin(source *storage.Node) {
 	}
 	if s.index == nil {
 		s.traversal = s.e.newTraversalContext(s.ctx, s.from, &RelationshipPattern{})
+		if s.a.edgeEndpoints {
+			s.traversal.edgeEndpoints = make(map[storage.NodeID]*storage.Edge)
+		}
 		s.edges = map[pathSearchEdgeKey][]*storage.Edge{}
 		s.index = map[pathSearchKey]int32{}
 		s.roots = map[int32]int{}

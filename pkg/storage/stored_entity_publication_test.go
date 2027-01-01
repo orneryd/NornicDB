@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -185,7 +185,7 @@ func TestStoredEntityInitializationDrainsEarlierPublication(t *testing.T) {
 	require.NoError(t, txn.Set(nodeKey(node.ID), data))
 	cw := b.newCommitWriter(context.Background(), b.db, txn)
 	cw.publishKeys = []any{node.ID}
-	ts, err := b.db.commitShared(context.Background(), txn, cw.publication())
+	ts, err := b.db.commitShared(context.Background(), txn, cw.publication(), nil)
 	require.NoError(t, err)
 	require.Equal(t, 0, count, "physical commit has not run its registered publication")
 	require.NoError(t, b.InitializeStoredEntityObserver("test", initialize, nil))

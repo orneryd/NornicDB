@@ -58,7 +58,7 @@ func (s *Service) applyStoredBuildRefresh(write deferredIndexWrite) (owed graphW
 		err = applyReservedIndexMutation(token, storedRead{}, func(bool) (err error) {
 			var readErr error
 			if owed, readErr, err = s.installStoredNode(ctx, token.id); readErr != nil {
-				owed = s.removeNodeOwing(token.id)
+				owed = s.removeNodeOwing(token.id, nodeWithdrawn)
 			}
 			return err
 		})

@@ -30,7 +30,9 @@ func validateArrowOperators(query string) error {
 			if query[i+1] != '>' {
 				continue
 			}
-			if i > 0 && (query[i-1] == '-' || query[i-1] == ']') {
+			// Unaliased projections keep their original spacing for column names.
+			before := trimRightIndex(query, 0, i)
+			if before > 0 && (query[before-1] == '-' || query[before-1] == ']') {
 				continue
 			}
 			return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax",

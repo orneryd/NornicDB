@@ -89,7 +89,7 @@ func tokenNameError(name string) error {
 // dynamicTokenValue evaluates the expression of a dynamic label or property
 // key in a row's context, as SET evaluates a value: a parameter that wasn't
 // supplied is an error (requireSetParameter).
-func (e *StorageExecutor) dynamicTokenValue(ctx context.Context, expression string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+func (e *StorageExecutor) dynamicTokenValue(ctx context.Context, expression expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
 	return e.evaluateSetExpressionWithContext(ctx, expression, nodes, rels)
 }
 
@@ -103,7 +103,7 @@ func (e *StorageExecutor) chainLabelNames(ctx context.Context, items []labelChai
 			names = append(names, item.name)
 			continue
 		}
-		value, err := e.dynamicTokenValue(ctx, item.expression, nodes, rels)
+		value, err := e.dynamicTokenValue(ctx, expressionFragment{text: item.expression, start: item.start}, nodes, rels)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +119,7 @@ func (e *StorageExecutor) chainLabelNames(ctx context.Context, items []labelChai
 // dynamicPropertyKeyOf evaluates the key expression of n[expr] for a SET
 // (removing false) or a REMOVE (removing true) and reads it as a property key
 // (dynamicPropertyKey).
-func (e *StorageExecutor) dynamicPropertyKeyOf(ctx context.Context, expression string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, removing bool) (string, error) {
+func (e *StorageExecutor) dynamicPropertyKeyOf(ctx context.Context, expression expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge, removing bool) (string, error) {
 	value, err := e.dynamicTokenValue(ctx, expression, nodes, rels)
 	if err != nil {
 		return "", err
@@ -170,19 +170,19 @@ func staticWriteItemTokenError(ctx context.Context, clause pipelineClause, scope
 		if actions := clause.text[set:]; !strings.ContainsAny(actions, ":[=") && !mentionsNonEntity(actions, scope) {
 			return nil // the pattern's labels aren't items
 		}
-		actions := splitMergeClauseActions(ctx, pipelineClauseBody(clause.text, "MERGE"), nil)
+		actions := mergeActionsFor(ctx, clause.text)
 		if err := staticSetItemsTokenError(ctx, mergeActionAssignments(actions.onCreate), scope); err != nil {
 			return err
 		}
 		return staticSetItemsTokenError(ctx, mergeActionAssignments(actions.onMatch), scope)
 	case pipelineClauseRemove:
-		items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
+		items, err := parseRemoveItems(expressionPart(pipelineClauseBody(clause.text, "REMOVE")))
 		if err != nil {
 			return err
 		}
 		for _, item := range items {
-			if item.key != "" {
-				if err := staticDynamicTokenError(ctx, item.key, scope, dynamicTokenKey); err != nil {
+			if item.key.text != "" {
+				if err := staticDynamicTokenError(ctx, item.key.text, scope, dynamicTokenKey); err != nil {
 					return err
 				}
 				continue
@@ -320,7 +320,7 @@ func staticSetItemsTokenError(ctx context.Context, assignments []string, scope s
 			if err := staticLabelTargetError(ctx, target, scope); err != nil {
 				return err
 			}
-			items, err := setLabelChainItems(right)
+			items, err := setLabelChainItems(expressionPart(right))
 			if err != nil {
 				return err
 			}
@@ -501,8 +501,10 @@ func hasDynamicToken(text string) bool {
 // rewrite resolves the constant ones) with the names their values give in
 // the row's context: a node gets every label ($(e), $all(e); an empty list
 // none), a relationship exactly one type, or Neo4j's ExecutionFailed. A
-// property map's text is left as it is.
-func (e *StorageExecutor) resolveRowDynamicTokens(ctx context.Context, pattern string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (string, error) {
+// property map's text is left as it is. The result knows what was written.
+func (e *StorageExecutor) resolveRowDynamicTokens(ctx context.Context, part expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (*cyphertext.Source, error) {
+	pattern := part.text
+	resolved := &cyphertext.Source{Original: pattern, Text: pattern}
 	var out strings.Builder
 	out.Grow(len(pattern))
 	last, brackets := 0, 0
@@ -525,20 +527,20 @@ func (e *StorageExecutor) resolveRowDynamicTokens(ctx context.Context, pattern s
 			open := i + strings.IndexByte(pattern[i:], '(')
 			closing := cyphertext.FindMatchingDelimiter(pattern, open, '(', ')', cyphertext.OpeningDelimiter)
 			if closing < 0 {
-				return pattern, nil
+				return &cyphertext.Source{Original: pattern, Text: pattern}, nil
 			}
-			value, err := e.dynamicTokenValue(ctx, pattern[open+1:closing], nodes, rels)
+			value, err := e.dynamicTokenValue(ctx, part.window(open+1, closing), nodes, rels)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			names, err := dynamicLabelNames(value)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			start := i
 			if brackets > 0 {
 				if len(names) != 1 {
-					return "", localizedStatusError("Neo.DatabaseError.Statement.ExecutionFailed", "ExecutionFailed",
+					return nil, localizedStatusError("Neo.DatabaseError.Statement.ExecutionFailed", "ExecutionFailed",
 						localization.CypherCoreDynamicRelationshipTypeCount(len(names)))
 				}
 			} else if len(names) == 0 {
@@ -551,21 +553,24 @@ func (e *StorageExecutor) resolveRowDynamicTokens(ctx context.Context, pattern s
 				}
 			}
 			out.WriteString(pattern[last:start])
+			begin := out.Len()
 			for index, name := range names {
 				if index > 0 {
 					out.WriteByte(':')
 				}
 				out.WriteString(labelExpressionNameText(name))
 			}
+			resolved.Edits = append(resolved.Edits, cyphertext.SourceEdit{Original: cyphertext.Span{Start: start, End: closing + 1}, Accepted: cyphertext.Span{Start: begin, End: out.Len()}})
 			last = closing + 1
 			i = closing
 		}
 	}
 	if last == 0 {
-		return pattern, nil
+		return resolved, nil
 	}
 	out.WriteString(pattern[last:])
-	return out.String(), nil
+	resolved.Text = out.String()
+	return resolved, nil
 }
 
 // staticPatternTokenError checks the dynamic labels and types of a clause's

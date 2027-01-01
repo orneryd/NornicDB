@@ -11,7 +11,7 @@
 //
 // Closed enums (CONTEXT D-12, D-12b):
 //
-//	cache  ∈ AllowedCacheNames        = {query_result, schema, label, node_lookup}
+//	cache  ∈ AllowedCacheNames        = {query_result, schema, label}
 //	reason ∈ AllowedEvictionReasons   = {lru, ttl, capacity, manual}
 //
 // RISK-4 carry-forward: if a downstream plan determines a cache name has no
@@ -45,7 +45,7 @@ import (
 )
 
 // AllowedCacheNames is the closed enum for the `cache` label per CONTEXT
-// D-12. Subsystem callers (cypher cache.go, schema/label/node_lookup
+// D-12. Subsystem callers (cypher cache.go, schema/label
 // callers) MUST pass only one of these values. Adding a new cache name
 // requires a constants update here AND an ADR §2.3 amendment.
 //
@@ -56,7 +56,6 @@ var AllowedCacheNames = []string{
 	"query_result", // pkg/cypher/cache.go (Plan 04-03 wiring)
 	"schema",       // schema cache (Plan 04-04 wiring; pruned per RISK-4 if no site)
 	"label",        // label index cache
-	"node_lookup",  // pkg/cypher/StorageExecutor.nodeLookupCache (Plan 04-03 wiring)
 }
 
 // AllowedEvictionReasons is the closed enum for the `reason` label on

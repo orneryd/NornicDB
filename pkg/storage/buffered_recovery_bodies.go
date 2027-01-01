@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // restoreBufferedOperationBodies repairs legacy JSON operation projections from
@@ -45,9 +45,16 @@ func (b *BadgerEngine) restoreBufferedOperationBodies(txn *badger.Txn, commit *b
 		pair.before = node
 		states.nodes[id] = pair
 	}
+	// A cascaded ID recreated in this frame still has a committed predecessor.
+	cascaded := make(map[EdgeID]struct{})
+	for _, op := range commit.ops {
+		for _, id := range op.DeletedEdgeIDs {
+			cascaded[id] = struct{}{}
+		}
+	}
 	for id, pair := range states.edges {
 		old := pair.before
-		if old == nil {
+		if _, deleted := cascaded[id]; old == nil && pair.after != nil && !deleted {
 			continue
 		}
 		data, err := read(edgeKey(id))
@@ -135,6 +142,13 @@ func (b *BadgerEngine) restoreBufferedOperationBodies(txn *badger.Txn, commit *b
 		if op.Type == OpDeleteNode {
 			op.OldNode = currentNodes[op.NodeID]
 			delete(currentNodes, op.NodeID)
+			if len(op.DeletedEdgeIDs) != 0 {
+				op.cascadeEdges = make([]*Edge, len(op.DeletedEdgeIDs))
+				for i, id := range op.DeletedEdgeIDs {
+					op.cascadeEdges[i] = currentEdges[id]
+					delete(currentEdges, id)
+				}
+			}
 		}
 		if op.OldEdge != nil {
 			op.OldEdge = currentEdges[op.OldEdge.ID]

@@ -19,6 +19,7 @@ func TestLiveIndexAnalyzesNewDocumentOnce(t *testing.T) {
 			calls.Add(1)
 			return tokens
 		}}
+		options.MetadataMemoryMaxBytes = 1 << 20 // sizes are kept for a limit
 		service := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, &options)
 		t.Cleanup(func() { _ = service.Close() })
 		node := &storage.Node{ID: "test:n1", Labels: []string{"Item"}, Properties: map[string]any{"name": "alpha beta alpha"}}
@@ -59,8 +60,8 @@ func TestPreparedFulltextMatchesPublicWrites(t *testing.T) {
 			prepared.Index(entry.ID, entry.Text, terms, frequency, true)
 			require.Equal(t, plain.Count(), prepared.Count())
 			for _, id := range []string{"one", "two", ""} {
-				plainText, plainOK := plain.GetDocument(id)
-				preparedText, preparedOK := prepared.GetDocument(id)
+				plainText, plainOK := indexedWords(plain, id)
+				preparedText, preparedOK := indexedWords(prepared, id)
 				require.Equal(t, plainOK, preparedOK)
 				require.Equal(t, plainText, preparedText)
 			}

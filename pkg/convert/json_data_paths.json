@@ -374,7 +374,7 @@
 	  "property.Marshal": 1
     }
   },
-  "pkg/nornicdb/storage_recovery.go:nativeRestoreWALFloor": {
+  "pkg/nornicdb/storage_recovery.go:readNativeRestore": {
     "read_domain": "property",
     "contract": "Read the typed native restore marker with an exact WAL sequence and distinguish an absent field from zero.",
     "calls": {"property.Unmarshal": 1}
@@ -414,7 +414,7 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemas": {
+  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemasAndCheck": {
     "read_domain": "schema",
     "contract": "Engine startup and native restore read persisted schemas through the sole version-aware schema codec.",
     "calls": {

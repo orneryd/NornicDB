@@ -7,7 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
@@ -61,6 +61,10 @@ type projectedNodeDecoder struct {
 	hydration  nodeItemHydration
 	stripNamed bool
 	keysOnly   bool
+	// checked decodes only the wanted properties, but refuses a body whenever the
+	// decoder of whole bodies would, with the same error (skipCheckedProperty). The
+	// properties of a decoded body are valid until the next one.
+	checked bool
 
 	namespace      string
 	namespaceBytes []byte
@@ -68,7 +72,8 @@ type projectedNodeDecoder struct {
 	// database, resolved through txn.
 	bindings map[uint64]projectedProperty
 
-	scratch map[string]interface{}
+	scratch      map[string]interface{}
+	borrowedMaps *borrowedPropertyMaps
 	// deferred is this scan's one reusable slice of the stored values a hinted
 	// walk skipped: their encoded spans, borrowed from the body being decoded,
 	// which the filter's surviving body decodes in stored order. It is emptied
@@ -130,6 +135,19 @@ func newProjectedNodeDecoder(b *BadgerEngine, txn *badger.Txn, opts StreamNodesO
 	d.stripNamed = opts.StripEmbeddings && d.hydration == nodeItemBodyOnly
 	d.dec = msgpack.NewDecoder(&d.reader)
 	return d
+}
+
+// reused is the map a checked scan decodes the properties of its next body into;
+// nil, a new one for each body, for every other reader.
+func (d *projectedNodeDecoder) reused() map[string]any {
+	if d == nil || !d.checked {
+		return nil
+	}
+	if d.scratch == nil {
+		d.scratch = make(map[string]any)
+	}
+	clear(d.scratch)
+	return d.scratch
 }
 
 // useNamespace selects the database of a node key's ID ("db:id"). A database

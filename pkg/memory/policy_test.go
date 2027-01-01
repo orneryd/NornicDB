@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPolicyDisabledDoesNotSample(t *testing.T) {
@@ -270,4 +272,24 @@ func TestPolicyRunRefreshesOnEveryTick(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestLeaseIsAdjusted(t *testing.T) {
+	policy := NewPolicy(100, 0, time.Hour, func() (Sample, error) { return Sample{Used: 10, Ceiling: 1000}, nil }, time.Now)
+	require.NoError(t, policy.Refresh())
+	lease, err := policy.Reserve(20)
+	require.NoError(t, err)
+	require.NoError(t, lease.Adjust(30))
+	require.EqualValues(t, 50, policy.Reserved())
+	require.NoError(t, lease.Adjust(-20))
+	require.EqualValues(t, 30, policy.Reserved())
+	require.ErrorIs(t, lease.Adjust(200), ErrLimitExceeded)
+	require.EqualValues(t, 30, policy.Reserved(), "a refused growth keeps what was granted")
+	require.NoError(t, lease.Adjust(-50))
+	require.Zero(t, policy.Reserved(), "it gives back no more than it has")
+	require.NoError(t, lease.Adjust(10))
+	lease.Release()
+	require.Zero(t, policy.Reserved())
+	require.ErrorIs(t, lease.Adjust(10), ErrLimitExceeded)
+	require.NoError(t, (*Lease)(nil).Adjust(1<<40))
 }

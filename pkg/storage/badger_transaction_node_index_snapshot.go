@@ -20,7 +20,7 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return false, err
 	}
-	if tx.engine.writeBehind != nil {
+	if tx.readsLiveWriteBehindLocked() {
 		return tx.committedCountersDescribeRowsLocked(), nil
 	}
 	if tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() ||
@@ -59,7 +59,7 @@ func (tx *BadgerTransaction) nodeCandidatesSinceSnapshot(ctx context.Context, la
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return nil, false, err
 	}
-	if tx.engine.writeBehind != nil || tx.namespace == "" || tx.readTS.IsZero() ||
+	if tx.readsLiveWriteBehindLocked() || tx.namespace == "" || tx.readTS.IsZero() ||
 		!tx.indexReadVersionAtPinnedCut() || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return nil, false, nil
 	}

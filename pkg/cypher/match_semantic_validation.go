@@ -559,7 +559,7 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 			if err := e.validateSubqueryPatternBindings(ctx, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}, clause.text); err != nil {
 				return types, false, err
 			}
-			types.adoptKinds(scope)
+			types.adoptPatternKinds(ctx, scope, clause)
 			if err := e.validateStaticClauseTypes(ctx, clause, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}); err != nil {
 				return types, false, err
 			}
@@ -709,7 +709,7 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 			}
 		case pipelineClauseCreate, pipelineClauseMerge:
 			addMatchPatternBindingKinds(ctx, scope, clause.text)
-			types.adoptKinds(scope)
+			types.adoptPatternKinds(ctx, scope, clause)
 			if err := e.validateStaticClauseTypes(ctx, clause, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}); err != nil {
 				return types, false, err
 			}
@@ -1224,7 +1224,7 @@ func (e *StorageExecutor) validateSubqueryPatternBindings(ctx context.Context, s
 			}
 		}
 		body := strings.TrimSpace(subquery.body)
-		if strings.HasPrefix(body, "(") {
+		if startsPattern(body) {
 			body = "MATCH " + body
 		}
 		// Each UNION branch is a query of its own.
@@ -1283,7 +1283,7 @@ func validateExpressionPatternBindings(ctx context.Context, scope staticTypeScop
 				}
 			}
 		}
-		if structure[index] != '(' {
+		if structure[index] != '(' && structure[index] != '[' {
 			continue
 		}
 		end, chain := relationshipChainEnd(structure, index, len(structure))

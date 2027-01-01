@@ -51,9 +51,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -153,6 +155,18 @@ type DocumentPropertyChunkEmbedder interface {
 	EmbedDocumentPropertyChunks(ctx context.Context, fallbackText string, properties map[string]any, maxTokens, overlap int) (*DocumentChunkResult, error)
 }
 
+// ContentEmbedder is an optional provider-neutral capability for embedders that
+// make one vector of a list of content parts, such as texts and images in their
+// order. The provider owns the schema of the parts and checks it, and the limits of a list
+// before it copies anything of it. The vector of a
+// document equals the one that DocumentPropertyChunkEmbedder makes of the same
+// parts in a node.
+type ContentEmbedder interface {
+	// TakesContent reports whether the configured model takes content parts.
+	TakesContent() bool
+	EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error)
+}
+
 // DocumentPropertyBatchChunkEmbedder embeds several structured documents in
 // one bounded provider request. Implementations retain ownership of property
 // schemas; the worker only preserves input/result ordering.
@@ -201,7 +215,7 @@ func embedLocallyChunkedDocuments(
 		return results, nil
 	}
 	embeddings, usage, err := embedBatch(ctx, allChunks)
-	if err != nil {
+	if err != nil && len(answered(embeddings, err)) == 0 {
 		return nil, err
 	}
 	if len(embeddings) != len(allChunks) {
@@ -213,7 +227,14 @@ func embedLocallyChunkedDocuments(
 		offset += count
 	}
 	attributeDocumentUsage(results, usage)
-	return results, nil
+	if err != nil {
+		for i, result := range results {
+			if slices.ContainsFunc(result.Embeddings, func(vector []float32) bool { return vector == nil }) {
+				results[i] = nil
+			}
+		}
+	}
+	return results, err
 }
 
 // Config holds embedding provider configuration.
@@ -562,7 +583,10 @@ func (e *OllamaEmbedder) Embed(ctx context.Context, text string) (_ []float32, e
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := e.client.Do(httpReq)
+	resp, err := providerbatch.Do(ctx, e.client, httpReq)
+	if errors.Is(err, ErrNotSent) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))
 	}
@@ -621,7 +645,7 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		for i, text := range texts {
 			vector, err := e.Embed(ctx, text)
 			if err != nil {
-				return nil, err
+				return answered(vectors, err), err
 			}
 			vectors[i] = vector
 		}
@@ -645,7 +669,10 @@ func (e *OllamaEmbedder) EmbedBatch(ctx context.Context, texts []string) (_ [][]
 		return nil, fmt.Errorf("failed to create request: %w", observability.RedactError(err, credentials...))
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := e.client.Do(req)
+	resp, err := providerbatch.Do(ctx, e.client, req)
+	if errors.Is(err, ErrNotSent) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))
 	}
@@ -983,7 +1010,7 @@ func (e *OpenAIEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return answered(results, err), err
 	}
 	return results, nil
 }
@@ -1019,7 +1046,10 @@ func (e *OpenAIEmbedder) embedBatchRequest(ctx context.Context, texts []string) 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+e.config.APIKey)
 
-	resp, err := e.client.Do(httpReq)
+	resp, err := providerbatch.Do(ctx, e.client, httpReq)
+	if errors.Is(err, ErrNotSent) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", observability.RedactError(err, credentials...))
 	}

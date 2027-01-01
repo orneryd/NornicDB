@@ -83,7 +83,10 @@ func parseReduceForm(function, arguments string) (reduceForm, bool) {
 // and the result is handed over as a list of its own length
 // (runReduceForm).
 type reduceAppendPlan struct {
-	terms []string // t1 … tn
+	// ownedStep is the step window in the independently owned cache key.
+	// Terms and bound texts borrow this backing, never a caller's source.
+	ownedStep string
+	terms     []string // t1 … tn
 	// bound are the texts of the step's sums: a row binding of the same name
 	// would answer one of them instead (bound), so the plan is not used then.
 	bound []string
@@ -104,13 +107,14 @@ func (form reduceForm) appendPlan(ctx context.Context) *reduceAppendPlan {
 	if plan, cached := reduceAppendPlans.get(key); cached {
 		return plan
 	}
+	ownedStep := key[len(form.accumulator)+1:]
 	var plan *reduceAppendPlan
 	var node rowValueNode
 	// A CASE is the one form that holds a + outside brackets, which the
 	// arithmetic split doesn't skip; a step with one has no plan.
 	if !containsIdentifierToken(strings.ToLower(form.step), "case") {
 		compiler := rowValueCompiler{}
-		node, _ = compiler.compile(ctx, expressionPart(form.step))
+		node, _ = compiler.compile(ctx, expressionPart(ownedStep))
 	}
 	var terms, texts []string
 	for node != nil {
@@ -130,7 +134,7 @@ func (form reduceForm) appendPlan(ctx context.Context) *reduceAppendPlan {
 				terms[i], terms[j] = terms[j], terms[i]
 			}
 			if !termsNameAccumulator(terms, form.accumulator) {
-				plan = &reduceAppendPlan{terms: terms, bound: texts}
+				plan = &reduceAppendPlan{ownedStep: ownedStep, terms: terms, bound: texts}
 			}
 			break
 		}
@@ -191,12 +195,35 @@ func runReduceForm(form reduceForm, accumulator interface{}, items []interface{}
 	step func(accumulator, item interface{}) (interface{}, error),
 	predicate func(accumulator, item interface{}) (interface{}, error),
 	appender *reduceAppender) (interface{}, error) {
+	return runReduceItems(form, accumulator, rowListCursor{items: items}, step, predicate, appender, nil)
+}
+
+func runReduceItems(form reduceForm, accumulator interface{}, items rowListCursor,
+	step func(accumulator, item interface{}) (interface{}, error),
+	predicate func(accumulator, item interface{}) (interface{}, error),
+	appender *reduceAppender, budget *rangeResultBudget) (answer interface{}, failure error) {
+	var frame *listExpressionMemory
+	if budget != nil {
+		frame = budget.frame
+		if err := budget.holdValue(accumulator); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if failure == nil {
+				if err := budget.holdValue(accumulator); err != nil {
+					answer, failure = nil, err
+				}
+			}
+		}()
+	}
+	mark := frame.mark()
+	defer frame.release(mark)
 	var result interface{} = true
 	var owned, operands []interface{}
 	if appender != nil {
 		operands = make([]interface{}, len(appender.plan.terms))
 	}
-	for _, item := range items {
+	for item, ok := items.next(); ok; item, ok = items.next() {
 		var err error
 		if list, isList := accumulator.([]interface{}); isList && appender != nil {
 			// Every operand is evaluated, as the sum evaluates them, before
@@ -207,21 +234,56 @@ func runReduceForm(form reduceForm, accumulator interface{}, items []interface{}
 				}
 			}
 			if owned == nil || len(list) != len(owned) || (len(list) > 0 && &list[0] != &owned[0]) {
-				owned = append(make([]interface{}, 0, 2*len(list)+8), list...)
+				capacity := 2*len(list) + 8
+				var copyBytes int64
+				if budget != nil {
+					var err error
+					copyBytes, err = budget.copyBudget(list, capacity)
+					if err != nil {
+						return nil, err
+					}
+				}
+				owned = append(make([]interface{}, 0, capacity), list...)
+				if budget != nil {
+					if err := budget.hold(copyBytes, copyBytes); err != nil {
+						return nil, err
+					}
+					budget.spare = int64(capacity-len(list)) * valueSlotBytes
+				}
 			}
+			frame.release(mark)
 			accumulator = nil
 			for _, operand := range operands {
 				if operand == nil {
 					owned = nil
 					break
 				}
+				if budget != nil {
+					if err := budget.addValue(operand, true); err != nil {
+						return nil, err
+					}
+				}
 				owned = appendListOperand(owned, operand)
+				if budget != nil {
+					if err := budget.resizeSpare(owned); err != nil {
+						return nil, err
+					}
+				}
 			}
 			if owned != nil {
 				accumulator = owned[:len(owned):len(owned)]
 			}
-		} else if accumulator, err = step(accumulator, item); err != nil {
-			return nil, err
+		} else {
+			accumulator, err = step(accumulator, item)
+			if err != nil {
+				return nil, err
+			}
+			frame.release(mark)
+			if budget != nil {
+				if err := budget.holdValue(accumulator); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if !form.all {
 			continue
@@ -257,7 +319,18 @@ func runReduceForm(form reduceForm, accumulator interface{}, items []interface{}
 	// live behind it.
 	if list, isList := accumulator.([]interface{}); isList && owned != nil && len(list) == len(owned) &&
 		(len(list) == 0 || &list[0] == &owned[0]) && cap(owned) > len(owned) {
-		return append(make([]interface{}, 0, len(owned)), owned...), nil
+
+		if budget != nil {
+			extra := int64(valueSlotBytes+sliceHeaderBytes) + int64(len(owned))*valueSlotBytes
+			if err := budget.hold(budget.bytes+extra, budget.own); err != nil {
+				return nil, err
+			}
+		}
+		accumulator = append(make([]interface{}, 0, len(owned)), owned...)
+		owned = accumulator.([]interface{})
+	}
+	if list, ok := accumulator.([]interface{}); budget != nil && appender != nil && owned != nil && ok {
+		budget.noteList(list)
 	}
 	return accumulator, nil
 }

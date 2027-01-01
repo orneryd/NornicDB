@@ -107,7 +107,7 @@ func TestBuildQueuedIndexFlagsDecideInOrder(t *testing.T) {
 			engine.open()
 			require.NoError(t, <-built)
 		}
-		_, indexed = svc.fulltext().GetDocument("nornic:f")
+		_, indexed = indexedWords(svc.fulltext(), "nornic:f")
 		return changed, indexed
 	}
 	serialChanged, serialIndexed := run(false)
@@ -177,7 +177,7 @@ func TestBuildWriteBeyondMemoryLimitWaitsInOrder(t *testing.T) {
 	require.Empty(t, buildWriteSearchIDs(t, svc, "firstterm"), "the waiting write was overtaken by the one queued before it")
 	rs := svc.relationshipSearch()
 	rs.mu.Lock()
-	text, _ := rs.fulltext.GetDocument("nornic:big-rel")
+	text, _ := indexedWords(rs.fulltext, "nornic:big-rel")
 	rs.mu.Unlock()
 	require.Contains(t, text, "updatedrelterm")
 	svc.buildWrites.mu.Lock()
@@ -272,11 +272,10 @@ func (e *nodeReadParkEngine) IterateNodes(fn func(*storage.Node) bool) error {
 }
 
 func (e *nodeReadParkEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.MemoryEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeNodes: func() error { e.park(); return nil }}, nil
+	return openHookedReadSnapshot(ctx, e.MemoryEngine, func() error {
+		e.park()
+		return nil
+	}, nil)
 }
 
 // TestBuildBaselineIsOneStoragePoint: the build reads its nodes and its
@@ -315,7 +314,7 @@ func TestBuildBaselineIsOneStoragePoint(t *testing.T) {
 	require.NoError(t, svc.IndexEdge(edge))
 	engine.open()
 	require.NoError(t, <-built)
-	text, _ := svc.fulltext().GetDocument("nornic:doc")
+	text, _ := indexedWords(svc.fulltext(), "nornic:doc")
 	svc.mu.RLock()
 	vec := svc.edgePropVector["nornic:rel"]["v"]
 	svc.mu.RUnlock()

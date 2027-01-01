@@ -34,3 +34,8 @@ func (s *QueryNodeReadSpy) GetQueryNode(ctx context.Context, id storage.NodeID) 
 	s.Query.Add(1)
 	return s.Engine.(storage.QueryNodeReader).GetQueryNode(ctx, id)
 }
+
+// ReadGraphMutationVersion passes the revision on: without it no result is kept.
+func (s *QueryNodeReadSpy) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(s.Engine)
+}

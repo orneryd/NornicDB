@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"strings"
+	"unsafe"
 )
 
 // Entity IDs are independently allocated: a node and an edge may have the
@@ -89,32 +90,89 @@ func (b *CommitBuffer) entityState(kind bufferedEntityKind, id string, prefix ..
 
 // bufferedPrefixStates resolves every entity of an immutable commit prefix at
 // once, each as entityState finds it in that prefix.
-func bufferedPrefixStates(prefix []bufferedCommit) map[mutationSourceKey]bufferedEntityState {
-	states := make(map[mutationSourceKey]bufferedEntityState)
-	deleted := bufferedEntityState{found: true, deleted: true}
-	for i := range prefix {
-		for j := range prefix[i].ops {
-			operation := &prefix[i].ops[j]
-			switch operation.Type {
-			case OpCreateNode, OpUpdateNode:
-				if operation.Node != nil {
-					states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.Node.ID)}] = bufferedEntityState{node: operation.Node, found: true}
-				}
-			case OpCreateEdge, OpUpdateEdge:
-				if operation.Edge != nil {
-					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.Edge.ID)}] = bufferedEntityState{edge: operation.Edge, found: true}
-				}
-			case OpDeleteEdge:
-				states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.EdgeID)}] = deleted
-			case OpDeleteNode:
-				states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.NodeID)}] = deleted
-				for _, id := range operation.DeletedEdgeIDs {
-					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}] = deleted
-				}
+func bufferedPrefixStates(ctx context.Context, prefix []bufferedCommit) (map[mutationSourceKey]bufferedEntityState, error) {
+	states := bufferedPrefixStateMap{values: make(map[mutationSourceKey]bufferedEntityState)}
+	if err := states.apply(ctx, prefix); err != nil {
+		return nil, err
+	}
+	return states.values, nil
+}
+
+// bufferedPrefixStateMap keeps the same visibility fold for ordinary prefix
+// classification and a budgeted comparison cut. Only the latter supplies a
+// reservation callback; the ordinary map keeps its original allocation path.
+type bufferedPrefixStateMap struct {
+	values  map[mutationSourceKey]bufferedEntityState
+	reserve func(int64) error
+	scope   string
+}
+
+func (states *bufferedPrefixStateMap) put(key mutationSourceKey, state bufferedEntityState) error {
+	if states.scope != "" {
+		var namespace string
+		if key.kind == bufferedNodeEntity {
+			namespace = namespaceForNodeID(NodeID(key.id))
+		} else {
+			namespace = namespaceForEdgeID(EdgeID(key.id))
+		}
+		if namespace != states.scope {
+			return nil
+		}
+	}
+	if states.reserve != nil {
+		if _, exists := states.values[key]; !exists {
+			bytes := int64(unsafe.Sizeof(key)+unsafe.Sizeof(state)) + 16
+			if states.values == nil {
+				bytes += 48
+			}
+			if err := states.reserve(bytes); err != nil {
+				return err
 			}
 		}
 	}
-	return states
+	if states.values == nil {
+		states.values = make(map[mutationSourceKey]bufferedEntityState)
+	}
+	states.values[key] = state
+	return nil
+}
+
+func (states *bufferedPrefixStateMap) apply(ctx context.Context, prefix []bufferedCommit) error {
+	deleted := bufferedEntityState{found: true, deleted: true}
+	var cancellation bulkReadCancellation
+	for i := range prefix {
+		for j := range prefix[i].ops {
+			if err := cancellation.check(ctx); err != nil {
+				return err
+			}
+			operation := &prefix[i].ops[j]
+			var err error
+			switch operation.Type {
+			case OpCreateNode, OpUpdateNode:
+				if operation.Node != nil {
+					err = states.put(mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.Node.ID)}, bufferedEntityState{node: operation.Node, found: true})
+				}
+			case OpCreateEdge, OpUpdateEdge:
+				if operation.Edge != nil {
+					err = states.put(mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.Edge.ID)}, bufferedEntityState{edge: operation.Edge, found: true})
+				}
+			case OpDeleteEdge:
+				err = states.put(mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.EdgeID)}, deleted)
+			case OpDeleteNode:
+				err = states.put(mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.NodeID)}, deleted)
+				for _, id := range operation.DeletedEdgeIDs {
+					if err != nil {
+						break
+					}
+					err = states.put(mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}, deleted)
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (b *CommitBuffer) clearEntityDeletion(kind bufferedEntityKind, id string) {

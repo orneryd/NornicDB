@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -271,7 +271,7 @@ func (b *BadgerEngine) foldCountDeltaKeys(ctx context.Context, source countFoldS
 		return nil
 	}
 	if source.db == nil {
-		return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, write)
+		return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, write)
 	}
 	if source.held {
 		return source.db.updateHeld(ctx, write)
@@ -410,7 +410,7 @@ func (b *BadgerEngine) countDeltaKeyChunkFrom(ctx context.Context, kind byte, cu
 // discardCountDeltaKeys deletes one bounded set of delta keys in one metadata
 // transaction.
 func (b *BadgerEngine) discardCountDeltaKeys(ctx context.Context, keys [][]byte) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		for _, key := range keys {
 			if err := txn.Delete(key); err != nil {
 				return err

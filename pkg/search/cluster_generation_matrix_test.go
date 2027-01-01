@@ -114,7 +114,6 @@ func cgExpectedProfile(svc *Service, members []string) map[string]float64 {
 	if ft == nil {
 		return nil
 	}
-	analyzer := normalizeAnalyzer(svc.bm25Analyzer)
 	tf := map[string]float64{}
 	total := 0.0
 	for _, id := range members {
@@ -122,13 +121,16 @@ func cgExpectedProfile(svc *Service, members []string) map[string]float64 {
 		if !valid {
 			continue
 		}
-		text, ok := ft.GetDocument(owner)
-		if !ok || text == "" {
-			continue
-		}
-		for _, tok := range analyzer.Analyze(text) {
-			tf[tok]++
-			total++
+		// The postings, not the record production code reads.
+		index := ft.(*FulltextIndexV2)
+		slot, indexed := index.docIDToNum[owner]
+		for word, term := range index.termIndex {
+			for _, posting := range term.Postings {
+				if indexed && posting.DocNum == slot {
+					tf[word] += float64(posting.TF)
+					total += float64(posting.TF)
+				}
+			}
 		}
 	}
 	if total == 0 {

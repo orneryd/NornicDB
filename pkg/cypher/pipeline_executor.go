@@ -23,12 +23,9 @@ package cypher
 
 import (
 	"context"
-	"github.com/orneryd/nornicdb/internal/contextslot"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
 	"reflect"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -106,15 +103,27 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
+	// single marks the read of a MATCH that is one node pattern. A read for an end
+	// of a relationship pattern never sets it: a transaction can find such a node
+	// by the walk as it finds it by no index (storage.PropertyIndexView).
+	single bool
+	// window is set by a read whose nodes become the answer: the nodes that its SKIP
+	// leaves out are not kept, and are taken off the window (collectWindowNodes).
+	window *rowWindow
 	// Retain only the clauses after this MATCH. A later, proven mutation of
 	// its binding may admit a peer-created target; opaque effects cannot.
 	writeTail []pipelineClause
 	// An outer-row equality can narrow relationship candidates while the
 	// original residual predicate remains with the joined row.
 	relationshipSeedWhere string
-	orderExpr             string
-	limit                 int
-	earlyLimit            int
+	// needed is how many rows of the MATCH are asked for, in whatever order.
+	needed rowBound
+	// orderExpr is an order that a read may serve, and orderRows how many of its first
+	// rows are asked for.
+	orderExpr string
+	orderRows rowBound
+	// skip is how many of the rows asked for are only skipped.
+	skip int
 	// distinctPrimary means the terminal RETURN projects only the first
 	// indexed order property. One accepted node per value group is sufficient.
 	distinctPrimary bool
@@ -134,9 +143,17 @@ type pipelineMatchPhysicalHint struct {
 	// those clauses use (pipelineLabelScanProjection).
 	readTail []pipelineClause
 	// streamScan lets the MATCH hand its candidates on as the scan reads
-	// them: the statement only reads and streams its result to the client,
-	// and the MATCH runs once (#939).
+	// them: the clauses only read, the MATCH runs once, and the statement
+	// streams its result to the client (#939) or the next clause takes the
+	// rows one by one (pipelineScanFeeds).
 	streamScan bool
+	// The source feeds the terminal RETURN rather than the row materializer.
+	terminalReturnSource bool
+	// oneRow is a MATCH of one input row: no later row asks for the same
+	// candidates again.
+	oneRow bool
+	// first is such a MATCH that begins its statement or body.
+	first bool
 	// orderedFirstTail identifies a read tail whose first ORDER BY is
 	// consumed by the bounded grouped first-value operator.
 	orderedFirstTail bool
@@ -148,267 +165,19 @@ type pipelineMatchPhysicalHint struct {
 	statistics *traversalSeedStatistics
 }
 
-// pipelineReadOnlyTail returns the clauses of remaining when every clause only
-// reads and the last one is a RETURN, and nil otherwise. Clauses that don't
-// end in RETURN may be one part of a larger statement whose later clauses can
-// use any property. RETURN * and WITH * carry every variable on whole: a CALL
-// subquery runs its outer MATCH as MATCH ... RETURN *.
-func pipelineReadOnlyTail(remaining []pipelineClause) []pipelineClause {
-	if len(remaining) == 0 || remaining[len(remaining)-1].kind != pipelineClauseReturn {
-		return nil
+// pipelineScanFeeds reports whether next, the clause after a MATCH of clauses
+// that only read, takes its rows one by one and keeps none or few of them: an
+// UNWIND, or a RETURN that skips rows. A list of all matches would then be the
+// only thing that holds them.
+func pipelineScanFeeds(ctx context.Context, next pipelineClause, hint pipelineMatchPhysicalHint) bool {
+	if hint.readTail == nil || hint.lookupPage != nil {
+		return false
 	}
-	tail := make([]pipelineClause, 0, len(remaining))
-	for _, clause := range remaining {
-		switch clause.kind {
-		case pipelineClauseWith, pipelineClauseReturn:
-			keyword := "RETURN"
-			if clause.kind == pipelineClauseWith {
-				keyword = "WITH"
-			}
-			body, _ := cutDistinct(pipelineClauseBody(clause.text, keyword))
-			if strings.HasPrefix(strings.TrimSpace(body), "*") {
-				return nil
-			}
-			tail = append(tail, clause)
-		case pipelineClauseMatch, pipelineClauseOptionalMatch, pipelineClauseUnwind:
-			tail = append(tail, clause)
-		default:
-			return nil
-		}
+	if next.kind != pipelineClauseReturn {
+		return next.kind == pipelineClauseUnwind
 	}
-	return tail
-}
-
-// pipelineLabelScanProjection returns the properties a label scan for
-// nodePattern must read: those its inline map, its WHERE and the read-only
-// clauses after it read through the pattern's variable. It reports false, and
-// the scan reads whole nodes, when a later clause can write, when a clause
-// reads the variable as a value (returned, passed on, compared, used in a later
-// pattern), or when a temporal viewport needs the node's own validity
-// properties.
-//
-// The read-only clauses are read from their retained syntax, so the scan
-// decodes only the property bodies their projection items and ORDER BY, SKIP
-// and LIMIT expressions read. A WITH that projects the variable on its own
-// carries it to the clauses after it under the item's own name, so a later
-// rename is followed by name; a WITH that binds it to anything else ends the
-// demand, and the item that read it is read as a consumer of the whole value.
-//
-// The third result permits a stream to deliver just property names. A mixed
-// read needs every value, as do readers without key enumeration support.
-func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool, bool) {
-	if len(nodePattern.labels) == 0 || readTail == nil {
-		return nil, false, false
-	}
-	if _, viewport := TemporalViewportFromContext(ctx); viewport {
-		return nil, false, false
-	}
-	return pipelineScanDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, readTail)
-}
-
-func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) ([]string, bool, bool) {
-	if hint.projectionKnown && whereClause == "" {
-		return hint.projection, hint.projectionSafe, hint.keysOnly
-	}
-	return pipelineLabelScanProjection(ctx, nodePattern, whereClause, hint.readTail)
-}
-
-// pipelineNodePropertyDemand returns the stored property bodies a MATCH must
-// decode for one of its variables: those its inline property map and its WHERE
-// read, plus those the read-only clauses after it read through the variable. It
-// reports false when a consumer can read more than the properties it names, and
-// the read must keep every body.
-//
-// It is the one owner of a MATCH variable's property demand. A label scan's
-// projection, a traversal endpoint's projection and the traversal's
-// labels-only decision all describe the same clauses and the same variable, so
-// they ask this function instead of each deriving the demand from clause text.
-//
-// The consumer scan runs under ctx. A statement canceled while that scan is
-// reading has no complete analysis, so the demand declines the narrowing and
-// keeps every body; the query that owns ctx reports the cancellation.
-func pipelineNodePropertyDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, bool) {
-	props, safe, _ := pipelineScanDemand(ctx, variable, whereClause, inline, readTail)
-	return props, safe
-}
-
-func pipelineScanDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, bool, bool) {
-	properties, header, safe := pipelineNodeDemand(ctx, variable, whereClause, inline, readTail)
-	return properties, safe, header.keys
-}
-
-// pipelineNodeDemand is what the predicate and the read-only clauses after it
-// read of variable: these properties, and of its header what the second result
-// says. It is complete only when the third result is true, or, with no
-// property named, when only the names of the properties are read (keys).
-func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, nodeHeaderDemand, bool) {
-	consumers := make([]string, 0, len(readTail)+1)
-	consumers = append(consumers, whereClause)
-	for _, clause := range readTail {
-		consumers = append(consumers, clause.text)
-	}
-	if pipelineConsumersReadWholeVisibleScope(ctx, consumers) {
-		// A full-scope callback reads the row, not only its arguments: every
-		// visible binding keeps its whole image for it, whichever of them this
-		// variable is.
-		return nil, nodeHeaderDemand{}, false
-	}
-	var predicate, header nodeHeaderDemand
-	properties := nodePropertyDemand(variable, whereClause, inline, &predicate)
-	if properties == nil || predicate.keys {
-		return nil, nodeHeaderDemand{}, false
-	}
-	tail, complete := pipelineTailDemand(variable, readTail, &header)
-	if !complete {
-		return nil, nodeHeaderDemand{}, false
-	}
-	if header.keys {
-		return nil, nodeHeaderDemand{keys: whereClause == "" && len(properties) == 0 && len(tail) == 0}, false
-	}
-	header.add(predicate)
-	properties = append(properties, tail...)
-	sort.Strings(properties)
-	return slices.Compact(properties), header, true
-}
-
-// pipelineTailDemand returns the properties the read-only clauses after a MATCH
-// read through variable, and whether that demand is complete.
-//
-// The clauses are read from their retained syntax, so only the property bodies
-// their projection items and ORDER BY, SKIP and LIMIT expressions read are
-// demanded. A WITH that projects the variable on its own carries it to the
-// clauses after it under the item's own name, so a later rename is followed by
-// name; a WITH that binds it to anything else ends the demand, and the item that
-// read it is read as a consumer of the whole value.
-func pipelineTailDemand(variable string, readTail []pipelineClause, header *nodeHeaderDemand) ([]string, bool) {
-	properties := make([]string, 0, len(readTail))
-	// names[i] is the name the variable has entering clause i; carried[i] is
-	// the item of a WITH that hands it on, or -1 when that clause drops it.
-	names := make([]string, len(readTail))
-	carried := make([]int, len(readTail))
-	name := normalizeProjectionColumnName(variable)
-	for index, clause := range readTail {
-		names[index], carried[index] = name, -1
-		if clause.kind != pipelineClauseWith || name == "" {
-			continue
-		}
-		items := projectionItemsFromSyntax(clause.syntax)
-		if len(items) == 0 {
-			name = ""
-			continue
-		}
-		for itemIndex, item := range items {
-			expression := strings.TrimSpace(item.expression)
-			for {
-				inner, enclosed := stripEnclosingExpressionParentheses(expression)
-				if !enclosed {
-					break
-				}
-				expression = strings.TrimSpace(inner)
-			}
-			if simpleSemanticIdentifier(expression) != name {
-				continue
-			}
-			if carried[index] >= 0 {
-				// A second item projects the same variable on its own; it is
-				// read as a whole value below.
-				continue
-			}
-			carried[index] = itemIndex
-			if item.as >= 0 {
-				name = normalizeProjectionColumnName(item.alias)
-			}
-		}
-		if carried[index] < 0 {
-			name = ""
-		}
-	}
-	// A clause's own modifiers, ORDER BY, SKIP, LIMIT and a WITH's attached
-	// WHERE, read the row the clause produced: a WITH's rename renames the
-	// variable they see. The name the clause read before that rename is read
-	// too, so a consumer this model cannot place stays a consumer.
-	consume := func(index int, expression string) bool {
-		output := [2]string{names[index], names[index]}
-		if index+1 < len(names) {
-			output[1] = names[index+1]
-		}
-		for position, name := range output {
-			if name == "" || (position == 1 && name == output[0]) {
-				continue
-			}
-			used := nodePropertyDemand(name, expression, nil, header)
-			if used == nil {
-				return false
-			}
-			properties = append(properties, used...)
-		}
-		return true
-	}
-	for index := len(readTail) - 1; index >= 0; index-- {
-		clause := readTail[index]
-		switch clause.kind {
-		case pipelineClauseReturn, pipelineClauseWith:
-			items := projectionItemsFromSyntax(clause.syntax)
-			if len(items) == 0 {
-				return nil, false
-			}
-			for itemIndex, item := range items {
-				if itemIndex == carried[index] {
-					// The variable passes on with nothing read; the clauses
-					// after this one hold the demand, read under this item's
-					// name.
-					continue
-				}
-				used := nodePropertyDemand(names[index], item.expression, nil, header)
-				if used == nil {
-					return nil, false
-				}
-				properties = append(properties, used...)
-			}
-			body := clause.syntax.ChildRule(cypherantlr.CypherParserRULE_projectionBody)
-			for part := 0; part < body.ChildCount(); part++ {
-				modifier := body.Child(part)
-				switch modifier.Rule() {
-				case cypherantlr.CypherParserRULE_orderSt:
-					for term := 0; term < modifier.ChildCount(); term++ {
-						item := modifier.Child(term)
-						if item.Rule() != cypherantlr.CypherParserRULE_orderItem {
-							continue
-						}
-						if !consume(index, item.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
-							return nil, false
-						}
-					}
-				case cypherantlr.CypherParserRULE_skipSt, cypherantlr.CypherParserRULE_limitSt:
-					if !consume(index, modifier.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
-						return nil, false
-					}
-				}
-			}
-			// A WITH's attached WHERE filters the rows this clause produced, so
-			// it reads the same row its modifiers do.
-			for part := 0; part < clause.syntax.ChildCount(); part++ {
-				where := clause.syntax.Child(part)
-				if where.Rule() != cypherantlr.CypherParserRULE_where {
-					continue
-				}
-				if !consume(index, where.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
-					return nil, false
-				}
-			}
-		default:
-			var clauseHeader nodeHeaderDemand
-			used := nodePropertyDemand(names[index], clause.text, nil, &clauseHeader)
-			if used == nil || clauseHeader.keys {
-				return nil, false
-			}
-			header.add(clauseHeader)
-			properties = append(properties, used...)
-		}
-	}
-
-	sort.Strings(properties)
-	return slices.Compact(properties), true
+	plan := pipelineClauseProjection(ctx, next)
+	return plan != nil && plan.valid && pipelinePaginationExpression(ctx, plan.modifiers, "SKIP") != "" && !plan.windowFollowsProjection(ctx)
 }
 
 // pipelineRow carries bindings across clauses. Values may be *storage.Node,
@@ -426,7 +195,7 @@ func canExecuteAsPipeline(ctx context.Context, cypher string) ([]pipelineClause,
 	}
 	if len(clauses) > 0 && clauses[0].kind == pipelineClauseCreate {
 		body := pipelineClauseBody(clauses[0].text, "CREATE")
-		if !strings.HasPrefix(body, "(") && !namedPathAssignmentPrefix(body) {
+		if !startsPattern(body) && !namedPathAssignmentPrefix(body) {
 			return nil, false
 		}
 	}
@@ -502,11 +271,16 @@ func splitUnwindBody(ctx context.Context, source string) (unwindBodySource, bool
 // pipelineClauseBody is a clause's text after its keyword, which the
 // clause splitter matched in any letter case (Return, rEtUrN).
 func pipelineClauseBody(text, keyword string) string {
-	text = strings.TrimSpace(text)
-	if end := keywordEndAt(text, 0, keyword); end > 0 {
-		text = text[queryGapEnd(text, end):]
+	return pipelineClauseBodyPart(text, keyword).text
+}
+
+// pipelineClauseBodyPart is pipelineClauseBody with where it starts in the clause.
+func pipelineClauseBodyPart(text, keyword string) expressionFragment {
+	part := expressionPart(text).trimmed()
+	if end := keywordEndAt(part.text, 0, keyword); end > 0 {
+		part = part.window(queryGapEnd(part.text, end), len(part.text)).trimmed()
 	}
-	return strings.TrimSpace(text)
+	return part
 }
 
 // pipelineClauseSplits caches parsePipelineClauses by statement text: one
@@ -735,7 +509,22 @@ func findAllTopLevelPipelineKeywordPositions(ctx context.Context, query, keyword
 	return positions
 }
 
-func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (outcome pipelineDispatchOutcome) {
+func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) pipelineDispatchOutcome {
+	return e.executePipelineRun(ctx, cypher, nil)
+}
+
+// pipelineEntry is what executePipeline reads of a statement before its clauses
+// run, for the names it is given.
+type pipelineEntry struct {
+	cypher                   string
+	clauses, originalClauses []pipelineClause
+	callSubquery             bool
+	readsInput               bool // whether a clause reads a name it was given
+}
+
+// executePipelineRun is executePipeline for a body that a row runs in run, nil
+// for a statement. A run that has served a row before has its entry already.
+func (e *StorageExecutor) executePipelineRun(ctx context.Context, cypher string, run *pipelineRun) (outcome pipelineDispatchOutcome) {
 	statement := cypher
 	// PROFILE's owner installs one runtime row collector for the statement.
 	// It is read before any clause runs, and the defer reports the finished
@@ -743,72 +532,75 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	entryCtx, collector := ctx, profileRuntimeFromContext(ctx)
 	clauseRowsRan := false
 	defer func() { profileRuntimeFinishStatement(entryCtx, collector, clauseRowsRan, outcome) }()
-	cypher = e.substituteParams(cypher, getParamsFromContext(ctx))
+	given := ctx
 	ctx = withExpressionFailureSlot(ctx)
+	ownFailure := ctx != given
 	defer func() {
 		if recorded := getExpressionFailure(ctx); recorded != nil && outcome.err == nil {
 			outcome = newPipelineDispatchOutcome(nil, true, recorded)
 		}
+		outcome = outcome.unlessStopped(ctx)
 	}()
-	hasCallSubquery := firstTopLevelCallSubquery(ctx, cypher) >= 0
-	clauses, ok := canExecuteAsPipeline(ctx, cypher)
-	if !ok {
-		return newPipelineDispatchOutcome(nil, false, nil)
-	}
-	originalClauses := clauses
-	if pipelineHasClauseKind(clauses, pipelineClauseSet) {
-		cypher = normalizePipelineWhitespace(cypher)
-		clauses, ok = canExecuteAsPipeline(ctx, cypher)
-		if !ok {
+	var entry pipelineEntry
+	var scope map[string]struct{}
+	if run != nil && run.entry != nil {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
 			return newPipelineDispatchOutcome(nil, false, nil)
 		}
-	}
-	if e.pipelineClausesRequestMutationSources(ctx, clauses) {
-		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
-	}
-	ctx = withMutationStatement(ctx, clauses)
-	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
-		defer func() {
-			if err := finish(); err != nil && outcome.err == nil {
-				outcome = newPipelineDispatchOutcome(nil, true, err)
-			}
-		}()
-	}
-
-	// Admit before physical shortcuts so dependencies include wildcard reads
-	// and preserve the same binding identities as the row continuation.
-	var scope map[string]struct{}
-	for name := range e.fabricRecordBindings {
-		if !strings.HasPrefix(name, "$") {
-			if scope == nil {
-				scope = make(map[string]struct{})
-			}
+		entry, scope = run.entry.pipelineEntry, run.scope
+		clear(scope)
+		for _, name := range run.entry.scope {
 			scope[name] = struct{}{}
 		}
-	}
-	if len(clauses) == 0 || clauses[0].kind != pipelineClauseCallSubquery {
-		for name := range valueBindingsFromContext(ctx) {
-			if !strings.HasPrefix(name, "$") {
-				if scope == nil {
-					scope = make(map[string]struct{})
-				}
-				scope[name] = struct{}{}
+		ctx = run.entry.ctx
+	} else {
+		entry.cypher = e.substituteParams(cypher, getParamsFromContext(ctx))
+		split := pipelineStatementFor(ctx, entry.cypher)
+		if !split.ok {
+			return newPipelineDispatchOutcome(nil, false, nil)
+		}
+		entry.clauses, entry.callSubquery = split.clauses, split.callSubquery
+		entry.originalClauses = entry.clauses
+		if pipelineHasClauseKind(entry.clauses, pipelineClauseSet) {
+			entry.cypher = normalizePipelineWhitespace(entry.cypher)
+			split = pipelineStatementFor(ctx, entry.cypher)
+			if !split.ok {
+				return newPipelineDispatchOutcome(nil, false, nil)
 			}
+			entry.clauses = split.clauses
+		}
+		if e.pipelineClausesRequestMutationSources(ctx, entry.clauses) {
+			ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
+		}
+		ctx = withMutationStatement(ctx, entry.clauses)
+		if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
+			defer func() {
+				if err := finish(); err != nil && outcome.err == nil {
+					outcome = newPipelineDispatchOutcome(nil, true, err)
+				}
+			}()
+		}
+		// Admit before physical shortcuts so dependencies include wildcard reads
+		// and preserve the same binding identities as the row continuation.
+		scope = e.pipelineGivenNames(ctx, entry.clauses)
+		var bindingErr error
+		ctx, bindingErr = e.bindPipelineProgram(ctx, entry.clauses, scope)
+		if bindingErr != nil {
+			return newPipelineDispatchOutcome(nil, true, bindingErr)
+		}
+		entry.readsInput, bindingErr = e.pipelineReadsImportedBinding(ctx, entry.clauses)
+		if bindingErr != nil {
+			return newPipelineDispatchOutcome(nil, true, bindingErr)
 		}
 	}
-	var bindingErr error
-	ctx, bindingErr = e.bindPipelineProgram(ctx, clauses, scope)
-	if bindingErr != nil {
-		return newPipelineDispatchOutcome(nil, true, bindingErr)
-	}
-	readsInput, bindingErr := e.pipelineReadsImportedBinding(ctx, clauses)
-	if bindingErr != nil {
-		return newPipelineDispatchOutcome(nil, true, bindingErr)
-	}
+	cypher = entry.cypher
+	clauses, originalClauses, hasCallSubquery, readsInput := entry.clauses, entry.originalClauses, entry.callSubquery, entry.readsInput
 	// The statement's leading UNWIND is evaluated once: an optimized operator
 	// that runs its rows takes the prepared items itself, and the general row
-	// operators are handed the same items below when it declines. nil means
-	// nothing was prepared, and prepareTopLevelUnwind normalizes null and an
+	// operators are handed the same items below when it declines. Where no such
+	// operator can run, the row operators make the values as they are asked for. nil
+	// means nothing was prepared, and evaluateTopLevelUnwind normalizes null and an
 	// empty list to a non-nil empty slice, so a prepared empty list keeps its
 	// meaning as a preparation.
 	var preparedUnwind []interface{}
@@ -823,12 +615,14 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 				return newPipelineDispatchOutcome(result, handled, err)
 			}
 			// No optimized operator ran the rows, so the general pipeline runs
-			// them from the items this statement already evaluated.
+			// them, from the items this statement has evaluated if it has.
 			preparedUnwind = plan.items
 		}
 	}
 	// Parameters remain typed bindings through every clause.
 	params := getParamsFromContext(ctx)
+	stream := armedResultStream(ctx)
+	stream.bind(ctx, e, statement, clauses)
 	// The statement shortcuts read the store as if every variable were
 	// unbound, so a correlated body (EXISTS / COUNT / COLLECT over an
 	// imported variable) takes the row pipeline, which is seeded with the
@@ -848,26 +642,53 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	// Start with one binding row. Parameters retain their typed values under
 	// their `$name` expression keys so list/map inputs are not stringified while
 	// crossing WITH and UNWIND horizons.
-	initialRow := pipelineRow{}
-	for name, value := range e.fabricRecordBindings {
-		initialRow[name] = value
-	}
-	if len(clauses) == 0 || clauses[0].kind != pipelineClauseCallSubquery {
-		for name, value := range valueBindingsFromContext(ctx) {
+	var rows []pipelineRow
+	if run != nil && run.entry != nil {
+		rows = run.firstRows()
+	} else {
+		initialRow := pipelineRow{}
+		for name, value := range e.fabricRecordBindings {
 			initialRow[name] = value
 		}
-	}
-	bindParameterRow(ctx, initialRow)
-	rows := []pipelineRow{initialRow}
-	if scope == nil {
-		scope = make(map[string]struct{})
+		if len(clauses) == 0 || clauses[0].kind != pipelineClauseCallSubquery {
+			for name, value := range valueBindingsFromContext(ctx) {
+				initialRow[name] = value
+			}
+		}
+		bindParameterRow(ctx, initialRow)
+		rows = []pipelineRow{initialRow}
+		if scope == nil {
+			scope = make(map[string]struct{})
+		}
+		if run != nil && !ownFailure {
+			run.keepEntry(ctx, entry, scope, initialRow)
+		}
 	}
 
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
-	stream.bind(statement, clauses)
 	clauseRowsRan = true
-	result, handled, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, originalClauses, nil, preparedUnwind)
+	result, handled, err := e.runPipelineClauses(ctx, rows, scope, clauses, originalClauses, nil, preparedUnwind, run.ofClauses())
 	return newPipelineDispatchOutcome(result, handled, err)
+}
+
+// pipelineGivenNames are the variables that a statement's clauses find bound, nil
+// when there are none.
+func (e *StorageExecutor) pipelineGivenNames(ctx context.Context, clauses []pipelineClause) map[string]struct{} {
+	var scope map[string]struct{}
+	add := func(names map[string]interface{}) {
+		for name := range names {
+			if !strings.HasPrefix(name, "$") {
+				if scope == nil {
+					scope = make(map[string]struct{})
+				}
+				scope[name] = struct{}{}
+			}
+		}
+	}
+	add(e.fabricRecordBindings)
+	if len(clauses) == 0 || clauses[0].kind != pipelineClauseCallSubquery {
+		add(valueBindingsFromContext(ctx))
+	}
+	return scope
 }
 
 type pipelineRowOutput struct {
@@ -876,706 +697,6 @@ type pipelineRowOutput struct {
 	// own are the names that a MATCH among the clauses gave.
 	own   map[string]string
 	wrote bool
-}
-
-// runPipelineClauseRows runs clauses over rows. preparedUnwind is the items
-// the statement's leading UNWIND already evaluated; only the invocation that
-// runs the statement itself is given them, and every other invocation passes
-// nil and evaluates its own clauses' expressions. A caller whose first clause
-// reduces its rows may give them as input instead of rows.
-func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}, input ...pipelineRowSource) (scopeResult *ExecuteResult, scopeHandled bool, runErr error) {
-	if e.pipelineClausesRequestMutationSources(ctx, clauses) {
-		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
-	}
-	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
-		defer func() {
-			if err := finish(); err != nil && runErr == nil {
-				scopeResult, scopeHandled, runErr = nil, true, err
-			}
-		}()
-	}
-	ctx = withMutationStatement(ctx, clauses)
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
-	programClauses := originalClauses
-	// Projections and effects are looked up by the executing clause's syntax.
-	// When whitespace normalization re-read the statement, bind that source.
-	if len(programClauses) == 0 || len(clauses) > 0 && clauses[0].syntax.Valid() && programClauses[0].syntax.Valid() &&
-		clauses[0].syntax.Identity() != programClauses[0].syntax.Identity() &&
-		clauses[0].syntax.Source() != programClauses[0].syntax.Source() {
-		programClauses = clauses
-	}
-	var programErr error
-	ctx, programErr = e.bindPipelineProgram(ctx, programClauses, scope)
-	if programErr != nil {
-		return nil, true, programErr
-	}
-	// One collector observes the statement, and the record of the clause that
-	// started this program is the parent of every clause it runs. An ordinary
-	// statement has neither: both stay nil and zero.
-	collector := profileRuntimeFromContext(ctx)
-	programParent := profileRuntimeProgramParent(ctx)
-	result := &ExecuteResult{
-		Columns: []string{},
-		Rows:    [][]interface{}{},
-		Stats:   &QueryStats{},
-	}
-	wrote := false
-	if output != nil {
-		wrote = output.wrote
-	}
-	if pipelineClausesMayDelete(clauses) {
-		ctx = contextslot.Ensure[deletedEntities](ctx)
-	} else {
-		// Every entity property read checks deletion state. Retain its current
-		// value here, including absence, instead of searching the request's
-		// whole context chain for every property of every row.
-		ctx = contextslot.Bind[deletedEntities](ctx)
-	}
-	// A statement's MERGEs learn which of their nodes it writes once, from
-	// all its clauses (a row-ordered stretch below sees only part of them);
-	// a subquery or FOREACH body adds what its own clauses write.
-	if output == nil && (pipelineHasClauseKind(clauses, pipelineClauseMerge) ||
-		pipelineHasClauseKind(clauses, pipelineClauseCallSubquery) || pipelineHasClauseKind(clauses, pipelineClauseForeach)) {
-		ctx = withMergeNodeWrites(ctx, clauses)
-	}
-	// own are the names that a MATCH of these clauses gave (mutationFilter).
-	var own map[string]string
-	independentCreate, _ := ctx.Value(pipelineIndependentCreateBatchKey{}).(bool)
-	if len(rows) > 1 && !independentCreate {
-		prefix, writes := 0, false
-		for _, clause := range clauses {
-			if clause.kind == pipelineClauseReturn {
-				break
-			}
-			if clause.kind == pipelineClauseWith {
-				if _, local := parsePipelineRowWith(ctx, clause); !local {
-					break
-				}
-			}
-			switch clause.kind {
-			case pipelineClauseCreate, pipelineClauseMerge, pipelineClauseSet, pipelineClauseRemove, pipelineClauseDelete, pipelineClauseForeach:
-				writes = true
-			case pipelineClauseCall:
-				if name, err := extractProcedureName(ctx, clause.text); err == nil {
-					if procedure, found := globalProcedureRegistry.Get(name); found && procedure.Spec.writes() {
-						writes = true
-					}
-				}
-			}
-			prefix++
-		}
-		// Row by row only while no clause of the stretch reads what another
-		// one writes (pipelineWriteStretchConflicts); otherwise clause by
-		// clause, as Neo4j does.
-		if writes && !pipelineWriteStretchConflicts(ctx, clauses[:prefix], clauses[prefix:]) {
-			var retained []pipelineRow
-			for _, row := range rows {
-				rowScope := make(map[string]struct{}, len(scope))
-				for name := range scope {
-					rowScope[name] = struct{}{}
-				}
-				state := &pipelineRowOutput{wrote: wrote}
-				partial, handled, err := e.runPipelineClauseRows(ctx, []pipelineRow{row}, rowScope, clauses[:prefix], originalClauses[:prefix], state, nil)
-				if !handled || err != nil {
-					return partial, handled, err
-				}
-				addQueryStats(result.Stats, partial.Stats)
-				retained = append(retained, state.rows...)
-				wrote = state.wrote
-				scope, own = state.scope, state.own
-			}
-			rows = retained
-			clauses = clauses[prefix:]
-			originalClauses = originalClauses[prefix:]
-		}
-	}
-	var source pipelineRowSource
-	if len(input) > 0 {
-		source = input[0]
-	}
-	var lookupPage *pipelineLookupPage
-	var terminalCallColumns []string
-	// The rows a MATCH, OPTIONAL MATCH or WITH builds count against the
-	// statement's memory limit (#1343).
-	memory := memoryScopeFromContext(ctx)
-	var callChain boundCallChain
-	callChainEnd := 0
-	programCtx := ctx
-	// filter follows the rows through a clause that turns some away.
-	var filter *mutationFilter
-	for idx := 0; idx < len(clauses); idx++ {
-		clause := clauses[idx]
-		if filter != nil {
-			source, filter = filter.follow(source, rows, filter.out, filter.end), nil
-		}
-		// The clause runs under the record that names it, so what it hands on and
-		// what its own readers read are reported to it.
-		ctx = withClauseReadScope(profileRuntimeClauseContext(programCtx, collector, programParent, clause), clause)
-		if (clause.kind == pipelineClauseWith || clause.kind == pipelineClauseReturn) && !callChain.pagination[idx] {
-			if err := e.validateRuntimePaginationClause(ctx, clause.text); err != nil {
-				return result, true, err
-			}
-		}
-		var callBatch *boundTransactionBatch
-		if clause.kind == pipelineClauseCallSubquery {
-			inTransactions := cypherantlr.DescribeCall(clause.syntax).Batch != nil
-			if inTransactions {
-				if idx >= callChainEnd {
-					maximumRows := len(rows)
-					if source != nil {
-						maximumRows = -1
-					}
-					plan, err := e.planPipelineCallChain(ctx, clauses, idx, maximumRows)
-					if err != nil {
-						return result, true, err
-					}
-					callChain, err = e.bindTransactionalCallChain(ctx, plan)
-					if err != nil {
-						return result, true, err
-					}
-					callChainEnd = plan.end
-				}
-				callBatch = callChain.batches[idx]
-			}
-		}
-		// A lookup page's RETURN streams its source when the rows arrive in the
-		// page's order; every other RETURN keeps the materializing route below.
-		pageReturn := clause.kind == pipelineClauseReturn && source != nil && lookupPage != nil &&
-			lookupPage.window == idx && lookupPage.streaming()
-		if source != nil && clause.kind != pipelineClauseMatch && clause.kind != pipelineClauseWith &&
-			clause.kind != pipelineClauseLet && clause.kind != pipelineClauseFilter &&
-			!(clause.kind == pipelineClauseCreate && independentCreate) &&
-			!(clause.kind == pipelineClauseReturn && (pageReturn || pipelineClauseAggregates(ctx, clause) || stream.forClause(ctx, &clauses[idx]) != nil)) {
-			var completed bool
-			rows, completed = materializePipelineSource(ctx, source)
-			source = nil
-			if !completed {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-		}
-		if own != nil {
-			if !wrote {
-				if filter = e.mutationFilterFor(ctx, clause, own); filter != nil {
-					source = filter.follow(source, rows, filter.in, func() {})
-				}
-			}
-			if clause.kind == pipelineClauseWith {
-				handedOn := make(map[string]string, len(own))
-				for _, alias := range carriedNames(ctx, clause, own) {
-					if alias != "" {
-						handedOn[alias] = alias
-					}
-				}
-				own = handedOn
-			}
-		}
-		switch clause.kind {
-		case pipelineClauseLet, pipelineClauseFilter:
-			input := source
-			if input == nil {
-				input = pipelineRowsSource(rows)
-			}
-			transformed, err := e.pipelineSharedClauseSource(ctx, input, clause)
-			if err != nil {
-				return nil, true, err
-			}
-			if clause.kind == pipelineClauseLet {
-				projections, err := parsePipelineLet(clause.text)
-				if err != nil {
-					return nil, true, err
-				}
-				for _, projection := range projections {
-					scope[projection.alias] = struct{}{}
-				}
-			}
-			source, rows = profileRuntimeClauseOutputSource(ctx, collector, transformed), nil
-			continue
-		case pipelineClauseMatch:
-			hint := e.pipelineMatchHint(ctx, clauses[idx+1:])
-			if lookupPage == nil && idx == 0 && source == nil && len(rows) == 1 && len(scope) == 0 &&
-				len(pipelineImports(ctx)) == 0 && pipelinePageOnlyParameters(rows[0]) {
-				// The statement's driving MATCH may fill a page over its
-				// per-row node lookups: its source reads ahead only as far as
-				// the window consumes.
-				if page, supported := e.pipelineLookupPageFor(ctx, clauses); supported {
-					lookupPage = page
-					hint.lookupPage = page
-				}
-			}
-			if w, ok := nativeTransactionView(e.getStorage(ctx)); ok && w.owner != nil {
-				hint.writeTail = clauses[idx+1:]
-			}
-			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
-				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
-			}
-			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && stream.streamsScan(clauses)
-			input := source
-			if input == nil {
-				input = pipelineRowsSource(rows)
-			}
-			matchText := e.pipelineNamedMatch(ctx, clause.text, "MATCH")
-			matched, supported, err := e.pipelineNodeMatchSourceWithHint(ctx, input, matchText, hint)
-			if err != nil {
-				return nil, true, err
-			}
-			if supported {
-				matched = e.pipelineMatchAdmissionSource(ctx, matched, clause.text)
-				source, rows = profileRuntimeClauseOutputSource(ctx, collector, matched), nil
-				own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
-				addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
-				continue
-			}
-			if source != nil {
-				var completed bool
-				rows, completed = materializePipelineSource(ctx, source)
-				source = nil
-				if !completed {
-					return pipelineDecline(ctx, wrote, clause.text)
-				}
-			}
-			newRows, ok, err := e.pipelineApplyMatchWithHint(ctx, rows, matchText, hint)
-			if err != nil {
-				return nil, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			if err := memory.growRows(newRows); err != nil {
-				return nil, true, err
-			}
-			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "MATCH")
-			rows = newRows
-			own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
-			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
-		case pipelineClauseOptionalMatch:
-			matchCtx := ctx
-			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
-				matchCtx = mutationRelationshipDecisionContext(ctx)
-			}
-			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"))
-			if err != nil {
-				return nil, true, err
-			}
-			if err := memory.growRows(newRows); err != nil {
-				return nil, true, err
-			}
-			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "OPTIONAL MATCH")
-			rows = newRows
-			addPipelinePatternBindings(ctx, e, scope, clause.text, "OPTIONAL MATCH")
-		case pipelineClauseCreate:
-			end := idx + 1
-			for end < len(clauses) && clauses[end].kind == pipelineClauseCreate {
-				// Publish every earlier CREATE row before a later CREATE
-				// reads those writes. Only independent clauses share a plan.
-				if pipelineWriteStretchConflicts(ctx, clauses[idx:end+1], nil) {
-					break
-				}
-				end++
-			}
-			ctx := withMutationClause(ctx, clauses[idx:end]...)
-			var newRows []pipelineRow
-			var created *ExecuteResult
-			var ok bool
-			var err error
-			if source != nil && independentCreate {
-				newRows, created, ok, err = e.pipelineCreateSource(ctx, source, clauses[idx:end])
-				source = nil
-			} else {
-				newRows, created, ok, err = e.pipelineApplyCreateClauses(ctx, rows, clauses[idx:end])
-			}
-			if err != nil {
-				return nil, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			rows = newRows
-			e.holdRowEntities(ctx, rows)
-			for _, createClause := range clauses[idx:end] {
-				addPipelinePatternBindings(ctx, e, scope, createClause.text, "CREATE")
-			}
-			addQueryStats(result.Stats, created.Stats)
-			if created.Metadata != nil {
-				result.Metadata = created.Metadata
-			}
-			idx = end - 1
-			wrote = true
-		case pipelineClauseMerge:
-			ctx := withMutationClause(ctx, clause)
-			newRows, stats, err := e.pipelineApplyMerge(ctx, rows, clause.text, clauses[:idx])
-			if err != nil {
-				return nil, true, err
-			}
-			rows = newRows
-			addPipelinePatternBindings(ctx, e, scope, clause.text, "MERGE")
-			if stats != nil {
-				addQueryStats(result.Stats, stats)
-			}
-			wrote = true
-			e.holdRowEntities(ctx, rows)
-		case pipelineClauseDelete:
-			ctx := withMutationClause(ctx, clause)
-			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text, clauses[:idx])
-			if err != nil {
-				return nil, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			addQueryStats(result.Stats, stats)
-			wrote = true
-		case pipelineClauseSet:
-			admitted := clauses[:idx]
-			assignment := clause.text
-			for idx+1 < len(clauses) && clauses[idx+1].kind == pipelineClauseSet {
-				idx++
-				assignment += " " + clauses[idx].text
-			}
-			ctx := withMutationClause(ctx, clauses[len(admitted):idx+1]...)
-			stats, retained, ok, err := e.pipelineApplyAdmittedSet(ctx, rows, assignment, admitted)
-			if err != nil {
-				return nil, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			// A row the committed image no longer admits is gone from what the
-			// clauses after this one see.
-			rows = retained
-			addQueryStats(result.Stats, stats)
-			wrote = true
-		case pipelineClauseRemove:
-			ctx := withMutationClause(ctx, clause)
-			retained, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause.text, result, clauses[:idx])
-			if err != nil {
-				return nil, true, err
-			}
-			rows = retained
-			wrote = true
-		case pipelineClauseWith:
-			// The execution frame is the authoritative variable owner. It
-			// already includes wildcard exports, scoped imports and UNION
-			// branches; no syntax reader reconstructs those scopes.
-			if name := clause.embeddingCandidate; name != "" {
-				if binding, bound := pipelineFrameBinding(ctx, scope, name); !bound {
-					if wrapper, ok := ctx.Value(ctxKeyTxStorage).(*transactionStorageWrapper); ok {
-						mutated := wrapper.snapshotMutatedNodeIDs()
-						if err := e.applyInlineEmbeddingMutations(ctx, mutated); err != nil {
-							return nil, true, err
-						}
-						wrapper.clearMutatedNodeIDs(mutated)
-					} else {
-						return nil, true, localizedError(localization.CypherCoreEmbeddingTransactionStorageRequired(), nil)
-					}
-					continue
-				} else {
-					// The candidate projects the binding the frame resolved, not
-					// the EMBEDDING name its own occurrence spells.
-					clause = composedPipelineClause(ctx, pipelineClauseWith, "WITH "+binding)
-				}
-			}
-			// Carry imports after an aggregating projection so they do not add
-			// grouping or DISTINCT keys. Other WITH clauses project imports in
-			// pipelineClausesCarrying.
-			carried := pipelineImports(ctx)
-			carryAfter := len(carried) > 0 && pipelineClauseAggregates(ctx, clause)
-			if source != nil && len(carried) == 0 && idx+1 < len(clauses) && collector == nil {
-				if plan, supported := compileOrderedFirstProjection(ctx, clause, clauses[idx+1]); supported {
-					source = e.pipelineOrderedFirstSource(ctx, source, plan)
-					next, err := pipelineProjectionScope(ctx, scope, clause.text, nil)
-					if err != nil {
-						return nil, true, err
-					}
-					scope = next
-					continue
-				}
-			}
-			if source != nil && !carryAfter {
-				if windowed, supported := e.pipelineWithWindowSource(ctx, source, rows, clause); supported {
-					source = profileRuntimeClauseOutputSource(ctx, collector, windowed)
-					next, err := pipelineProjectionScope(ctx, scope, clause.text, pipelineImports(ctx))
-					if err != nil {
-						return nil, true, err
-					}
-					scope = next
-					continue
-				}
-				if lookupPage != nil && lookupPage.window == idx && lookupPage.orderProperty != "" && lookupPage.stream != nil {
-					if windowed, supported := e.pipelineLookupPageWithSource(ctx, source, clause, lookupPage); supported {
-						source = profileRuntimeClauseOutputSource(ctx, collector, windowed)
-						next, err := pipelineProjectionScope(ctx, scope, clause.text, pipelineImports(ctx))
-						if err != nil {
-							return nil, true, err
-						}
-						scope = next
-						continue
-					}
-				}
-				if plan, local := parsePipelineRowWith(ctx, clause); local {
-					source = profileRuntimeClauseOutputSource(ctx, collector, e.pipelineWithRowSource(ctx, source, plan))
-					next, err := pipelineProjectionScope(ctx, scope, clause.text, pipelineImports(ctx))
-					if err != nil {
-						return nil, true, err
-					}
-					scope = next
-					continue
-				}
-			}
-			if source != nil {
-				if !pipelineClauseAggregates(ctx, clause) {
-					var completed bool
-					rows, completed = materializePipelineSource(ctx, source)
-					source = nil
-					if !completed {
-						return pipelineDecline(ctx, wrote, clause.text)
-					}
-				}
-			}
-			if err := e.validatePipelineWithRows(ctx, rows, clause); err != nil {
-				return nil, true, err
-			}
-			// The rows just validated are the clause's input when no
-			// stream feeds it.
-			rowsValidated := source == nil
-			if source == nil {
-				source = pipelineRowsSource(rows)
-			}
-			newRows, ok := e.pipelineApplyWith(ctx, rows, clause, source, rowsValidated)
-			source = nil
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			if err := memory.growRows(newRows); err != nil {
-				return nil, true, err
-			}
-			rows = newRows
-			next, err := pipelineProjectionScope(ctx, scope, clause.text, pipelineImports(ctx))
-			if err != nil {
-				return nil, true, err
-			}
-			scope = next
-			if carryAfter {
-				carryPipelineImports(rows, scope, carried)
-			}
-		case pipelineClauseUnwind:
-			iteration, found := iterationClauseFor(clause)
-			if !found {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			// The statement's leading UNWIND runs on the one row the statement
-			// starts with, so the items the statement prepared are that clause's
-			// values. Every other UNWIND — a later clause, a repeated one, or one
-			// of several input rows — evaluates its own expression here. The
-			// preparation is claimed once and released either way.
-			var prepared []interface{}
-			if idx == 0 && len(rows) == 1 {
-				prepared = preparedUnwind
-			}
-			preparedUnwind = nil
-			unwound, consumed, ok := e.pipelineUnwindSource(ctx, rows, clauses[idx:], prepared)
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			scope[iteration.variable] = struct{}{}
-			for offset := 1; offset <= consumed; offset++ {
-				next, err := pipelineProjectionScope(ctx, scope, clauses[idx+offset].text, pipelineImports(ctx))
-				if err != nil {
-					return nil, true, err
-				}
-				scope = next
-			}
-			idx += consumed
-			if idx+1 < len(clauses) && (pipelineClauseAggregates(ctx, clauses[idx+1]) || stream.forClause(ctx, &clauses[idx+1]) != nil) {
-				source = profileRuntimeClauseOutputSource(ctx, collector, unwound)
-				rows = nil
-				continue
-			}
-			rows, ok = materializePipelineSource(ctx, unwound)
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			if len(rows) > 1 && idx+1 < len(clauses) {
-				// The rows the UNWIND made are its own output, handed to the
-				// clauses that run once for all of them.
-				profileRuntimeClauseOutputRows(ctx, collector, len(rows))
-				state := &pipelineRowOutput{wrote: wrote}
-				if output != nil {
-					state = output
-					state.wrote = wrote
-				}
-				remaining, handled, err := e.runPipelineClauseRows(programCtx, rows, scope, clauses[idx+1:], originalClauses[idx+1:], state, nil)
-				if remaining != nil {
-					addQueryStats(remaining.Stats, result.Stats)
-				}
-				return remaining, handled, err
-			}
-		case pipelineClauseCall:
-			callCtx := e.withProcedureNodeDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:])
-			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
-				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
-					callCtx = context.WithValue(callCtx, fulltextResultLimitKey{}, limit)
-				}
-			}
-			var newRows []pipelineRow
-			var yielded []string
-			ok := true
-			var err error
-			if clause.optional {
-				newRows, err = pipelineApplyOptionally(rows, func(row []pipelineRow) ([]pipelineRow, []string, bool, error) {
-					rowsOut, names, handled, err := e.pipelineApplyProcedureCall(callCtx, row, clause.text, result.Stats)
-					yielded = names
-					return rowsOut, names, handled, err
-				}, &ok)
-			} else {
-				newRows, yielded, ok, err = e.pipelineApplyProcedureCall(callCtx, rows, clause.text, result.Stats)
-			}
-			if err != nil {
-				return nil, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			rows = newRows
-			if len(yielded) != 0 {
-				e.holdRowEntities(ctx, newRows, yielded...)
-			}
-			for _, name := range yielded {
-				scope[name] = struct{}{}
-			}
-			if name, err := extractProcedureName(ctx, clause.text); err == nil {
-				if procedure, found := globalProcedureRegistry.Get(name); found && procedure.Spec.writes() {
-					wrote = true
-				}
-			}
-		case pipelineClauseCallSubquery:
-			callMetadata := &pipelineCallMetadata{scope: scope, batch: callBatch}
-			var newRows []pipelineRow
-			var stats *QueryStats
-			ok := true
-			var err error
-			if clause.optional && len(rows) > 0 {
-				stats = &QueryStats{}
-				newRows, err = pipelineApplyOptionally(rows, func(row []pipelineRow) ([]pipelineRow, []string, bool, error) {
-					rowsOut, rowStats, handled, err := e.pipelineApplyCallSubqueryWithMetadata(ctx, row, clause, callMetadata)
-					addQueryStats(stats, rowStats)
-					return rowsOut, callMetadata.columns, handled, err
-				}, &ok)
-			} else {
-				newRows, stats, ok, err = e.pipelineApplyCallSubqueryWithMetadata(ctx, rows, clause, callMetadata)
-			}
-			addQueryStats(result.Stats, stats)
-			if err != nil {
-				return result, true, err
-			}
-			if !ok {
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-			rows = newRows
-			terminalCallColumns = append(terminalCallColumns[:0], callMetadata.columns...)
-			for _, name := range callMetadata.columns {
-				scope[name] = struct{}{}
-			}
-			// The CALL clause's effect is the statement-effect owner's answer for
-			// the clause that runs: a registered WRITE procedure in the body is a
-			// write even though the text carries no updating clause.
-			callInfo, infoErr := e.analyzer.Analyze(ctx, clause.text)
-			if infoErr != nil {
-				return result, true, infoErr
-			}
-			if callInfo.Writes() || callMetadata.batch != nil {
-				wrote = true
-			}
-		case pipelineClauseForeach:
-			stats, err := e.pipelineApplyForeach(ctx, rows, clause)
-			if err != nil {
-				return nil, true, err
-			}
-			addQueryStats(result.Stats, stats)
-			wrote = true
-		case pipelineClauseReturn:
-			if stream.forClause(ctx, &clauses[idx]) != nil {
-				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream.forClause(ctx, &clauses[idx]), rows, source, clauses, originalClauses, idx, scope, wrote)
-				if !handled || err != nil {
-					return nil, handled, err
-				}
-				result.Columns, result.Rows = columns, streamedRows
-				// pipelineStreamReturn records each row it successfully emits,
-				// including buffered rows; counting the buffer again doubles it.
-				return result, true, nil
-			}
-			if err := e.validatePipelineProjectionValues(ctx, rows, clause, "RETURN"); err != nil {
-				return nil, true, err
-			}
-			// The rows just validated are the clause's input when no
-			// stream feeds it.
-			rowsValidated := source == nil
-			if source == nil {
-				source = pipelineRowsSource(rows)
-			}
-			// Fused input operators can change clause indexes; each retained
-			// syntax node still names its own canonical projection.
-			original := clause
-			plan := returnProjectionPlanFor(ctx, original.text, original)
-			if plan == nil {
-				return nil, true, unresolvedStatementError()
-			}
-			if pageReturn && plan.valid && !plan.star && !plan.hasAggregate && !plan.distinct {
-				final, ok := e.pipelineApplyReturnPageSource(ctx, plan, source, lookupPage)
-				source = nil
-				if !ok {
-					if failure := getExpressionFailure(ctx); failure != nil && final != nil {
-						return final, true, failure
-					}
-					return pipelineDecline(ctx, wrote, clause.text)
-				}
-				result.Columns, result.Rows = final.Columns, final.Rows
-				profileRuntimeClauseOutputRows(ctx, collector, len(final.Rows))
-				return result, true, nil
-			}
-			final, ok := e.pipelineApplyReturnPlan(ctx, rows, plan, source, rowsValidated)
-			source = nil
-			if !ok {
-				if failure := getExpressionFailure(ctx); failure != nil && final != nil {
-
-					return final, true, failure
-				}
-				return pipelineDecline(ctx, wrote, clause.text)
-			}
-
-			result.Columns = final.Columns
-			result.Rows = final.Rows
-			profileRuntimeClauseOutputRows(ctx, collector, len(final.Rows))
-			// RETURN is always last.
-			return result, true, nil
-		}
-		if collector != nil && profileRuntimeClauseRunsRows(clause.kind) {
-			profileRuntimeClauseOutputRows(ctx, collector, len(rows))
-		}
-		_ = idx
-	}
-	if source != nil {
-		var completed bool
-		rows, completed = materializePipelineSource(ctx, source)
-		if !completed {
-			return pipelineDecline(ctx, wrote, "end of pipeline")
-		}
-	}
-	// A statement ending with a write has no columns and no rows, as in
-	// Neo4j (#676).
-	if output != nil {
-		output.rows = rows
-		output.scope = scope
-		output.own = own
-		output.wrote = wrote
-	}
-	if output == nil && len(clauses) > 0 && clauses[len(clauses)-1].kind == pipelineClauseCallSubquery {
-		// A terminal CALL contributes its columns only when its body returns.
-		body, retained := callBodyFromSyntax(clauses[len(clauses)-1])
-		if retained && queryBodyReturns(body) {
-			result = callPipelineResultFromRows(rows, nil, result.Stats, terminalCallColumns)
-		}
-	}
-	return result, true, nil
 }
 
 // pipelineItemUnevaluable records that a RETURN, WITH or UNWIND item can't
@@ -1689,34 +810,32 @@ func normalizePipelineWhitespace(query string) string {
 
 // ---- clause appliers ----
 
-func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, error) {
-	body := pipelineClauseBody(clause, "OPTIONAL MATCH")
-	if pattern, repeatable := stripRepeatableElements(ctx, body); repeatable {
-		ctx, body = withRepeatableElements(ctx), pattern
-		clause = "OPTIONAL MATCH " + body
+func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string, needed rowBound) ([]pipelineRow, error) {
+	if needed.none() {
+		return []pipelineRow{}, nil
 	}
-	if shortest, ok, err := e.parseShortestPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, err
+	shape := optionalMatchShapeFor(ctx, clause)
+	if shape.repeatable {
+		ctx = withRepeatableElements(ctx)
+	}
+	if shape.shortest {
+		if shortest, ok, err := e.parseShortestPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
 		}
-		return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
 	}
-	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
+	if shape.edgeEndpoints {
+		return e.endpointMatch(ctx, rows, shape.body, true, needed)
+	}
+	if err := validateBoundNodeVariables(rows, shape.variables); err != nil {
 		return nil, err
 	}
-	optionalClause := splitOptionalMatchClauses(ctx, body)
+	optionalClause := optionalMatchClausesFor(ctx, shape.body)
 	if len(optionalClause) != 1 {
 		return nil, localizedError(localization.CypherCoreOptionalMatchRequired(), nil)
 	}
-	nodeVariables := make(map[string]struct{})
-	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, clause)) {
-		nodeVariables[variable] = struct{}{}
-	}
-	relationshipVariables := make(map[string]struct{})
-	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, clause)) {
-		relationshipVariables[variable] = struct{}{}
-	}
-
 	// Convert every row, then left-outer-join the clause in one call: each
 	// output row starts from a full copy of its input row, in input order.
 	traversalRows := make([]traversalOptRow, 0, len(rows))
@@ -1733,11 +852,11 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 				traversalRow.rels[name] = entity
 			default:
 				if value == nil {
-					if _, isNodeBinding := nodeVariables[name]; isNodeBinding {
+					if _, isNodeBinding := shape.nodes[name]; isNodeBinding {
 						traversalRow.nodes[name] = nil
 						continue
 					}
-					if _, isRelationshipBinding := relationshipVariables[name]; isRelationshipBinding {
+					if _, isRelationshipBinding := shape.relationships[name]; isRelationshipBinding {
 						traversalRow.rels[name] = nil
 						continue
 					}
@@ -1751,7 +870,7 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 		traversalRows = append(traversalRows, traversalRow)
 	}
 
-	expanded, err := e.applyTraversalOptionalClause(ctx, traversalRows, optionalClause[0])
+	expanded, err := e.applyGeneralOptionalClause(ctx, traversalRows, optionalClause[0], needed)
 	if err != nil {
 		return nil, err
 	}
@@ -1785,59 +904,59 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 // MATCH in the middle of a pipeline binds zero rows, it does NOT fail — it
 // just zeros out the pipeline (matches Neo4j semantics for chained MATCH).
 func (e *StorageExecutor) pipelineApplyMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool, error) {
-	return e.pipelineApplyMatchWithHint(ctx, rows, clause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+	return e.pipelineApplyMatchWithHint(ctx, rows, clause, pipelineMatchPhysicalHint{})
 }
 
 func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
-	body := pipelineClauseBody(clause, "MATCH")
-	if stripped, repeatable := stripRepeatableElements(ctx, body); repeatable {
-		ctx, body, clause = withRepeatableElements(ctx), stripped, "MATCH "+stripped
+	return e.pipelineApplyMatchShape(ctx, rows, matchClauseShapeFor(ctx, clause), hint)
+}
+
+func (e *StorageExecutor) pipelineApplyMatchShape(ctx context.Context, rows []pipelineRow, shape *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+	if hint.needed.none() {
+		return []pipelineRow{}, true, nil
 	}
-	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
+	if shape.repeatable {
+		ctx = withRepeatableElements(ctx)
+	}
+	if err := validateBoundNodeVariables(rows, shape.variables); err != nil {
 		return nil, true, err
 	}
-	if shortest, ok, err := e.parseShortestPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, true, err
-		}
-		expanded, err := e.pipelineApplyShortestPathMatch(ctx, rows, shortest, false)
-		return expanded, true, err
-	}
-	if quantified, ok, err := parseQuantifiedPathMatch(ctx, body); ok || err != nil {
-		if err != nil {
-			return nil, true, err
-		}
-		expanded, err := e.pipelineApplyQuantifiedPathMatch(ctx, rows, quantified)
-		return expanded, true, err
-	}
-	patternEnd := len(body)
-	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
-		patternEnd = where
-	}
-	parts := splitTopLevelComma(body[:patternEnd])
-	if len(parts) > 1 && extractPathAssignmentVariable(parts[len(parts)-1]) != "" {
-		nodePrefix := true
-		for _, part := range parts[:len(parts)-1] {
-			if !strings.HasPrefix(strings.TrimSpace(part), "(") || containsRelationshipPattern(part) {
-				nodePrefix = false
-				break
+	if shape.shortest {
+		if shortest, ok, err := e.parseShortestPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, true, err
 			}
-		}
-		if nodePrefix {
-			for index, part := range parts {
-				if index == len(parts)-1 {
-					part += " " + body[patternEnd:]
-				}
-				expanded, handled, err := e.pipelineApplyMatch(ctx, rows, "MATCH "+part)
-				if !handled || err != nil {
-					return expanded, handled, err
-				}
-				rows = expanded
-			}
-			return rows, true, nil
+			expanded, err := e.pipelineApplyShortestPathMatch(ctx, rows, shortest, false)
+			return expanded, true, err
 		}
 	}
-	if product, supported, err := e.pipelineNodeProductSource(ctx, rows, clause); supported || err != nil {
+	if shape.edgeEndpoints {
+		matched, err := e.endpointMatch(ctx, rows, shape.body, false, hint.needed)
+		return matched, true, err
+	}
+	if shape.quantified {
+		if quantified, ok, err := parseQuantifiedPathMatch(ctx, shape.body); ok || err != nil {
+			if err != nil {
+				return nil, true, err
+			}
+			expanded, err := e.pipelineApplyQuantifiedPathMatch(ctx, rows, quantified)
+			return expanded, true, err
+		}
+	}
+	if shape.prefixedPath {
+		for index, part := range shape.parts {
+			if index == len(shape.parts)-1 && shape.where != "" {
+				part += " WHERE " + shape.where
+			}
+			expanded, handled, err := e.pipelineApplyMatch(ctx, rows, "MATCH "+part)
+			if !handled || err != nil {
+				return expanded, handled, err
+			}
+			rows = expanded
+		}
+		return rows, true, nil
+	}
+	if product, supported, err := e.pipelineNodeProductSource(ctx, rows, shape); supported || err != nil {
 		if err != nil {
 			return nil, true, err
 		}
@@ -1847,24 +966,19 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 		}
 		return expanded, true, nil
 	}
-	if len(parts) > 1 || len(parts) == 1 && strings.HasPrefix(strings.TrimSpace(parts[0]), "(") &&
-		!containsRelationshipPattern(parts[0]) && nodePatternStructure(parts[0]).variable == "" {
-		where := ""
-		if patternEnd < len(body) {
-			where = strings.TrimSpace(body[patternEnd+len("WHERE"):])
-		}
-		return e.pipelineApplyMatchProduct(ctx, rows, parts, where)
+	if len(shape.parts) > 1 || shape.anonymousNode {
+		return e.pipelineApplyMatchProduct(ctx, rows, shape)
 	}
-	if expanded, ok, err := e.pipelineApplyBoundRelationshipListMatch(ctx, rows, clause); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyBoundRelationshipListMatch(ctx, rows, shape); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok, err := e.pipelineApplyInitialTraversalMatch(ctx, rows, clause, hint); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyInitialTraversalMatch(ctx, rows, shape, hint); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok, err := e.pipelineApplyInitialNodeMatch(ctx, rows, clause, hint); ok || err != nil {
+	if expanded, ok, err := e.pipelineApplyInitialNodeMatch(ctx, rows, shape, hint); ok || err != nil {
 		return expanded, ok, err
 	}
-	if expanded, ok := e.pipelineApplyChainedMatch(ctx, rows, clause); ok {
+	if expanded, ok := e.pipelineApplyChainedMatch(ctx, rows, shape); ok {
 		return expanded, true, nil
 	}
 
@@ -1884,36 +998,47 @@ func pipelineBindingValuesEqual(left, right interface{}) bool {
 	}
 }
 
-func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
 	if len(rows) == 0 {
 		return rows, true, nil
 	}
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
-	if !e.isSingleNodePattern(pattern) {
+	if !shape.singleNode || shape.node.variable == "" {
 		return nil, false, nil
 	}
-	pathVariable := extractPathAssignmentVariable(pattern)
-	if pathVariable != "" {
-		// p = (n:L): the node pattern is what follows the assignment. Parsed
-		// with the assignment, its variable was "p = (n" and it matched no
-		// node.
-		_, pattern, _ = splitPathAssignment(pattern)
-	}
-	basePattern := nodePatternStructure(pattern)
-	if basePattern.variable == "" {
-		return nil, false, nil
-	}
+	pattern, whereClause, pathVariable := shape.nodePattern, shape.condition, shape.pathVariable
 	type initialCandidates struct {
 		nodes        []*storage.Node
 		whereApplied bool
 	}
 	candidateCache := make(map[string]initialCandidates)
-	template := e.pipelineNodeMatchTemplateFor(ctx, clause)
+	template := e.pipelineNodeMatchTemplateFor(ctx, shape.clause)
+	verdict := newMatchVerdict(ctx, whereClause, pathVariable)
+	// The path can expose the node through nodes(path), beyond demand on the
+	// node variable. Keep its complete image when the path is read as a value;
+	// unrelated named paths retain projected scans. A WHERE that reads the path
+	// is tested where the path is bound; the candidates are collected without it, so
+	// no limit can count them.
+	rowHint, candidateWhere := hint, whereClause
+	if pathVariable != "" {
+		_, pathDemandComplete := pipelineTailDemand(ctx, pathVariable, hint.readTail, nil)
+		if verdict.path {
+			candidateWhere = ""
+			rowHint.needed, rowHint.orderRows = rowBound{}, rowBound{}
+		}
+		if !pathDemandComplete || verdict.path {
+			rowHint.readTail = nil
+		}
+	}
+	// The predicate is prepared once for the clause's rows and candidates.
+	predicateParams := getParamsFromContext(ctx)
+	var predicatePlan *rowPredicatePlan
+	var membership compiledRowMemberships
+	if whereClause != "" {
+		if planned := planRowPredicate(whereClause); planned != nil && planned.complete {
+			predicatePlan = planned
+			membership.prepareStable(ctx, &planned.root, compiledRowScope{parameters: predicateParams})
+		}
+	}
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		materializedWhere := whereClause
@@ -1923,19 +1048,13 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		if parseErr != nil {
 			return nil, true, parseErr
 		}
-		var cacheKey string
-		if templated {
-			if propsKey, keyed := pipelinePropertiesKey(nodePattern.properties); keyed {
-				cacheKey = "\x03" + propsKey + "\x00" + materializedWhere
-			}
-		} else {
+		if !templated {
 			rowCtx := withValueBindings(ctx, row)
 			materializedPattern := pattern
 			nodePattern, parseErr = e.parseNodePattern(rowCtx, materializedPattern)
 			if parseErr != nil {
 				return nil, true, parseErr
 			}
-			cacheKey = ""
 		}
 		if bound, exists := row[nodePattern.variable]; exists {
 			node, isNode := bound.(*storage.Node)
@@ -1949,38 +1068,29 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			}
 			continue
 		}
-		candidateHint := hint
-		if pathVariable != "" {
-			// The path can expose the node through nodes(path), beyond demand
-			// on the node variable. Keep its complete image when the path is
-			// read as a value; unrelated named paths retain projected scans.
-			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
-			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
-				candidateHint.readTail = nil
-			}
+		// Only a later row can ask for the same candidates again, and only while
+		// nothing but the pattern's properties tells the rows apart.
+		candidateHint, reusable := rowHint, templated && len(rows) > 1 && !verdict.path
+		if verdict.ofRow(row, nodePattern.variable) {
+			reusable = false
+			candidateHint.needed = rowBound{}
 		}
-		for name := range row {
-			if name != nodePattern.variable && referencesVariable(whereClause, name) {
-				cacheKey = ""
-				candidateHint.earlyLimit = -1
-				break
+		cacheKey := ""
+		if reusable {
+			if propsKey, keyed := pipelinePropertiesKey(nodePattern.properties); keyed {
+				cacheKey = "\x03" + propsKey
 			}
-		}
-		// A WHERE that reads the path is tested below, where the path is
-		// bound; the candidates are collected without it.
-		candidateWhere := materializedWhere
-		if pathVariable != "" && referencesVariable(whereClause, pathVariable) {
-			candidateWhere = ""
-			cacheKey = ""
 		}
 		candidates, cached := candidateCache[cacheKey]
 		if cacheKey == "" || !cached {
 			var err error
+			candidateHint.single = true
 			candidates.nodes, candidates.whereApplied, err = e.collectPipelineInitialNodeCandidates(withValueBindings(ctx, row), nodePattern, candidateWhere, candidateHint)
 			if err != nil {
 				return nil, true, err
 			}
-			if cacheKey != "" {
+			// Candidates that have passed a drawn condition are this row's alone.
+			if cacheKey != "" && !(candidates.whereApplied && verdict.drawn) {
 				candidateCache[cacheKey] = candidates
 			}
 		}
@@ -1988,18 +1098,8 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			materializedWhere = ""
 		}
 		// The predicate is tested on one row reused for every candidate; a
-		// row is built only for a candidate that passes. A predicate with a
-		// complete plan is planned once for the row's candidates.
+		// row is built only for a candidate that passes.
 		var probe pipelineRow
-		var plan *rowPredicatePlan
-		var membership compiledRowMemberships
-		predicateParams := getParamsFromContext(ctx)
-		if materializedWhere != "" {
-			if planned := planRowPredicate(materializedWhere); planned != nil && planned.complete {
-				plan = planned
-				membership.prepareStable(ctx, &plan.root, compiledRowScope{parameters: predicateParams})
-			}
-		}
 		for _, node := range candidates.nodes {
 			// An index seek or scan only discovers candidates: the pattern
 			// decides which of them a row may carry, so nodes hidden by query
@@ -2022,8 +1122,8 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 				if pathVariable != "" {
 					probe[pathVariable] = path
 				}
-				if plan != nil {
-					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
+				if predicatePlan != nil {
+					if !e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
 						continue
 					}
 				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
@@ -2102,10 +1202,7 @@ func replaceQualifiedReferenceOutsideQuotesUnless(input, reference, replacement 
 // <variable>.<property> IN <parameter or literal list>, the form the IN-list
 // plan answers completely.
 func (e *StorageExecutor) whereIsSimpleIndexedIn(ctx context.Context, variable, whereClause string, params map[string]interface{}) bool {
-	if _, _, ok := e.parseSimpleIndexedInParam(ctx, variable, whereClause, params); ok {
-		return true
-	}
-	_, _, ok := e.parseSimpleIndexedInLiteral(ctx, variable, whereClause)
+	_, ok := e.inSeekValues(ctx, nodeSeekPlanFor(ctx, whereClause, variable).wholeIn(ctx), params)
 	return ok
 }
 
@@ -2152,11 +1249,13 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 		return nodes, whereApplied, err
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
+	nodes, err = e.collectWindowNodes(ctx, hint.window, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
-	return nodes, false, err
+	// Under a limit the scan has tested the whole WHERE. Its verdict is final: a
+	// second test could refuse a node that was counted (rand(), timestamp()).
+	return nodes, hint.needed.known, err
 }
 
 // visitPipelineInitialNodeCandidates is collectPipelineInitialNodeCandidates
@@ -2175,7 +1274,7 @@ func (e *StorageExecutor) visitPipelineInitialNodeCandidates(ctx context.Context
 		return visitNodeList(nodes, visit)
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, "", hint)
-	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, nil, visit, keysOnly)
+	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, visit, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
@@ -2206,7 +1305,7 @@ func (e *StorageExecutor) prefetchedPipelineCandidates(ctx context.Context, node
 // pipelineLabelScanArguments are the filters and projection of the label
 // (or label-less) scan that seeds a MATCH no index narrows.
 func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string, keysOnly bool) {
-	if hint.earlyLimit > 0 {
+	if hint.needed.known {
 		streamingWhere = whereClause
 	}
 	properties = nodePattern.properties
@@ -2219,7 +1318,7 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 	projection, projected, keysOnly := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
-	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && hint.limit <= 0 {
+	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && !hint.orderRows.known {
 		properties = e.requiredLabelEquality(ctx, nodePattern.variable, whereClause)
 	}
 	return properties, streamingWhere, projection, keysOnly
@@ -2229,15 +1328,15 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 // each row. It is the pipeline adapter around the shared traversal operator:
 // node and relationship identity conflicts are rejected during the join, and
 // WHERE is evaluated once against the complete joined row.
-func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool) {
-	if len(rows) == 0 || extractPathAssignmentVariable(clause) != "" {
+func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) ([]pipelineRow, bool) {
+	if len(rows) == 0 {
 		return nil, false
 	}
 	patternBindings := make(map[string]struct{})
-	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, clause)) {
+	for _, variable := range extractNodeVariables(matchPatternStructure(ctx, shape.body)) {
 		patternBindings[variable] = struct{}{}
 	}
-	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, clause)) {
+	for _, variable := range extractRelationshipVariables(matchPatternStructure(ctx, shape.body)) {
 		patternBindings[variable] = struct{}{}
 	}
 	hasGraphBinding := false
@@ -2256,18 +1355,13 @@ func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []
 		return nil, false
 	}
 
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
 	// executeChainedMatch runs one pattern part. A MATCH of several parts
 	// ((a)-->(x), (b)-->(x)) needs its relationships distinct across the
 	// parts, which the MATCH executor below enforces.
-	if len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) {
+	if len(shape.parts) != 1 || !shape.relationship {
 		return nil, false
 	}
+	pattern, whereClause := shape.pattern, shape.condition
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		nodes := make(binding)
@@ -2306,25 +1400,13 @@ func (e *StorageExecutor) pipelineApplyChainedMatch(ctx context.Context, rows []
 	return out, true
 }
 
-func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, bool, error) {
-	pattern := pipelineClauseBody(clause, "MATCH")
-	whereClause := ""
-	if whereIndex := topLevelKeywordIndex(ctx, pattern, "WHERE"); whereIndex >= 0 {
-		whereClause = normalizePipelineWhitespace(pattern[whereIndex+len("WHERE"):])
-		pattern = strings.TrimSpace(pattern[:whereIndex])
-	}
-	open, close := readRelationshipBracket(pattern, 0, requireClosedRelationship)
-	if open < 0 || close < 0 {
+func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) ([]pipelineRow, bool, error) {
+	if shape.relationshipList == "" {
 		return nil, false, nil
 	}
-	// Admission needs the variable and length, not a type list or normalized
-	// traversal. The execution reader checks the complete accepted pattern.
-	declaration := relationshipDeclarationHead(pattern[open+1 : close])
-	if !declaration.hasLength || declaration.variable == "" {
-		return nil, false, nil
-	}
+	pattern, whereClause := shape.pattern, shape.condition
 	for _, row := range rows {
-		if _, exists := row[declaration.variable]; !exists {
+		if _, exists := row[shape.relationshipList]; !exists {
 			return nil, false, nil
 		}
 	}
@@ -2336,7 +1418,7 @@ func (e *StorageExecutor) pipelineApplyBoundRelationshipListMatch(ctx context.Co
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 
-		relationships, ok := pipelineRelationshipList(row[declaration.variable])
+		relationships, ok := pipelineRelationshipList(row[shape.relationshipList])
 		if !ok || len(relationships) == 0 || !repeatableElements(ctx) && relationshipListReusesEdge(relationships) {
 			continue
 		}

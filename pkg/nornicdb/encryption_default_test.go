@@ -466,6 +466,7 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
 	rootDir := t.TempDir()
+	fixtureowner.KeepSnapshotsDue(t, rootDir)
 	db, err := Open(rootDir, cfg)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
@@ -735,6 +736,7 @@ func TestIsolatedSnapshotSuiteNonceFormats(t *testing.T) {
 	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
 	root := t.TempDir()
+	fixtureowner.KeepSnapshotsDue(t, root)
 	db, err := Open(root, cfg)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()

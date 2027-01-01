@@ -23,5 +23,5 @@ func embeddingMetaOf(ctx context.Context, engine Engine, id NodeID) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	return node.EmbedMeta, nil
+	return EmbedMetaWithoutVectors(node), nil
 }

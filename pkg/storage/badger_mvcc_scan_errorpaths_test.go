@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,7 +19,7 @@ func TestBadgerEngine_RebuildMVCCHeads_ContextCancelledAndClosedEngine(t *testin
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = rebuildMVCCHeadsFromVersionsOf[NodeID, nodeMVCCRebuildKind](engine, cancelled)
+	err = engine.RebuildMVCCHeads(cancelled)
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
 

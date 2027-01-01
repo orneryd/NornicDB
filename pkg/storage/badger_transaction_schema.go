@@ -3,7 +3,9 @@ package storage
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 )
 
 // SchemaPurpose identifies the edits made through an isolated transaction schema.
@@ -50,17 +52,7 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 	if err := snapshot.ReplaceFromDefinition(context.Background(), tx.knowledgeSchemaDefinition); err != nil {
 		return err
 	}
-	for key, constraint := range snapshot.uniqueConstraints {
-		if staged := view.uniqueConstraints[key]; staged != nil && staged.Name == constraint.Name {
-			staged.mu.RLock()
-			constraint.values = make(map[interface{}]NodeID, len(staged.values))
-			for value, nodeID := range staged.values {
-				constraint.values[value] = nodeID
-			}
-			constraint.valuesCacheComplete = staged.valuesCacheComplete
-			staged.mu.RUnlock()
-		}
-	}
+	snapshot.keepFulltextDeclarations(view.fulltextIndexes)
 	for name, index := range snapshot.compositeIndexes {
 		if staged := view.compositeIndexes[name]; staged != nil && reflect.DeepEqual(index.Properties, staged.Properties) {
 			staged.mu.RLock()
@@ -68,6 +60,8 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 			index.keysDirty = true
 			index.orderedRevision++
 			index.unfilled.Store(staged.unfilled.Load())
+			index.uniqueValuesComplete.Store(staged.uniqueValuesComplete.Load())
+			index.incompleteValues = maps.Clone(staged.incompleteValues)
 			index.filledAt.Store(staged.filledAt.Load())
 			index.fullIndex = cloneSchemaIndexValues(staged.fullIndex)
 			index.prefixIndex = cloneSchemaIndexValues(staged.prefixIndex)
@@ -97,6 +91,18 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 	snapshot.temporalIndexIncompleteKeys = cloneTemporalIndexMarkSet(view.temporalIndexIncompleteKeys)
 	tx.schemaRuntime = snapshot
 	return nil
+}
+
+// keepFulltextDeclarations gives each full-text index of sm, which was built from a
+// definition, the identity of the declaration in prior that it is (GetFulltextIndex).
+// REQUIRES: the caller holds sm.mu or exclusively owns sm, and may read prior.
+func (sm *SchemaManager) keepFulltextDeclarations(prior map[string]*FulltextIndex) {
+	for name, index := range sm.fulltextIndexes {
+		if declared := prior[name]; declared != nil && slices.Equal(declared.Labels, index.Labels) &&
+			slices.Equal(declared.RelationshipTypes, index.RelationshipTypes) && slices.Equal(declared.Properties, index.Properties) {
+			sm.fulltextIndexes[name] = declared
+		}
+	}
 }
 
 // cloneTemporalIndexMarkSet copies one set of runtime temporal-index
@@ -137,16 +143,31 @@ func (sm *SchemaManager) installSchemaLocked(snapshot *SchemaManager, installati
 	// installing it, just as they do for a definition replacement.
 	sm.tokenSnapshot.Store(nil)
 	defer sm.publishTokenSnapshotLocked(nil, nil)
+	defer sm.schemaChangedLocked()
+	if installation == acceptedDefinitionInstallation {
+		// A transaction has already told which declarations are its own.
+		snapshot.keepFulltextDeclarations(sm.fulltextIndexes)
+	}
 	if installation == transactionSchemaInstallation {
-		for key, constraint := range snapshot.uniqueConstraints {
-			if existing := sm.uniqueConstraints[key]; existing != nil && existing.Name == constraint.Name {
-				snapshot.uniqueConstraints[key] = existing
-			}
-		}
 		for name, index := range snapshot.compositeIndexes {
-			if existing := sm.compositeIndexes[name]; existing != nil && existing.Label == index.Label && reflect.DeepEqual(existing.Properties, index.Properties) {
+			if existing := sm.compositeIndexes[name]; existing != nil && existing.Label == index.Label && reflect.DeepEqual(existing.Properties, index.Properties) && existing.OwningConstraint == index.OwningConstraint {
 				snapshot.compositeIndexes[name] = existing
 			}
+		}
+		for key, constraint := range snapshot.uniqueConstraints {
+			bound := snapshot.compositeIndexes[constraint.index.Name]
+			existing := sm.uniqueConstraints[key]
+			if existing != nil && existing.Name == constraint.Name {
+				if existing.index == bound {
+					snapshot.uniqueConstraints[key] = existing
+					continue
+				}
+				if existing.index.OwningConstraint == "" && bound.OwningConstraint == constraint.Name &&
+					snapshot.compositeIndexes[existing.index.Name] != existing.index && bound.unfilled.Load() {
+					moveUniqueIndexPopulation(existing.index, bound)
+				}
+			}
+			constraint.index = bound
 		}
 		for name, index := range snapshot.rangeIndexes {
 			if existing := sm.rangeIndexes[name]; existing != nil && sameRangeIndexDefinition(index, existing) {

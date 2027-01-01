@@ -60,11 +60,11 @@ import (
 // the node / relationship) is written, and a null value removes the key.
 // Row bindings from UNWIND / WITH are visible in the value scope.
 // Non-map values are an error (setSourceMap).
-func (e *StorageExecutor) applySetMapMergeToNode(ctx context.Context, node *storage.Node, varName string, rightExpr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, writes *setWrites) error {
+func (e *StorageExecutor) applySetMapMergeToNode(ctx context.Context, node *storage.Node, varName string, rightExpr expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge, writes *setWrites) error {
 	if node == nil {
 		return nil
 	}
-	if err := requireSetParameter(ctx, rightExpr); err != nil {
+	if err := requireSetParameter(ctx, rightExpr.text); err != nil {
 		return err
 	}
 	props, err := e.setSourceMap(ctx, rightExpr, "+=", nodes, rels)
@@ -216,6 +216,19 @@ func splitSetAssignments(setClause string) []string {
 	return splitTopLevelCommaKeepEmpty(setClause)
 }
 
+// appendSetAssignments reads the assignments of one SET clause, list, and appends
+// them. What they evaluate keeps where it starts in the clause that list is a part of.
+func appendSetAssignments(assignments []setAssignment, list expressionFragment) []setAssignment {
+	parts, first := newTopLevelCommaIterator(list.text, true), true
+	for part, ok := parts.next(); ok; part, ok = parts.next() {
+		part.start = list.startOf(part.start)
+		assignment := readSetAssignment(part)
+		assignment.first, first = first, false
+		assignments = append(assignments, assignment)
+	}
+	return assignments
+}
+
 // hasConcatOperator checks if the expression has a + operator outside of quotes.
 // This prevents infinite recursion when property values contain " + " in text.
 //
@@ -358,46 +371,28 @@ func (e *StorageExecutor) persistSetEntities(ctx context.Context, store storage.
 }
 
 // setRun is a stretch of a SET clause: its consecutive assignments that
-// name one variable (text). The per-entity appliers apply a stretch with
-// Neo4j's runs inside it (setPropertyRun); stretches apply in order.
+// name one variable. The per-entity appliers apply a stretch with
+// Neo4j's runs inside it (setPropertyRun); stretches apply in order. What an
+// assignment evaluates keeps where it starts in the clause: a reading of the
+// clause is shared by every clause with that text, and each has its own place in
+// the statement.
 type setRun struct {
-	variable string
-	text     string
+	variable    string
+	assignments []setAssignment
 }
 
-// appendSetClauseRuns appends the stretches of a SET body to runs (a
-// caller's buffer), in order. Neo4j applies a SET clause's items in order, a
-// run of property assignments to one variable at once (setPropertyRun):
-// SET n.a = 1, m.b = n.a reads the new n.a, while SET n.a = 1, n.b = n.a
-// reads the old one (#907). A chained SET clause (SET a SET b) starts new
-// stretches. A stretch's text is a slice of the body. assignments, when not nil, are body's assignments already split
-// (splitSetAssignments): they are used when body is one SET clause.
-func appendSetClauseRuns(ctx context.Context, runs []setRun, body string, assignments []string) []setRun {
-	for segment, next, ok := nextChainedSetClause(ctx, body, 0); ok; segment, next, ok = nextChainedSetClause(ctx, body, next) {
-		open := false
-		start, searchFrom := 0, 0
-		items := assignments
-		if items == nil || next < len(body) || segment != strings.TrimSpace(body) {
-			items = splitSetAssignments(segment)
+// setClauseRuns are the stretches of the SET clauses that assignments are of, in order.
+// Neo4j applies a SET clause's items in order, a run of property assignments to
+// one variable at once (setPropertyRun): SET n.a = 1, m.b = n.a reads the new
+// n.a, while SET n.a = 1, n.b = n.a reads the old one (#907). A chained SET
+// clause (SET a SET b) starts new stretches.
+func setClauseRuns(assignments []setAssignment) []setRun {
+	var runs []setRun
+	for start, end := 0, 0; start < len(assignments); start = end {
+		target := assignments[start].target
+		for end = start + 1; end < len(assignments) && assignments[end].target == target && !assignments[end].first; end++ {
 		}
-		for _, assignment := range items {
-			assignment = strings.TrimSpace(assignment)
-			if assignment == "" {
-				continue
-			}
-			at := searchFrom
-			if found := strings.Index(segment[searchFrom:], assignment); found >= 0 {
-				at = searchFrom + found
-			}
-			searchFrom = at + len(assignment)
-			target, _, _, _ := splitSetAssignment(assignment)
-			if open && runs[len(runs)-1].variable == target {
-				runs[len(runs)-1].text = segment[start:searchFrom]
-				continue
-			}
-			runs = append(runs, setRun{variable: target, text: assignment})
-			start, open = at, true
-		}
+		runs = append(runs, setRun{variable: target, assignments: assignments[start:end:end]})
 	}
 	return runs
 }
@@ -416,7 +411,7 @@ type setEntityState struct {
 	propertyWrites storage.PropertyWriteIntent
 }
 
-// applySetRuns applies a SET clause's runs (appendSetClauseRuns) in order to the
+// applySetRuns applies a SET clause's runs (setClauseRuns) in order to the
 // nodes and relationships they name, and returns the entities written,
 // first written first, appended to states (a caller's buffer). A run on a variable bound to null does nothing; a
 // run on a variable that names no entity reports ok false. On an error,
@@ -479,9 +474,9 @@ func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes
 		var written int
 		var err error
 		if node != nil {
-			written, err = e.applySetToNodeWithContext(ctx, node, run.variable, run.text, nodes, rels, observed)
+			written, err = e.applySetToNodeWithContext(ctx, node, run.variable, run.assignments, nodes, rels, observed)
 		} else {
-			written, err = e.applySetToRelationshipWithContext(ctx, relationship, run.variable, run.text, nodes, rels, observed)
+			written, err = e.applySetToRelationshipWithContext(ctx, relationship, run.variable, run.assignments, nodes, rels, observed)
 		}
 		states[target].written += written
 		if err != nil {

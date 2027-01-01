@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )

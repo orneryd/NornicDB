@@ -1823,7 +1823,7 @@ func TestParseRemoveProperties(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			items, err := parseRemoveItems(tt.input)
+			items, err := parseRemoveItems(expressionPart(tt.input))
 			if err != nil {
 				t.Fatal(err)
 			}

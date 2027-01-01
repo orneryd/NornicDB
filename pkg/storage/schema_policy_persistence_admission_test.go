@@ -345,9 +345,9 @@ func TestPolicyRejectedMutationKeepsDerivedSchemaState(t *testing.T) {
 	schema.ApplyUniqueValue(context.Background(), "Doc", "id", "kept", "policy:1", ValidatedUniqueClaim)
 	unique := schema.uniqueConstraints[nodePropertyKey{label: "Doc", property: "id"}]
 	require.NotNil(t, unique)
-	unique.mu.Lock()
-	unique.valuesCacheComplete = true
-	unique.mu.Unlock()
+	unique.index.mu.Lock()
+	unique.index.uniqueValuesComplete.Store(true)
+	unique.index.mu.Unlock()
 	schema.MarkPropertyIndexesFilled()
 	require.NoError(t, schema.PropertyIndexInsert("Doc", "name", "policy:1", "kept"))
 	index, ok := checkedIndexRange[*PropertyIndex](t)(schema.GetPropertyIndex(t.Context(), "Doc", "name"))
@@ -369,11 +369,11 @@ func TestPolicyRejectedMutationKeepsDerivedSchemaState(t *testing.T) {
 
 	require.Same(t, unique, schema.uniqueConstraints[nodePropertyKey{label: "Doc", property: "id"}],
 		"a rejected change must keep the unique constraint and its value cache")
-	unique.mu.RLock()
-	value, kept := unique.values["kept"]
-	complete := unique.valuesCacheComplete
-	unique.mu.RUnlock()
-	require.Equal(t, NodeID("policy:1"), value)
+	unique.index.mu.RLock()
+	value, kept := unique.index.values["kept"]
+	complete := unique.index.uniqueValuesComplete.Load()
+	unique.index.mu.RUnlock()
+	require.Equal(t, []NodeID{"policy:1"}, value)
 	require.True(t, kept)
 	require.True(t, complete)
 
@@ -495,9 +495,9 @@ func newConstraintRuntimeCacheFixture(t *testing.T) *constraintRuntimeCacheFixtu
 	schema.ApplyUniqueValue(context.Background(), "Doc", "id", "kept", "constraint:1", ValidatedUniqueClaim)
 	unique := schema.uniqueConstraints[nodePropertyKey{label: "Doc", property: "id"}]
 	require.NotNil(t, unique)
-	unique.mu.Lock()
-	unique.valuesCacheComplete = true
-	unique.mu.Unlock()
+	unique.index.mu.Lock()
+	unique.index.uniqueValuesComplete.Store(true)
+	unique.index.mu.Unlock()
 	schema.MarkPropertyIndexesFilled()
 	require.NoError(t, schema.PropertyIndexInsert("Doc", "id", "constraint:1", "kept"))
 	index, ok := checkedIndexRange[*PropertyIndex](t)(schema.GetPropertyIndex(t.Context(), "Doc", "id"))

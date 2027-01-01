@@ -149,10 +149,8 @@ func (p *savedPopulation) install(batch []*storage.Node) error {
 		id := string(node.ID)
 		delete(p.unmet, id)
 		if s.nodeIndexedAsStoredLocked(node) {
-			if _, labeled := s.nodeLabels[id]; !labeled {
-				s.keepFilterValuesLocked(id, node) // they are saved with vectors only
-			}
-			s.rememberChunkSpansLocked(id, node)
+			s.keepHitValuesLocked(id, node) // they are saved with vectors only
+			s.leftOut.forgetLocked(id)
 			p.kept++
 		} else {
 			if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
@@ -161,7 +159,7 @@ func (p *savedPopulation) install(batch []*storage.Node) error {
 			p.again++
 			p.weighGraphLocked()
 		}
-		p.widthHolds = p.widthHolds || len(s.nodeNamedVector[id])+len(s.nodePropVector[id])+len(s.nodeChunkVectors[id]) > 0
+		p.widthHolds = p.widthHolds || s.holdsNodeVectorsLocked(id)
 	}
 	return nil
 }
@@ -296,11 +294,25 @@ func (s *Service) nodeIndexedAsStoredLocked(node *storage.Node) bool {
 	if indexed && (!slices.Equal(savedLabels, labels) || savedTyped != typed || savedType != nodeType) {
 		return false
 	}
-	if !s.nodeVectorStateUnchangedLocked(node) {
+	if s.vectorEnabled.Load() && !s.nodeVectorStateUnchangedLocked(node) {
 		return false
 	}
-	text, found, unchanged := s.nodeTextStateLocked(node)
-	return unchanged || !found && text.size() == 0
+	if !s.bm25Enabled.Load() {
+		return true
+	}
+	text, found := s.nodeTextStateLocked(node)
+	if found || text.size == 0 {
+		return text.unchanged || !found
+	}
+	// BM25 only stores a document if the analyzer emitted a token. A
+	// punctuation-only value still has bytes, but its absence is exact.
+	text.prepare(s, id)
+	for _, part := range text.parts {
+		if len(part.words) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // loadSavedGraph reads the saved graph and completes it for the loaded vectors.

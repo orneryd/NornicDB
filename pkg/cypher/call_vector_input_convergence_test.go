@@ -186,25 +186,25 @@ func TestVectorQueryInputArgumentDiagnostics(t *testing.T) {
 		{
 			name:  "integer literal",
 			value: "123",
-			want:  "argument query must be []float32, []float64, []interface{}, or string, not Integer",
+			want:  "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not INTEGER",
 		},
 		{
 			name:   "boolean parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": true},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Boolean",
+			want:   "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN",
 		},
 		{
 			name:   "map parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": map[string]interface{}{"embedding": []float32{1, 0}}},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Map",
+			want:   "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not MAP",
 		},
 		{
 			name:   "null parameter",
 			value:  "$q",
 			params: map[string]interface{}{"q": nil},
-			want:   "argument query must be []float32, []float64, []interface{}, or string, not Null",
+			want:   "argument query is null",
 		},
 		{
 			name:   "text in a coordinate list",
@@ -220,6 +220,23 @@ func TestVectorQueryInputArgumentDiagnostics(t *testing.T) {
 				require.Error(t, err)
 				require.ErrorContains(t, err, procedure.procedure+": "+tc.want)
 				require.NotContains(t, err.Error(), "parameter $", "an actual value has no parameter name to report")
+			})
+		}
+	}
+}
+
+func TestVectorQueryRejectsUnsupportedBoundValuesAsProcedureFailures(t *testing.T) {
+	exec := newVectorInputExecutor(t, 2)
+	for _, procedure := range vectorInputProcedures {
+		for _, value := range []string{"1.5", "{a: 1}", "true"} {
+			t.Run(procedure.name+"/"+value, func(t *testing.T) {
+				query := "WITH " + value + " AS v " + vectorInputQuery(procedure.procedure, "missing_vec", "2", "v") +
+					" YIELD " + procedure.entityColumn + " RETURN " + procedure.entityColumn
+				_, err := exec.Execute(t.Context(), query, nil)
+				require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>")
+				var status *classifiedCypherError
+				require.ErrorAs(t, err, &status)
+				require.Equal(t, "Neo.ClientError.Procedure.ProcedureCallFailed", status.BoltErrorCode())
 			})
 		}
 	}

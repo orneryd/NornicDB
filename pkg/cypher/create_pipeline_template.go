@@ -61,9 +61,7 @@ func (e *StorageExecutor) pipelineCreateTemplateFor(ctx context.Context, clause 
 		return template
 	}
 	template := e.buildPipelineCreateTemplate(ctx, pipelineClauseBody(clause, "CREATE"))
-	if ctx.Err() == nil {
-		pipelineCreateTemplates.put(clause, template)
-	}
+	pipelineCreateTemplates.keep(ctx, clause, template)
 	return template
 }
 
@@ -78,7 +76,7 @@ func (e *StorageExecutor) buildPipelineCreateTemplate(ctx context.Context, patte
 			continue
 		}
 		pathVar, body := parseCreatePathAssignment(fragment)
-		if pathVar != "" {
+		if pathVar != "" || len(edgeEndpointVariables(body)) > 0 {
 			return template
 		}
 		if !strings.HasPrefix(body, "(") || !strings.HasSuffix(strings.TrimSpace(body), ")") {

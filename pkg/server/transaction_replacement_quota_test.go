@@ -64,63 +64,9 @@ func TestTransactionReplacementRoutesAtQuota(t *testing.T) {
 				var policyBytes int64
 				checkBytes := func(t *testing.T) int64 {
 					t.Helper()
-					deadline := time.Now().Add(time.Second)
-					for {
-						var nodeBytes, edgeBytes int64
-						policyBytes = 0
-						measure := func(entity any) int64 {
-							encoded, err := msgpack.Marshal(entity)
-							require.NoError(t, err)
-							return int64(len(encoded))
-						}
-						nodes, err := storage.CollectStoredNodes(context.Background(), store)
-						require.NoError(t, err)
-						for _, node := range nodes {
-							{
-								metadata := node.RuntimeMetadata()
-								metadata.Database = ""
-								node.SetRuntimeMetadata(metadata)
-							}
-							if len(node.Properties) == 0 {
-								node.Properties = nil
-							}
-							size := measure(node)
-							nodeBytes += size
-							{
-								metadata := node.RuntimeMetadata()
-								metadata.VisibilitySuppressed = false
-								node.SetRuntimeMetadata(metadata)
-							}
-							policyBytes += size - measure(node)
-						}
-						edges, err := storage.CollectStoredEdges(t.Context(), store)
-						require.NoError(t, err)
-						for _, edge := range edges {
-							edge.Database = ""
-							if len(edge.Properties) == 0 {
-								edge.Properties = nil
-							}
-							size := measure(edge)
-							edgeBytes += size
-							edge.VisibilitySuppressed = false
-							policyBytes += size - measure(edge)
-						}
-						total, gotNodes, gotEdges := h.server.dbManager.GetStorageSize(context.Background(), "nornic")
-						if nodeBytes != gotNodes || edgeBytes != gotEdges {
-							// A stored scan and cache read are separate observations.
-							// A live policy publication may fall between them. Retry
-							// that sample without stopping or replacing the worker;
-							// a lost delta remains different and fails at the deadline.
-							if time.Now().Before(deadline) {
-								time.Sleep(time.Millisecond)
-								continue
-							}
-						}
-						require.Equal(t, nodeBytes, gotNodes)
-						require.Equal(t, edgeBytes, gotEdges)
-						require.Equal(t, nodeBytes+edgeBytes, total)
-						return total
-					}
+					var total int64
+					total, policyBytes = quotaStorageBytes(t, store, h.server.dbManager)
+					return total
 				}
 				for _, visibility := range []string{"visible", "suppressed", "decayed"} {
 					for _, entity := range []string{"node", "edge"} {
@@ -130,20 +76,15 @@ func TestTransactionReplacementRoutesAtQuota(t *testing.T) {
 									require.NoError(t, h.server.dbManager.SetDatabaseLimits(t.Context(), "nornic", nil))
 									request := func(query string) hiddenDeleteOutcome {
 										t.Helper()
-										deadline := time.Now().Add(time.Second)
-										for {
-											prior := quotaStoredBodies(t, store)
-											outcome := h.run(t, query)
-											if outcome.code != "Neo.TransientError.Transaction.Outdated" || !time.Now().Before(deadline) {
-												return outcome
-											}
-											// The live worker can invalidate an explicit snapshot.
-											// Prove that known rollback is atomic before retrying;
-											// every actual policy-field byte is still checked.
-											require.Equal(t, prior, quotaStoredBodies(t, store), "conflicted request changed stored bodies: %s", query)
-											checkBytes(t)
-											time.Sleep(time.Millisecond)
-										}
+										var outcome hiddenDeleteOutcome
+										quotaAtomicAttempts(t, t.Context(), store, func() { checkBytes(t) }, func(context.Context) bool {
+											outcome = h.run(t, query)
+											return outcome.code == "Neo.TransientError.Transaction.Outdated"
+										})
+										return outcome
+									}
+									direct := func(payload string) error {
+										return quotaDirectPayload(t, t.Context(), store, entity, payload, func() { checkBytes(t) })
 									}
 									run := func(query string) {
 										t.Helper()
@@ -229,7 +170,7 @@ func TestTransactionReplacementRoutesAtQuota(t *testing.T) {
 											query = prefix + "MATCH " + pattern + " DELETE " + target + " CREATE " + created + " SET " + binding + ".payload = 'small' RETURN reveal(" + binding + ")"
 										}
 										if operation == "direct-update" {
-											require.NoError(t, updateQuotaPayload(t.Context(), store, entity, "small"))
+											require.NoError(t, direct("small"))
 										} else if visibility != "visible" && operation == "merge-create" {
 											// Hidden nodes require a new physical identity; a different
 											// same-ID hidden edge CREATE is a permanent identity conflict.
@@ -275,7 +216,7 @@ func TestTransactionReplacementRoutesAtQuota(t *testing.T) {
 									beforePolicy := policyBytes
 									if quota == "bytes" {
 										require.NoError(t, h.server.dbManager.SetDatabaseLimits(t.Context(), "nornic", &multidb.Limits{Storage: multidb.StorageLimits{MaxBytes: before}}))
-										require.ErrorIs(t, updateQuotaPayload(t.Context(), store, entity, strings.Repeat("x", 8192)), multidb.ErrStorageLimitExceeded)
+										require.ErrorIs(t, direct(strings.Repeat("x", 8192)), multidb.ErrStorageLimitExceeded)
 									} else if entity == "node" {
 										require.ErrorIs(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: "overflow"}}), multidb.ErrStorageLimitExceeded)
 									} else {
@@ -374,4 +315,65 @@ func TestQuotaStoredBodiesComparePersistedData(t *testing.T) {
 	after := quotaStoredBodies(t, store)
 	require.Equal(t, "after", after.Nodes[node.ID].Properties["payload"])
 	require.NotEqual(t, before, after)
+}
+
+func quotaStorageBytes(t *testing.T, store storage.Engine, manager *multidb.DatabaseManager) (total, policyBytes int64) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		var nodeBytes, edgeBytes int64
+		policyBytes = 0
+		measure := func(entity any) int64 {
+			encoded, err := msgpack.Marshal(entity)
+			require.NoError(t, err)
+			return int64(len(encoded))
+		}
+		nodes, err := storage.CollectStoredNodes(context.Background(), store)
+		require.NoError(t, err)
+		for _, node := range nodes {
+			{
+				metadata := node.RuntimeMetadata()
+				metadata.Database = ""
+				node.SetRuntimeMetadata(metadata)
+			}
+			if len(node.Properties) == 0 {
+				node.Properties = nil
+			}
+			size := measure(node)
+			nodeBytes += size
+			{
+				metadata := node.RuntimeMetadata()
+				metadata.VisibilitySuppressed = false
+				node.SetRuntimeMetadata(metadata)
+			}
+			policyBytes += size - measure(node)
+		}
+		edges, err := storage.CollectStoredEdges(t.Context(), store)
+		require.NoError(t, err)
+		for _, edge := range edges {
+			edge.Database = ""
+			if len(edge.Properties) == 0 {
+				edge.Properties = nil
+			}
+			size := measure(edge)
+			edgeBytes += size
+			edge.VisibilitySuppressed = false
+			policyBytes += size - measure(edge)
+		}
+		total, gotNodes, gotEdges := manager.GetStorageSize(context.Background(), "nornic")
+		if nodeBytes != gotNodes || edgeBytes != gotEdges {
+			// A stored scan and cache read are separate observations.
+			// A live policy publication may fall between them. Retry
+			// that sample without stopping or replacing the worker;
+			// a lost delta remains different and fails at the deadline.
+			if time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+		}
+		require.Equal(t, nodeBytes, gotNodes)
+		require.Equal(t, edgeBytes, gotEdges)
+		require.Equal(t, nodeBytes+edgeBytes, total)
+		return total, policyBytes
+	}
 }

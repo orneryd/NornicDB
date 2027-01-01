@@ -269,12 +269,18 @@ func (q *hnswQuantizedQuery) scoreBound() float64 {
 	}
 	switch s.config.Mode {
 	case HNSWQuantizationScalar:
-		return q.residual + (1+q.residual)*s.residualBound()
+		return int8ScoreSlack(q.residual, s.residualBound())
 	case HNSWQuantizationProduct:
 		return s.residualBound()
 	default:
 		return math.Inf(1)
 	}
+}
+
+// int8ScoreSlack is how far q·x can lie above q̂·x̂, for unit vectors q and x whose
+// int8 codes are off by these errors (hnswQuantizedQuery.scoreBound).
+func int8ScoreSlack(queryError, rowError float64) float64 {
+	return queryError + (1+queryError)*rowError
 }
 
 func encodeHNSWInt8(dst []byte, v []float32) float32 {

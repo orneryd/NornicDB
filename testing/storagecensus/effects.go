@@ -75,6 +75,21 @@ type analysis struct {
 	callers     map[*ssa.Function]map[*ssa.Function]bool
 }
 
+const hbdbPackagePath = "github.com/orneryd/hbdb"
+
+// hbdbPointerType identifies one of the native store's named pointer types.
+func hbdbPointerType(t types.Type) string {
+	pointer, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return ""
+	}
+	named, ok := types.Unalias(pointer.Elem()).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != hbdbPackagePath {
+		return ""
+	}
+	return named.Obj().Name()
+}
+
 // badgerWrite reports whether a call writes Badger and returns the
 // argument that holds its key (nil with whole set for writes of the whole
 // store), or ok false.
@@ -85,23 +100,25 @@ func badgerWrite(c *ssa.CallCommon) (key ssa.Value, whole string, ok bool) {
 	} else if callee := c.StaticCallee(); callee != nil {
 		fn, _ = callee.Object().(*types.Func)
 	}
-	if fn == nil || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), "github.com/dgraph-io/badger/") {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != hbdbPackagePath {
 		return nil, "", false
 	}
 	recv := ""
 	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
-		recv = types.TypeString(sig.Recv().Type(), func(*types.Package) string { return "" })
+		recv = hbdbPointerType(sig.Recv().Type())
 	}
 	args := c.Args
 	if !c.IsInvoke() && len(args) > 0 && recv != "" {
 		args = args[1:]
 	}
 	switch {
-	case (recv == "*Txn" || recv == "*WriteBatch") && (fn.Name() == "Set" || fn.Name() == "Delete") && len(args) > 0:
+	case (recv == "Txn" || recv == "WriteBatch") && (fn.Name() == "Set" || fn.Name() == "Delete") && len(args) > 0:
 		return args[0], "", true
-	case (recv == "*Txn" || recv == "*WriteBatch") && fn.Name() == "SetEntry" && len(args) > 0:
+	case recv == "Txn" && fn.Name() == "SetString" && len(args) > 0:
+		return args[0], "", true
+	case (recv == "Txn" || recv == "WriteBatch") && fn.Name() == "SetEntry" && len(args) > 0:
 		return entryKey(args[0]), "", true
-	case recv == "*DB" && (fn.Name() == "DropAll" || fn.Name() == "Load" || fn.Name() == "DropPrefix"):
+	case recv == "DB" && (fn.Name() == "DropAll" || fn.Name() == "Load" || fn.Name() == "DropPrefix"):
 		return nil, "badger.DB." + fn.Name(), true
 	}
 	return nil, "", false

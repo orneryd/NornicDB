@@ -75,17 +75,92 @@ func NewNodePresence(engine Engine, numberOf func(NodeID) (uint32, bool)) *NodeP
 	return presence
 }
 
-// lastAssigned is the highest version given to a commit so far.
+// lastAssigned is the highest version given to a commit so far, a large one that
+// is still being written included.
 func (o *commitOracle) lastAssigned() uint64 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.nextTs - 1
+	return max(o.nextTs, o.blockNext) - 1
 }
 
 // nodePresences are the memories a store's commits report to.
 type nodePresences struct {
-	mu   sync.Mutex
-	list []weak.Pointer[NodePresence]
+	mu        sync.Mutex
+	list      []weak.Pointer[NodePresence]
+	published []weak.Pointer[publishedEntityLog]
+	// routes finds the logs an entity concerns. It is nil when published changed since.
+	routes []publishedScope
+	unpublished
+}
+
+// unpublished keeps what commits have reported and no reader can see yet, because a
+// commit with a lower version is still being written. A record of changes that
+// begins now takes it over (publishedEntityLog), so it covers every commit after the
+// published version it begins at, however many are under way and for however long.
+// It is kept only while there is such a record: the first one of a store begins at
+// the last report before it.
+type unpublished struct {
+	oracle  *commitOracle
+	commits []reportedCommit
+	bytes   int
+	// visible is the published version commits was last cleared up to.
+	visible uint64
+	// missed is the last version that reported and is not kept. Mostly that is the
+	// commit that had no lower one under way: its own end, which follows its report,
+	// publishes it.
+	missed uint64
+}
+
+// reportedCommit is one report. When it is not named, its entities are not known, or
+// were too many to hold.
+type reportedCommit struct {
+	version  uint64
+	named    bool
+	entities []reportedEntity
+	bytes    int
+}
+
+func (u *unpublished) keep(oracle *commitOracle, commit reportedCommit, recorded bool) {
+	if u.oracle != oracle {
+		*u = unpublished{oracle: oracle}
+	}
+	if !recorded {
+		u.drop()
+		u.missed = max(u.missed, commit.version)
+		return
+	}
+	// Behind a commit that takes long, nothing becomes visible, and the list is not
+	// looked through for each report.
+	if visible := oracle.published.Load(); visible > u.visible {
+		u.visible = visible
+		u.commits = slices.DeleteFunc(u.commits, func(earlier reportedCommit) bool {
+			if earlier.version > visible {
+				return false
+			}
+			u.bytes -= earlier.bytes
+			return true
+		})
+	}
+	if commit.named && len(commit.entities) == 0 {
+		// It changes no node or relationship. A record needs to know nothing of it: a
+		// version that no report names has none.
+		return
+	}
+	commit.bytes += publishedEntityCommitBytes
+	if commit.version <= u.visible+1 || !commit.named || commit.bytes > publishedEntityChangeBytes-u.bytes {
+		u.missed = max(u.missed, commit.version)
+		return
+	}
+	u.commits = append(u.commits, commit)
+	u.bytes += commit.bytes
+}
+
+// drop gives up what is kept, because no record of changes is left to take it over.
+func (u *unpublished) drop() {
+	for _, commit := range u.commits {
+		u.missed = max(u.missed, commit.version)
+	}
+	u.commits, u.bytes = nil, 0
 }
 
 func (p *nodePresences) add(presence *NodePresence) {
@@ -95,12 +170,71 @@ func (p *nodePresences) add(presence *NodePresence) {
 	p.list = append(p.list, weak.Make(presence))
 }
 
-// report hands the nodes scope names, or an empty ID when it does not know them
-// all, to every memory.
-func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
+// addPublished registers the bounded snapshot consumers with the same
+// physical owner as node-presence readers.
+func (p *nodePresences) addPublished(engine *BadgerEngine, oracle *commitOracle, scope string, relationships bool, names []string, maxBytes int) *PublishedEntityChanges {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.list) == 0 {
+	p.prunePublished()
+	find := func() *publishedEntityLog {
+		for _, ref := range p.published {
+			existing := ref.Value()
+			if existing != nil && existing.oracle == oracle && existing.scope == scope && existing.relationships == relationships &&
+				existing.maxBytes == maxBytes && slices.Equal(existing.names, names) {
+				return existing
+			}
+		}
+		return nil
+	}
+	log := find()
+	if log == nil && len(names) > 0 && len(p.published) >= publishedEntityLogLimit {
+		// Each log may hold publishedEntityChangeBytes of its own. Past the limit
+		// an index shares the log of all labels, which only holds more than it needs.
+		names = nil
+		log = find()
+	}
+	if log == nil {
+		log = &publishedEntityLog{oracle: oracle, scope: scope, relationships: relationships, names: names, maxBytes: maxBytes}
+		// Every later commit reports to the log. Those before it are published,
+		// kept, or not after unpublished.missed.
+		log.floor = oracle.published.Load()
+		if p.unpublished.oracle == oracle {
+			for _, commit := range p.unpublished.commits {
+				if commit.version > log.floor {
+					log.take(commit)
+				}
+			}
+			log.floor = max(log.floor, p.unpublished.missed)
+		}
+		p.published, p.routes = append(p.published, weak.Make(log)), nil
+	}
+	changes := &PublishedEntityChanges{publisher: engine, log: log, through: oracle.published.Load()}
+	log.pruneReaders()
+	log.readers = append(log.readers, weak.Make(changes))
+	return changes
+}
+
+func (p *nodePresences) prunePublished() {
+	p.dropPublished(func(log *publishedEntityLog) bool { return log == nil })
+}
+
+func (p *nodePresences) dropPublished(gone func(*publishedEntityLog) bool) {
+	before := len(p.published)
+	p.published = slices.DeleteFunc(p.published, func(ref weak.Pointer[publishedEntityLog]) bool { return gone(ref.Value()) })
+	if len(p.published) != before {
+		p.routes = nil
+	}
+}
+
+// report hands the nodes scope names, or an empty ID when it does not know them
+// all, to every memory.
+func (p *nodePresences) report(oracle *commitOracle, ts uint64, scope cacheWriteScope) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prunePublished()
+	recorded := len(p.published) > 0
+	if len(p.list) == 0 && !recorded {
+		p.unpublished.keep(oracle, reportedCommit{version: ts}, false)
 		return
 	}
 	note := func(id NodeID) {
@@ -110,17 +244,21 @@ func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
 			}
 		}
 	}
-	if !scope.complete() {
+	commit := reportedCommit{version: ts, named: scope.complete()}
+	if !commit.named {
 		note("")
-		return
-	}
-	if scope.facts != nil {
+	} else if scope.facts != nil {
+		gather := reportGathering{wanted: recorded}
 		scope.facts.VisitAffectedFacts(func(fact AffectedFact) {
+			gather.add(fact)
 			if fact.NodeID != "" {
 				note(fact.NodeID)
 			}
 		})
+		commit.entities, commit.bytes, commit.named = gather.end()
 	}
+	p.takePublished(oracle, commit)
+	p.unpublished.keep(oracle, commit, recorded)
 }
 
 // reportNodeChanges tells the readers that remember nodes what the publication at
@@ -136,10 +274,9 @@ func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
 // DropPrefix that retains snapshots, as DROP DATABASE uses, is a large commit too.
 // A view opens at the published version (commitOracle.registerReadLocked) and
 // shows nothing newer. Published stays below every version that is assigned and
-// not finished (commitOracle.finish), and a commit reports while it holds one: its
-// own, which it finishes when it returns, or for a large commit that of the intent,
-// which release finishes afterwards and which is lower than those of all its
-// batches. So when the first view that includes the commit opens, the report is
+// not finished (commitOracle.finish), and below the open block of a large commit
+// (commitOracle.openBlock). An ordinary commit reports before it finishes its
+// version, a large one before release lands its block. So when the first view that includes the commit opens, the report is
 // done, and the reader finds it under the lock both take (NodePresence.mu).
 //
 // The physical ones change what older versions show: DropAll and the purging
@@ -163,7 +300,7 @@ func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
 // before the commit, which no view has seen changed.
 func (m *managedBadgerDB) reportNodeChanges(ts uint64, scope cacheWriteScope) {
 	if m.cacheOwner != nil {
-		m.cacheOwner.nodePresences.report(ts, scope)
+		m.cacheOwner.nodePresences.report(m.oracle, ts, scope)
 	}
 }
 

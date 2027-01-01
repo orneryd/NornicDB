@@ -142,7 +142,7 @@ func (e *StorageExecutor) tryFastPathMatchVectorCosine(ctx context.Context, cyph
 
 	scoreExprIsAlias := make([]bool, len(returnItems))
 	scoreExprIsAlias[cosineIdx] = true
-	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
+	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(ctx, varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
 	if !projectionOK {
 		projectedProps = nil
 	}
@@ -390,7 +390,7 @@ func (e *StorageExecutor) tryFastPathMatchWithVectorCosineProjection(ctx context
 	for i := range returnItems {
 		scoreExprIsAlias[i] = strings.EqualFold(strings.TrimSpace(returnItems[i].expr), scoreRef)
 	}
-	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
+	projectedProps, projectionOK := nodeProjectionPropertiesForVectorFastPath(ctx, varName, vectorProp, returnItems, scoreExprIsAlias, preWhereClause, preWhereNotNullProp, matchProps)
 	if !projectionOK {
 		projectedProps = nil
 	}
@@ -840,13 +840,16 @@ func (h *vectorNodeScoreHeap) Pop() any {
 }
 
 func vectorNodeScoreBetter(left, right vectorNodeScore, orderDesc bool) bool {
-	if left.score == right.score {
-		return string(left.node.ID) < string(right.node.ID)
+	return vectorScoreBetter(left.score, string(left.node.ID), right.score, string(right.node.ID), orderDesc)
+}
+
+// vectorScoreBetter is the order of the hits of every vector search (search.HitBefore), or
+// with the lower score first; equal scores come in the order of their IDs in both.
+func vectorScoreBetter(score float64, id string, otherScore float64, otherID string, orderDesc bool) bool {
+	if !orderDesc {
+		score, otherScore = -score, -otherScore
 	}
-	if orderDesc {
-		return left.score > right.score
-	}
-	return left.score < right.score
+	return search.HitBefore(score, id, otherScore, otherID)
 }
 
 type vectorEdgeScore struct {
@@ -905,24 +908,19 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		return nil, false, nil
 	}
 
-	reader, canProject := e.storage.(storage.ProjectedNodeReader)
+	_, canProject := e.storage.(storage.ProjectedNodeReader)
 	project := projectedProps != nil && canProject
 	// Projected transaction reads can retain chunk vectors even when the
 	// indexed property was omitted. Keep the index score in that case: a
 	// missing property in a projection cannot establish vector precedence.
 	rescore := !project || targetProperty == "" || slices.Contains(projectedProps, targetProperty)
-	read := e.storage.GetNode
-	if project {
-		read = func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-			return reader.GetNodeProjected(ctx, id, projectedProps)
-		}
+	nodes, err := e.readScoredHitNodes(ctx, vectorHitIDs(hits), projectedProps, project, targetProperty != "")
+	if err != nil {
+		return nil, false, err
 	}
 	out := make([]vectorNodeScore, 0, len(hits))
-	for _, hit := range hits {
-		node, err := search.ReadHit(ctx, storage.NodeID(hit.ID), read)
-		if err != nil {
-			return nil, false, err
-		}
+	for index, hit := range hits {
+		node := nodes[index]
 		if node == nil {
 			continue
 		}
@@ -939,7 +937,27 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 	return out, true, nil
 }
 
-func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
+// readScoredHitNodes reads the nodes of the hits ids, in their order: only properties when
+// project is set, else whole and with their vectors. One that is gone or hidden is
+// nil. selectable is whether the vector scored is among what a selection returns.
+func (e *StorageExecutor) readScoredHitNodes(ctx context.Context, ids []storage.NodeID, properties []string, project, selectable bool) ([]*storage.Node, error) {
+	if !project {
+		return e.readHitImages(ctx, ids)
+	}
+	if selectable {
+		if nodes, answered, err := search.ReadHitNodes(ctx, e.storage, ids, search.HitNodeProperties, properties); answered || err != nil {
+			return nodes, err
+		}
+	}
+	// The vector may be a managed one that is stored inside the node: only a read of
+	// one node by itself keeps it.
+	reader := e.storage.(storage.ProjectedNodeReader)
+	return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+		return reader.GetNodeProjected(ctx, id, properties)
+	})
+}
+
+func nodeProjectionPropertiesForVectorFastPath(ctx context.Context, varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
 	props := make(map[string]struct{}, util.SafePreallocSum(len(matchProps), len(returnItems)))
 	for prop := range matchProps {
 		props[prop] = struct{}{}
@@ -949,7 +967,7 @@ func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string
 			props[preWhereNotNullProp] = struct{}{}
 		}
 	} else if preWhereClause != "" {
-		if !collectNodePropertyRefsForProjection(varName, preWhereClause, props) {
+		if !collectNodePropertyRefsForProjection(ctx, varName, preWhereClause, props) {
 			return nil, false
 		}
 	}
@@ -957,7 +975,7 @@ func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string
 		if i < len(scoreExprIsAlias) && scoreExprIsAlias[i] {
 			continue
 		}
-		if !collectNodePropertyRefsForProjection(varName, item.expr, props) {
+		if !collectNodePropertyRefsForProjection(ctx, varName, item.expr, props) {
 			return nil, false
 		}
 	}
@@ -984,13 +1002,13 @@ func appendProjectedProperty(properties []string, property string) []string {
 	return properties
 }
 
-func collectNodePropertyRefsForProjection(varName string, expr string, props map[string]struct{}) bool {
+func collectNodePropertyRefsForProjection(ctx context.Context, varName string, expr string, props map[string]struct{}) bool {
 	if strings.TrimSpace(expr) == "*" {
 		return false
 	}
 	// Use MATCH's read proof for nested expressions too. Passing a node
 	// through a map or function can require its entire property map.
-	properties := pipelineNodePredicateProperties(varName, expr, nil)
+	properties := pipelineNodePredicateProperties(ctx, varName, expr, nil)
 	if properties == nil {
 		return false
 	}
@@ -1131,15 +1149,7 @@ func (e *StorageExecutor) fetchCosineNodeScoresExact(ctx context.Context, label 
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score == out[j].score {
-			return string(out[i].node.ID) < string(out[j].node.ID)
-		}
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
-	})
+	sort.Slice(out, func(i, j int) bool { return vectorNodeScoreBetter(out[i], out[j], orderDesc) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
@@ -1173,15 +1183,7 @@ func (e *StorageExecutor) fetchCosineNodeScoresExactFiltered(ctx context.Context
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score == out[j].score {
-			return string(out[i].node.ID) < string(out[j].node.ID)
-		}
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
-	})
+	sort.Slice(out, func(i, j int) bool { return vectorNodeScoreBetter(out[i], out[j], orderDesc) })
 	return out, true
 }
 
@@ -1305,10 +1307,7 @@ func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, ind
 		out = append(out, vectorEdgeScore{edge: edge, score: score})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if orderDesc {
-			return out[i].score > out[j].score
-		}
-		return out[i].score < out[j].score
+		return vectorScoreBetter(out[i].score, string(out[i].edge.ID), out[j].score, string(out[j].edge.ID), orderDesc)
 	})
 	if len(out) > limit {
 		out = out[:limit]

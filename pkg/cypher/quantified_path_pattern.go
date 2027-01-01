@@ -60,8 +60,29 @@ type quantifiedPathMatch struct {
 	where        string
 }
 
-// hasQuantifiedGroup reports whether pattern has a quantified group: a
-// parenthesised path followed by a quantifier.
+// A bracket following a quantified group is an endpoint, even when
+// the numeric quantifier looks like a map before a subscript.
+func followsQuantifiedPath(text string, end int) bool {
+	if end == 0 {
+		return false
+	}
+	at := end - 1
+	switch text[at] {
+	case '}':
+		at = cyphertext.FindMatchingDelimiter(text, at, '{', '}', cyphertext.ClosingDelimiter)
+		if at < 0 {
+			return false
+		}
+	case '+', '*':
+	default:
+		return false
+	}
+	_, ok := relationshipQuantifierAt(text, at, end)
+	return ok && quantifiedGroupQuantifierAt(text, at)
+}
+
+// hasQuantifiedGroup reports whether pattern has a parenthesised path
+// followed by a quantifier.
 func hasQuantifiedGroup(pattern string) bool {
 	if !mayUseQuantifiedGroup(pattern) {
 		return false
@@ -128,11 +149,22 @@ func quantifiedGroupFrom(pattern string, from int, nested bool) (int, int, relat
 }
 
 // parseQuantifiedPathMatch reads a MATCH body (pattern [WHERE …]) of one
-// pattern part with quantified groups. ok is false for any other body.
+// pattern part with quantified groups. ok is false for any other body; the callers
+// ask for one that matchClauseShape.quantified admits.
 func parseQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPathMatch, bool, error) {
-	if !hasQuantifiedGroup(body) {
-		return nil, false, nil
+	type reading struct {
+		match *quantifiedPathMatch
+		ok    bool
+		err   error
 	}
+	read := clauseAnalysisFor(ctx, clauseAnalysisQuantifiedPath, body, func(body string) (read reading) {
+		read.match, read.ok, read.err = readQuantifiedPathMatch(ctx, body)
+		return read
+	})
+	return read.match, read.ok, read.err
+}
+
+func readQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPathMatch, bool, error) {
 	pattern, where := body, ""
 	if index := topLevelKeywordIndex(ctx, body, "WHERE"); index >= 0 {
 		pattern, where = strings.TrimSpace(body[:index]), strings.TrimSpace(body[index+len("WHERE"):])
@@ -171,7 +203,7 @@ func parseQuantifiedPathMatch(ctx context.Context, body string) (*quantifiedPath
 			end = open
 		}
 		chain := strings.TrimSpace(pattern[at:end])
-		if !strings.HasPrefix(chain, "(") || !strings.HasSuffix(chain, ")") {
+		if patternEndpointEnd(chain, 0) < 0 || lastNodePatternStart(chain) < 0 {
 			return nil, true, localizedError(localization.CypherMatchingPathPatternInvalid(pattern), nil)
 		}
 		piece := quantifiedPathPiece{}
@@ -256,6 +288,9 @@ func lastNodePatternStart(chain string) int {
 	for i := 0; i < len(chain); i++ {
 		switch c := chain[i]; c {
 		case '[', '{':
+			if c == '[' && !relationshipBracketAt(chain, 0, i) {
+				last = i
+			}
 			closeBy := map[byte]byte{'[': ']', '{': '}'}[c]
 			if close := cyphertext.FindMatchingDelimiter(chain, i, rune(c), rune(closeBy), cyphertext.OpeningDelimiter); close > i {
 				i = close
@@ -363,7 +398,11 @@ func (e *StorageExecutor) matchQuantifiedIterations(ctx context.Context, m *quan
 		if iterations == 0 && len(state.nodes) == 0 {
 			// Zero iterations before any node: the group is one node, any.
 			anyNode := generatedVariablePrefix + "qpp_node"
-			if err := e.matchQuantifiedChain(ctx, "("+anyNode+")", anyNode, "", done, func(next quantifiedPathState, _ pipelineRow) error {
+			seed := "(" + anyNode + ")"
+			if strings.HasPrefix(piece.chain, "[") {
+				seed = "[" + anyNode + "]"
+			}
+			if err := e.matchQuantifiedChain(ctx, seed, anyNode, "", done, func(next quantifiedPathState, _ pipelineRow) error {
 				delete(next.row, anyNode)
 				return e.matchQuantifiedPieces(ctx, m, index+1, next, emit)
 			}); err != nil {
@@ -405,12 +444,50 @@ func (e *StorageExecutor) matchQuantifiedChain(ctx context.Context, chain, first
 	row := copyPipelineRow(state.row)
 	if len(state.nodes) > 0 {
 		end := state.nodes[len(state.nodes)-1]
-		if bound, exists := row[first]; exists {
-			if node, ok := bound.(*storage.Node); !ok || node == nil || node.ID != end.ID {
-				return nil
+		if strings.HasPrefix(chain, "[") != isRelationshipDescriptor(end) {
+			return nil
+		}
+		var value any = end
+		if isRelationshipDescriptor(end) {
+			rel := e.selectedRelationship(ctx, end)
+			if rel == nil {
+				return getExpressionFailure(ctx)
+			}
+			value = rel
+		}
+		if !bindEndpointValue(row, first, value) {
+			return nil
+		}
+	}
+	// A single edge next to a group is a boundary binding, never a
+	// standalone MATCH [r] query. Preserve its identity across iterations.
+	if name, single := edgeEndpointName(chain); single {
+		endpoint := patternEndpoint{nodePatternInfo: nodePatternInfo{variable: name}, relationship: true}
+		seeds, err := e.endpointSeeds(ctx, endpoint, &RelationshipPattern{}, row)
+		if err != nil {
+			return err
+		}
+		for _, seed := range seeds {
+			next := state
+			next.row = copyPipelineRow(row)
+			if len(next.nodes) == 0 {
+				next.nodes = []*storage.Node{seed}
+			}
+			if _, bound := next.row[name]; !bound {
+				rel := e.selectedRelationship(ctx, seed)
+				if rel == nil {
+					if err := getExpressionFailure(ctx); err != nil {
+						return err
+					}
+					continue
+				}
+				next.row[name] = rel
+			}
+			if err := then(next, next.row); err != nil {
+				return err
 			}
 		}
-		row[first] = end
+		return nil
 	}
 	pathVariable := generatedVariablePrefix + "qpp_chain"
 	clause := "MATCH " + pathVariable + " = " + chain
@@ -432,7 +509,7 @@ func (e *StorageExecutor) matchQuantifiedChain(ctx context.Context, chain, first
 		next.relationships = append([]*storage.Edge(nil), state.relationships...)
 		for i, item := range nodes {
 			if i > 0 || len(state.nodes) == 0 {
-				next.nodes = append(next.nodes, item.(*storage.Node))
+				next.nodes = append(next.nodes, pathEndpointDescriptor(item))
 			}
 		}
 		reused := false
@@ -590,8 +667,8 @@ func matchPatternStructure(ctx context.Context, body string) string {
 	if plan == nil || ctx.Err() != nil {
 		return parseMatchPatternStructure(ctx, body)
 	}
-	return plannedAnalysis(plan, clauseAnalysisPatternStructure, body, func(text string) string {
-		return parseMatchPatternStructure(context.WithoutCancel(ctx), text)
+	return plannedAnalysis(ctx, plan, clauseAnalysisPatternStructure, body, func(text string) string {
+		return parseMatchPatternStructure(ctx, text)
 	})
 }
 
@@ -699,10 +776,7 @@ func quantifiedGroupQuantifierAt(s string, at int) bool {
 // path pattern: a node pattern, then a relationship arrow.
 func parenthesisedPathAt(s string, open, close int) bool {
 	inner := skipASCIISpaces(s, open+1, close)
-	if inner >= close || s[inner] != '(' {
-		return false
-	}
-	nodeEnd := findMatchingParen(s[:close], inner)
+	nodeEnd := patternEndpointEnd(s[:close], inner)
 	if nodeEnd < 0 {
 		return false
 	}

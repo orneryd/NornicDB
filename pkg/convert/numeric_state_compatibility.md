@@ -56,7 +56,7 @@ The domain-reader functions (excluding the shared codec owners) are:
 - `pkg/nornicdb`: `DB.Restore`.
 - `pkg/storage/entity_payload_codec.go`: current `DecodeCommandPayload`, `DecodeNodePayload`, `DecodeEdgePayload` consume typed MessagePack, not a JSON domain reader. Historical JSON/Gob decoding is restricted to explicit V4 migration owners, including `pkg/replication/wal_v4_payload.go:decodeV4ReplicationValue` and `pkg/storage/wal_v4_gob_entity.go:TranscodeV4EntityChange`.
 - `pkg/server`: `decodeTransactionRequest`, `readJSON`.
-- `pkg/storage`: `BadgerEngine.loadPersistedSchemas`,
+- `pkg/storage`: `BadgerEngine.loadPersistedSchemasAndCheck`,
   `BadgerTransaction.Schema` (both use the versioned schema codec), `decodeLegacyRecoveryJSON`,
   `LoadFromNeo4jExport`, `loadNodesFromReader`, `loadRelationshipsFromReader`,
   `decodeRecoveryPayloadAuthority`, `httpTransport.doRequestToURL`,
@@ -73,7 +73,7 @@ The complete persisted-schema boundary is:
 | Site | Operation | Format owner |
 | --- | --- | --- |
 | `SchemaManager.ExportDefinition` / `exportDefinitionLocked`, all schema mutation callbacks | Build typed definitions from runtime state; no wire encoding | `schema_persistence.go` builds the definition; each persistence callback below uses the codec |
-| `BadgerEngine.loadPersistedSchemas` | Startup and native-restore read of `prefixSchema` | `DecodeSchemaDefinition` |
+| `BadgerEngine.loadPersistedSchemasAndCheck` | Startup and native-restore read of `prefixSchema` | `DecodeSchemaDefinition` |
 | `BadgerEngine.persistSchemaDefinition` | Engine write of `schemaKey(namespace)` | `EncodeSchemaDefinition` |
 | `BadgerEngine.GetSchemaForNamespace` / startup `SetPersister` | Attach the engine writer to ordinary and knowledge-policy mutations | `persistSchemaDefinition` → `EncodeSchemaDefinition` |
 | `BadgerTransaction.Schema` | Snapshot read of `schemaKey`, staged write of the same key, deep copy for commit | `DecodeSchemaDefinition`, `EncodeSchemaDefinition`, then `DecodeSchemaDefinition` |

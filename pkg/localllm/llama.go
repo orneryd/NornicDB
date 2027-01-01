@@ -34,8 +34,8 @@ package localllm
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../lib/llama
 
-// Linux with CUDA (GPU primary) - includes CUDA driver (-lcuda), runtime (-lcudart), cuBLAS, and OpenMP (-lgomp)
-#cgo linux,amd64,cuda LDFLAGS: -L${SRCDIR}/../../lib/llama -lllama_linux_amd64_cuda -L/usr/local/cuda/lib64 -lcudart -lcublas -lcuda -lgomp -lm -lstdc++ -lpthread
+// Linux with CUDA (GPU primary) - includes CUDA driver (-lcuda), runtime (-lcudart), cuBLAS and cuBLASLt (FP8), and OpenMP (-lgomp)
+#cgo linux,amd64,cuda LDFLAGS: -L${SRCDIR}/../../lib/llama -lllama_linux_amd64_cuda -L/usr/local/cuda/lib64 -lcudart -lcublas -lcublasLt -lcuda -lgomp -lm -lstdc++ -lpthread
 // Linux CPU fallback (ggml-cpu uses OpenMP => link libgomp)
 #cgo linux,amd64,!cuda LDFLAGS: -L${SRCDIR}/../../lib/llama -lllama_linux_amd64 -lgomp -lm -lstdc++ -lpthread
 

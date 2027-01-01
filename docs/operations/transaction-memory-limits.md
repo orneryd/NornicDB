@@ -55,6 +55,14 @@ The system database restricts these continuations in every version.
 
 For a complete budget example, use [admission and transaction caps](memory-management.md#admission-and-transaction-caps).
 
+When a query returns or stores the entire list from `range()`, NornicDB checks
+its estimated size before allocating it. A single materialized range is
+limited to 64 MiB. A configured transaction or pool limit can reject it
+earlier. Direct consumers such as `size(range(...))`, indexing, membership,
+`UNWIND`, reductions, predicates, and comprehensions can read the sequence
+without first building its input list. Results those operations materialize
+still use memory.
+
 ## What is counted
 
 Memory is an estimate in bytes, as Neo4j's memory tracker keeps one, not a

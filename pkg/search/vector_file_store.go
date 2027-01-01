@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -68,15 +67,15 @@ type VectorFileStore struct {
 	// By ordinal, and replaced with idToOrdinal: the key and the length of each
 	// row, and whether the row is one of a vector that was replaced or removed.
 	// layout changes when the rows get other ordinals.
-	rowKeys               []vectorEntryID
-	rowDead               []bool
-	rowLengths            vectorRowLengths
-	layout                uint64
-	nodeLabels            map[string][]string
-	nodeTypes             map[string]string
-	nodeNamedVectors      map[string]map[string]string
-	nodePropertyVectors   map[string]map[string]string
-	nodeChunkVectors      map[string][]string
+	rowKeys    []vectorEntryID
+	rowDead    []bool
+	rowLengths vectorRowLengths
+	layout     uint64
+	// tables are those that were loaded or that a caller of SetNodeQueryMetadata has set.
+	// A service has its own and takes them out (giveNodeTables, noteNodeTables). tablesDigest
+	// is of the last ones saved, loaded or set (vector_node_tables.go).
+	tables                *vectorNodeTables
+	tablesDigest          vectorNodeTablesDigest
 	nodeMetadataPersisted bool
 	nodeTypesPersisted    bool
 	nextOrdinal           int64
@@ -86,6 +85,15 @@ type VectorFileStore struct {
 	queryReadMap          *vectorFileReadLease // borrowed only while mu is read-locked; nil reads with ReadAt
 	queryReadSlots        int64                // slot count queryReadMap was established for, mapped or not
 	closed                bool
+	// The codes of the rows, made when searches over the rows find that they do not
+	// stay in memory (wantRowCodes). codes and codesFailed are guarded by mu;
+	// background runs their making and ends it with its context, nil makes none.
+	codes        *vectorRowCodes
+	codesFailed  bool
+	makingCodes  atomic.Bool
+	background   func(func(context.Context)) bool
+	pageInMemory func(data []byte, at int) bool
+	readBack     readBack
 	// generation changes on every committed content change; checkpointLoaded,
 	// checkpointDigest and publicationErr describe the last committed tuple.
 	generation       vectorCheckpointGeneration
@@ -114,6 +122,7 @@ type vfsScoreScratch struct {
 	offsets []vfsCandidateOffset
 	batch   []byte
 	row     []float32 // reusable decoded row for ReadAt scoring; mapped reads borrow directly
+	code    rowCode   // the same for a code
 }
 
 // Has reports whether id is present in the id-to-ordinal map.
@@ -199,22 +208,19 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 	metaPath := vecBasePath + ".meta"
 
 	v := &VectorFileStore{
-		metadataCipher:      cipher,
-		dimensions:          dimensions,
-		generation:          vectorCheckpointGeneration{Epoch: uuid.NewString()},
-		vecPath:             vecPath,
-		metaPath:            metaPath,
-		rowErr:              &vectorRowFailure{},
-		idToOrdinal:         make(map[string]int64),
-		nodeLabels:          make(map[string][]string),
-		nodeTypes:           make(map[string]string),
-		nodeNamedVectors:    make(map[string]map[string]string),
-		nodePropertyVectors: make(map[string]map[string]string),
-		nodeChunkVectors:    make(map[string][]string),
+		metadataCipher: cipher,
+		dimensions:     dimensions,
+		generation:     vectorCheckpointGeneration{Epoch: uuid.NewString()},
+		vecPath:        vecPath,
+		metaPath:       metaPath,
+		rowErr:         &vectorRowFailure{},
+		idToOrdinal:    make(map[string]int64),
+		tablesDigest:   vectorNodeTables{}.digest(),
 		syncFile: func(f *os.File) error {
 			return f.Sync()
 		},
-		mapFile: mapVectorFileReadOnly,
+		mapFile:      mapVectorFileReadOnly,
+		pageInMemory: vectorPageInMemory,
 	}
 	v.rowErr.report = func(err error) {
 		logSearchPrintfWithLogger(loggerFromSlot(v.logSlot), "⚠️ Search: %v; vector searches fail until the index is built again or the server is restarted", err)
@@ -523,16 +529,18 @@ func (v *VectorFileStore) visitRows(ctx context.Context, dims int, candidates []
 		}
 		offsets = append(offsets, vfsCandidateOffset{id: cand.ID, index: i, ordinal: ordinal})
 	}
-	return v.readRowsLocked(&work, scratch, dims, offsets, visit, nil)
+	return v.readRowsLocked(&work, scratch, dims, offsets, false, visit, nil)
 }
 
 // readRowsLocked is the one reader of many rows for a query: it calls visit with
 // the first dims coordinates of each row named by offsets, in the order of the
 // file. It sets the place and the length of each, and reuses offsets. A row is
 // borrowed until visit returns. Rows past the end of the file, as an append leaves
-// them that the disk cut off, are not visited but given to missing, when set. The
-// caller has the read lock of lockQueryRead.
-func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScratch, dims int, offsets []vfsCandidateOffset, visit func(entry vfsCandidateOffset, row []float32), missing func(entry vfsCandidateOffset)) error {
+// them that the disk cut off, are not visited but given to missing, when set. With
+// apart, only the bytes of these rows are read: a mapping, or one read for many rows,
+// would bring in what lies between them. The caller has the read lock of
+// lockQueryRead.
+func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScratch, dims int, offsets []vfsCandidateOffset, apart bool, visit func(entry vfsCandidateOffset, row []float32), missing func(entry vfsCandidateOffset)) error {
 	offsetsSorted := true
 	for i := range offsets {
 		offsets[i].vecOff = v.rows.offset(offsets[i].ordinal)
@@ -546,7 +554,7 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 		slices.SortFunc(offsets, func(a, b vfsCandidateOffset) int { return cmp.Compare(a.vecOff, b.vecOff) })
 	}
 
-	if v.queryReadMap != nil {
+	if v.queryReadMap != nil && !apart {
 		// Rows the mapping does not cover stay in offsets for ReadAt below.
 		unmapped := offsets[:0]
 		for _, entry := range offsets {
@@ -590,7 +598,7 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 			j := i + 1
 			for j < len(offsets) {
 				nextEnd := offsets[j].vecOff + int64(vecBytes)
-				if nextEnd-start > int64(maxBatchBytes) {
+				if nextEnd-start > int64(maxBatchBytes) || apart && offsets[j].ordinal != offsets[j-1].ordinal+1 {
 					break
 				}
 				end = nextEnd
@@ -632,15 +640,28 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 }
 
 // sweepRows calls visit with every row of the file that is in use, from front to
-// back, without looking up any key. The row is nil when it is past the end of the
-// file. The read lock is held for a block of rows at a time, so appends go on, and
-// rows appended meanwhile are visited too. A row that was visited may be replaced
-// or removed before the end. The layout returned is that of the ordinals.
-func (v *VectorFileStore) sweepRows(ctx context.Context, visit func(entry vfsCandidateOffset, row []float32)) (layout uint64, err error) {
+// back, without looking up any key: with the row itself, or with its code. The row is
+// nil when it is past the end of the file. visit returns whether the search may need
+// the row for the score; it needs most rows at most. The read lock is held for a
+// block of rows at a time, so appends go on.
+//
+// The rows themselves are read when their part of the file is in memory and memory is not
+// short, when it is to be brought back (both readBack), and after a block in which many of
+// them were needed anyway.
+// Otherwise the codes are, as far as there are any: they can go between two blocks
+// (makeRowCodes).
+func (v *VectorFileStore) sweepRows(ctx context.Context, most int, selected *rowSelection, visit func(entry vfsCandidateOffset, row []float32, code rowCode) (needed bool)) (coded bool, err error) {
 	work := newSearchBatch(ctx)
 	scratch := v.getScoreScratch(exactBlock, 0)
 	defer v.putScoreScratch(scratch)
-	next := int64(0)
+	next, needed := int64(0), 0
+	asked, dense, reading := false, false, false
+	var file fileParts
+	defer func() {
+		if reading {
+			v.readBack.end(err == nil)
+		}
+	}()
 	block := func() (ended bool, err error) {
 		if err := v.lockQueryRead(); err != nil {
 			return false, err
@@ -649,27 +670,61 @@ func (v *VectorFileStore) sweepRows(ctx context.Context, visit func(entry vfsCan
 		if err := v.checkpointHealthLocked(); err != nil {
 			return false, err
 		}
-		if next == 0 {
-			layout = v.layout
-		} else if layout != v.layout {
+		if selected.layout != v.layout {
 			return false, errVectorsMoved
 		}
-		offsets := scratch.offsets[:0]
-		rows := int64(len(v.rowKeys))
-		for end := min(rows, next+exactBlock); next < end; next++ {
-			if !v.rowDead[next] {
-				offsets = append(offsets, vfsCandidateOffset{ordinal: next})
+		if next == 0 {
+			if asked = v.codes != nil; asked {
+				file, reading = v.beginPassLocked(func(row int64) bool { return row < int64(len(selected.rows)) && selected.rows[row] })
 			}
 		}
-		err = v.readRowsLocked(&work, scratch, v.dimensions, offsets, visit, func(entry vfsCandidateOffset) { visit(entry, nil) })
+		offsets, neededBefore := scratch.offsets[:0], needed
+		rows := int64(len(selected.rows))
+		first, end := next, min(rows, next+exactBlock)
+		byCode := !dense && v.codes != nil && file.missing > 0 && first/file.rows < int64(len(file.parts)) && file.parts[first/file.rows].codes
+		for ; next < end; next++ {
+			if !selected.rows[next] {
+				continue
+			}
+			entry := vfsCandidateOffset{ordinal: next}
+			if byCode {
+				if work.boundary() {
+					if err := work.check(); err != nil {
+						return false, err
+					}
+				}
+				if code := v.codes.at(scratch.codeRow(v.codes.view.rows), next); code != nil {
+					entry.length, coded = v.rowLengths.at(next), true
+					if visit(entry, nil, code) {
+						needed++
+					}
+					continue
+				}
+			}
+			offsets = append(offsets, entry)
+		}
+		err = v.readRowsLocked(&work, scratch, v.dimensions, offsets, false,
+			func(entry vfsCandidateOffset, row []float32) {
+				if visit(entry, row, nil) {
+					needed++
+				}
+			}, func(entry vfsCandidateOffset) {
+				if visit(entry, nil, nil) {
+					needed++
+				}
+			})
+		dense = needed < most && int64(needed-neededBefore)*4 > end-first
 		return next == rows, err
 	}
 	for {
 		if err := exactStep(ctx, "pass"); err != nil {
-			return layout, err
+			return coded, err
 		}
 		if ended, err := block(); ended || err != nil {
-			return layout, err
+			if err == nil && !(asked && file.missing == 0) {
+				v.wantRowCodes(asked)
+			}
+			return coded, err
 		}
 	}
 }
@@ -689,10 +744,10 @@ func (v *VectorFileStore) withLayout(layout uint64, read func()) error {
 	return nil
 }
 
-// visitUnitRows calls visit with the position in ordinals and the row of each
-// vector of length 1: such a row stands for its vector. A row past the end of the
-// file, or replaced or removed by now, is not visited.
-func (v *VectorFileStore) visitUnitRows(ctx context.Context, layout uint64, ordinals []uint32, visit func(i int, row []float32)) error {
+// visitPlaces calls visit with the position in ordinals, the row and the length of
+// each vector that is asked for by its length. A row past the end of the file is not
+// visited. apart is that of readRowsLocked.
+func (v *VectorFileStore) visitPlaces(ctx context.Context, selected *rowSelection, ordinals []uint32, wanted func(length float32) bool, apart bool, visit func(i int, row []float32, length float32)) error {
 	work := newSearchBatch(ctx)
 	if err := v.lockQueryRead(); err != nil {
 		return err
@@ -701,18 +756,18 @@ func (v *VectorFileStore) visitUnitRows(ctx context.Context, layout uint64, ordi
 	if err := v.checkpointHealthLocked(); err != nil {
 		return err
 	}
-	if v.layout != layout {
+	if v.layout != selected.layout {
 		return errVectorsMoved
 	}
 	scratch := v.getScoreScratch(len(ordinals), 0)
 	defer v.putScoreScratch(scratch)
 	offsets := scratch.offsets[:0]
 	for i, ordinal := range ordinals {
-		if v.rowLengths.at(int64(ordinal)) == 1 && !v.rowDead[ordinal] {
+		if wanted(v.rowLengths.at(int64(ordinal))) {
 			offsets = append(offsets, vfsCandidateOffset{index: i, ordinal: int64(ordinal)})
 		}
 	}
-	return v.readRowsLocked(&work, scratch, v.dimensions, offsets, func(entry vfsCandidateOffset, row []float32) { visit(entry.index, row) }, nil)
+	return v.readRowsLocked(&work, scratch, v.dimensions, offsets, apart, func(entry vfsCandidateOffset, row []float32) { visit(entry.index, row, entry.length) }, nil)
 }
 
 // setRowLocked records the vector that a new row holds.
@@ -852,7 +907,7 @@ func (v *VectorFileStore) iterateChunked(chunkSize int, want vectorSelection, fn
 // prefix untouched, so this publication writes metadata only; compaction and
 // relocation stage a complete replacement payload and use the same decision.
 func (v *VectorFileStore) Save() error {
-	capture, err := v.captureCheckpoint()
+	capture, err := v.captureCheckpoint(nil)
 	if err != nil {
 		return err
 	}
@@ -870,8 +925,10 @@ type vectorCheckpointCapture struct {
 
 // captureCheckpoint describes the tuple as it is now. The slots it names are
 // complete and never written again, so appends and removals go on while publish
-// syncs, digests and writes: only what replaces or closes the file waits.
-func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) {
+// syncs, digests and writes: only what replaces or closes the file waits. tables are the
+// service's own, noted before in the same turn of its lock (noteNodeTables); the capture
+// takes a copy. Without them it has those of the last save or load.
+func (v *VectorFileStore) captureCheckpoint(tables *vectorNodeTables) (*vectorCheckpointCapture, error) {
 	v.checkpointMu.Lock()
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -879,7 +936,16 @@ func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) 
 		v.checkpointMu.Unlock()
 		return nil, err
 	}
-	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
+	var own vectorNodeTables
+	if tables != nil {
+		own = tables.clone()
+	} else if last, err := v.nodeTablesLocked(); err != nil {
+		v.checkpointMu.Unlock()
+		return nil, err
+	} else {
+		own = last
+	}
+	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(own), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
 }
 
 // publish makes the captured tuple the committed one.
@@ -906,25 +972,23 @@ func (c *vectorCheckpointCapture) publish() error {
 	return nil
 }
 
-// checkpointMetadataLocked captures one tuple description. The caller owns mu.
-// Service sets its query metadata and captures in one turn of indexMu
+// checkpointMetadataLocked captures one tuple description with these tables. The caller
+// owns mu. Service notes its tables and captures in one turn of indexMu
 // (saveVectorStore), so an ordinal map is never paired with associations from
 // another turn.
-func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
+func (v *VectorFileStore) checkpointMetadataLocked(tables vectorNodeTables) VectorFileStoreMeta {
 	ordinals := make(map[string]int64, len(v.idToOrdinal))
 	for id, ordinal := range v.idToOrdinal {
 		ordinals[id] = ordinal
 	}
-	return VectorFileStoreMeta{
+	meta := VectorFileStoreMeta{
 		Version: vecFileVersion, Dimensions: v.dimensions, DataSlots: v.nextOrdinal,
 		IDToOrdinal: ordinals, BuildIndexedCount: v.buildIndexedCount,
-		NodeLabels: cloneStringSlices(v.nodeLabels), NodeTypes: cloneStringMap(v.nodeTypes),
-		NodeNamedVectors:      cloneNestedStringMaps(v.nodeNamedVectors),
-		NodePropertyVectors:   cloneNestedStringMaps(v.nodePropertyVectors),
-		NodeChunkVectors:      cloneStringSlices(v.nodeChunkVectors),
 		NodeMetadataPersisted: v.nodeMetadataPersisted, NodeTypesPersisted: v.nodeTypesPersisted,
 		Generation: v.generation, rowLengths: v.rowLengths.upTo(v.nextOrdinal),
 	}
+	meta.setNodeTables(tables)
+	return meta
 }
 
 // Load is the sole vector tuple installer. It verifies metadata and the
@@ -970,9 +1034,14 @@ func (v *VectorFileStore) Load() error {
 		if err := v.stageCheckpointPrefixLocked(base, meta); err != nil {
 			return err
 		}
-		return v.replaceCheckpointLocked(base, meta)
+		if err := v.replaceCheckpointLocked(base, meta); err != nil {
+			return err
+		}
+	} else {
+		v.installCheckpointLocked(meta)
 	}
-	v.installCheckpointLocked(meta)
+	tables := meta.nodeTables()
+	v.tables, v.tablesDigest = &tables, tables.digest() // a service takes them
 	return nil
 }
 
@@ -988,43 +1057,31 @@ func (v *VectorFileStore) SetNodeQueryMetadataWithTypes(labels map[string][]stri
 }
 
 func (v *VectorFileStore) setNodeQueryMetadata(labels map[string][]string, types map[string]string, named, properties map[string]map[string]string, chunks map[string][]string, typesPersisted bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	// Empty and nil containers have the same query meaning, including after
-	// an optional field's wire omission. They cannot create a new source
-	// generation on every unchanged checkpoint. Keys and ordered label/chunk
-	// values remain significant; the persisted-presence flags remain separate.
-	if !maps.EqualFunc(v.nodeLabels, labels, slices.Equal[[]string]) || !maps.Equal(v.nodeTypes, types) ||
-		!maps.EqualFunc(v.nodeNamedVectors, named, maps.Equal[map[string]string, map[string]string]) ||
-		!maps.EqualFunc(v.nodePropertyVectors, properties, maps.Equal[map[string]string, map[string]string]) ||
-		!maps.EqualFunc(v.nodeChunkVectors, chunks, slices.Equal[[]string]) || !v.nodeMetadataPersisted || v.nodeTypesPersisted != typesPersisted {
-		v.generation.advance()
-	}
-	v.nodeLabels = cloneStringSlices(labels)
-	v.nodeTypes = cloneStringMap(types)
-	v.nodeNamedVectors = cloneNestedStringMaps(named)
-	v.nodePropertyVectors = cloneNestedStringMaps(properties)
-	v.nodeChunkVectors = cloneStringSlices(chunks)
-	v.nodeMetadataPersisted = true
-	v.nodeTypesPersisted = typesPersisted
+	tables := vectorNodeTables{Labels: labels, Types: types, Named: named, Properties: properties, Chunks: chunks}.clone()
+	v.noteNodeTables(tables, typesPersisted, &tables)
 }
 
 // NodeQueryMetadata returns durable node-to-vector associations, if available.
 func (v *VectorFileStore) NodeQueryMetadata() (map[string][]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	return cloneStringSlices(v.nodeLabels), cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted
+	tables, persisted, _ := v.queryMetadata()
+	return tables.Labels, tables.Named, tables.Properties, tables.Chunks, persisted
 }
 
 // NodeQueryMetadataWithTypes returns query metadata only when the sidecar has
 // the complete type-property projection required for storage-free filtering.
 // The caller owns the maps and writes to them, so none is nil.
 func (v *VectorFileStore) NodeQueryMetadataWithTypes() (map[string][]string, map[string]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
+	tables, persisted, typed := v.queryMetadata()
+	return tables.Labels, tables.Types, tables.Named, tables.Properties, tables.Chunks, persisted && typed
+}
+
+func (v *VectorFileStore) queryMetadata() (tables vectorNodeTables, persisted, typed bool) {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	types := make(map[string]string, len(v.nodeTypes))
-	maps.Copy(types, v.nodeTypes)
-	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.hasNodeMetadataLocked()
+	last, err := v.nodeTablesLocked()
+	return last.clone(), err == nil && v.nodeMetadataPersisted, v.nodeTypesPersisted
 }
 
 func cloneStringSlices(source map[string][]string) map[string][]string {
@@ -1203,7 +1260,11 @@ func (v *VectorFileStore) rewriteVecLocked(ids []string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	meta := v.checkpointMetadataLocked()
+	tables, err := v.nodeTablesLocked()
+	if err != nil {
+		return err
+	}
+	meta := v.checkpointMetadataLocked(tables)
 	meta.IDToOrdinal, meta.DataSlots, meta.rowLengths = newOrdinals, int64(len(newOrdinals)), newLengths
 	meta.BuildIndexedCount = int64(len(newOrdinals))
 	publicationStarted = true
@@ -1236,7 +1297,7 @@ func (v *VectorFileStore) Close() error {
 		return nil
 	}
 	v.closed = true
-	mappingErr := v.releaseQueryReadMapLocked()
+	mappingErr := errors.Join(v.releaseQueryReadMapLocked(), v.dropRowCodesLocked())
 	if v.file != nil {
 		err := v.file.Close()
 		v.file = nil

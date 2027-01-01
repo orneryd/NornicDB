@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -65,7 +66,7 @@ func TestEncryptedSnapshotScanReusesFrames(t *testing.T) {
 	require.Equal(t, retained[1].Data, entries[1].Data)
 	require.Contains(t, string(entries[0].Data), "retained one")
 	require.Contains(t, string(entries[1].Data), "retained two")
-	require.Equal(t, 20+len(retained), observer.opens, "authenticate the original frames once and the rewritten tail on reopen")
+	require.Equal(t, len(retained), observer.opens, "authenticate each frame that stays once, and none that goes")
 	require.Zero(t, observer.fresh, "covered WAL frames must not allocate individual plaintext buffers")
 }
 
@@ -134,11 +135,25 @@ func TestEncryptedSnapshotTruncationAuthenticatesIncompleteTail(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, file, 0600))
 			err = w.ManageSnapshot(t.Context(), cut, WALSnapshotTruncate)
 			require.ErrorIs(t, err, want)
-			after, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.True(t, bytes.Equal(file, after))
+			require.True(t, bytes.Equal(file, onlyJournalFile(t, dir)))
 		})
 	}
+}
+
+// onlyJournalFile returns the content of the one file that holds records. A cut
+// in the middle of the active file seals it.
+func onlyJournalFile(t *testing.T, dir string) []byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(walSegmentsDir(dir), "seg-*.wal"))
+	require.NoError(t, err)
+	var content []byte
+	for _, path := range append(paths, walActivePath(dir)) {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.True(t, len(content) == 0 || len(raw) == 0, "more than one file holds records")
+		content = append(content, raw...)
+	}
+	return content
 }
 
 func (o *walScanObserver) Seal(dst, nonce, data, aad []byte) []byte {

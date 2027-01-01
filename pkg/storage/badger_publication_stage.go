@@ -50,11 +50,15 @@ import (
 type commitPublication struct {
 	metadata     bool
 	syncMetadata bool // synchronize metadata while the commit gate is exclusive
-	cacheScope   *cacheWriteScope
-	keys         []any
-	owner        *commitWriter // prepares images and reserves notifications at the physical owner
-	run          func()
-	ts           uint64 // assigned by register, before any publication can run
+	// besideLarge: the commit may land while a large commit is written. It holds
+	// the locks of every entity it changes, or writes metadata that no large
+	// commit writes. The zero value waits.
+	besideLarge bool
+	cacheScope  *cacheWriteScope
+	keys        []any
+	owner       *commitWriter // prepares images and reserves notifications at the physical owner
+	run         func()
+	ts          uint64 // assigned by register, before any publication can run
 }
 
 type stagedPublication struct {
@@ -176,8 +180,24 @@ func (s *publicationStage) apply(ts uint64) {
 // ts that has not finished, by its timestamp. The caller has seen ts published,
 // so all of them are registered, and there will be no others.
 func (s *publicationStage) unfinishedThrough(ts uint64) map[uint64][]any {
+	unfinished, _ := s.unfinishedThroughReserved(ts, nil)
+	return unfinished
+}
+
+func (s *publicationStage) unfinishedThroughReserved(ts uint64, reserve func(int64) error) (map[uint64][]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if reserve != nil {
+		count := 0
+		for at := range s.pending {
+			if at <= ts {
+				count++
+			}
+		}
+		if err := reserve(48 + int64(count)*64); err != nil {
+			return nil, err
+		}
+	}
 	var unfinished map[uint64][]any
 	for at, pub := range s.pending {
 		if at > ts {
@@ -188,7 +208,7 @@ func (s *publicationStage) unfinishedThrough(ts uint64) map[uint64][]any {
 		}
 		unfinished[at] = pub.keys
 	}
-	return unfinished
+	return unfinished, nil
 }
 
 // unfinishedNodes returns those of the caller's nodes that a publication which
@@ -316,18 +336,24 @@ type publicationUniqueKey struct {
 }
 
 // appendNodePublicationKeys appends the keys a publication of a node write
-// is ordered on: the node, and the unique values old (the pre-write node)
-// and written hold, the ones the write frees and takes.
+// is ordered on: the node, and the unique values old (the pre-write node) and
+// written hold, the ones the write frees and takes. A value the write keeps
+// (nodeKeepsValues) is neither: a publication that takes it from this node, or
+// gives it to another after that, is ordered on the node by the commit that
+// freed it.
 //
 // view is the commit's captured constraint metadata. It supplies every rule
 // this reads and takes no lock, so late derivation from a restored operation
 // never waits on the schema while the caller may hold the commit gate.
-func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id NodeID, old, written *Node) ([]any, error) {
+//
+// created says that a missing old means there was none, so the facts name every
+// label or type the entity had and has (AffectedFact.Named).
+func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id NodeID, old, written *Node, created bool) ([]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	keys = append(keys, id)
-	keys = append(keys, AffectedFact{NodeID: id, Deleted: written == nil})
+	keys = append(keys, AffectedFact{NodeID: id, Deleted: written == nil, Named: created || old != nil})
 	for _, image := range []*Node{old, written} {
 		if image != nil {
 			for _, label := range image.Labels {
@@ -352,7 +378,14 @@ func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicatio
 		if rule.empty() || rule.kind != ConstraintEntityNode {
 			continue
 		}
-		// An unchanged UNIQUE value is one dependency, not two queue entries.
+		kept, err := nodeKeepsValues(ctx, rule.label, old, written, rule.property)
+		if err != nil {
+			return nil, err
+		}
+		if kept {
+			continue
+		}
+		// One key names both values when only validation tells them apart.
 		var previous uniqueConstraintLockKey
 		var havePrevious bool
 		for _, node := range [2]*Node{old, written} {
@@ -385,12 +418,15 @@ func appendNodePublicationKeys(ctx context.Context, keys []any, view *publicatio
 // appendEdgePublicationKeys appends the keys a publication of an edge write
 // is ordered on: the edge, and the relationship-uniqueness values old and
 // written hold. view supplies every rule, as for nodes.
-func appendEdgePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id EdgeID, old, written *Edge) ([]any, error) {
+//
+// created says that a missing old means there was none, so the facts name every
+// label or type the entity had and has (AffectedFact.Named).
+func appendEdgePublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, id EdgeID, old, written *Edge, created bool) ([]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	keys = append(keys, id)
-	keys = append(keys, AffectedFact{EdgeID: id, Deleted: written == nil})
+	keys = append(keys, AffectedFact{EdgeID: id, Deleted: written == nil, Named: created || old != nil})
 	for _, image := range []*Edge{old, written} {
 		if image != nil {
 			keys = append(keys, AffectedFact{EdgeID: id, StartNode: image.StartNode, EndNode: image.EndNode, Type: image.Type, Before: image == old, Deleted: written == nil})
@@ -451,66 +487,93 @@ func appendOperationPublicationKeys(ctx context.Context, keys []any, view *publi
 // appendOperationKeys walks the same affected identities for index dependencies
 // and stored-image capture. Capture has no consumer for facts or unique keys.
 func appendOperationKeys(ctx context.Context, keys []any, view *publicationConstraintView, ops []Operation, entitiesOnly bool) ([]any, error) {
-	appendNode := func(id NodeID, old, written *Node) error {
+	appendNode := func(id NodeID, old, written *Node, created bool) error {
 		if entitiesOnly {
 			keys = append(keys, id)
 			return nil
 		}
 		var err error
-		keys, err = appendNodePublicationKeys(ctx, keys, view, id, old, written)
+		keys, err = appendNodePublicationKeys(ctx, keys, view, id, old, written, created)
 		return err
 	}
-	appendEdge := func(id EdgeID, old, written *Edge) error {
+	appendEdge := func(id EdgeID, old, written *Edge, created bool) error {
 		if entitiesOnly {
 			keys = append(keys, id)
 			return nil
 		}
 		var err error
-		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written)
+		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written, created)
 		return err
 	}
-	var err error
+	visitor := operationPublicationVisitor{
+		node: appendNode,
+		edge: appendEdge,
+		deletedEdge: func(id EdgeID) {
+			keys = append(keys, id)
+			if !entitiesOnly {
+				keys = append(keys, AffectedFact{EdgeID: id, Deleted: true})
+			}
+		},
+	}
+	if !entitiesOnly {
+		visitor.fact = func(fact AffectedFact) { keys = append(keys, fact) }
+	}
+	if err := visitOperationPublication(ctx, ops, visitor); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+type operationPublicationVisitor struct {
+	node        func(id NodeID, old, written *Node, created bool) error
+	edge        func(id EdgeID, old, written *Edge, created bool) error
+	deletedEdge func(EdgeID)
+	fact        func(AffectedFact)
+}
+
+// visitOperationPublication owns the source images and cascade facts for
+// both publication dependencies and the write-order footprint.
+func visitOperationPublication(ctx context.Context, ops []Operation, visit operationPublicationVisitor) error {
 	for _, op := range ops {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
+		var err error
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if op.Node != nil {
-				err = appendNode(op.Node.ID, op.OldNode, op.Node)
+				err = visit.node(op.Node.ID, op.OldNode, op.Node, op.Type == OpCreateNode)
 			}
 		case OpDeleteNode:
-			err = appendNode(op.NodeID, op.OldNode, nil)
+			if err := visit.node(op.NodeID, op.OldNode, nil, false); err != nil {
+				return err
+			}
 			for _, edgeID := range op.DeletedEdgeIDs {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return err
 				}
-				keys = append(keys, edgeID)
-				if !entitiesOnly {
-					keys = append(keys, AffectedFact{EdgeID: edgeID, Deleted: true})
-				}
+				visit.deletedEdge(edgeID)
 			}
-			if entitiesOnly {
-				break
-			}
-			for _, fact := range op.DeletedEdgeFacts {
-				if err := ctx.Err(); err != nil {
-					return nil, err
+			if visit.fact != nil {
+				for _, fact := range op.DeletedEdgeFacts {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					visit.fact(fact)
 				}
-				keys = append(keys, fact)
 			}
 		case OpCreateEdge, OpUpdateEdge:
 			if op.Edge != nil {
-				err = appendEdge(op.Edge.ID, op.OldEdge, op.Edge)
+				err = visit.edge(op.Edge.ID, op.OldEdge, op.Edge, op.Type == OpCreateEdge)
 			}
 		case OpDeleteEdge:
-			err = appendEdge(op.EdgeID, op.OldEdge, nil)
+			err = visit.edge(op.EdgeID, op.OldEdge, nil, false)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return keys, nil
+	return ctx.Err()
 }
 
 var (

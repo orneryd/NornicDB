@@ -33,11 +33,7 @@ func readRelationshipBracket(text string, from int, policy relationshipBracketPo
 				index = end
 			}
 		case '[':
-			previous := index - 1
-			for previous >= 0 && cyphertext.IsWhitespaceAt(text, previous) {
-				previous--
-			}
-			if previous < 0 || text[previous] != '-' {
+			if !relationshipBracketAt(text, 0, index) {
 				continue
 			}
 			close := findMatchingBracket(text, index)

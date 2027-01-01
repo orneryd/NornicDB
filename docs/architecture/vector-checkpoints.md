@@ -46,15 +46,24 @@ those derived vectors; current certified populations keep the warm-load path.
 An uncertified in-process store is not current merely because it has entries.
 
 A complete, unchanged certified population can be reopened without hydrating all
-nodes. Source validation still reads source metadata; zero population scans does
-not mean constant-time startup. Source-validation costs are reported separately
-from population construction.
+nodes. It validates the durable metadata of the database's node reader, including
+embedding sidecars when vector search is enabled. Relationship indexes have their own
+population and are rebuilt from the captured relationship stream. Validating the node
+source still walks its metadata without decoding stored node bodies or vectors.
 
-Live search updates do not provide durable, complete acknowledgement of every
-committed database change. A checkpoint modified after population construction
-is therefore not granted a new certificate merely because saving succeeded, and
-the first save of changed text withdraws the one it had. This deliberately avoids
-a durable acknowledgement ledger and its normal-write bookkeeping costs.
+A running save withdraws the previous certificate before replacing changed text.
+A certified native database population also retains a bounded log of node identities
+changed in storage or in the search service. The next quiet save checks those
+identities against one pinned durable snapshot and binds the exact saved file digests.
+It does not decode any unchanged node bodies. Each database accounts for at most
+2 MiB of retained storage publication facts and 1 MiB of changed index identities
+for this proof. The persistent source stamp still reads the scoped metadata.
+
+A changed schema policy, unapplied indexed change, pending write-behind overlay,
+or incomplete delta prevents the ordinary save from granting a certificate. At orderly
+shutdown, after the storage boundary settles, the final save can compare all the
+saved node entries with a pinned view when the bounded proof is unavailable. If an
+update is still missing or storage is unreadable, the next startup compares or rebuilds.
 
 ## Starting after writes
 
@@ -80,16 +89,17 @@ at once and built anew, which is about as fast. The compressed index is trained 
 once more than one eighth of its vectors changed, which is looked at after the
 comparison; its file is removed then.
 
-A part that cannot be used, such as a damaged vector file, is rebuilt while the other
-is compared. Restart rebuilds everything, and logs why, when no complete set of files was
-saved, their settings are unknown or changed, no vectors were saved, one of the two
-indexes is off, or an index memory limit is set.
+An equal source certificate can restore every enabled component without a node
+scan, including an authenticated BM25 checkpoint with zero documents. Disabled
+components have no file to validate. A build with no text or node vectors can
+record an empty population without creating a vector file that would lock in a
+dimension before the first vector arrives.
 
-A database without vectors has only its text to save. Reading that is fast, but
-checking it and comparing it with every stored node is not reliably faster than
-building it. Such a database builds its text at each start and becomes ready before it
-saves it, so that saved indexes delay no start. The saved text is used once the
-database has vectors.
+A part that cannot be used, such as a damaged vector file or a keyword index in
+the file format of another version, is rebuilt while the other is compared when
+possible. A comparison requires compatible settings and a usable saved vector
+population. A text-only build without a vector population still makes its
+first checkpoint after becoming ready so that saving it delays no start.
 
 ## Storage mode and recovery
 

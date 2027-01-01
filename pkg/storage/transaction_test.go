@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1056,7 +1056,7 @@ func TestTransaction_IncidentEdgesBuffered(t *testing.T) {
 		defer tx.Rollback()
 
 		tx.mu.Lock()
-		_, err = tx.incidentEdgesLocked(context.Background(), nodeID)
+		_, err = tx.incidentEdgesLocked(context.Background(), nodeID, false)
 		tx.mu.Unlock()
 		if err == nil {
 			t.Fatal("expected corrupt edge payload error")
@@ -1696,7 +1696,7 @@ func TestTransaction_IncidentEdgesSkipNonEdgeKeys(t *testing.T) {
 	require.NoError(t, err)
 	defer tx.Rollback()
 	tx.mu.Lock()
-	edges, err := tx.incidentEdgesLocked(context.Background(), start)
+	edges, err := tx.incidentEdgesLocked(context.Background(), start, false)
 	tx.mu.Unlock()
 	require.NoError(t, err)
 	require.Len(t, edges, 1)

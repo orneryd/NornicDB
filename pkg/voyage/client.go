@@ -265,24 +265,27 @@ type MultimodalOptions struct {
 // EmbedMultimodal embeds text/image multimodal inputs. Inputs are intentionally
 // represented as JSON-compatible values so callers can supply the Voyage wire shape.
 func (c *Client) EmbedMultimodal(ctx context.Context, inputs []any, opts MultimodalOptions) (*EmbeddingResponse, error) {
-	if err := validateMultimodalInputs(inputs); err != nil {
+	typed, limited, err := validateMultimodalInputs(inputs)
+	if err != nil {
 		return nil, err
 	}
 	model := strings.TrimSpace(opts.Model)
 	if model == "" {
 		model = DefaultMultimodalModel
 	}
-	req := map[string]any{
-		"inputs":     inputs,
-		"model":      model,
-		"input_type": normalizeInputType(opts.InputType),
-		"truncation": opts.Truncation,
+	request := multimodalRequest{
+		inputs: typed, inputType: normalizeInputType(opts.InputType), model: model,
+		outputDimension: opts.OutputDimension, truncation: opts.Truncation,
 	}
-	if opts.OutputDimension > 0 {
-		req["output_dimension"] = opts.OutputDimension
+	if limited {
+		request.maximumSize = MultimodalMaxBytes
+	}
+	body, err := request.body()
+	if err != nil {
+		return nil, err
 	}
 	var wire embeddingResponseWire
-	if err := c.postJSON(ctx, pathMultimodalEmbeddings, req, &wire); err != nil {
+	if err := c.postBody(ctx, pathMultimodalEmbeddings, body, &wire, func(text string) string { return withoutImageData(ctx, text, typed) }); err != nil {
 		return nil, err
 	}
 	return &EmbeddingResponse{Data: wire.Data, Model: wire.Model, Usage: wire.Usage}, nil
@@ -383,6 +386,12 @@ func (c *Client) postJSON(ctx context.Context, path string, request any, respons
 	if err != nil {
 		return fmt.Errorf("marshal voyage request: %w", err)
 	}
+	return c.postBody(ctx, path, body, response, nil)
+}
+
+// postBody sends a request, again while that can help. clean, if given, is applied to the
+// text of a refusal.
+func (c *Client) postBody(ctx context.Context, path string, body []byte, response any, clean func(string) string) error {
 	var lastErr error
 	attempts := c.maxRetries + 1
 	for attempt := 0; attempt < attempts; attempt++ {
@@ -395,7 +404,7 @@ func (c *Client) postJSON(ctx context.Context, path string, request any, respons
 			case <-timer.C:
 			}
 		}
-		err = c.postOnce(ctx, path, body, response)
+		err := c.postOnce(ctx, path, body, response, clean)
 		if err == nil {
 			return nil
 		}
@@ -432,7 +441,7 @@ func (e apiError) Retryable() bool {
 // client's bounded in-request retries are exhausted.
 func (e apiError) RetryDelay() time.Duration { return e.RetryAfter }
 
-func (c *Client) postOnce(ctx context.Context, path string, body []byte, response any) (err error) {
+func (c *Client) postOnce(ctx context.Context, path string, body []byte, response any, clean func(string) string) (err error) {
 	defer func() {
 		err = observability.RedactClientError(err, c.baseURL, c.apiKey)
 	}()
@@ -447,7 +456,10 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	resp, err := c.httpClient.Do(req)
+	resp, err := providerbatch.Do(ctx, c.httpClient, req)
+	if errors.Is(err, providerbatch.ErrNotSent) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("send voyage request: %w", observability.RedactError(err, credentials...))
 	}
@@ -461,6 +473,9 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 			display = observability.RedactText(strings.TrimSpace(string(raw)), observability.ClientCredentials(c.baseURL, c.apiKey)...)
 			if len(display) > maxErrorBodyBytes {
 				display = display[:maxErrorBodyBytes]
+			}
+			if clean != nil {
+				display = clean(display)
 			}
 		}
 		return apiError{

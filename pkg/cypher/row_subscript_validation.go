@@ -30,6 +30,9 @@ func validateStaticPropertySubscripts(ctx context.Context, text string, scope st
 		if end < 0 {
 			return nil
 		}
+		if _, endpoint := edgeEndpointName(text[index : end+1]); endpoint && followsQuantifiedPath(text, trimRightIndex(text, 0, index)) {
+			continue
+		}
 		start := rowSubscriptReceiverStart(text, index)
 		if start < 0 {
 			continue
@@ -69,6 +72,7 @@ type rowSubscriptValidationPlan struct {
 	sliceFrom       string
 	sliceTo         string
 	slice           bool
+	rangeReceiver   bool
 	base            *rowSubscriptValidationPlan
 }
 
@@ -96,12 +100,14 @@ func compileRowSubscriptValidationPlan(ctx context.Context, expression string) *
 	}
 	indexExpression := strings.TrimSpace(expression[open+1 : len(expression)-1])
 	from, to, slice := staticSliceBounds(indexExpression)
+	_, _, rangeReceiver := rangeOperandCall(baseExpression)
 	return &rowSubscriptValidationPlan{
 		baseExpression:  baseExpression,
 		indexExpression: indexExpression,
 		sliceFrom:       from,
 		sliceTo:         to,
 		slice:           slice,
+		rangeReceiver:   rangeReceiver,
 		base:            compileRowSubscriptValidationPlan(ctx, baseExpression),
 	}
 }
@@ -116,7 +122,14 @@ func (e *StorageExecutor) validateRowSubscriptPlan(ctx context.Context, plan *ro
 	if err := e.validateRowSubscriptPlan(ctx, plan.base, row); err != nil {
 		return err
 	}
-	base, baseOK, err := e.evaluateRowValue(ctx, plan.baseExpression, row)
+	var base interface{}
+	var baseOK bool
+	var err error
+	if plan.rangeReceiver {
+		base, baseOK, err = e.evaluateRowRangeOperand(ctx, plan.baseExpression, row, e.evaluateRowValue)
+	} else {
+		base, baseOK, err = e.evaluateRowValue(ctx, plan.baseExpression, row)
+	}
 	if err != nil {
 		return err
 	}
@@ -175,8 +188,10 @@ func (e *StorageExecutor) validateRowSubscriptPlan(ctx context.Context, plan *ro
 		}
 		return nil
 	}
-	if _, list := valueconvert.ReadList(base); !list {
-		return subscriptReceiverError(base, index)
+	if _, rangeValue := base.(cypherRange); !rangeValue {
+		if _, list := valueconvert.ReadList(base); !list {
+			return subscriptReceiverError(base, index)
+		}
 	}
 	if !isCypherInteger(index) {
 		return invalidSubscriptTypeError("list subscript requires an INTEGER index", index)
@@ -330,6 +345,7 @@ func (e *StorageExecutor) validatePipelineSizeArguments(ctx context.Context, row
 type pipelineSizeValidationPlan struct {
 	patternError bool
 	evaluate     bool
+	rangeOperand bool
 	argument     string
 }
 
@@ -349,7 +365,8 @@ func compilePipelineSizeValidationPlan(ctx context.Context, expression string) p
 	if containsAggregateFunc(argument) || needsRowStatementContext(ctx, argument) {
 		return pipelineSizeValidationPlan{}
 	}
-	return pipelineSizeValidationPlan{evaluate: true, argument: argument}
+	_, _, rangeOperand := rangeOperandCall(argument)
+	return pipelineSizeValidationPlan{evaluate: true, rangeOperand: rangeOperand, argument: argument}
 }
 
 func compilePipelineSizeValidationPlans(ctx context.Context, expressions []string) []pipelineSizeValidationPlan {
@@ -375,7 +392,14 @@ func (e *StorageExecutor) validatePipelineSizePlan(ctx context.Context, rows []p
 		return nil
 	}
 	for _, row := range rows {
-		value, ok, err := e.evaluateRowValue(ctx, plan.argument, row)
+		var value interface{}
+		var ok bool
+		var err error
+		if plan.rangeOperand {
+			value, ok, err = e.evaluateRowRangeOperand(ctx, plan.argument, row, e.evaluateRowValue)
+		} else {
+			value, ok, err = e.evaluateRowValue(ctx, plan.argument, row)
+		}
 		if err != nil {
 			return err
 		}

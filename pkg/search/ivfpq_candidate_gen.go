@@ -2,10 +2,11 @@ package search
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // IVFPQCandidateGen implements CandidateGenerator using IVF/PQ compressed ANN.
@@ -160,7 +161,7 @@ func (g *IVFPQCandidateGen) searchCandidatesWithEvidence(ctx context.Context, qu
 	if g.overlay == nil {
 		return base, candidateEvidence{exhausted: complete, routedComplete: routed, mainKeysOnly: mainKeysOnly}.withBound(bound), nil
 	}
-	merged := make(map[string]Candidate, len(base)+k)
+	merged := make(map[string]Candidate, len(base)+util.LimitCap(k))
 	for _, candidate := range base {
 		if !g.overlay.IsRemoved(candidate.ID) {
 			merged[candidate.ID] = candidate
@@ -179,12 +180,7 @@ func (g *IVFPQCandidateGen) searchCandidatesWithEvidence(ctx context.Context, qu
 	for _, candidate := range merged {
 		out = append(out, candidate)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Score == out[j].Score {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Score > out[j].Score
-	})
+	slices.SortFunc(out, compareVectors)
 	if len(out) > k {
 		out = out[:k]
 		routed = false

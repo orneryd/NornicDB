@@ -30,6 +30,11 @@ on:
         required: false
         default: ""
         type: string
+      cuda_only:
+        description: "Build only the CUDA images (for release recovery)"
+        required: false
+        default: false
+        type: boolean
 
 env:
   DOCKERHUB_USERNAME: timothyswt
@@ -109,6 +114,7 @@ jobs:
 
   build-general-images:
     name: Build and Push ${{ matrix.image_name }}
+    if: github.event_name != 'workflow_dispatch' || !inputs.cuda_only
     # Manual and reusable runs wait for an administrator before allocating a runner.
     environment: ${{ github.event_name == 'push' && 'automatic-publishing' || 'admin-approved-actions' }}
     runs-on: ubuntu-latest

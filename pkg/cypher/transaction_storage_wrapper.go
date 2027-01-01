@@ -53,89 +53,106 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 	queryprofile.EntityPopulation(ctx, profileKindRelationshipBetweenSeek, "", edges)
 }
 
-// propertyIndexLookup is the one lookup of label's property = value. In an
-// explicit transaction it takes the entries of its pinned cut, then merges that
-// transaction's own writes. When storage cannot give them, for example for an
-// index filled after BEGIN, the pinned label scan decides.
+// nodeIndexRead is one equality lookup of label's nodes: by property, in its
+// index or, with unique, among the values that a uniqueness constraint keeps;
+// or, with composite, by that index's leading properties (all with full).
+type nodeIndexRead struct {
+	label      string
+	property   string
+	unique     bool
+	composite  *storage.CompositeIndex
+	scalarHint *storage.PropertyIndex
+	full       bool
+}
+
+// readNodeIndex is the one lookup of nodes in an index or a uniqueness
+// constraint, as engine's view has them. In an explicit transaction it takes
+// the entries of its pinned cut; when storage cannot give them, for example for
+// an index filled after BEGIN, the pinned label scan decides. Then it merges
+// the transaction's own writes. answered is false when the schema cannot answer:
+// no such index or constraint, one that is not filled, or a value that it does
+// not keep, such as a byte array. An answer is complete, also an empty one.
+// values, one for property, are apart from read so that they stay on the stack.
+func readNodeIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, read nodeIndexRead, values ...interface{}) (ids []storage.NodeID, answered bool, err error) {
+	switch {
+	case read.composite != nil:
+		ids, answered, err = schema.CompositeIndexLookupAvailable(ctx, read.composite, values, read.full)
+	case read.unique:
+		// A miss is an answer only once all values are registered. A holder is one only
+		// if it is the only one: a store can hold two nodes with a value that an earlier
+		// version did not see as equal. The index lists them all; while it cannot answer,
+		// the registered holder does.
+		holder, found, _, complete, lookupErr := schema.LookupUniqueConstraintValue(ctx, read.label, read.property, values[0])
+		if err = lookupErr; err == nil && found && !complete {
+			ids, answered, err = schema.PropertyIndexLookupAvailable(ctx, read.label, read.property, values[0])
+		}
+		if found && !answered {
+			ids = []storage.NodeID{holder}
+		}
+		answered = found || complete
+	case read.scalarHint != nil:
+		ids, answered, err = schema.PropertyIndexLookupAvailableWithHint(ctx, read.label, read.property, values[0], read.scalarHint)
+	default:
+		ids, answered, err = schema.PropertyIndexLookupAvailable(ctx, read.label, read.property, values[0])
+	}
+	if err != nil || !answered {
+		return nil, false, err
+	}
+	if wrapper, transactional := nativeTransactionView(engine); transactional {
+		if wrapper.certifiesNativeReadCut() && (read.composite == nil || len(values) > 0 && len(values) <= len(read.composite.Properties) && (!read.full || len(values) == len(read.composite.Properties))) {
+			properties := []string{read.property}
+			if read.composite != nil {
+				properties = read.composite.Properties[:len(values)]
+			}
+			var known bool
+			if ids, known, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, read.label, properties, values); err != nil {
+				return nil, false, err
+			}
+			if !known {
+				ids, err = scanPropertyMatches(ctx, engine, read.label, properties, values)
+				return ids, err == nil, err
+			}
+		}
+		if read.composite != nil {
+			ids, err = wrapper.tx.MergePendingCompositeMatches(ctx, ids, read.label, read.composite.Properties, values)
+		} else {
+			ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, read.label, read.property, values[0])
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	// A PROFILE statement counts the entries an index returned and the one
+	// lookup that returned them, named by the index that answered it, after the
+	// transaction's own pending writes are merged in. The nodes those entries
+	// name are read afterwards by the point reader, which counts them itself; a
+	// seek the planner rejected or only estimated reaches no lookup and counts
+	// nothing.
+	if !read.unique && profileRuntimeFromContext(ctx) != nil {
+		properties := read.property
+		if read.composite != nil {
+			properties = strings.Join(read.composite.Properties, ",")
+		}
+		queryprofile.Access(ctx, profileKindNodeIndexSeek, read.label+"("+properties+")").Add(int64(len(ids)), 1+int64(len(ids)))
+	}
+	return ids, true, nil
+}
+
+// propertyIndexLookup is readNodeIndex for label's property = value, answered
+// by the label scan when the index cannot.
 func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}) ([]storage.NodeID, error) {
-	return readPropertyIndex(ctx, engine, schema, label, property, value, true)
+	ids, answered, err := readNodeIndex(ctx, engine, schema, nodeIndexRead{label: label, property: property}, value)
+	if err != nil || answered {
+		return ids, err
+	}
+	return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
 }
 
-// scanUnavailable lets point seeks use the graph view immediately. The batch
-// prefetch combines unavailable keys into its existing single label scan.
-func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}, scanUnavailable bool) ([]storage.NodeID, error) {
-	wrapper, transactional := nativeTransactionView(engine)
-	pinnedSnapshot := transactional && wrapper.owner != nil
-	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, label, property, value)
-	if err != nil {
-		return nil, err
-	}
-	if !available {
-		if scanUnavailable {
-			return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
-		}
-		return nil, nil
-	}
-	if pinnedSnapshot {
-		var complete bool
-		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, label, []string{property}, []interface{}{value})
-		if err != nil {
-			return nil, err
-		}
-		if !complete {
-			return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
-		}
-	}
-	if transactional {
-		ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, label, property, value)
-		if err != nil {
-			return nil, err
-		}
-	}
-	// A PROFILE statement counts the entries this lookup returned and the one
-	// lookup that returned them, after the transaction's own pending writes are
-	// merged in. The nodes those entries name are read afterwards by the point
-	// reader, which counts them itself; a seek the planner rejected or only
-	// estimated reaches no lookup and counts nothing.
-	if profileRuntimeFromContext(ctx) != nil {
-		queryprofile.Access(ctx, profileKindNodeIndexSeek, label+"("+property+")").Add(int64(len(ids)), 1+int64(len(ids)))
-	}
-	return ids, nil
-}
-
-// compositeIndexLookup is the composite-index counterpart of
-// propertyIndexLookup: a full or prefix lookup against committed state, with
-// the transaction's own pending node writes merged in. full selects LookupFull
-// (all index properties equal) over LookupPrefix (leading properties equal).
+// compositeIndexLookup is readNodeIndex for a composite index: LookupFull (all
+// index properties equal) with full, else LookupPrefix (leading properties).
 func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, idx *storage.CompositeIndex, values []interface{}, full bool) ([]storage.NodeID, error) {
-	wrapper, transactional := nativeTransactionView(engine)
-	pinnedSnapshot := transactional && wrapper.owner != nil && idx != nil && len(values) > 0 && len(values) <= len(idx.Properties) && (!full || len(values) == len(idx.Properties))
-	ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
-	if err != nil {
-		return nil, err
-	}
-	if pinnedSnapshot {
-		var complete bool
-		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, idx.Label, idx.Properties[:len(values)], values)
-		if err != nil {
-			return nil, err
-		}
-		if !complete {
-			return scanPropertyMatches(ctx, engine, idx.Label, idx.Properties[:len(values)], values)
-		}
-	}
-	if transactional {
-		ids, err = wrapper.tx.MergePendingCompositeMatches(ctx, ids, idx.Label, idx.Properties, values)
-		if err != nil {
-			return nil, err
-		}
-	}
-	// The composite counterpart of propertyIndexLookup's count: the entries the
-	// index returned and the one lookup, named by the index that answered it.
-	if profileRuntimeFromContext(ctx) != nil {
-		queryprofile.Access(ctx, profileKindNodeIndexSeek, idx.Label+"("+strings.Join(idx.Properties, ",")+")").Add(int64(len(ids)), 1+int64(len(ids)))
-	}
-	return ids, nil
+	ids, _, err := readNodeIndex(ctx, engine, schema, nodeIndexRead{label: idx.Label, composite: idx, full: full}, values...)
+	return ids, err
 }
 
 // scanPropertyMatches uses the request's graph view when a posting cannot
@@ -231,17 +248,19 @@ func labellessPropertyIndexUsable(ctx context.Context, engine storage.Engine, la
 	return false
 }
 
-// orderedPropertyIndexSchema returns the schema whose property indexes can
-// answer an ordered or not-null index scan through engine, or nil when they
-// can't: inside a transaction that has written nodes, the order of the
-// committed index isn't the transaction's order, so those scans read the
-// transaction's merged label scan instead. A transaction that has written no
-// nodes reads the index, as an auto-commit statement does.
-func orderedPropertyIndexSchema(engine storage.Engine) *storage.SchemaManager {
-	if wrapper, transactional := nativeTransactionView(engine); transactional && wrapper.tx.HasPendingNodeMutations() {
-		return nil
+// propertyIndexesOf is the view that engine has of its property indexes for
+// range, not-null and ordered reads. single is whether the read is that of a
+// MATCH of one node (pipelineMatchPhysicalHint). ok is false when there is no
+// schema.
+func propertyIndexesOf(engine storage.Engine, single bool) (indexes storage.PropertyIndexView, ok bool) {
+	schema := engine.GetSchema()
+	if schema == nil {
+		return storage.PropertyIndexView{}, false
 	}
-	return engine.GetSchema()
+	if wrapper, transactional := nativeTransactionView(engine); transactional {
+		return schema.PropertyIndexesIn(wrapper.tx, wrapper.certifiesNativeReadCut(), single), true
+	}
+	return schema.PropertyIndexes(), true
 }
 
 // transactionStorageWrapper wraps a BadgerTransaction to implement storage.Engine
@@ -274,19 +293,6 @@ type transactionStorageWrapper struct {
 	searchRefreshMu     sync.Mutex
 	searchNodeRefreshes map[storage.NodeID]struct{}
 	searchEdgeRefreshes map[storage.EdgeID]struct{}
-
-	// txNodeLookupCache scopes the executor's MERGE/MATCH lookup cache to
-	// this single transaction. Concurrent transactions get distinct
-	// wrappers — and therefore distinct caches — so a peer's uncommitted
-	// node-ID mapping cannot leak into this transaction's read set via
-	// store.GetNode(...) inside tx.badgerTx (which would otherwise put
-	// the peer's node key into Badger's SSI read set and convert a
-	// constraint violation into a generic Transaction Conflict). Within
-	// a single transaction the cache is shared across re-entries that
-	// reuse the same wrapper, so multi-clause queries still benefit
-	// from the cross-clause speedup.
-	txNodeLookupCache   map[string]*storage.Node
-	txNodeLookupCacheMu *sync.RWMutex
 }
 
 // PropertyKeyKnown reports whether a write in the transaction's database has
@@ -313,34 +319,6 @@ func (w *transactionStorageWrapper) initNamespacePrefix() {
 			w.namespacePrefix = w.namespace + w.separator
 		}
 	})
-}
-
-// ensureNodeLookupCacheLocked lazily initializes the wrapper's MERGE/MATCH
-// lookup cache, seeding it once from the parent executor's committed
-// entries. The cache exists for the lifetime of the transaction; on
-// commit, executor code drains it back into the parent executor via
-// promoteNodeLookupCacheTo, on rollback the wrapper is discarded and the
-// cache with it. Subsequent calls (e.g. recursive Execute re-entry on
-// the same wrapper) are no-ops, so the in-tx state survives across
-// multi-clause queries.
-func (w *transactionStorageWrapper) ensureNodeLookupCacheLocked(seedFrom *StorageExecutor) {
-	if w.txNodeLookupCacheMu != nil && w.txNodeLookupCache != nil {
-		return
-	}
-	w.txNodeLookupCacheMu = &sync.RWMutex{}
-	// Lazy-sized map: autocommit transactions rarely touch more than a
-	// handful of nodes, and an eager 1000-bucket table was ~5% of TCK
-	// allocation space per statement (#48).
-	w.txNodeLookupCache = make(map[string]*storage.Node)
-	if seedFrom == nil {
-		return
-	}
-	srcMu := seedFrom.nodeLookupCacheLock()
-	srcMu.RLock()
-	for k, v := range seedFrom.nodeLookupCache {
-		w.txNodeLookupCache[k] = v
-	}
-	srcMu.RUnlock()
 }
 
 func (w *transactionStorageWrapper) GetInnerEngine() storage.Engine {
@@ -699,8 +677,7 @@ func copyNodeProjected(node *storage.Node, properties []string) *storage.Node {
 // removed while retaining metadata and user properties.
 func copyNodeWithoutEmbeddingVectors(node *storage.Node) *storage.Node {
 	out := *node
-	out.ChunkEmbeddings = nil
-	out.NamedEmbeddings = nil
+	out.DropVectors()
 	return &out
 }
 
@@ -712,7 +689,7 @@ func (w *transactionStorageWrapper) ForEachNodeIDByLabel(ctx context.Context, la
 	if visit == nil {
 		return nil
 	}
-	if !w.tx.HasPendingNodeMutations() {
+	if !w.tx.UsesMutationReadComparisonCut() && !w.tx.HasPendingNodeMutations() {
 		if lookup, ok := w.underlying.(storage.LabelNodeIDLookupEngine); ok {
 			return lookup.ForEachNodeIDByLabel(ctx, label, visit)
 		}
@@ -828,7 +805,7 @@ func (w *transactionStorageWrapper) AllEdges(ctx context.Context) ([]*storage.Ed
 }
 
 func (w *transactionStorageWrapper) GetInDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
-	if w.tx.MutationReadsTracked() {
+	if w.tx.MutationReadsTracked() || w.tx.UsesMutationReadComparisonCut() {
 		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: nodeID, Headers: true})
 		return len(edges), err
 	}
@@ -836,7 +813,7 @@ func (w *transactionStorageWrapper) GetInDegree(ctx context.Context, nodeID stor
 }
 
 func (w *transactionStorageWrapper) GetOutDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
-	if w.tx.MutationReadsTracked() {
+	if w.tx.MutationReadsTracked() || w.tx.UsesMutationReadComparisonCut() {
 		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentOutgoing, Node: nodeID, Headers: true})
 		return len(edges), err
 	}

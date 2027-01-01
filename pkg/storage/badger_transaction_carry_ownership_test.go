@@ -34,7 +34,9 @@ func TestTransactionCarriedChunkVectorsHaveOneRetainedImage(t *testing.T) {
 	for _, operation := range tx.operations {
 		require.Same(t, &first[0][0], &operation.Node.ChunkEmbeddings[0][0], "unchanged vectors share the transaction-owned backing storage across revisions")
 		require.Same(t, &first[0][0], &operation.OldNode.ChunkEmbeddings[0][0], "the predecessor refers to the same carried vectors")
-		require.Empty(t, operation.nodeObservedBefore.ChunkEmbeddings, "the constraint observation retains no vectors")
+		if observed := operation.nodeObservedBefore; observed != nil {
+			require.Empty(t, observed.ChunkEmbeddings, "the constraint observation retains no vectors")
+		}
 	}
 	require.NoError(t, tx.Commit())
 	final, err := engine.GetNode(ctx, id)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -185,7 +184,7 @@ func TestStoredRefreshRefusesEntryByEntry(t *testing.T) {
 		require.NoError(t, svc.BuildIndexes(ctx))
 		requireScore(t, query(t, svc, "emb", []float32{1, 0, 0}), "a", 1, "before any refusal")
 
-		write(t, engine, "a", func(n *storage.Node) { n.Properties["text"] = strings.Repeat("payload ", 1024) })
+		write(t, engine, "a", func(n *storage.Node) { n.Properties["text"] = payloadWords(1024) })
 		require.ErrorIs(t, svc.RefreshNode(ctx, "a"), ErrIndexMemoryBudgetExceeded)
 		requireScore(t, query(t, svc, "emb", []float32{1, 0, 0}), "a", 1, "an unchanged vector stays served")
 		require.Equal(t, []string{"b"}, buildWriteSearchIDs(t, svc, "short"), "the replaced text is withdrawn")

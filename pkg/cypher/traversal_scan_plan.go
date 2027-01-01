@@ -80,11 +80,19 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 		return nil
 	}
 	switch plan.access {
-	case traversalNodeScan:
-		return storage.StreamEdgesByType(ctx, store, "", oriented)
-	case traversalTypeScan:
-		for index, kind := range match.Relationship.Types {
-			if containsString(match.Relationship.Types[:index], kind) {
+	case traversalNodeScan, traversalTypeScan:
+		var types []string
+		if plan.access == traversalTypeScan {
+			types = match.Relationship.Types
+		}
+		if err := validateEdgeCandidatePopulation(ctx, store, nil, types, nil); err != nil {
+			return err
+		}
+		if len(types) == 0 {
+			return storage.StreamEdgesByType(ctx, store, "", oriented)
+		}
+		for index, kind := range types {
+			if containsString(types[:index], kind) {
 				continue
 			}
 			if err := storage.StreamEdgesByType(ctx, store, kind, oriented); err != nil {
@@ -93,7 +101,7 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 		}
 		return nil
 	case traversalLabelScan:
-		return e.visitPipelineInitialNodeCandidates(ctx, match.StartNode, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1}, func(node *storage.Node) error {
+		return e.visitPipelineInitialNodeCandidates(ctx, match.StartNode, pipelineMatchPhysicalHint{}, func(node *storage.Node) error {
 			if node == nil || !e.pipelineNodeMatchesPattern(ctx, node, match.StartNode) {
 				return nil
 			}
@@ -137,9 +145,10 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 }
 
 // scanPropertyEquality accepts a direct property, optionally with a
-// constant default, compared with a literal or parameter. Classify both
-// operands before evaluating anything. A producer, expression that can
-// fail, or reference to a later match must remain on the joined row.
+// constant default, compared with a literal, a parameter or a value that an
+// earlier clause may have bound. Classify both operands before evaluating
+// anything. A producer, expression that can fail, or reference to a later
+// match must remain on the joined row.
 type scanPropertyEquality struct {
 	key      string
 	value    string
@@ -174,7 +183,7 @@ func parseScanPropertyEquality(where, variable string) (scanPropertyEquality, bo
 		switch {
 		case op.directProperty && op.variable == variable:
 			eq.key = op.chain
-		case !wrapped && (op.kind == rowOperandLiteral || op.kind == rowOperandParameter):
+		case !wrapped:
 			eq.value = side
 		default:
 			return scanPropertyEquality{}, false
@@ -183,34 +192,37 @@ func parseScanPropertyEquality(where, variable string) (scanPropertyEquality, bo
 	return eq, eq.key != "" && eq.value != ""
 }
 
-// An absent or invisible property can match through its default. Only
-// require the stored string when the default cannot satisfy the predicate.
-// The original WHERE still checks every row admitted by storage.
-func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, where string) map[string]any {
-	eq, ok := parseScanPropertyEquality(where, variable)
-	if !ok || eq.key == "id" || eq.key == "has_embedding" {
-		return nil
+// requiredStoredValue is the one answer to which stored value condition demands of
+// every node it holds for: ok only for an equality of a stored property with a value
+// that is the same for the whole read. An absent or invisible property can match
+// through its default, so the default must not satisfy the equality itself.
+func (e *StorageExecutor) requiredStoredValue(ctx context.Context, variable, condition string) (property string, value any, ok bool) {
+	eq, equality := parseScanPropertyEquality(condition, variable)
+	if !equality || computedNodeProperty(eq.key) {
+		return "", nil, false
 	}
 	value, constant := e.indexSeekConstant(ctx, eq.value)
-	text, isString := value.(string)
-	if !constant || !isString {
-		return nil
+	if !constant || eq.fallback != nil && cypherEquality(eq.fallback.literal, value) != false {
+		return "", nil, false
 	}
-	if eq.fallback != nil && cypherEquality(eq.fallback.literal, text) != false {
-		return nil
-	}
-	return map[string]any{eq.key: text}
+	return eq.key, value, true
 }
 
-// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
-// traversal patterns without requiring an index. It only handles simple predicates
-// on the traversal start variable:
-//   - <startVar>.<prop> = <value>
-//   - <startVar>.<prop> IS NOT NULL
-//   - coalesce(<startVar>.<prop>, <literal>) = <value>
-func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
+// requiredLabelEquality lets a labelled scan skip a node by the bytes of a string.
+// The original WHERE still checks every row admitted by storage.
+func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, where string) map[string]any {
+	property, value, _ := e.requiredStoredValue(ctx, variable, where)
+	if text, isString := value.(string); isString {
+		return map[string]any{property: text}
+	}
+	return nil
+}
+
+// startNodePredicate is the WHERE of a traversal when it can reject a start node
+// before its relationships are read, and nil otherwise.
+func startNodePredicate(nodePattern nodePatternInfo, whereClause string) *preparedRowPredicate {
 	if strings.TrimSpace(nodePattern.variable) == "" || strings.TrimSpace(whereClause) == "" {
-		return nil, false, nil
+		return nil
 	}
 	// Variable references alone do not establish a start-node predicate:
 	// graph predicates and producers can reference only the start variable,
@@ -220,27 +232,39 @@ func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Conte
 	if plan == nil || !plan.complete {
 		eq, ok := parseScanPropertyEquality(whereClause, nodePattern.variable)
 		if len(nodePattern.labels) == 0 || !ok || eq.fallback == nil {
-			return nil, false, nil
+			return nil
 		}
 	}
 	if !forEachSemanticExpressionReference(whereClause, func(variable, _ string, _ bool, _ int) bool {
 		return variable == nodePattern.variable
 	}) {
+		return nil
+	}
+	return prepareRowPredicate(whereClause)
+}
+
+// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
+// traversal patterns without requiring an index. It only handles simple predicates
+// on the traversal start variable:
+//   - <startVar>.<prop> = <value>
+//   - <startVar>.<prop> IS NOT NULL
+//   - coalesce(<startVar>.<prop>, <literal>) = <value>
+func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
+	condition := startNodeConditionOf(ctx, nodePattern, whereClause)
+	if condition == nil {
 		return nil, false, nil
 	}
-	predicate := prepareRowPredicate(whereClause)
-	values := pipelineNodeRow(ctx, nodePattern.variable, nil)
 	var filtered []*storage.Node
 	visit := func(node *storage.Node) error {
-		values[nodePattern.variable] = node
-		if predicate.holds(e, ctx, values) {
+		refused, err := condition.refuses(e, node)
+		if err == nil && !refused {
 			filtered = append(filtered, node)
 		}
-		return getExpressionFailure(ctx)
+		return err
 	}
 	// Stream the label so rejected nodes are never retained as traversal
 	// seeds. Preserve prefetched batches and unlabelled equality hints.
-	hint := pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1}
+	hint := pipelineMatchPhysicalHint{}
 	if len(nodePattern.labels) > 0 && len(nodePattern.properties) == 0 {
 		err := e.visitPipelineInitialNodeCandidates(ctx, nodePattern, hint, visit)
 		return filtered, true, err

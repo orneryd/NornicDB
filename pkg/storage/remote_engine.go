@@ -1334,7 +1334,7 @@ func (r *RemoteEngine) StreamNodesWithOptions(ctx context.Context, opts StreamNo
 		case opts.Projection != nil:
 			out = projectCachedNodeForRead(node, opts.Projection, true)
 		case opts.StripEmbeddings || (!opts.WithEmbeddings && !opts.ApplyDecayFilter):
-			out = copyNodeWithoutEmbeddings(node)
+			out = copyNodeForStrippedRead(node, nil)
 		}
 		if err := fn(out); err != nil {
 			if err == ErrIterationStopped {

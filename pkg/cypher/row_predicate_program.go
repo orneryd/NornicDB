@@ -37,18 +37,14 @@ func rowPredicateProgramFor(ctx context.Context, expression string) *rowPredicat
 		// A canceled scan reads only part of the expression, so neither this
 		// marker nor the program it leads to is published: the entry must come
 		// from a completed read.
-		if ctx.Err() == nil {
-			rowPredicatePrograms.put(expression, rowPredicateSeen)
-		}
+		rowPredicatePrograms.keep(ctx, expression, rowPredicateSeen)
 		return nil
 	}
 	if program != rowPredicateSeen {
 		return program
 	}
 	program = compileRowPredicateProgram(ctx, expression)
-	if ctx.Err() == nil {
-		rowPredicatePrograms.put(expression, program)
-	}
+	rowPredicatePrograms.keep(ctx, expression, program)
 	return program
 }
 
@@ -56,6 +52,7 @@ func rowPredicateProgramFor(ctx context.Context, expression string) *rowPredicat
 type rowPredicateProgram struct {
 	expression       string
 	statementContext bool
+	lists            bool // it may make lists that count for the memory limit
 	root             rowPredicateNode
 }
 type rowPredicateNode interface {
@@ -63,7 +60,7 @@ type rowPredicateNode interface {
 }
 
 func compileRowPredicateProgram(ctx context.Context, expression string) *rowPredicateProgram {
-	p := &rowPredicateProgram{expression: expression, statementContext: rowPredicateNeedsStatementContext(ctx, expression)}
+	p := &rowPredicateProgram{expression: expression, statementContext: rowPredicateNeedsStatementContext(ctx, expression), lists: conditionMakesLists(expression)}
 	if mayContainCaseKeyword(expression) && len(caseBlockSpans(expression)) > 0 {
 		p.root = profileSourcePredicate(ctx, expression, &rowPredicateStrictNode{text: expression, value: compileRowPredicateValue(ctx, expression), arithmetic: predicateIsArithmetic(expression)})
 	} else {
@@ -75,6 +72,15 @@ func compileRowPredicateProgram(ctx context.Context, expression string) *rowPred
 	return p
 }
 func (p *rowPredicateProgram) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
+	if p.lists {
+		// Its lists go after each row. A condition is an expression of its own, whose
+		// parts are evaluated here and not by evaluateRowValue.
+		listCtx, release := beginConditionLists(ctx)
+		if release != nil {
+			ctx = listCtx
+			defer release()
+		}
+	}
 	if p.statementContext {
 		var contextBound bool
 		values, contextBound = rowValuesBindingStatementContext(ctx, values)
@@ -120,7 +126,7 @@ func (p *preparedRowPredicate) holds(e *StorageExecutor, ctx context.Context, va
 	// A complete plan is the evaluator's own first choice. Prepare its stable
 	// list operands before the first row so that row does not validate the
 	// parameter list once in the evaluator and again while preparing the frame.
-	if strings.Contains(upperASCII(p.expression), " IN ") {
+	if clauseAnalysisFor(ctx, clauseAnalysisListPredicate, p.expression, func(text string) bool { return strings.Contains(upperASCII(text), " IN ") }) {
 		if plan := planRowPredicate(p.expression); plan != nil && plan.complete {
 			p.plan = plan
 			p.membership.prepareStable(ctx, &plan.root, compiledRowScope{values: values})
@@ -164,6 +170,19 @@ func compileRowPredicateValue(ctx context.Context, expr string) rowValueNode {
 	}
 	compiler := rowValueCompiler{}
 	node, _ := compiler.compile(ctx, expressionPart(expr))
+	return node
+}
+
+func compileRowPredicateRangeOperand(ctx context.Context, expr string) rowValueNode {
+	if _, _, ok := rangeOperandCall(expr); !ok {
+		return compileRowPredicateValue(ctx, expr)
+	}
+	compiler := rowValueCompiler{origins: profilePredicateSource(ctx) != ""}
+	part := expressionPart(expr)
+	if compiler.origins {
+		part = profilePredicateSourceFragment(profilePredicateSource(ctx), expr)
+	}
+	node, _ := compiler.compileRangeOperand(ctx, part)
 	return node
 }
 
@@ -232,7 +251,7 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 		negated  bool
 	}{{" NOT IN ", true}, {" IN ", false}} {
 		if left, right, ok := splitByOperatorOutsideCase(expr, membership.operator, true, true); ok {
-			return &rowPredicateMembershipNode{text: expr, needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateValue(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
+			return &rowPredicateMembershipNode{text: expr, needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateRangeOperand(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
 		}
 	}
 	if _, _, _, isTypePredicate, _ := splitTypePredicate(expr); isTypePredicate {

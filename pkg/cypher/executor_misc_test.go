@@ -1952,11 +1952,6 @@ func TestCypherUtilityConstructorsAndProcedureDDLBranches(t *testing.T) {
 	// Flush on non-async engine is a no-op nil.
 	require.NoError(t, exec.Flush())
 
-	// queryDeletesNodes helper behavior.
-	assert.True(t, queryDeletesNodes("MATCH (n) DETACH DELETE n"))
-	assert.False(t, queryDeletesNodes("MATCH (a)-[r]->(b) DELETE r"))
-	assert.True(t, queryDeletesNodes("MATCH (n) DELETE n"))
-
 	// CREATE PROCEDURE: active tx disallowed.
 	exec.txContext = &TransactionContext{active: true}
 	_, err := exec.executeCreateProcedure(ctx, "CREATE PROCEDURE p_cov() MODE READ AS RETURN 1 AS v")
@@ -2196,7 +2191,7 @@ func TestEmbedQueryChunkedAndVectorQueryNodeBranches(t *testing.T) {
 	require.ErrorContains(t, err, "Neo.ClientError.Statement.ParameterMissing: Expected parameter(s): q")
 
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('idx', 2, $q)", map[string]interface{}{"q": true})
-	require.ErrorContains(t, err, "argument query must be []float32, []float64, []interface{}, or string, not Boolean")
+	require.ErrorContains(t, err, "argument query must be STRING, LIST<FLOAT> or LIST<MAP>, not BOOLEAN")
 	require.NotContains(t, err.Error(), "parameter $")
 
 	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('idx', 2)", map[string]interface{}{"q": true})

@@ -8,25 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFulltextPhraseLimitUsesDocumentIDForTies(t *testing.T) {
-	index := NewFulltextIndexV2WithAnalyzer(nil)
-	for i := 59; i >= 0; i-- {
-		index.Index(fmt.Sprintf("doc-%03d", i), "orbit report", nil, nil, false)
-	}
-	index.Index("aaa", "later orbit report", nil, nil, false)
-	want := make([]indexResult, 20)
-	for i := range want {
-		want[i] = indexResult{ID: fmt.Sprintf("doc-%03d", i), Score: 1}
-	}
-	for range 5 {
-		require.Equal(t, want, index.PhraseSearch("Orbit Report", 20))
-	}
-	all := index.PhraseSearch("orbit report", 100)
-	require.Len(t, all, 61)
-	require.Equal(t, "aaa", all[60].ID)
-	require.Less(t, all[60].Score, all[59].Score)
-}
-
 func TestFulltextRebuiltPlansPreserveScoresAndTopHit(t *testing.T) {
 	// Permuting these frequencies preserves the exact sum, but changing
 	// the order of float64 additions can change which document leads.

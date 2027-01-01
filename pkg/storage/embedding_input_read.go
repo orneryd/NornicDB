@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // ReadNodeForEmbedding returns an owned input and the body revision used for
@@ -13,7 +13,7 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 		return nil, err
 	}
 	filtered := len(include) != 0 || len(exclude) != 0
-	switch e := engine.(type) {
+	switch e := ConcreteEngine(engine).(type) {
 	case *BadgerEngine:
 		if filtered {
 			return e.readEmbeddingInput(ctx, id, include, exclude)
@@ -56,6 +56,35 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 		return copyNode(node), nil
 	}
 	return selectedEmbeddingBody(node, embeddingInclude(include), propertyProjectionSet(exclude)), nil
+}
+
+// EmbeddingInputNow answers whether a node that ReadNodeForEmbedding has read is still what
+// is stored, so that it may be sent. That is so if its body has the same version, whatever of
+// it is sent: a text, its pieces or its properties. It takes the lookup of one key and reads
+// no body. After any committed write the error is ErrEmbeddingSourceChanged, also if engine
+// is another store by now, or ErrNotFound. An engine without versions can only say whether
+// the node is still there.
+//
+// A version belongs to its store: one that has been restored can give it to another body.
+// Whoever keeps nodes across a restore must drop those of that store.
+func EmbeddingInputNow(ctx context.Context, engine Engine, node *Node) error {
+	state := node.runtimeState()
+	store := state.embeddingOwner
+	if store == nil {
+		stored, err := engine.GetNode(ctx, node.ID)
+		if err == nil && stored == nil {
+			return ErrNotFound
+		}
+		return err
+	}
+	if now, ok := UnwrapEngine(engine).(*BadgerEngine); ok && now != store {
+		return ErrEmbeddingSourceChanged
+	}
+	same, err := store.embeddingRevisionIsCurrent(ctx, state.embeddingOwnerID, state.embeddingRevision)
+	if err == nil && !same {
+		return ErrEmbeddingSourceChanged
+	}
+	return err
 }
 
 // Empty inclusion selects all properties except the explicit exclusions.

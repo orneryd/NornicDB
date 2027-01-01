@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // namespaceForIDs returns the shared namespace of a slice of node or edge IDs,
@@ -76,8 +76,9 @@ type namespaceMVCCLoad struct {
 }
 
 // preloadNamespaceMVCC moves recovery of existing namespaces into engine
-// opening, before the engine can serve its first transaction. Counts were
-// already loaded from the primary keys and include edge-only namespaces.
+// opening, before the engine can serve its first transaction. Counts and
+// versions were read with the schemas (readStore); the counts include edge-only
+// namespaces.
 func (b *BadgerEngine) preloadNamespaceMVCC() error {
 	for _, namespace := range b.ListNamespaces() {
 		if _, err := b.namespaceMVCC(namespace); err != nil {
@@ -284,22 +285,23 @@ func (b *BadgerEngine) loadPersistedNamespaceSequence(namespace string) (uint64,
 	return seq, nil
 }
 
+// recoverNamespaceMVCCFloor returns the newest version stored in the namespace.
+// The reading of the store has found it for every database there was then, and
+// each takes it once, before its first version is issued. A later question
+// looks up the records of this namespace.
 func (b *BadgerEngine) recoverNamespaceMVCCFloor(namespace string) (uint64, int64, error) {
 	if namespace == "" {
 		return 0, 0, nil
 	}
-	namespacePrefix := []byte(namespace + ":")
-	var maxSeq uint64
-	var maxTS int64
-
-	track := func(version MVCCVersion) {
-		if version.CommitSequence > maxSeq {
-			maxSeq = version.CommitSequence
-		}
-		if ts := version.CommitTimestamp.UTC().UnixNano(); ts > maxTS {
-			maxTS = ts
-		}
+	b.mvccByNamespaceMu.Lock()
+	read := b.mvccReadVersions[namespace]
+	delete(b.mvccReadVersions, namespace)
+	b.mvccByNamespaceMu.Unlock()
+	if read != nil {
+		return read.sequence, read.nanos, read.err
 	}
+	namespacePrefix := []byte(namespace + ":")
+	var versions namespaceVersions
 
 	err := b.withView(func(txn *badger.Txn) error {
 		for _, prefix := range []byte{prefixNode, prefixEdge} {
@@ -318,8 +320,7 @@ func (b *BadgerEngine) recoverNamespaceMVCCFloor(namespace string) (uint64, int6
 						it.Close()
 						return err
 					}
-					track(head.Version)
-					track(head.FloorVersion)
+					versions.track(head)
 					continue
 				}
 				head, err := b.loadEdgeMVCCHeadInTxn(txn, EdgeID(string(key[1:])))
@@ -330,8 +331,7 @@ func (b *BadgerEngine) recoverNamespaceMVCCFloor(namespace string) (uint64, int6
 					it.Close()
 					return err
 				}
-				track(head.Version)
-				track(head.FloorVersion)
+				versions.track(head)
 			}
 			it.Close()
 		}
@@ -340,7 +340,7 @@ func (b *BadgerEngine) recoverNamespaceMVCCFloor(namespace string) (uint64, int6
 	if err != nil {
 		return 0, 0, err
 	}
-	return maxSeq, maxTS, nil
+	return versions.sequence, versions.nanos, nil
 }
 
 // nextNamespaceMVCCSequence atomically advances the namespace's commit

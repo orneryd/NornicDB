@@ -143,13 +143,13 @@ func TestCoverageLiftPureBranchHelpers(t *testing.T) {
 	assert.False(t, containsVariableLengthPathPattern("MATCH (a)-[*x..5]->(b) RETURN b"))
 
 	props := map[string]struct{}{}
-	assert.True(t, collectNodePropertyRefsForProjection("n", "n.name + n.`display name`", props))
+	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.name + n.`display name`", props))
 	assert.Contains(t, props, "name")
 	assert.Contains(t, props, "display name")
-	assert.True(t, collectNodePropertyRefsForProjection("n", "note.name", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "*", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "properties(n)", props))
-	assert.False(t, collectNodePropertyRefsForProjection("n", "n.`unterminated", props))
+	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "note.name", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "*", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "properties(n)", props))
+	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.`unterminated", props))
 
 	desc, ok := parseOrderByScoreDirection("score DESC", "score")
 	require.True(t, ok)
@@ -229,7 +229,6 @@ func TestCoverageLiftMergeCreateSubqueryAndOrderingHelpers(t *testing.T) {
 	assert.True(t, mergeCreateConflict(storage.ErrAlreadyExists))
 	assert.True(t, mergeCreateConflict(errors.New("node already exists")))
 	assert.False(t, mergeCreateConflict(errors.New("different failure")))
-	assert.Equal(t, mergeLookupCacheKey([]string{"A", "B"}, "id", 7), mergeLookupCacheKey([]string{"A", "B"}, "id", 7))
 
 	for _, tc := range []struct {
 		content string
@@ -474,19 +473,19 @@ func TestCoverageLiftApplySetToNodeMapAndDynamicLabels(t *testing.T) {
 		"labels": []interface{}{"Engineer", "Base", "MATCH", "bad-label", "Analyst"},
 	})
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n = $props", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n = $props"), nil, nil)
 	assert.Equal(t, map[string]interface{}{"name": "Ada", "age": int64(37)}, node.Properties)
 	node.Properties["name"] = "mutated"
 	assert.Equal(t, "Ada", getParamsFromContext(ctx)["props"].(map[string]interface{})["name"])
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n = $payload.replacement", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n = $payload.replacement"), nil, nil)
 	assert.Equal(t, map[string]interface{}{"name": "Grace", "active": true}, node.Properties)
 
 	// A dynamic label may be any non-empty string, as in Neo4j.
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n:$($labels), n:Reviewer, n:Reviewer, ignored = true, n", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n:$($labels), n:Reviewer, n:Reviewer, ignored = true, n"), nil, nil)
 	assert.ElementsMatch(t, []string{"Base", "Engineer", "MATCH", "bad-label", "Analyst", "Reviewer"}, node.Labels)
 
-	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", "n += $props", nil, nil)
+	_, _ = exec.applySetToNodeWithContext(ctx, node, "n", readSetItems("n += $props"), nil, nil)
 	assert.Equal(t, "Ada", node.Properties["name"])
 	assert.Equal(t, int64(37), node.Properties["age"])
 }

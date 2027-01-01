@@ -43,7 +43,9 @@ func (tx *BadgerTransaction) pendingIndexLocked(ctx context.Context) (*pendingNo
 	if tx.pendingIndex != nil {
 		return tx.pendingIndex, nil
 	}
-	if len(tx.pendingNodes) <= pendingIndexMinNodes {
+	// A comparison phase owns no retained value index; the existing direct
+	// pending-node matcher reads its projected overlay without extra backing.
+	if tx.comparisonRead || len(tx.pendingNodes) <= pendingIndexMinNodes {
 		return nil, nil
 	}
 	index := newPendingNodeIndex()
@@ -322,8 +324,8 @@ func (tx *BadgerTransaction) MergePendingCompositeMatches(ctx context.Context, i
 }
 
 // compositeNodeMatches reports whether a pending node carries label and its
-// properties equal the given leading index values under composite-index key
-// semantics (the same canonicalization as IndexNode). ctx is the read's
+// properties share the entry of the given leading index values
+// (compositeEntryKey). ctx is the read's
 // lifetime, which both values' preparation observes.
 func compositeNodeMatches(ctx context.Context, node *Node, label string, properties []string, values []interface{}) (bool, error) {
 	if node == nil || !hasLabel(node.Labels, label) || len(values) == 0 || len(values) > len(properties) {
@@ -345,7 +347,7 @@ func compositeNodeMatches(ctx context.Context, node *Node, label string, propert
 		if err != nil {
 			return false, err
 		}
-		if !ok || got != want {
+		if !ok || compositeEntryKey(got) != compositeEntryKey(want) {
 			return false, nil
 		}
 	}

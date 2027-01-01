@@ -303,6 +303,7 @@ func (e *StorageExecutor) useDatabase(ctx context.Context, db, query string) (*S
 			return nil, ctx, err
 		}
 	}
+	selection.noteDatabase(ctx, db, query, resolvedDB, scopedExec.storage)
 	if statement, ownedCtx := e.compositeStatementOf(ctx); statement != nil {
 		selected, selectedCtx, err := statement.on(ownedCtx, resolvedDB, scopedExec, scopedExec.storage)
 		return selected, withExecutionDatabase(selectedCtx, resolvedDB), err

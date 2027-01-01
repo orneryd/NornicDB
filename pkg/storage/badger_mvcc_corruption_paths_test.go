@@ -3,10 +3,11 @@ package storage
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -97,6 +98,11 @@ func TestBadgerMVCC_CorruptionAndErrorPaths(t *testing.T) {
 	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 		return txn.Set([]byte{prefixMVCCNode, 0x01, 0x02}, []byte{0x00})
 	}))
-	_, _, err = withViewMVCCVersionsFromKey[NodeID, nodeMVCCRebuildKind](engine, []byte{prefixMVCCNode}, 10, func(NodeID, MVCCVersion, bool) error { return nil })
-	require.Error(t, err)
+	err = engine.RebuildMVCCHeads(t.Context())
+	require.ErrorContains(t, err, `newest version record of node "test:n1"`)
+	require.ErrorContains(t, err, `newest version record of relationship "test:e1"`)
+	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
+		return errors.Join(txn.Delete(engine.mvccNodeVersionKeyStringLookup(node.ID, v1)), txn.Delete(engine.mvccEdgeVersionKeyStringLookup(edge.ID, v1)))
+	}))
+	require.ErrorContains(t, engine.RebuildMVCCHeads(t.Context()), "invalid mvcc node version key")
 }

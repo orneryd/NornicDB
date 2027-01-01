@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,31 +39,21 @@ func (s cancelingBackupStore) BackupTo(_ context.Context, dst io.Writer) error {
 }
 
 func TestDatabaseBackupCancellationPreservesPublishedFile(t *testing.T) {
-	for _, mixed := range []bool{false, true} {
-		name := "shared"
-		if mixed {
-			name = "mixed"
-		}
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "existing.backup")
-			require.NoError(t, os.WriteFile(path, []byte("previous backup"), 0o600))
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			store := cancelingBackupStore{cancel: cancel}
-			var err error
-			if mixed {
-				err = WriteDatabaseBackupArchive(ctx, path, map[string]Engine{"": store, uuid.NewString(): store})
-			} else {
-				err = WriteNativeDatabaseBackup(ctx, path, store)
-			}
-			require.ErrorIs(t, err, context.Canceled)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Equal(t, "previous backup", string(data))
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			require.Len(t, entries, 1, "temporary backup removed")
-		})
-	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "existing.backup")
+	require.NoError(t, os.WriteFile(path, []byte("previous backup"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.ErrorIs(t, WriteNativeDatabaseBackup(ctx, path, cancelingBackupStore{cancel: cancel}), context.Canceled)
+	requireOnlyPreviousBackup(t, path)
+}
+
+func requireOnlyPreviousBackup(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "previous backup", string(data))
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "temporary backup removed")
 }

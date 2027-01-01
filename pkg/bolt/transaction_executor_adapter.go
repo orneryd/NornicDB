@@ -36,6 +36,18 @@ func (a *transactionalBoltQueryExecutorAdapter) HasPendingTransactionWrites() bo
 	return a.executor != nil && a.executor.HasPendingTransactionWrites()
 }
 
+// TransactionTermination reports the end of the open transaction from outside
+// its statements (cypher.StorageExecutor.TransactionTermination).
+func (a *transactionalBoltQueryExecutorAdapter) TransactionTermination() *cypher.TransactionTermination {
+	return a.executor.TransactionTermination()
+}
+
+// ClientActive restarts the idle time of the open transaction
+// (cypher.StorageExecutor.ClientActive).
+func (a *transactionalBoltQueryExecutorAdapter) ClientActive() {
+	a.executor.ClientActive()
+}
+
 // BeginTransaction preclaims adapter ownership so panic compensation can reach
 // a downstream transaction allocated before the panic.
 func (a *transactionalBoltQueryExecutorAdapter) BeginTransaction(ctx context.Context, _ map[string]any) error {

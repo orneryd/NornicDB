@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,6 +43,7 @@ func TestAsyncSchemaSnapshotHang(t *testing.T) {
 				cfg.Database.EncryptionPassword = "s58-test-password"
 			}
 			dir := t.TempDir()
+			fixtureowner.KeepSnapshotsDue(t, dir)
 			db, err := Open(dir, cfg)
 			require.NoError(t, err)
 			// Close explicitly after the assertions: a broken snapshot can also

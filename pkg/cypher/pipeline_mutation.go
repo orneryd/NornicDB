@@ -17,24 +17,46 @@ import (
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
+// deleteClausePlan is what the operator reads from a DELETE clause: its targets,
+// and for each the variables it reads and whether it names a label.
+type deleteClausePlan struct {
+	targets    []string
+	detach     bool
+	references [][]string
+	labelled   []bool
+}
+
+func deleteClausePlanFor(ctx context.Context, clause string) *deleteClausePlan {
+	return clauseAnalysisFor(ctx, clauseAnalysisDelete, clause, func(clause string) *deleteClausePlan {
+		plan := &deleteClausePlan{}
+		plan.targets, plan.detach, _ = deleteClauseTargets(clause)
+		for _, target := range plan.targets {
+			plan.references = append(plan.references, expressionFreeVariables(ctx, target))
+			plan.labelled = append(plan.labelled, hasTopLevelDeleteLabelQualifier(target))
+		}
+		return plan
+	})
+}
+
 // pipelineApplyDelete collects every entity target before validation and
 // mutation, preserving statement atomicity while retaining input rows for
 // subsequent WITH and RETURN clauses.
 func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string, admitted ...[]pipelineClause) (*QueryStats, bool, error) {
 	ctx = withExpressionFailureSlot(ctx)
-	targets, detach, ok := deleteClauseTargets(clause)
-	if !ok || len(targets) == 0 {
+	plan := deleteClausePlanFor(ctx, clause)
+	targets, detach := plan.targets, plan.detach
+	if len(targets) == 0 {
 		return nil, false, nil
 	}
-	for _, expression := range targets {
-		if hasTopLevelDeleteLabelQualifier(expression) {
+	for index, expression := range targets {
+		if plan.labelled[index] {
 			return nil, true, newSemanticError(
 				"Neo.ClientError.Statement.SyntaxError",
 				"InvalidDelete",
 				"DELETE accepts nodes, relationships, and paths, not labels or relationship types",
 			)
 		}
-		references := expressionFreeVariables(ctx, expression)
+		references := plan.references[index]
 		for _, name := range references {
 			if _, bound := scope[name]; !bound {
 				return nil, true, deleteUndefinedVariableError(name)
@@ -82,6 +104,13 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 	}
 	store := e.getStorage(ctx)
 	nodeIDs, edgeIDs := collectDeleteMutationTargets(store, projected)
+	if detach || len(edgeIDs) > 1 {
+		var err error
+		edgeIDs, err = orderedRelationshipDeletes(ctx, store, nodeIDs, edgeIDs, detach)
+		if err != nil {
+			return nil, true, err
+		}
+	}
 	// A node relationships still connect is deleted for now and checked at
 	// commit, when the transaction can hold it (connectedNodeDeletes); a
 	// store without transactions checks here.
@@ -188,6 +217,51 @@ func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineR
 	return stats, handled, err
 }
 
+// setClausePlan is what the operator reads from a SET clause.
+type setClausePlan struct {
+	assignments []setAssignment
+	err         error // of an assignment's shape
+	targets     []string
+	runs        []setRun
+	// simple is a clause of one x.p = <expr>.
+	simple bool
+}
+
+func setClausePlanFor(ctx context.Context, clause string) *setClausePlan {
+	return clauseAnalysisFor(ctx, clauseAnalysisSet, clause, func(clause string) *setClausePlan {
+		return readSetClauses(ctx, expressionPart(clause).window(len("SET"), len(clause)).trimmed())
+	})
+}
+
+// readSetClauses reads assignment lists as the SET clauses of one operator, applied
+// in order. A list may chain SET clauses itself (a SET b). The applicators keep their
+// boundaries, which properties_set depends on (setWrites). What is evaluated keeps
+// where it starts in the clause that the lists are parts of.
+func readSetClauses(ctx context.Context, lists ...expressionFragment) *setClausePlan {
+	plan := &setClausePlan{}
+	for _, list := range lists {
+		for clause, next, ok := nextChainedSetClause(ctx, list, 0); ok; clause, next, ok = nextChainedSetClause(ctx, list, next) {
+			plan.assignments = appendSetAssignments(plan.assignments, clause)
+		}
+	}
+	for _, assignment := range plan.assignments {
+		if plan.err = assignment.shapeError(); plan.err != nil {
+			return plan
+		}
+	}
+	plan.runs = setClauseRuns(plan.assignments)
+	if len(plan.assignments) == 1 {
+		only := plan.assignments[0]
+		plan.simple = only.operator == "=" && only.property.text != ""
+	}
+	for _, run := range plan.runs {
+		if !containsString(plan.targets, run.variable) {
+			plan.targets = append(plan.targets, run.variable)
+		}
+	}
+	return plan
+}
+
 // pipelineApplyAdmittedSet is pipelineApplySet for a SET clause a statement
 // admitted: admitted are the clauses the statement ran before this one. A
 // written entity whose write lock hands back a commit the statement's read
@@ -199,23 +273,22 @@ func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineR
 // of that commit, as Neo4j's lock wait does. The returned rows are the rows
 // that remain, and equal the input rows when no admission is given.
 func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []pipelineRow, clause string, admitted []pipelineClause) (*QueryStats, []pipelineRow, bool, error) {
-	// body may chain SET clauses (SET a SET b); the applicators keep their
-	// boundaries, which properties_set depends on (setWrites).
-	body := strings.TrimSpace(clause[len("SET"):])
-	assignments := splitSetAssignments(collapseChainedSetClauses(ctx, body))
-	if body == "" || len(assignments) == 0 {
+	return e.pipelineApplySetPlan(ctx, rows, setClausePlanFor(ctx, clause), admitted)
+}
+
+func (e *StorageExecutor) pipelineApplySetPlan(ctx context.Context, rows []pipelineRow, plan *setClausePlan, admitted []pipelineClause) (*QueryStats, []pipelineRow, bool, error) {
+	assignments := plan.assignments
+	if len(assignments) == 0 {
 		return nil, rows, false, nil
 	}
 
 	store := e.getStorage(ctx)
 	stats := &QueryStats{}
-	if err := validatePipelineSetAssignments(assignments); err != nil {
-		return nil, rows, true, err
+	if plan.err != nil {
+		return nil, rows, true, plan.err
 	}
-	simpleTarget, simpleProperty, simpleExpression, simplePropertyAssignment := pipelineSimplePropertyAssignment(assignments)
-	targets := pipelineSetTargetVariables(assignments)
-	var runBuffer [4]setRun
-	runs := appendSetClauseRuns(ctx, runBuffer[:0], body, assignments)
+	simpleTarget, simpleProperty, simpleExpression := assignments[0].target, assignments[0].property.text, assignments[0].right
+	targets, runs := plan.targets, plan.runs
 	var stateBuffer [4]setEntityState
 	wrapSetError := func(state setEntityState, err error) error {
 		return fmt.Errorf("SET %s: %w", pipelineSetOperation(state.variable, assignments), err)
@@ -239,7 +312,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 			}
 		}
 	}
-	useSimplePropertyPath := simplePropertyAssignment && auth.FineGrainedRequestFromContext(ctx) == nil
+	useSimplePropertyPath := plan.simple && auth.FineGrainedRequestFromContext(ctx) == nil
 	// The admission each written variable's rows passed decides whether a
 	// refreshed row still belongs to the statement; a variable without one is
 	// never re-checked, and none is derived for a view that cannot lock.
@@ -302,19 +375,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 	return stats, kept, true, nil
 }
 
-// pipelineSimplePropertyAssignment recognizes the single x.p = <expr> SET
-// (the common case) so pipelineApplySet can skip re-splitting per row.
-func pipelineSimplePropertyAssignment(assignments []string) (target, property, expression string, ok bool) {
-	if len(assignments) != 1 {
-		return "", "", "", false
-	}
-	target, property, operator, expression := splitSetAssignment(assignments[0])
-	if operator != "=" || property == "" || expression == "" {
-		return "", "", "", false
-	}
-	return target, property, expression, true
-}
-
 // validatePipelineSetAssignments statically checks SET assignment shapes for
 // every route (it runs from validateSetClauseScope before execution): x = v,
 // x.p = v, x[key] = v, x += map and x:L1:$(expr) with a bound-identifier
@@ -323,39 +383,46 @@ func pipelineSimplePropertyAssignment(assignments []string) (target, property, e
 // variables (setSourceTypeError, validateSetClauseScope). Forms are split by
 // splitSetAssignment, the splitter the applicators use.
 func validatePipelineSetAssignments(assignments []string) error {
-	for _, raw := range assignments {
-		assignment := strings.TrimSpace(raw)
-		if assignment == "" {
-			return localizedError(localization.CypherMutationsSetAssignmentRequired(), nil)
-		}
-		target, _, operator, right := splitSetAssignment(assignment)
-		if operator == "" || !cyphertext.IsIdentifier(target) || right == "" {
-			return newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "invalid SET assignment: "+assignment)
-		}
-		if right == "$" {
-			return localizedError(localization.CypherMutationsSetAssignmentParameterNameRequired(), nil)
-		}
-		switch operator {
-		case "+=":
-			if strings.HasPrefix(right, "{") {
-				if _, err := parseSetMergeMapExpressionsStrict(right); err != nil {
-					return localizedError(localization.CypherMutationsSetMergeParseFailed(err), err)
-				}
-			}
-		case ":":
-			// Static labels are checked here; a $(expr) item's value is read
-			// at run time (chainLabelNames).
-			if _, err := setLabelChainItems(right); err != nil {
-				return err
-			}
+	for _, assignment := range assignments {
+		if err := readSetAssignment(expressionPart(assignment)).shapeError(); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func pipelineSetOperation(variable string, assignments []string) string {
-	for _, assignment := range assignments {
-		assignment = strings.TrimSpace(assignment)
+// shapeError is the error of one assignment (validatePipelineSetAssignments).
+func (assignment setAssignment) shapeError() error {
+	if assignment.text == "" {
+		return localizedError(localization.CypherMutationsSetAssignmentRequired(), nil)
+	}
+	right := assignment.right.text
+	if assignment.operator == "" || !cyphertext.IsIdentifier(assignment.target) || right == "" {
+		return newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "invalid SET assignment: "+assignment.text)
+	}
+	if right == "$" {
+		return localizedError(localization.CypherMutationsSetAssignmentParameterNameRequired(), nil)
+	}
+	switch assignment.operator {
+	case "+=":
+		if strings.HasPrefix(right, "{") {
+			if _, err := parseSetMergeMapExpressionsStrict(right); err != nil {
+				return localizedError(localization.CypherMutationsSetMergeParseFailed(err), err)
+			}
+		}
+	case ":":
+		// Static labels are checked here; a $(expr) item's value is read
+		// at run time (chainLabelNames).
+		if _, err := setLabelChainItems(assignment.right); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pipelineSetOperation(variable string, assignments []setAssignment) string {
+	for _, item := range assignments {
+		assignment := item.text
 		if strings.HasPrefix(assignment, variable+" +=") || strings.HasPrefix(assignment, variable+"+=") {
 			return variable + " +="
 		}
@@ -618,6 +685,17 @@ func (e *StorageExecutor) pipelineCreateRow(ctx context.Context, row pipelineRow
 	return newRow, nil
 }
 
+// clauseDistance is how far after first a later clause of its statement starts, 0
+// for clauses that no statement holds.
+func clauseDistance(first, later pipelineClause) int {
+	if !first.syntax.Valid() || !later.syntax.Valid() {
+		return 0
+	}
+	from, _ := first.syntax.Span()
+	to, _ := later.syntax.Span()
+	return to - from
+}
+
 func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelineRow, clauses []pipelineClause, plan *createPlan) (pipelineRow, error) {
 	nodes, edges := plan.bindings()
 	newRow := make(pipelineRow, len(row))
@@ -636,15 +714,18 @@ func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelin
 	}
 	for _, clause := range clauses {
 		rowCtx := withValueBindings(ctx, newRow)
-		pattern := pipelineClauseBody(clause.text, "CREATE")
+		written := pipelineClauseBodyPart(clause.text, "CREATE")
+		pattern := written.text
 		dynamic := hasDynamicToken(pattern)
 		if dynamic {
 			// Labels and types whose values depend on the row.
-			resolved, err := e.resolveRowDynamicTokens(rowCtx, pattern, nodes, edges)
+			// The places of a stretch of CREATE clauses count from its first one.
+			written.start += clauseDistance(clauses[0], clause)
+			resolved, err := e.resolveRowDynamicTokens(rowCtx, written, nodes, edges)
 			if err != nil {
 				return nil, err
 			}
-			pattern = resolved
+			pattern = resolved.Text
 		}
 		var paths map[string]PathResult
 		planned := false
@@ -688,31 +769,82 @@ func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelin
 	return newRow, nil
 }
 
+// mergeClausePlan is what the operator reads from a MERGE clause: its pattern and
+// actions.
+type mergeClausePlan struct {
+	merge   bool // a MERGE clause
+	dynamic bool // labels or types of the pattern have values of the row
+	pattern expressionFragment
+	// named is the pattern with the names that a row gave its computed labels and
+	// types, over the one that was written; nil when both are the same.
+	named *cyphertext.Source
+	// onCreate and onMatch are the actions as one SET each, targets the
+	// variables they write.
+	onCreate, onMatch *mergeActionPlan
+	targets           []string
+	// relationship is a pattern with any, multiRelationship with several.
+	relationship, multiRelationship bool
+}
+
+// placeInClause returns where the part of the pattern from start to end was written
+// in the clause.
+func (plan *mergeClausePlan) placeInClause(start, end int) int {
+	if plan.named != nil {
+		span, written := plan.named.OriginalSpan(cyphertext.Span{Start: start, End: end}, cyphertext.SourceExactBoundaries)
+		if !written {
+			return unplacedExpression
+		}
+		start = span.Start
+	}
+	return plan.pattern.startOf(start)
+}
+
+func (e *StorageExecutor) mergeClausePlanFor(ctx context.Context, clause string) *mergeClausePlan {
+	return clauseAnalysisFor(ctx, clauseAnalysisMerge, clause, func(clause string) *mergeClausePlan {
+		if !startsWithKeywordFold(strings.TrimSpace(clause), "MERGE") {
+			return &mergeClausePlan{}
+		}
+		body := pipelineClauseBodyPart(clause, "MERGE")
+		parts := mergeActionsFor(ctx, clause)
+		return &mergeClausePlan{
+			merge: true, dynamic: hasDynamicToken(parts.pattern), pattern: body.window(parts.spans.pattern.Start, parts.spans.pattern.End), relationship: containsRelationshipPattern(parts.pattern),
+			onCreate: newMergeActionPlan(body, parts.spans.onCreate, parts.onCreate.len()), onMatch: newMergeActionPlan(body, parts.spans.onMatch, parts.onMatch.len()),
+			targets:           pipelineSetTargetVariables(append(mergeActionAssignments(parts.onCreate), mergeActionAssignments(parts.onMatch)...)),
+			multiRelationship: e.isMultiRelationshipPattern(parts.pattern),
+		}
+	})
+}
+
 // pipelineApplyMerge executes one MERGE per input row while retaining the row
 // bindings for subsequent clauses. This preserves Cypher's row-at-a-time
 // mutation semantics after UNWIND/WITH without duplicating MERGE behavior.
 func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelineRow, clause string, admitted ...[]pipelineClause) ([]pipelineRow, *QueryStats, error) {
-	if body := strings.TrimSpace(clause); hasDynamicToken(body) && startsWithKeywordFold(body, "MERGE") {
-		if actions := splitMergeClauseActions(ctx, pipelineClauseBody(body, "MERGE"), nil); hasDynamicToken(actions.pattern) {
-			pattern := actions.pattern
-			stats := &QueryStats{}
-			out := make([]pipelineRow, 0, len(rows))
-			at := strings.Index(clause, pattern)
-			for _, row := range rows {
-				rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
-				resolved, err := e.resolveRowDynamicTokens(rowCtx, pattern, nodes, rels)
-				if err != nil {
-					return nil, nil, err
-				}
-				produced, rowStats, err := e.pipelineApplyMerge(ctx, []pipelineRow{row}, clause[:at]+resolved+clause[at+len(pattern):], admitted...)
-				if err != nil {
-					return nil, nil, err
-				}
-				addQueryStats(stats, rowStats)
-				out = append(out, produced...)
+	return e.pipelineApplyMergePlan(ctx, rows, clause, e.mergeClausePlanFor(ctx, clause), admitted...)
+}
+
+func (e *StorageExecutor) pipelineApplyMergePlan(ctx context.Context, rows []pipelineRow, clause string, plan *mergeClausePlan, admitted ...[]pipelineClause) ([]pipelineRow, *QueryStats, error) {
+	if plan.dynamic {
+		start, end := plan.pattern.start, plan.pattern.start+len(plan.pattern.text)
+		stats := &QueryStats{}
+		out := make([]pipelineRow, 0, len(rows))
+		for _, row := range rows {
+			rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
+			resolved, err := e.resolveRowDynamicTokens(rowCtx, plan.pattern, nodes, rels)
+			if err != nil {
+				return nil, nil, err
 			}
-			return out, stats, nil
+			// The actions stay those of the clause that was written, in its places.
+			text := clause[:start] + resolved.Text + clause[end:]
+			named := *e.mergeClausePlanFor(ctx, text)
+			named.onCreate, named.onMatch, named.named = plan.onCreate, plan.onMatch, resolved
+			produced, rowStats, err := e.pipelineApplyMergePlan(ctx, []pipelineRow{row}, text, &named, admitted...)
+			if err != nil {
+				return nil, nil, err
+			}
+			addQueryStats(stats, rowStats)
+			out = append(out, produced...)
 		}
+		return out, stats, nil
 	}
 	stats := &QueryStats{}
 	out := make([]pipelineRow, 0, len(rows))
@@ -726,17 +858,9 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	template := e.pipelineMergeTemplateFor(ctx, clause)
 	// The clause's pattern and actions (each action clause a SET of its own,
 	// in order) are the same for every row.
-	clauseBody := strings.TrimSpace(clause)
-	isMerge := startsWithKeywordFold(clauseBody, "MERGE")
-	var clausePattern, onCreateSet, onMatchSet string
-	var actionTargets []string
-	multiRelationship := false
-	if isMerge {
-		parts := splitMergeClauseActions(ctx, pipelineClauseBody(clauseBody, "MERGE"), nil)
-		clausePattern, onCreateSet, onMatchSet = parts.pattern, parts.onCreate.setText(), parts.onMatch.setText()
-		multiRelationship = e.isMultiRelationshipPattern(clausePattern)
-		actionTargets = pipelineSetTargetVariables(append(mergeActionAssignments(parts.onCreate), mergeActionAssignments(parts.onMatch)...))
-	}
+	isMerge := plan.merge
+	clausePattern, onCreate, onMatch := plan.pattern.text, plan.onCreate, plan.onMatch
+	actionTargets, multiRelationship := plan.targets, plan.multiRelationship
 	// Templates contain syntax only; row values stay in each prepared context.
 	// Reuse the statement template until preparation changes that syntax.
 	preparedTemplate, templatePattern := template, clausePattern
@@ -748,7 +872,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		ctx := withValueBindings(ctx, row)
 		preparedPattern := clausePattern
 		rowTemplate := template
-		if isMerge && (!containsRelationshipPattern(clausePattern) || template.usable && pipelineBoundMergeEndpoints(template, row)) {
+		if isMerge && (!plan.relationship || template.usable && pipelineBoundMergeEndpoints(template, row)) {
 			var prepareErr error
 			ctx, preparedPattern, prepareErr = e.bindPatternProperties(ctx, clausePattern, row)
 			if prepareErr != nil {
@@ -794,7 +918,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		var relationshipPattern *mergeRelationshipPattern
 		var nodePathVariable string
 		var nodePathBinding string
-		mergePattern := clauseBody
+		mergePattern := strings.TrimSpace(clause)
 		if isMerge {
 			mergePattern = preparedPattern
 			// A whole-path MERGE: the pattern's matches with the row's
@@ -804,14 +928,14 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			// two matching paths are two rows); one with both endpoints
 			// bound keeps the relationship route below.
 			mergeWholePath := func() error {
-				produced, pathStats, created, err := e.pipelineMergePath(ctx, row, mergePattern, nodeContext, relContext)
+				produced, pathStats, created, err := e.pipelineMergePath(ctx, row, mergePattern, plan.placeInClause, nodeContext, relContext)
 				if err != nil {
 					return err
 				}
 				addQueryStats(stats, pathStats)
-				actions := onMatchSet
+				actions := onMatch
 				if created {
-					actions = onCreateSet
+					actions = onCreate
 				}
 				if err := e.applyMergeActions(ctx, produced, actions, stats); err != nil {
 					return err
@@ -832,14 +956,15 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				if shapeErr != nil {
 					return nil, nil, shapeErr
 				}
-				start := nodePatternStructure(shape.startContent).variable
-				end := nodePatternStructure(shape.endContent).variable
-				for _, variable := range [...]string{start, end} {
-					if missingRelationshipEndpoint(row, variable) {
-						return nil, nil, relationshipEndpointMissingError(variable)
-					}
+				startBound, err := mergeEndpointBinding(shape.startContent, row)
+				if err != nil {
+					return nil, nil, err
 				}
-				if nodeContext[start] == nil || nodeContext[end] == nil {
+				endBound, err := mergeEndpointBinding(shape.endContent, row)
+				if err != nil {
+					return nil, nil, err
+				}
+				if !startBound || !endBound {
 					if err := mergeWholePath(); err != nil {
 						return nil, nil, err
 					}
@@ -893,7 +1018,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 						}
 						// ON MATCH SET applies to every matched row, through
 						// the shared SET applicator.
-						if err := e.applyMergeActions(ctx, matchedRows, onMatchSet, stats); err != nil {
+						if err := e.applyMergeActions(ctx, matchedRows, onMatch, stats); err != nil {
 							return nil, nil, err
 						}
 						out = append(out, matchedRows...)
@@ -926,8 +1051,8 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			// pattern is a row, and ON MATCH SET applies to each, as in
 			// Neo4j. One lookup decides; only a pattern with no match reaches
 			// the create path below.
-			startNode := nodeContext[relationshipPattern.startVariable]
-			endNode := nodeContext[relationshipPattern.endVariable]
+			startNode := relationshipPattern.startNode
+			endNode := relationshipPattern.endNode
 			if startNode != nil && endNode != nil {
 				matches, findErr := findParsedMergeRelationships(ctx, e.getStorage(ctx), identities, relationshipPattern, startNode, endNode)
 				if findErr != nil {
@@ -938,11 +1063,11 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 						return nil, nil, err
 					}
 					matchedRows := e.mergeRelationshipRows(ctx, row, nodeContext, relContext, relationshipPattern, startNode, endNode, matches)
-					if onMatchSet != "" {
+					if onMatch != nil {
 						// It can change identity values.
 						identities.reset()
 					}
-					if err := e.applyMergeActions(ctx, matchedRows, onMatchSet, stats); err != nil {
+					if err := e.applyMergeActions(ctx, matchedRows, onMatch, stats); err != nil {
 						return nil, nil, err
 					}
 					out = append(out, matchedRows...)
@@ -951,7 +1076,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			}
 		}
 		boundEndpoints := relationshipPattern != nil &&
-			nodeContext[relationshipPattern.startVariable] != nil && nodeContext[relationshipPattern.endVariable] != nil
+			relationshipPattern.startNode != nil && relationshipPattern.endNode != nil
 		merged, err := e.executeMergeWithContext(ctx, "MERGE "+mergePattern, nodeContext, relContext)
 		if err != nil {
 			return nil, nil, err
@@ -969,17 +1094,17 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			patternNoOp = merged.Stats.relationshipMergeNoOp
 		}
 		// The MERGE created its pattern (ON CREATE) or found it (ON MATCH).
-		actions := onMatchSet
+		actions := onMatch
 		actionStats := stats
 		if patternCreated {
-			actions = onCreateSet
+			actions = onCreate
 		} else if patternNoOp {
 			// Storage found a hidden predecessor, so ON CREATE completes the
 			// transaction-visible candidate before the commit owner decides
 			// semantic identity. The candidate stages no publication, and an
 			// identical final image reports no CREATE/SET work; a different
 			// image makes commit return a permanent client error.
-			actions = onCreateSet
+			actions = onCreate
 			actionStats = &QueryStats{}
 		}
 		var produced []pipelineRow
@@ -1002,8 +1127,8 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		if relationshipPattern != nil {
 			// The create path made the relationship (and any endpoint the
 			// pattern didn't bind): its row carries it.
-			startNode := nodeContext[relationshipPattern.startVariable]
-			endNode := nodeContext[relationshipPattern.endVariable]
+			startNode := relationshipPattern.startNode
+			endNode := relationshipPattern.endNode
 			if startNode != nil && endNode != nil {
 				created := relContext[relationshipPattern.relVariable]
 				var matches []*storage.Edge
@@ -1013,7 +1138,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 						// A hidden candidate is a binding for this MERGE row only,
 						// never a visible relationship match for a later row.
 						identities.reset()
-					} else if onCreateSet == "" {
+					} else if onCreate == nil {
 						identities.created(created)
 					} else {
 						identities.reset()
@@ -1034,7 +1159,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		if produced == nil {
 			produced = []pipelineRow{newRow}
 		}
-		if actions != "" {
+		if actions != nil {
 			// It can change identity values.
 			identities.reset()
 		}

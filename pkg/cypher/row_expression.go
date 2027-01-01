@@ -89,7 +89,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 	// A bound origin is where the text this function was given starts, so
 	// trimming that text moves the origin by what was trimmed: every position
 	// below is then relative to the trimmed text that is actually read. Only a
-	// statement profiling this row binds one; any other reads at no cost.
+	// statement profiling or observing this row binds one; other reads do not.
 	// A bound identifier has no child syntax to attribute. Resolve that
 	// existing row reference before inspecting optional PROFILE metadata.
 	// Keep the same lookup for compound precomputed expressions below.
@@ -99,7 +99,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return boundValue, true, nil
 	}
 	origin := rowExpressionOriginBinding{}
-	if profileRuntimeFromContext(operationCtx) != nil {
+	if rowExpressionOriginsEnabled(operationCtx) {
 		origin = rowExpressionOrigin(values)
 	}
 	// Trimming re-enters once on the trimmed text rather than deferring the
@@ -901,7 +901,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 	if positions != nil {
 		saved, bound = advanceRowExpressionOrigin(values, insideStart+positions.list, origin)
 	}
-	listValue, ok, err := e.evaluateRowValue(operationCtx, listExpression, values)
+	listValue, ok, err := e.evaluateRowRangeOperand(operationCtx, listExpression, values, e.evaluateRowValue)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -916,7 +916,8 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 	}
 	if predicate == "" && projection == "" {
 		// [x IN v] is v itself, list or not, as in Neo4j.
-		return listValue, true, true, nil
+		value, resolved, err := materializeRowList(operationCtx, listValue)
+		return value, true, resolved, err
 	}
 	// One scope for every element, as in evaluateRowQuantifier.
 	scope := make(map[string]interface{}, len(values)+1)
@@ -953,7 +954,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 			return e.evaluateRowValue(operationCtx, projection, scope)
 		}
 	}
-	value, resolved, err := rowComprehensionLoop(operationCtx, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, holds, project)
+	value, resolved, err := rowComprehensionLoop(operationCtx, listValue, func(item interface{}) { scope[variable] = item }, holds, project, values)
 	return value, true, resolved, err
 }
 
@@ -1071,7 +1072,7 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 	}
 	origin := rowExpressionOrigin(values)
 	saved, bound := bindBorrowedExpressionOrigin(values, expr, listExpression, origin)
-	listValue, ok, err := evaluate(ctx, listExpression, values)
+	listValue, ok, err := e.evaluateRowRangeOperand(ctx, listExpression, values, evaluate)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -1094,7 +1095,7 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 	for name, value := range values {
 		scope[name] = value
 	}
-	value, resolved, err := rowQuantifierLoop(ctx, function, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
+	value, resolved, err := rowQuantifierLoop(ctx, function, listValue, func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
 		if saved, bound := bindBorrowedExpressionOrigin(scope, expr, predicate, origin); bound {
 			defer restoreRowExpressionOrigin(scope, saved)
 		}
@@ -1444,8 +1445,8 @@ func (e *StorageExecutor) evaluateRowPredicateMode(ctx context.Context, expressi
 		// A canceled scan reads only part of the expression, so its program is
 		// not published: the entry must come from a completed read. A PROFILE
 		// compilation belongs only to its collector, never the shared cache.
-		if ctx.Err() == nil && !profiling {
-			rowPredicatePrograms.put(expression, program)
+		if !profiling {
+			rowPredicatePrograms.keep(ctx, expression, program)
 		}
 		return program.holds(e, ctx, values)
 	}
@@ -1497,9 +1498,7 @@ func rowPredicateNeedsStatementContext(ctx context.Context, expression string) b
 	needs := needsRowStatementContext(ctx, expression)
 	// A canceled scan reads only part of the predicate, so its verdict is not
 	// published: the entry must come from a completed read.
-	if ctx.Err() == nil {
-		rowPredicateStatementContextNeeds.put(expression, needs)
-	}
+	rowPredicateStatementContextNeeds.keep(ctx, expression, needs)
 	return needs
 }
 
@@ -1975,7 +1974,7 @@ func containsRelationshipPattern(expression string) bool {
 			continue
 		}
 		switch c := expression[i]; c {
-		case '(':
+		case '(', '[':
 			if _, chain := relationshipChainEnd(expression, i, len(expression)); chain {
 				return true
 			}
@@ -1992,7 +1991,7 @@ func (e *StorageExecutor) evaluateRowMembershipValue(ctx context.Context, expr, 
 	// The haystack is the predicate's trimmed tail: the predicate's end less
 	// its length is exactly where it starts.
 	saved, bound := advanceRowExpressionOrigin(values, len(expr)-len(right), rowExpressionOrigin(values))
-	haystack, rightOK, err := e.evaluateRowValue(ctx, right, values)
+	haystack, rightOK, err := e.evaluateRowRangeOperand(ctx, right, values, e.evaluateRowValue)
 	if bound {
 		restoreRowExpressionOrigin(values, saved)
 	}
@@ -2012,6 +2011,9 @@ func (e *StorageExecutor) evaluateRowMembershipValue(ctx context.Context, expr, 
 func rowMembershipOfValues(needle, haystack interface{}, identity bool) (interface{}, bool) {
 	if haystack == nil {
 		return nil, true
+	}
+	if sequence, ok := haystack.(cypherRange); ok {
+		return sequence.contains(needle), true
 	}
 	items := coerceToUnwindItems(haystack)
 	if len(items) == 0 {

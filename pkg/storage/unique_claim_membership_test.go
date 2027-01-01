@@ -7,28 +7,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRetainedUniqueClaimUsesCanonicalIdentity(t *testing.T) {
+func TestUniquenessLookupUsesCurrentCanonicalPosting(t *testing.T) {
 	schema := NewSchemaManager()
 	require.NoError(t, schema.AddUniqueConstraint("doc_id", "Doc", "id"))
-	for _, tc := range []struct {
-		name          string
-		before, after any
-		retained      bool
-	}{
-		{"string", "stable", "stable", true},
-		{"numeric_width", int64(7), float64(7), true},
-		{"list_numeric_width", []any{int64(7), "k"}, []any{float64(7), "k"}, true},
-		// Non-reflexive scalar NaN keys do not represent an equal claim.
-		{"non_reflexive_nan", math.NaN(), math.NaN(), false},
-		{"changed", "old", "new", false},
-		{"removed", "old", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			after := &Node{Labels: []string{"Doc"}, Properties: map[string]any{"id": tc.after}}
-			require.Equal(t, tc.retained, retainsNodeUniqueClaim(t.Context(), schema, "Doc", "id", tc.before, after))
-			after.Labels = []string{"Other"}
-			require.False(t, retainsNodeUniqueClaim(t.Context(), schema, "Doc", "id", tc.before, after))
-			require.False(t, retainsNodeUniqueClaim(t.Context(), schema, "Doc", "id", tc.before, nil))
-		})
+	idx, ok := schema.ConstraintPropertyIndex("doc_id")
+	require.True(t, ok)
+	ctx := t.Context()
+	const owner NodeID = "test:owner"
+	check := func(value interface{}, found, complete bool) {
+		t.Helper()
+		holder, actualFound, exists, actualComplete, err := schema.LookupUniqueConstraintValue(ctx, "Doc", "id", value)
+		require.NoError(t, err)
+		require.True(t, exists)
+		require.Equal(t, found, actualFound)
+		require.Equal(t, complete, actualComplete)
+		if found {
+			require.Equal(t, owner, holder)
+		}
 	}
+	check(int64(7), false, false)
+	require.NoError(t, idx.IndexNode(ctx, owner, map[string]interface{}{"id": int64(7)}))
+	idx.markFilled()
+	check(float64(7), true, true)
+	require.NoError(t, idx.ReplaceNode(ctx, owner, map[string]interface{}{"id": int64(7)}, map[string]interface{}{"id": float64(7)}))
+	check(int64(7), true, true)
+	require.NoError(t, schema.PropertyIndexDelete("Doc", "id", owner, int64(7)))
+	check(int64(7), false, false)
+	require.NoError(t, idx.IndexNode(ctx, owner, map[string]interface{}{"id": math.NaN()}))
+	check(math.NaN(), false, true)
 }

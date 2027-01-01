@@ -100,8 +100,9 @@ var retainedCaches = struct {
 	sync.Mutex
 	entries map[uint64]weak.Pointer[RetainedCache]
 	next    uint64
-	running bool
-	count   atomic.Int64
+	// ended ends the observer when it is closed. It is nil while none is there.
+	ended chan struct{}
+	count atomic.Int64
 }{entries: make(map[uint64]weak.Pointer[RetainedCache])}
 
 // RegisterRetainedCache binds an optional copy to the existing admission owner.
@@ -114,15 +115,16 @@ func RegisterRetainedCache(policy *Policy, release func(Budget)) *RetainedCache 
 	c.id = retainedCaches.next
 	retainedCaches.entries[retainedCaches.next] = weak.Make(c)
 	retainedCaches.count.Add(1)
-	if !retainedCaches.running {
-		retainedCaches.running = true
-		go observeRetainedMemory()
+	if retainedCaches.ended == nil {
+		retainedCaches.ended = make(chan struct{})
+		go observeRetainedMemory(retainedCaches.ended)
 	}
 	retainedCaches.Unlock()
 	return c
 }
 
-// Close unregisters this cache. Its owner releases its own data at shutdown.
+// Close unregisters this cache. Its owner releases its own data at shutdown. The
+// observer ends with the last registration.
 func (c *RetainedCache) Close() {
 	if c == nil {
 		return
@@ -133,7 +135,16 @@ func (c *RetainedCache) Close() {
 		delete(retainedCaches.entries, c.id)
 		retainedCaches.count.Add(-1)
 	}
+	endIdleObserverLocked()
 	retainedCaches.Unlock()
+}
+
+// endIdleObserverLocked ends the observer when no registration is left.
+func endIdleObserverLocked() {
+	if len(retainedCaches.entries) == 0 && retainedCaches.ended != nil {
+		close(retainedCaches.ended)
+		retainedCaches.ended = nil
+	}
 }
 
 // Admission returns the strictest existing budget for this cache. growth is a
@@ -146,6 +157,7 @@ func (c *RetainedCache) Admission(growth int64, refill bool) (Budget, bool) {
 	runtimeBudget, application := RuntimeBudget(), c.policy.retainedBudget()
 	for _, b := range []Budget{runtimeBudget, application} {
 		if !b.permits(growth, refill) {
+			c.policy.refusedRetention()
 			ReleaseRetainedCaches(c.policy, growth)
 			return b, false
 		}
@@ -193,20 +205,22 @@ func registeredRetainedCaches() []*RetainedCache {
 	return owners
 }
 
-func observeRetainedMemory() {
+func observeRetainedMemory(ended <-chan struct{}) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-ended:
+			return
+		case <-ticker.C:
+		}
 		// Application sampling remains with Policy.Run/Refresh. This one
 		// process observer covers the runtime limit even with admission off.
 		_ = registeredRetainedCaches()
 		ReleaseRetainedCaches(nil, 0)
+		// Owners that were dropped without Close leave no registration either.
 		retainedCaches.Lock()
-		if len(retainedCaches.entries) == 0 {
-			retainedCaches.running = false
-			retainedCaches.Unlock()
-			return
-		}
+		endIdleObserverLocked()
 		retainedCaches.Unlock()
 	}
 }

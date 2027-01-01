@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -49,13 +49,43 @@ func (e *writtenEntities) edge(edge *Edge) {
 	}
 }
 
-// operationEntities are the entities a transaction's operations write.
+// operationEntities collects the write-order footprint directly from the
+// same operations that supply the publication keys. Scheduling needs the
+// affected identities and endpoints, so it does not build a key slice or
+// box each before/after image as a publication fact.
 func operationEntities(ctx context.Context, ops []Operation) (writtenEntities, error) {
-	keys, err := appendOperationPublicationKeys(ctx, nil, nil, ops)
-	if err != nil {
+	var result writtenEntities
+	visitor := operationPublicationVisitor{
+		node: func(id NodeID, _ *Node, written *Node, _ bool) error {
+			result.node(id)
+			if written == nil && id != "" {
+				result.deletedNodes = append(result.deletedNodes, id)
+			}
+			return nil
+		},
+		edge: func(id EdgeID, old, written *Edge, _ bool) error {
+			if id != "" {
+				result.edges = append(result.edges, id)
+				for _, image := range [2]*Edge{old, written} {
+					if image != nil {
+						result.node(image.StartNode)
+						result.node(image.EndNode)
+					}
+				}
+			}
+			return nil
+		},
+		deletedEdge: func(id EdgeID) {
+			if id != "" {
+				result.edges = append(result.edges, id)
+			}
+		},
+		fact: result.addFact,
+	}
+	if err := visitOperationPublication(ctx, ops, visitor); err != nil {
 		return writtenEntities{}, err
 	}
-	return affectedEntities(publicationKeys(keys)), nil
+	return result, nil
 }
 
 // writeOrderStripes partitions the write-behind order by entity, so writes of
@@ -80,7 +110,8 @@ func (s *orderStripeSet) entities(e writtenEntities) {
 	}
 	for _, ids := range [...][]NodeID{e.nodes, e.deletedNodes} {
 		for _, id := range ids {
-			s.add(string(id))
+			_, key := endpointEntity(id)
+			s.add(key)
 		}
 	}
 	for _, id := range e.edges {
@@ -207,7 +238,8 @@ func (w *WriteBehindBuffer) holdsEntities(ctx context.Context, e writtenEntities
 	}
 	for _, ids := range [...][]NodeID{e.nodes, e.deletedNodes} {
 		for _, id := range ids {
-			if w.entityStateLocked(bufferedNodeEntity, string(id)).found {
+			kind, key := endpointEntity(id)
+			if w.entityStateLocked(kind, key).found {
 				return true, nil
 			}
 		}
@@ -429,6 +461,8 @@ type lifecycleWrite struct {
 	// with; a change by the time it finishes means stored token meanings were
 	// replaced and the identity cut must advance.
 	bindingDomain uint64
+	// releaseGuard releases a caller's outer admission before notifications.
+	releaseGuard func()
 }
 
 // beginLifecycleWrite admits a write that replaces or removes stored state
@@ -440,21 +474,26 @@ type lifecycleWrite struct {
 // deletes: a transaction open across it that writes there fails its commit
 // (prefixDroppedSince). finish, deferred by the caller, releases everything
 // and then delivers the notifications of the drained commits and of the
-// write itself, after every lock.
-func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string) (lifecycleWrite, error) {
+// write itself, after every lock. If the caller supplies a pre-held guard,
+// failed admission and finish both release it before notifying listeners.
+func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string, releaseGuard func()) (lifecycleWrite, error) {
+	l := lifecycleWrite{releaseGuard: releaseGuard}
 	if err := b.writeBarrier.LockContext(ctx); err != nil {
+		l.completeNotification()
 		return lifecycleWrite{}, err
 	}
 	if err := b.ensureOpen(true); err != nil {
 		b.writeBarrier.Unlock()
+		l.completeNotification()
 		return lifecycleWrite{}, err
 	}
-	l := lifecycleWrite{b: b, held: b.queueCommitNotification(&commitNotification{})}
+	l.b = b
+	l.held = b.queueCommitNotification(&commitNotification{})
 	if w := b.writeBehind; w != nil {
 		if err := w.order.lockContext(ctx, &allOrderStripes, true); err != nil {
 			// lockContext already released any partial stripe acquisition.
 			b.writeBarrier.Unlock()
-			b.completeCommitNotification(l.held)
+			l.completeNotification()
 			return lifecycleWrite{}, err
 		}
 		if err := w.flushContext(ctx, false, false); err != nil {
@@ -486,7 +525,7 @@ func (b *BadgerEngine) beginLifecycleWrite(ctx context.Context, dropped string) 
 // commit with a retryable conflict, as across a prefix delete
 // (prefixDroppedSince).
 func (b *BadgerEngine) beginMaintenanceWrite(ctx context.Context, scope []string) (lifecycleWrite, error) {
-	l, err := b.beginLifecycleWrite(ctx, "")
+	l, err := b.beginLifecycleWrite(ctx, "", nil)
 	if err != nil {
 		return l, err
 	}
@@ -535,7 +574,16 @@ func (l lifecycleWrite) finish() {
 		w.order.unlock(&allOrderStripes, true)
 	}
 	l.b.writeBarrier.Unlock()
-	l.b.completeCommitNotification(l.held)
+	l.completeNotification()
+}
+
+func (l lifecycleWrite) completeNotification() {
+	if l.releaseGuard != nil {
+		l.releaseGuard()
+	}
+	if l.b != nil {
+		l.b.completeCommitNotification(l.held)
+	}
 }
 
 // prefixDrops records the prefix deletes (beginLifecycleWrite): per prefix,
@@ -691,39 +739,6 @@ var errEndpointChanged = fmt.Errorf("%w: a relationship endpoint changed before 
 // Author: NOR-288 lane (Claude), 2026-10-30.
 func (tx *BadgerTransaction) revalidatesEndpoints() bool { return !tx.acceptedApplication }
 
-// revalidateEndpointsBeforeDecisionLocked is a prepared commit's one
-// buffered-aware endpoint check, before its durable decision. It runs under
-// the write-order stripes, as at publication; the entity authority the commit
-// already holds covers its endpoints, so no commit of an endpoint is
-// acknowledged between this check and the decision, and every one
-// acknowledged before it is visible here. Author: NOR-288 lane (Claude), 2026-10-31.
-func (tx *BadgerTransaction) revalidateEndpointsBeforeDecisionLocked(ctx context.Context) error {
-	if !tx.engine.writeBehindEnabled() {
-		return nil
-	}
-	entities, err := operationEntities(ctx, tx.operations)
-	if err != nil {
-		return err
-	}
-	var stripes, deletions orderStripeSet
-	stripes.entities(entities)
-	for _, id := range entities.deletedNodes {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		deletions.add(string(id))
-	}
-	if err := tx.engine.writeBehind.order.lockMixedContext(ctx, &stripes, &deletions); err != nil {
-		return err
-	}
-	defer tx.engine.writeBehind.order.unlockMixed(&stripes, &deletions)
-	if err := tx.revalidateEndpointsLocked(ctx); err != nil {
-		return err
-	}
-	tx.endpointsDecided = true
-	return nil
-}
-
 // revalidateEndpointsLocked checks tx's final graph against the latest
 // state, buffered commits included: every relationship tx leaves still has
 // both endpoints, and no node tx deletes has a relationship its cascade
@@ -733,8 +748,8 @@ func (tx *BadgerTransaction) revalidateEndpointsBeforeDecisionLocked(ctx context
 // replaced, or a relationship it moved away from a node it deletes, is not
 // checked. The caller holds the stripes of tx's entities, a deleted node's
 // exclusively, so neither side changes meanwhile.
-func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) error {
-	if !tx.revalidatesEndpoints() || tx.endpointsDecided || len(tx.pendingEdges) == 0 && len(tx.deletedNodes) == 0 {
+func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context, labels map[NodeID]positionalStoredLabels) error {
+	if !tx.revalidatesEndpoints() || len(tx.pendingEdges) == 0 && len(tx.deletedNodes) == 0 {
 		return nil
 	}
 	var checked map[NodeID]struct{}
@@ -744,23 +759,40 @@ func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) erro
 			return err
 		}
 		for _, id := range [...]NodeID{edge.StartNode, edge.EndNode} {
+			if rel, ok := physicalEndpointEdge(id); ok {
+				present, err := tx.endpointEdgePresent(ctx, rel)
+				if err != nil {
+					return err
+				}
+				if !present {
+					return errEndpointChanged
+				}
+				continue
+			}
 			if _, deleted := tx.deletedNodes[id]; deleted {
 				return errEndpointChanged
 			}
 			if _, staged := tx.pendingNodes[id]; staged {
 				continue
 			}
-			if _, done := checked[id]; done {
-				continue
+			if labels != nil {
+				if _, done := labels[id]; done {
+					continue
+				}
+				labels[id] = positionalStoredLabels{}
+			} else {
+				if _, done := checked[id]; done {
+					continue
+				}
+				if checked == nil {
+					checked = make(map[NodeID]struct{})
+				}
+				checked[id] = struct{}{}
 			}
-			if checked == nil {
-				checked = make(map[NodeID]struct{})
-			}
-			checked[id] = struct{}{}
 			endpoints = append(endpoints, id)
 		}
 	}
-	if err := tx.engine.requireStoredNodeBodies(ctx, endpoints); errors.Is(err, ErrNotFound) {
+	if err := tx.engine.requireStoredNodeBodies(ctx, endpoints, labels); errors.Is(err, ErrNotFound) {
 		return errEndpointChanged
 	} else if err != nil {
 		return err

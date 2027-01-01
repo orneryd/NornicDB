@@ -24,6 +24,39 @@ func (s *Service) ClearIndexes() error {
 	return s.clearIndexes(true)
 }
 
+// emptyIndexesLocked empties the indexes of nodes: the vectors, and with texts the texts
+// too. It is the one place that knows every field of the service that holds something
+// about a node, so nothing of one is left when all is emptied; a field that is missing
+// here fails TestEveryFieldAboutNodesIsEmptied. Caller holds indexMu and mu.
+func (s *Service) emptyIndexesLocked(texts bool) {
+	s.closeVectorFileStoreLocked()
+	if s.vectorIndex != nil {
+		s.vectorIndex.Clear()
+	}
+	clear(s.nodeNamedVector)
+	clear(s.nodePropVector)
+	clear(s.nodeChunkVectors)
+	s.vectorMembers.clear()
+	clear(s.edgeTypes)
+	clear(s.edgePropVector)
+	s.leftOut = leftOutNodes{}
+	s.chargeNothingLocked(texts)
+	if texts {
+		if index := s.fulltext(); index != nil {
+			index.Clear()
+		}
+		s.forgetAllHitValuesLocked()
+		s.hitPresence.reset()
+		s.visibleCorpora.reset()
+	} else {
+		s.forgetUnindexedHitValuesLocked()
+	}
+	s.vectorVisibility.reset()
+	if s.resultCache != nil {
+		s.resultCache.Invalidate()
+	}
+}
+
 func (s *Service) clearIndexes(all bool) error {
 	s.lockBuildInOrder()
 	defer s.unlockBuild()
@@ -34,6 +67,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
 	defer s.indexChanged()
+	s.retirePopulationProof()
 	// Lock order: pipelineMu -> indexMu -> clusterStateMu -> mu -> leaf locks.
 	s.pipelineMu.Lock()
 	defer s.pipelineMu.Unlock()
@@ -43,44 +77,14 @@ func (s *Service) clearIndexes(all bool) error {
 	// Clearing the cluster generation is one cluster-state change.
 	s.clusterStateMu.Lock()
 	s.mu.Lock()
-	s.closeVectorFileStoreLocked()
-	if s.vectorIndex != nil {
-		s.vectorIndex.Clear()
-	}
+	s.emptyIndexesLocked(all)
 	if s.servingGPUIndex() != nil {
 		s.servingGPUIndex().Clear()
 	}
 	s.retireClusterGeneration(emptyClusterIndex)
-	clear(s.nodeLabels)
-	clear(s.nodeTypes)
-	s.documentKinds.reset()
-	clear(s.nodeNamedVector)
-	clear(s.nodePropVector)
-	clear(s.nodeChunkVectors)
-	s.vectorMembers.clear()
-	clear(s.nodeChunkSpans)
-	clear(s.edgeTypes)
-	clear(s.edgePropVector)
-	for id, usage := range s.indexCapacityByNode {
-		usage.vectorResident = 0
-		usage.vectorMetadata = 0
-		s.indexCapacityByNode[id] = usage
-	}
-	clear(s.indexCapacityByEdge)
-	s.vectorResidentBytes = 0
-	s.vectorMetadataBytes = 0
 	if all {
 		s.endSavedLoad() // nothing is left of what a failed build had loaded
 		s.hnswQuantizationOverride = nil
-		if ft := s.fulltext(); ft != nil {
-			ft.Clear()
-		}
-		clear(s.indexCapacityByNode)
-		s.bm25ResidentBytes = 0
-		s.bm25MetadataBytes = 0
-	}
-	if s.resultCache != nil {
-		s.resultCache.Invalidate()
 	}
 	s.mu.Unlock()
 	s.clusterStateMu.Unlock()

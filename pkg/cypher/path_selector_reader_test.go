@@ -100,7 +100,7 @@ func TestShortestFunctionCancellationAndBoundErrors(t *testing.T) {
 	source, target := r.Rows[0][0].(*storage.Node), r.Rows[0][1].(*storage.Node)
 	for budget := 1; budget <= 128; budget++ {
 		canceled := fixtureowner.NewCheckpointContext(budget, nil)
-		_, _, err := e.evaluateShortestPathValue(canceled, "shortestPath", "(a)-[:T*1..3]->(b)", map[string]*storage.Node{"a": source, "b": target})
+		_, _, err := e.evaluateShortestPathValue(canceled, "shortestPath", "(a)-[:T*1..3]->(b)", pipelineRow{"a": source, "b": target})
 		if canceled.Context.Err() != nil {
 			require.ErrorIs(t, err, context.Canceled)
 		} else {

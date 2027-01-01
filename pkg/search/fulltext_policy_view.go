@@ -40,33 +40,25 @@ func (s *Service) readPolicyFulltextDocuments(ctx context.Context, acquisition *
 	if o == nil {
 		return true, storage.ErrStorageClosed
 	}
-	o.changes.Lock()
-	projection := o.views[key]
+	registration := o.register(&scope, key)
+	if registration == nil {
+		return false, nil
+	}
+	projection := o.projectionOf(registration)
 	if projection == nil {
-		if len(o.policyOrder) == fulltextPolicyViewLimit {
-			oldest := o.policyOrder[0]
-			delete(o.views, oldest)
-			o.policyOrder = o.policyOrder[1:]
-		}
-		projection = &fulltextDocumentProjection{name: key, lease: make(chan struct{}, 1)}
-		// Policy projections are refreshed by graph revision, not the shared
-		// mutation journal. Their candidate predicate must not journal raw rows.
-		projection.candidate = func(*storage.Node, *storage.Edge) bool { return false }
-		projection.relationships = scope.Relationships
-		o.views[key] = projection
-	} else {
-		for index, old := range o.policyOrder {
-			if old == key {
-				o.policyOrder = append(o.policyOrder[:index], o.policyOrder[index+1:]...)
-				break
-			}
+		return false, nil
+	}
+	o.changes.Lock()
+	if o.standsLocked(registration) {
+		o.policyOrder = append(slices.DeleteFunc(o.policyOrder, func(name string) bool { return name == key }), key)
+		if len(o.policyOrder) > fulltextPolicyViewLimit {
+			o.endLocked(o.registrations[o.policyOrder[0]])
 		}
 	}
-	o.policyOrder = append(o.policyOrder, key)
 	o.changes.Unlock()
 	defer func() {
 		if projection.view == nil {
-			o.forgetProjection(key, projection)
+			o.forget(projection)
 		}
 	}()
 	select {
@@ -89,10 +81,9 @@ func (s *Service) readPolicyFulltextDocuments(ctx context.Context, acquisition *
 	}
 	view := projection.view
 	rebuild := view == nil || !view.initialized || view.graph != graph ||
-		!storage.SameEventView(view.engine, scope.PolicySource) || view.definition != scope.Definition ||
-		view.relationships != scope.Relationships || view.queryNodes != scope.QueryNodes || !slices.Equal(view.nodeLabels, scope.NodeLabels)
+		!storage.SameEventView(view.engine, scope.PolicySource) || view.queryNodes != scope.QueryNodes
 	if rebuild {
-		view = newFulltextDocumentView(scope.Definition, scope.Relationships, build)
+		view = newFulltextDocumentView(scope.Relationships, build)
 		view.engine = scope.PolicySource
 		view.queryNodes = scope.QueryNodes
 		view.nodeLabels = slices.Clone(scope.NodeLabels)
@@ -109,16 +100,16 @@ func (s *Service) readPolicyFulltextDocuments(ctx context.Context, acquisition *
 		})
 	}
 	if rebuild {
-		err = view.bringUp(ctx, acquisition, fulltextBringUp{populate: true}, deliver)
+		err = view.populateAnd(ctx, acquisition, false, deliver)
 	} else {
 		err = deliver()
 	}
 	if err == errFulltextRowUnavailable || err == nil && !stable() {
-		o.forgetProjection(key, projection)
+		o.forget(projection)
 		return false, nil
 	}
 	if err != nil {
-		o.forgetProjection(key, projection)
+		o.forget(projection)
 		return true, err
 	}
 	view.graph, view.initialized = graph, true

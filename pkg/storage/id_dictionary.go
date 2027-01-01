@@ -1,13 +1,15 @@
 package storage
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // The ID dictionary assigns a compact 8-byte monotonic numeric ID to each
@@ -130,6 +132,7 @@ func edgeReverseShard(num uint64) int {
 }
 
 type idDictionary struct {
+	relationshipEndpoints sync.Map
 	// nodeForward / nodeReverse and edgeForward / edgeReverse are sharded
 	// into nodes[] / edges[]: each shard has its own RWMutex, so
 	// concurrent creates of distinct entities no longer serialize on one
@@ -153,10 +156,8 @@ type idDictionary struct {
 	// allocation can skip the Badger Seek entirely. This matters
 	// because bulk seed workloads allocate hundreds of thousands of
 	// numIDs and an empty-freelist check per alloc would be dominant.
-	// Conservatively incremented by pushes from any txn that may not
-	// have committed yet; rolling back a txn leaves the counter
-	// slightly inflated but never low (safe direction — we'd Seek once,
-	// find nothing, and decrement back to accuracy on next reload).
+	// Retirement increments the count only after Badger accepts the new
+	// freelist entry. Aborted claims return their existing pending count.
 	nodeFreelistPending atomic.Int64
 	edgeFreelistPending atomic.Int64
 	// A popped key remains visible to other transactions until the claiming
@@ -165,6 +166,19 @@ type idDictionary struct {
 	freelistClaimMu    sync.Mutex
 	freelistClaims     map[freelistClaimID]*freelistClaim
 	freelistClaimCount atomic.Int64
+	// freelistFrom is where the search for the oldest freed number starts, for
+	// nodes and for relationships: the last one taken. Everything before it is
+	// taken; a search from the start of the list would step over every deleted
+	// entry again. A number that is given back moves it back. New entries sort
+	// after all others (nextFreedStamp). Guarded by freelistClaimMu.
+	freelistFrom [2][]byte
+	// freelistReturns counts the numbers given back. A search that was under way
+	// then may have stepped over one of them and must not move freelistFrom past
+	// it. Guarded by freelistClaimMu.
+	freelistReturns uint64
+	// freelistReader opens a read-only transaction of the loaded store at a read
+	// timestamp the caller holds. Without a store nothing is taken from the list.
+	freelistReader func(readTs uint64, update bool) *badger.Txn
 	// lastFreedStamp is the monotonic freed-at stamp stamped on freelist
 	// keys. Wall-clock time is NOT used directly: under NTP steps (and with
 	// per-thread cached time.Now reads, which repeat under very fast
@@ -415,10 +429,7 @@ func (d *idDictionary) clearPending(st *txnCounterState) {
 	if len(st.claims) != 0 {
 		d.freelistClaimMu.Lock()
 		for _, claim := range st.claims {
-			if d.freelistClaims[claim.id] == claim {
-				delete(d.freelistClaims, claim.id)
-				d.freelistClaimCount.Add(-1)
-			}
+			d.endFreelistClaimLocked(claim)
 		}
 		d.freelistClaimMu.Unlock()
 	}
@@ -490,18 +501,44 @@ func (d *idDictionary) abandonPending(st *txnCounterState) {
 		if used {
 			continue
 		}
-		d.freelistClaimMu.Lock()
-		if d.freelistClaims[claim.id] == claim {
-			delete(d.freelistClaims, claim.id)
-			d.freelistClaimCount.Add(-1)
-			if claim.id.kind == freelistKindNode {
-				d.nodeFreelistPending.Add(1)
-			} else {
-				d.edgeFreelistPending.Add(1)
-			}
-		}
-		d.freelistClaimMu.Unlock()
+		d.giveBackFreelistNumber(claim)
 	}
+}
+
+// endFreelistClaimLocked ends claim, if it still holds, because its number is in
+// use. It reports whether it held. A number that is free again goes through
+// giveBackFreelistNumber. Caller holds freelistClaimMu.
+func (d *idDictionary) endFreelistClaimLocked(claim *freelistClaim) bool {
+	if d.freelistClaims[claim.id] != claim {
+		return false
+	}
+	delete(d.freelistClaims, claim.id)
+	d.freelistClaimCount.Add(-1)
+	return true
+}
+
+// giveBackFreelistNumber makes a claimed number free again. It is the only way
+// back into the list: the next search must start no later than this number, and
+// a search that is under way must not move the place past it.
+func (d *idDictionary) giveBackFreelistNumber(claim *freelistClaim) {
+	d.freelistClaimMu.Lock()
+	defer d.freelistClaimMu.Unlock()
+	if !d.endFreelistClaimLocked(claim) {
+		return
+	}
+	d.freelistPending(claim.id.kind).Add(1)
+	d.freelistReturns++
+	if from := d.freelistFromLocked(claim.id.kind); bytes.Compare(claim.key, *from) < 0 {
+		*from = claim.key
+	}
+}
+
+// freelistPending is the number of kind's entries nobody has taken.
+func (d *idDictionary) freelistPending(kind byte) *atomic.Int64 {
+	if kind == freelistKindEdge {
+		return &d.edgeFreelistPending
+	}
+	return &d.nodeFreelistPending
 }
 
 // addTxnFreelistClaim records a staged deletion for the transaction's
@@ -562,15 +599,11 @@ func (d *idDictionary) edgePendingWriter(id EdgeID) (*txnCounterState, bool) {
 // nextNode/nextEdge atomics are authoritative for the engine's lifetime;
 // a crash between commit and persistence loses at most the unflushed
 // window of allocated numIDs, reconciled at next engine open.
-func (d *idDictionary) persistCounters(db badgerKV, nodeMax, edgeMax uint64) {
+func (d *idDictionary) persistCounters(ctx context.Context, db badgerKV, nodeMax, edgeMax uint64) {
 	if db == nil || (nodeMax == 0 && edgeMax == 0) {
 		return
 	}
-	update := db.Update
-	if managed, ok := db.(*managedBadgerDB); ok {
-		update = managed.updateMetadata
-	}
-	_ = update(func(txn *badger.Txn) error {
+	write := func(txn *badger.Txn) error {
 		if nodeMax > 0 {
 			var buf [8]byte
 			binary.BigEndian.PutUint64(buf[:], nodeMax)
@@ -586,7 +619,17 @@ func (d *idDictionary) persistCounters(db badgerKV, nodeMax, edgeMax uint64) {
 			}
 		}
 		return nil
-	})
+	}
+	if managed, ok := db.(*managedBadgerDB); ok {
+		// The IDs are already durable. Keep their metadata tail independent
+		// of the request while retaining the caller's observation context.
+		if ctx.Done() != nil {
+			ctx = context.WithoutCancel(ctx)
+		}
+		_ = managed.updateCounters(ctx, write)
+		return
+	}
+	_ = db.Update(write)
 }
 
 // moveTxnCounters re-stages from's counter high-water marks against to, a
@@ -675,27 +718,10 @@ func freelistKey(kind byte, freedStamp uint64, numID uint64) []byte {
 	return out
 }
 
-// pushFreeNodeInTxn records a freed node numID with a monotonic stamp so
-// it can be re-issued after the TTL window elapses. Called by the prune
-// pipeline when the last archived version for a tombstoned entity is
-// deleted.
-func (d *idDictionary) pushFreeNodeInTxn(txn *badger.Txn, numID uint64) error {
-	now := d.nextFreedStamp()
-	if err := txn.Set(freelistKey(freelistKindNode, now, numID), nil); err != nil {
-		return err
-	}
-	d.nodeFreelistPending.Add(1)
-	return nil
-}
-
-// pushFreeEdgeInTxn is the edge analogue of pushFreeNodeInTxn.
-func (d *idDictionary) pushFreeEdgeInTxn(txn *badger.Txn, numID uint64) error {
-	now := d.nextFreedStamp()
-	if err := txn.Set(freelistKey(freelistKindEdge, now, numID), nil); err != nil {
-		return err
-	}
-	d.edgeFreelistPending.Add(1)
-	return nil
+// stageFreelistNumber records a freed number with a monotonic stamp. The
+// caller publishes the pending count only after the storage write commits.
+func (d *idDictionary) stageFreelistNumber(txn *badger.Txn, kind byte, num uint64) error {
+	return txn.Set(freelistKey(kind, d.nextFreedStamp(), num), nil)
 }
 
 // popAgedFreelistEntryInTxn claims the oldest-freed numID for the given
@@ -705,27 +731,36 @@ func (d *idDictionary) pushFreeEdgeInTxn(txn *badger.Txn, numID uint64) error {
 // Fast path: when the in-memory pending counter is zero, we skip the
 // Badger iterator entirely. Seed workloads on a fresh database never
 // touch the freelist iterator and pay zero overhead per allocation.
+//
+// The list is the dictionary's own bookkeeping, so it is read beside txn, at
+// txn's read timestamp: what the search looks at must not become something txn
+// has read, or its commit would be refused when another transaction takes a
+// number the search stepped over. Who gets a number is decided by the claims and
+// the reverse map. An entry txn still sees although it was taken since belongs
+// to a number in use: an entity deleted after txn began is not retired, and its
+// number not freed again, before txn ends (oldestReadCut). Only the deletion of
+// the entry taken is staged in txn.
 func (d *idDictionary) popAgedFreelistEntryInTxn(txn kvWriter, kind byte, ttl time.Duration) (uint64, bool, error) {
 	// Empty-freelist fast path. No Seek, no allocation.
-	switch kind {
-	case freelistKindNode:
-		if d.nodeFreelistPending.Load() == 0 {
-			return 0, false, nil
-		}
-	case freelistKindEdge:
-		if d.edgeFreelistPending.Load() == 0 {
-			return 0, false, nil
-		}
+	if d.freelistPending(kind).Load() == 0 || d.freelistReader == nil {
+		return 0, false, nil
 	}
 	prefix := []byte{prefixIDFreelist, kind}
 	cutoffNanos := uint64(time.Now().Add(-ttl).UnixNano())
 	opts := badgerIteratorOptions()
 	opts.Prefix = prefix
-	it := txn.NewIterator(opts)
+	view := d.freelistReader(txn.ReadTs(), false)
+	defer view.Discard()
+	it := view.NewIterator(opts)
 	defer it.Close()
-	// Skip entries this transaction already popped: a transaction stages
-	// its pops (stagedKV), and the iterator does not see staged deletions.
-	for it.Rewind(); it.ValidForPrefix(prefix); it.Next() {
+	d.freelistClaimMu.Lock()
+	from, returns := *d.freelistFromLocked(kind), d.freelistReturns
+	d.freelistClaimMu.Unlock()
+	start := from
+	if start == nil {
+		start = prefix
+	}
+	for it.Seek(start); it.ValidForPrefix(prefix); it.Next() {
 		key := it.Item().KeyCopy(nil)
 		if kvStagedDeleted(txn, key) {
 			continue
@@ -742,6 +777,7 @@ func (d *idDictionary) popAgedFreelistEntryInTxn(txn kvWriter, kind byte, ttl ti
 		// held while taking a dictionary shard lock.
 		d.freelistClaimMu.Lock()
 		if d.freelistClaims[claimID] != nil {
+			// Taken, by this transaction or by another one.
 			d.freelistClaimMu.Unlock()
 			continue
 		}
@@ -752,38 +788,47 @@ func (d *idDictionary) popAgedFreelistEntryInTxn(txn kvWriter, kind byte, ttl ti
 		d.freelistClaims[claimID] = claim
 		d.freelistClaimCount.Add(1)
 		d.freelistClaimMu.Unlock()
-		release := func() {
-			d.freelistClaimMu.Lock()
-			if d.freelistClaims[claimID] == claim {
-				delete(d.freelistClaims, claimID)
-				d.freelistClaimCount.Add(-1)
-			}
-			d.freelistClaimMu.Unlock()
-		}
 		// A transaction with an older read timestamp may still see a key
 		// already removed by a committed claimant.
+		used := false
 		if kind == freelistKindNode {
-			if _, exists := d.lookupNodeIDByNum(numID); exists {
-				release()
-				continue
-			}
-		} else if _, exists := d.lookupEdgeIDByNum(numID); exists {
-			release()
+			_, used = d.lookupNodeIDByNum(numID)
+		} else {
+			_, used = d.lookupEdgeIDByNum(numID)
+		}
+		if used {
+			d.freelistClaimMu.Lock()
+			d.endFreelistClaimLocked(claim)
+			d.freelistClaimMu.Unlock()
 			continue
 		}
+		d.freelistPending(kind).Add(-1)
 		if err := txn.Delete(key); err != nil {
-			release()
+			d.giveBackFreelistNumber(claim)
 			return 0, false, err
 		}
 		d.addTxnFreelistClaim(kvWriterTxn(txn), claim)
-		if kind == freelistKindNode {
-			d.nodeFreelistPending.Add(-1)
-		} else {
-			d.edgeFreelistPending.Add(-1)
+		if hook := freelistFoundHook.Load(); hook != nil {
+			(*hook)()
 		}
+		// Only when nobody moved it meanwhile and no number was given back: one
+		// given back during this search may lie before the one found.
+		d.freelistClaimMu.Lock()
+		if at := d.freelistFromLocked(kind); d.freelistReturns == returns && bytes.Equal(*at, from) {
+			*at = key
+		}
+		d.freelistClaimMu.Unlock()
 		return numID, true, nil
 	}
 	return 0, false, nil
+}
+
+// freelistFromLocked is kind's place in freelistFrom. Caller holds freelistClaimMu.
+func (d *idDictionary) freelistFromLocked(kind byte) *[]byte {
+	if kind == freelistKindEdge {
+		return &d.freelistFrom[1]
+	}
+	return &d.freelistFrom[0]
 }
 
 // freelistStagedCount returns the persisted freelist entry count for
@@ -817,6 +862,9 @@ func (d *idDictionary) freelistStagedCount(db badgerKV, kind byte) (int, error) 
 // in every numID-keyed index (adjacency, label, edge-between, MVCC heads),
 // silently merging the two entities.
 func (d *idDictionary) loadFromBadger(db badgerViewer) error {
+	if store, ok := db.(*managedBadgerDB); ok {
+		d.freelistReader = store.newTxnAt
+	}
 	var maxNodeNum, maxEdgeNum uint64
 	return db.View(func(txn *badger.Txn) error {
 		// Node forward map.
@@ -845,6 +893,7 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 				// Populate the sharded maps directly: loadFromBadger runs at
 				// engine open before the dictionary is reachable by readers.
 				d.nodes[nodeForwardShard(id)].forward[id] = num
+				d.noteEdgeEndpoint(id)
 				d.nodes[nodeReverseShard(num)].reverse[num] = id
 				if num > maxNodeNum {
 					maxNodeNum = num
@@ -927,6 +976,10 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 		var nodePending, edgePending int64
 		var maxStamp uint64
 		for _, kind := range [2]byte{freelistKindNode, freelistKindEdge} {
+			next := &d.nextNode
+			if kind == freelistKindEdge {
+				next = &d.nextEdge
+			}
 			prefix := []byte{prefixIDFreelist, kind}
 			flOpts := badgerIteratorOptions()
 			flOpts.Prefix = prefix
@@ -937,6 +990,11 @@ func (d *idDictionary) loadFromBadger(db badgerViewer) error {
 				if key := flIt.Item().Key(); len(key) == 1+1+8+8 {
 					if stamp := binary.BigEndian.Uint64(key[2:10]); stamp > maxStamp {
 						maxStamp = stamp
+					}
+					// Retired entities have no forward entry; the freelist retains
+					// the evidence that this number has already been allocated.
+					if num := binary.BigEndian.Uint64(key[10:]); num > next.Load() {
+						next.Store(num)
 					}
 				}
 			}
@@ -1092,6 +1150,7 @@ func removeIDPair[ID ~string](shards *[nodeDictShards]idDictShard[ID], forwardSh
 func resolveOrAllocateNumericIDInTxn[ID NodeID | EdgeID](d *idDictionary, txn kvWriter, id ID) (uint64, error) {
 	switch value := any(id).(type) {
 	case NodeID:
+		d.noteEdgeEndpoint(value)
 		sh := &d.nodes[nodeForwardShard(value)]
 		if num, ok, err := resolveExistingIDInTxn(d, txn, sh, value, freelistKindNode); ok || err != nil {
 			return num, err
@@ -1189,6 +1248,10 @@ func resolveExistingIDInTxn[ID ~string](d *idDictionary, txn kvWriter, sh *idDic
 // concurrent allocation of the same ID is found.
 var idAllocationRecheckHook atomic.Pointer[func()]
 
+// freelistFoundHook lets storage tests give a number back while a search has
+// found another one and has not noted the place yet.
+var freelistFoundHook atomic.Pointer[func()]
+
 // idAllocationAdoptionHook permits a deterministic rejection between a
 // losing allocation's recheck and the adoption of the winning binding.
 var idAllocationAdoptionHook atomic.Pointer[func()]
@@ -1269,6 +1332,23 @@ func setEdgeEntryInTxn(txn kvWriter, id EdgeID, num uint64) error {
 	return txn.Set(append([]byte{prefixIDDictEdgeReverse}, numBytes[:]...), []byte(id))
 }
 
+// numberRanges returns the highest numbers of nodes and relationships, for lists that have
+// a place for each. One wrong number in a damaged store must not decide how much memory
+// they take, so a range is limited by how many names there are.
+func (d *idDictionary) numberRanges() (nodes, edges uint64) {
+	return min(d.nextNode.Load(), numberRangeLimit(&d.nodes)), min(d.nextEdge.Load(), numberRangeLimit(&d.edges))
+}
+
+func numberRangeLimit[ID ~string](shards *[nodeDictShards]idDictShard[ID]) uint64 {
+	names := uint64(0)
+	for i := range shards {
+		shards[i].mu.RLock()
+		names += uint64(len(shards[i].forward))
+		shards[i].mu.RUnlock()
+	}
+	return 1<<20 + 16*names
+}
+
 // CounterUsage returns the current node/edge counters. Metrics consumers
 // and tests use this to observe how far the monotonic counter has
 // advanced. Values here don't decrease even as numIDs cycle via the
@@ -1308,29 +1388,65 @@ func (d *idDictionary) lookupEdgeIDByNum(num uint64) (EdgeID, bool) {
 	return d.edgeReverseLookup(num)
 }
 
-// deleteIDEntryInTxn removes a cached pair and its persistent dictionary keys.
-// Callers must retain entries needed by archived MVCC versions or snapshots.
-// A numeric deletion must remove the reverse key even after cache eviction.
-func deleteIDEntryInTxn[ID ~string](txn *badger.Txn, shards *[nodeDictShards]idDictShard[ID], forwardShard func(ID) int, reverseShard func(uint64) int, forwardKey func(ID) []byte, reversePrefix byte, id ID, num uint64, mode idPairRemoval) error {
-	removedID, removedNum, ok := removeIDPair(shards, forwardShard, reverseShard, id, num, mode)
-	if mode == idPairByString {
-		if !ok {
-			return nil
+// stageRetiredNumber removes a persistent dictionary pair and parks its
+// number. The in-memory eviction and freelist count belong to the successful
+// commit, so failure leaves the dictionary in agreement with Badger.
+func (d *idDictionary) stageRetiredNumber(txn *badger.Txn, kind byte, num uint64) (bool, error) {
+	reversePrefix := prefixIDDictNodeReverse
+	if kind == freelistKindEdge {
+		reversePrefix = prefixIDDictEdgeReverse
+	}
+	reverse := append([]byte{reversePrefix}, encodeNumID(num)...)
+	item, err := txn.Get(reverse)
+	if err == badger.ErrKeyNotFound {
+		// A head or history from an older store may already lack a dictionary
+		// entry. There is no evidence it still owns this numeric ID.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var forward []byte
+	err = item.Value(func(id []byte) error {
+		if kind == freelistKindEdge {
+			forward = edgeIDForwardKey(EdgeID(id))
+		} else {
+			forward = nodeIDForwardKey(NodeID(id))
 		}
-		if err := txn.Delete(forwardKey(removedID)); err != nil {
-			return err
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	item, err = txn.Get(forward)
+	if err != nil {
+		return false, err
+	}
+	if err := item.Value(func(value []byte) error {
+		if len(value) != 8 || binary.BigEndian.Uint64(value) != num {
+			return ErrInvalidData
 		}
-		num = removedNum
+		return nil
+	}); err != nil {
+		return false, err
 	}
-	var numBytes [8]byte
-	binary.BigEndian.PutUint64(numBytes[:], num)
-	if err := txn.Delete(append([]byte{reversePrefix}, numBytes[:]...)); err != nil {
-		return err
+	if err := txn.Delete(forward); err != nil {
+		return false, err
 	}
-	if mode == idPairByNumber && ok {
-		return txn.Delete(forwardKey(removedID))
+	if err := txn.Delete(reverse); err != nil {
+		return false, err
 	}
-	return nil
+	return true, d.stageFreelistNumber(txn, kind, num)
+}
+
+func (d *idDictionary) publishRetiredNumber(kind byte, num uint64) {
+	if kind == freelistKindNode {
+		removeIDPair(&d.nodes, nodeForwardShard, nodeReverseShard, NodeID(""), num, idPairByNumber)
+		d.nodeFreelistPending.Add(1)
+	} else {
+		removeIDPair(&d.edges, edgeForwardShard, edgeReverseShard, EdgeID(""), num, idPairByNumber)
+		d.edgeFreelistPending.Add(1)
+	}
 }
 
 // forgetNodeCache drops the in-memory cache entry for a node without
@@ -1371,6 +1487,7 @@ func encodeNumID(num uint64) []byte {
 // locks, so nothing reads a dictionary that is being built. Staged
 // per-transaction counters are dropped with the store they belonged to.
 func (d *idDictionary) replaceWith(fresh *idDictionary) {
+	fresh.relationshipEndpoints.Range(func(k, v any) bool { d.relationshipEndpoints.Store(k, v); return true })
 	for i := range d.nodes {
 		sh := &d.nodes[i]
 		sh.mu.Lock()
@@ -1388,9 +1505,11 @@ func (d *idDictionary) replaceWith(fresh *idDictionary) {
 	d.nextEdge.Store(fresh.nextEdge.Load())
 	d.nodeFreelistPending.Store(fresh.nodeFreelistPending.Load())
 	d.edgeFreelistPending.Store(fresh.edgeFreelistPending.Load())
+	d.lastFreedStamp.Store(fresh.lastFreedStamp.Load())
 	d.mu.Unlock()
 	d.freelistClaimMu.Lock()
 	d.freelistClaims = nil
+	d.freelistFrom = [2][]byte{}
 	d.freelistClaimCount.Store(0)
 	d.freelistClaimMu.Unlock()
 	d.txnMu.Lock()

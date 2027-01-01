@@ -26,7 +26,7 @@ func nativeAPOCFunctionCatalog() []cypherFunctionSpec {
 		if function.Volatile {
 			volatility = functionVolatile
 		}
-		catalog = append(catalog, cypherFunctionSpec{cacheVolatility: volatility, name: function.Name, category: function.Category, signature: function.Signature, description: function.Description, argumentDescriptions: function.ArgumentDescriptions, arguments: arguments, listed: true, userDefined: true})
+		catalog = append(catalog, cypherFunctionSpec{cacheVolatility: volatility, drawnPerCall: function.Volatile, name: function.Name, category: function.Category, signature: function.Signature, description: function.Description, argumentDescriptions: function.ArgumentDescriptions, arguments: arguments, listed: true, userDefined: true})
 	}
 	return catalog
 }
@@ -176,11 +176,16 @@ func (e *StorageExecutor) nativeAPOCAdjacency(ctx context.Context, name string, 
 			if !matches(edge, pair.direction) {
 				continue
 			}
+			other := edge.EndNode
+			if pair.direction == "in" {
+				other = edge.StartNode
+			}
+			// The graph identity view wraps even unqualified reserved IDs.
+			// Inspect the local endpoint kind but compare full identities.
+			if _, relationship := storage.ParseEdgeEndpointID(storage.NodeID(storage.EntityIdentityFromKey(string(other)).LocalID)); relationship {
+				continue
+			}
 			if connected {
-				other := edge.EndNode
-				if pair.direction == "in" {
-					other = edge.StartNode
-				}
 				if other == storage.NodeID(target.IdentityKey()) {
 					return true, nil
 				}

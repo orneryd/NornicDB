@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // adjacencyReadAuthorityLocked selects the common committed view for full
@@ -19,7 +19,7 @@ func (tx *BadgerTransaction) adjacencyReadAuthorityLocked(nodeID NodeID) (latest
 	writeOwned := len(tx.entityLocks.held) != 0 &&
 		tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID))) != nil
 	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID) || writeOwned
-	latest = tx.readTS.IsZero() || tx.engine.writeBehind != nil || discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
+	latest = tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() || discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
 	return latest, locked
 }
 
@@ -40,7 +40,7 @@ func (tx *BadgerTransaction) adjacencyReadAuthorityLocked(nodeID NodeID) (latest
 // Unpinned and write-behind transactions already read the last committed view.
 // Caller holds tx.mu.
 func (tx *BadgerTransaction) readsLockedAdjacencyLatestLocked(nodeID NodeID) bool {
-	if len(tx.entityLocks.held) == 0 || tx.readTS.IsZero() || tx.engine.writeBehind != nil {
+	if len(tx.entityLocks.held) == 0 || tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() {
 		return false
 	}
 	if tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID))) == nil {

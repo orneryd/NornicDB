@@ -383,11 +383,12 @@ func (c *linkPredictionConfig) bindIdentity(ctx context.Context, engine storage.
 			id, ok := projection.nodeReference(value)
 			return storage.NodeID(id), ok
 		}
-		c.identityOutput = func(id storage.NodeID) string { return string(id) }
+		c.identityOutput = func(id storage.NodeID) interface{} { return projection.nodeIDValue(string(id)) }
 	} else {
 		c.identityStore = identityGraphEngine(engine)
 		view := graphIdentityView(c.identityStore)
-		read, c.identityOutput = view.inputKey, view.outputID
+		read = view.inputKey
+		c.identityOutput = func(id storage.NodeID) interface{} { return view.outputID(id) }
 	}
 	value := c.sourceValue
 	if value == nil {

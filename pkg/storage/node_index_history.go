@@ -14,8 +14,9 @@ import (
 // Past entries of the equality indexes, for open transactions.
 //
 // An equality index lists the nodes of a key as last committed. An open
-// transaction looks a key up as of its BEGIN, so it also needs the entries
-// that commits removed since then, and must not see the ones they added.
+// transaction looks a key up, or a range of keys (transactionIndexEntries), as
+// of its BEGIN, so it also needs the entries that commits removed since then,
+// and must not see the ones they added.
 // nodeIndexHistory keeps that difference by key. A commit that changes a node's
 // entry while an older transaction is open notes the commit's version for the
 // entry, and keeps the entry it removed with the versions it was valid for. A
@@ -65,11 +66,13 @@ type nodeIndexHistory struct {
 // nodeIndexPast is the past of one index: the version of each entry's latest
 // change, and the entries removed from each key, a canonical property value of
 // an arity-1 index or a composite index's prefix hash. records is the number of
-// both.
+// both. revision counts the changes noted, not what a sweep drops, which no open
+// transaction reads.
 type nodeIndexPast struct {
-	changed map[nodeIndexEntry]uint64
-	removed map[interface{}][]pastNodeIndexEntry
-	records int
+	changed  map[nodeIndexEntry]uint64
+	removed  map[interface{}][]pastNodeIndexEntry
+	records  int
+	revision uint64
 }
 
 // nodeIndexEntry names one entry of a node in an index: an arity-1 index has
@@ -301,10 +304,14 @@ func shrunk[K comparable, V any](m map[K]V, had int) map[K]V {
 // leaveSchema gives back the past of an index that was dropped. No lookup uses
 // the index any more, and a commit that still changes it keeps nothing.
 func (idx *CompositeIndex) leaveSchema() {
-	if idx == nil {
+	if idx == nil || idx.dropped.Swap(true) {
 		return
 	}
-	idx.dropped.Store(true)
+	if len(idx.Properties) > 1 {
+		idx.mu.Lock()
+		idx.releaseCompositeOrderLocked()
+		idx.mu.Unlock()
+	}
 	h := idx.history.Load()
 	if h == nil {
 		return
@@ -425,6 +432,7 @@ func (c nodeIndexChanges) note(index *CompositeIndex, node NodeID, old, written 
 			h.records++
 		}
 		past.changed[entry] = c.version
+		past.revision++
 	}
 }
 
@@ -451,6 +459,17 @@ func (idx *CompositeIndex) listedLocked(keys *preparedCompositeNodeKeys) int {
 	return len(idx.prefixIndex[preparedPrefixHash(keys, keys.prefixCount-1)])
 }
 
+// nodeIndexReadCut names a physical read cut. owner is only the original
+// transaction's existing latest-owned correction; a committed comparison has none.
+type nodeIndexReadCut struct {
+	version uint64
+	owner   *BadgerTransaction
+}
+
+func (cut nodeIndexReadCut) latest(id NodeID) bool {
+	return cut.owner != nil && cut.owner.readsNodeLastCommittedLocked(id)
+}
+
 // entriesAt returns the nodes index lists under key at level for tx, whose
 // hold is on this history: as of its snapshot, and as last committed for the
 // nodes it reads so (readsNodeLastCommittedLocked). The entries of the
@@ -458,9 +477,13 @@ func (idx *CompositeIndex) listedLocked(keys *preparedCompositeNodeKeys) int {
 // own keys. ahead are nodes read as last committed that the index does not
 // describe either; they are left out. The caller holds tx.mu.
 func (h *nodeIndexHistory) entriesAt(ctx context.Context, tx *BadgerTransaction, index *CompositeIndex, level int, key interface{}, unpublished *unpublishedNodeKeys, ahead map[NodeID]struct{}) ([]NodeID, error) {
+	return h.entriesAtCut(ctx, nodeIndexReadCut{version: tx.badgerReadTs, owner: tx}, index, level, key, unpublished, ahead, nil)
+}
+
+func (h *nodeIndexHistory) entriesAtCut(ctx context.Context, cut nodeIndexReadCut, index *CompositeIndex, level int, key interface{}, unpublished *unpublishedNodeKeys, ahead map[NodeID]struct{}, reserve func(int64) error) ([]NodeID, error) {
 	// The current entries first: a change after they are read is in the
 	// history by the time that is read.
-	listed, err := index.currentEntries(ctx, key)
+	listed, err := index.currentEntriesReserved(ctx, key, reserve)
 	if err != nil {
 		return nil, err
 	}
@@ -473,17 +496,25 @@ func (h *nodeIndexHistory) entriesAt(ctx context.Context, tx *BadgerTransaction,
 		}
 		past = &nodeIndexPast{}
 	}
-	cut := tx.badgerReadTs
 	entries := listed[:0]
+	if reserve != nil {
+		// Allocate the complete possible result once, before appending history
+		// and unpublished entries. The input copy remains charged until return.
+		capacity := len(listed) + len(past.removed[key]) + len(unpublished.under(level, key))
+		if err := reserve(int64(capacity) * 16); err != nil {
+			return nil, err
+		}
+		entries = make([]NodeID, 0, capacity)
+	}
 	for _, id := range listed {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if tx.readsNodeLastCommittedLocked(id) {
+		if cut.latest(id) {
 			if _, left := ahead[id]; !left {
 				entries = append(entries, id)
 			}
-		} else if !unpublished.has(id) && past.changed[nodeIndexEntry{level: level, node: id}] <= cut {
+		} else if !unpublished.has(id) && past.changed[nodeIndexEntry{level: level, node: id}] <= cut.version {
 			entries = append(entries, id)
 		}
 	}
@@ -491,7 +522,7 @@ func (h *nodeIndexHistory) entriesAt(ctx context.Context, tx *BadgerTransaction,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if entry.level == level && entry.from <= cut && cut < entry.until && !unpublished.has(entry.node) && !tx.readsNodeLastCommittedLocked(entry.node) {
+		if entry.level == level && entry.from <= cut.version && cut.version < entry.until && !unpublished.has(entry.node) && !cut.latest(entry.node) {
 			entries = append(entries, entry.node)
 		}
 	}
@@ -499,7 +530,7 @@ func (h *nodeIndexHistory) entriesAt(ctx context.Context, tx *BadgerTransaction,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !tx.readsNodeLastCommittedLocked(id) {
+		if !cut.latest(id) {
 			entries = append(entries, id)
 		}
 	}
@@ -512,6 +543,10 @@ func (h *nodeIndexHistory) entriesAt(ctx context.Context, tx *BadgerTransaction,
 // currentEntries copies the nodes the index lists under a canonical arity-1
 // value or a composite prefix hash; nil when there are none.
 func (idx *CompositeIndex) currentEntries(ctx context.Context, key interface{}) ([]NodeID, error) {
+	return idx.currentEntriesReserved(ctx, key, nil)
+}
+
+func (idx *CompositeIndex) currentEntriesReserved(ctx context.Context, key interface{}, reserve func(int64) error) ([]NodeID, error) {
 	if err := idx.mu.RLockContext(ctx); err != nil {
 		return nil, err
 	}
@@ -525,6 +560,11 @@ func (idx *CompositeIndex) currentEntries(ctx context.Context, key interface{}) 
 	if len(listed) == 0 {
 		return nil, nil
 	}
+	if reserve != nil {
+		if err := reserve(int64(len(listed)) * 16); err != nil {
+			return nil, err
+		}
+	}
 	return appendIndexNodeIDs(ctx, nil, listed)
 }
 
@@ -537,6 +577,7 @@ var nodeIndexFills atomic.Uint64
 // markFilled lets seeks use the index, now that it lists every stored node.
 func (idx *CompositeIndex) markFilled() {
 	idx.filledAt.Store(nodeIndexFills.Add(1))
+	idx.uniqueValuesComplete.Store(true)
 	idx.unfilled.Store(false)
 }
 

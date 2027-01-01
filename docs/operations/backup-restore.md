@@ -6,7 +6,7 @@ Use a native backup for an online persistent-store copy, or stop the database be
 
 | Method | Boundary | Preserve separately |
 | --- | --- | --- |
-| Native `DB.Backup` / admin API | Flushes accepted write-behind data, streams a consistent Badger backup, and syncs the output. | Configuration, encryption/provider material, model/plugin files, and required external replication state. |
+| Native `DB.Backup` / admin API | Flushes accepted write-behind data, streams a Badger backup of one moment, and syncs the output. The admin API backs up every database of the server, all of the same moment, also those with a store of their own. | Configuration, encryption/provider material, model/plugin files, and required external replication state. |
 | Legacy/custom-engine JSON export | Graph nodes/edges; not a native full-store replacement. | Account/schema/config state not represented by exported entities. Quiesce writes for a controlled export. |
 | Cold directory copy | Successful shutdown followed by copying the complete data directory and external state. | Keys and provider credentials needed to reopen it. |
 | Filesystem/volume snapshot | Depends on provider consistency and application quiescing. | All separately mounted data/WAL/search/replication volumes at the matching point. |

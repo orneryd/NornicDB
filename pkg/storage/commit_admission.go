@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // Commit admission (NOR-412). Where the journal writes records larger than
@@ -108,6 +108,8 @@ func (m *storeValueMeasure) Delete([]byte) error { return nil }
 func (m *storeValueMeasure) NewIterator(opt badger.IteratorOptions) *badger.Iterator {
 	return m.txn.NewIterator(opt)
 }
+
+func (m *storeValueMeasure) ReadTs() uint64 { return m.txn.ReadTs() }
 
 // stagedKeyName names a staged key in a refusal: the node or relationship
 // whose body it holds, or the key's leading bytes.

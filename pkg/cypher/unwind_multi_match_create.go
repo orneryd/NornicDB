@@ -105,7 +105,8 @@ func (e *StorageExecutor) executeUnwindMultiMatchCreateBatch(
 			return nil, false, nil
 		}
 	}
-	if withIdx := findKeywordIndexInContext(ctx, mutationPart, "WITH"); withIdx >= 0 {
+	withIdx := findKeywordIndexInContext(ctx, mutationPart, "WITH")
+	if withIdx >= 0 {
 		withClause := strings.TrimSpace(mutationPart[withIdx+len("WITH"):])
 		if !isSimpleWithPassthroughClause(ctx, withClause) {
 			return nil, false, nil
@@ -175,7 +176,8 @@ func (e *StorageExecutor) executeUnwindMultiMatchCreateBatch(
 				matches = append(matches, match)
 			}
 		}
-		prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, matches)
+		lookupOnly := withIdx < 0 && returnPart == "" && plan.edgeCreateUsesLookupKeys(unwindVar)
+		prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, matches, lookupOnly)
 		if err != nil {
 			return nil, true, err
 		}
@@ -192,6 +194,24 @@ func (e *StorageExecutor) executeUnwindMultiMatchCreateBatch(
 		e.markUnwindMultiMatchCreateBatchUsed()
 	}
 	return result, handled, err
+}
+
+// A batch that creates only edges reads its independently matched nodes
+// for their lookup keys and endpoint identities. Batches that also create
+// nodes use the existing prefetch contract.
+func (plan unwindMultiMatchCreatePlan) edgeCreateUsesLookupKeys(unwindVar string) bool {
+	if len(plan.nodeCreates) != 0 {
+		return false
+	}
+	bound := make(map[string]bool, len(plan.matches)+1)
+	bound[unwindVar] = true
+	for _, match := range plan.matches {
+		if match.rowField == "" || bound[match.variable] {
+			return false
+		}
+		bound[match.variable] = true
+	}
+	return true
 }
 
 func isSimpleWithPassthroughClause(ctx context.Context, clause string) bool {

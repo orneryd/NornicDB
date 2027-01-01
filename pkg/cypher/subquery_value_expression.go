@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -290,7 +291,14 @@ func (e *StorageExecutor) evaluateRowSubqueryValue(ctx context.Context, kind, bo
 // instead of recording it. It is the one evaluator of EXISTS / COUNT /
 // COLLECT subqueries: the body runs as a pipeline, so its WHERE, ORDER BY,
 // SKIP / LIMIT and RETURN all apply.
-func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body string, values map[string]interface{}) (interface{}, bool, error) {
+func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body string, values map[string]interface{}) (answer interface{}, handled bool, resultErr error) {
+	observed, err := captureMutationDerivedCount(ctx, kind, body, values)
+	if err != nil {
+		return nil, true, err
+	}
+	if observed != nil {
+		defer func() { observed.finish(answer, handled, resultErr) }()
+	}
 	// A statement profiling its rows reports this body's program as the
 	// occurrence of the expression that wrote it: two equal bodies in one
 	// projection stay two operators, and one correlated body stays one however
@@ -320,25 +328,9 @@ func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body strin
 			return rowCountValue(kind, count), true, nil
 		}
 	}
-	if cypherVersionFromContext(ctx) != "25" {
-		grouped, err := cypher5ImportGrouping(ctx, body, values)
-		if err != nil {
-			return nil, false, err
-		}
-		body = grouped
-	}
-	query := strings.TrimSpace(body)
-	patternOnly := strings.HasPrefix(query, "(")
-	if patternOnly {
-		query = "MATCH " + query
-	}
-	if topLevelKeywordIndex(ctx, query, "RETURN") < 0 {
-		switch kind {
-		case "COUNT":
-			query += " RETURN 1 AS __count"
-		case "EXISTS":
-			query += " RETURN 1 AS __exists LIMIT 1"
-		}
+	query, err := rowSubqueryQueryFor(ctx, kind, body, values)
+	if err != nil {
+		return nil, false, err
 	}
 	result, err := e.runCorrelatedSubquery(ctx, query, values)
 	if err != nil {
@@ -374,51 +366,145 @@ func rowCountValue(kind string, rows int64) interface{} {
 	return rows
 }
 
+// rowSubqueryQueries are the queries of one EXISTS / COUNT / COLLECT body. Its
+// text decides the query, except where Cypher 5 groups an aggregation by the
+// names the row gives (cypher5ImportGrouping): then there is one for each set of
+// names, and a body meets the same set in every row.
+type rowSubqueryQueries struct {
+	aggregates bool
+	mu         sync.Mutex
+	queries    []rowSubqueryQuery
+}
+
+type rowSubqueryQuery struct {
+	names []string // nil for a query that no name changes
+	text  string
+	err   error
+}
+
+// rowSubqueryQueryFor returns the query that body runs for a row holding
+// values: the body with its imports grouped, a bare pattern as a MATCH, and a
+// RETURN where COUNT and EXISTS may leave it out.
+func rowSubqueryQueryFor(ctx context.Context, kind, body string, values map[string]interface{}) (string, error) {
+	analysis := clauseAnalysisSubqueryQueryCollect
+	switch kind {
+	case "EXISTS":
+		analysis = clauseAnalysisSubqueryQueryExists
+	case "COUNT":
+		analysis = clauseAnalysisSubqueryQueryCount
+	}
+	cypher5 := cypherVersionFromContext(ctx) != "25"
+	if err := ctx.Err(); err != nil && cypher5 {
+		return "", err
+	}
+	kept := clauseAnalysisFor(ctx, analysis, body, func(body string) *rowSubqueryQueries {
+		return &rowSubqueryQueries{aggregates: cypher5 && containsAggregateFunc(body)}
+	})
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	for index := range kept.queries {
+		if query := &kept.queries[index]; !kept.aggregates || query.givenBy(values) {
+			return query.text, query.err
+		}
+	}
+	query := rowSubqueryQuery{text: body}
+	if kept.aggregates {
+		query.names = make([]string, 0, len(values))
+		for name := range values {
+			if !strings.HasPrefix(name, "\x00") {
+				query.names = append(query.names, name)
+			}
+		}
+	}
+	if cypher5 {
+		query.text, query.err = cypher5ImportGrouping(ctx, body, values)
+	}
+	if query.err == nil {
+		query.text = completeRowSubquery(ctx, kind, query.text)
+	}
+	if len(kept.queries) < 8 && ctx.Err() == nil {
+		kept.queries = append(kept.queries, query)
+	}
+	return query.text, query.err
+}
+
+// givenBy reports whether values holds the names the query was made for and no
+// other. The evaluator's own keys aren't names.
+func (q *rowSubqueryQuery) givenBy(values map[string]interface{}) bool {
+	count := 0
+	for name := range values {
+		if !strings.HasPrefix(name, "\x00") {
+			count++
+		}
+	}
+	if count != len(q.names) {
+		return false
+	}
+	for _, name := range q.names {
+		if _, given := values[name]; !given {
+			return false
+		}
+	}
+	return true
+}
+
+func completeRowSubquery(ctx context.Context, kind, body string) string {
+	query := strings.TrimSpace(body)
+	if startsPattern(query) {
+		query = "MATCH " + query
+	}
+	if topLevelKeywordIndex(ctx, query, "RETURN") < 0 {
+		switch kind {
+		case "COUNT":
+			query += " RETURN 1 AS __count"
+		case "EXISTS":
+			query += " RETURN 1 AS __exists LIMIT 1"
+		}
+	}
+	return query
+}
+
+// unionSplit is a query's top-level UNION (parseTopLevelUnionBranches), and
+// whether the query may have a WITH.
+type unionSplit struct {
+	branches          []string
+	union, all, mixed bool
+	mayWith           bool
+}
+
+// unionSplitFor returns the statement's split of query, which its callers only
+// read.
+func unionSplitFor(ctx context.Context, query string) unionSplit {
+	return clauseAnalysisFor(ctx, clauseAnalysisUnionBranches, query, func(query string) unionSplit {
+		split := unionSplit{mayWith: indexASCIIFold(query, "with") >= 0}
+		split.branches, split.all, split.mixed, split.union = parseTopLevelUnionBranches(ctx, query)
+		return split
+	})
+}
+
 // runCorrelatedSubquery runs a subquery body for a row: as a pipeline
 // correlated with the row's values, and through the full executor with those
 // values bound when the pipeline declines the body (a CALL subquery or a
 // procedure call in it, …). EXISTS, COUNT and COLLECT all run their bodies
 // here, so a body gives the same rows whichever of them wraps it.
 func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query string, values map[string]interface{}) (*ExecuteResult, error) {
-	// Correlated expression imports remain visible across a WITH horizon. The
-	// existing context masks them when a nested CALL selects its own imports.
-	// Without a WITH there is no dropping horizon and the row already owns them.
-	if indexASCIIFold(query, "with") >= 0 {
-		imports := pipelineRow(values)
-		for name := range values {
-			if strings.HasPrefix(name, "$") || strings.HasPrefix(name, "\x00") {
-				imports = make(pipelineRow, len(values))
-				for variable, value := range values {
-					if !strings.HasPrefix(variable, "$") && !strings.HasPrefix(variable, "\x00") {
-						imports[variable] = value
-					}
-				}
-				break
-			}
-		}
-		ctx = withPipelineImports(ctx, imports)
-	}
-	// The expression's current lexical row owns its imports. A traversal's
-	// ambient context may still bind the same name to an earlier endpoint;
-	// it must not replace a quantifier/comprehension/reduce local in the body.
-	// Without an ambient value scope the correlated executor already seeds
-	// the pipeline from values, so it needs no additional context allocation.
-	if len(valueBindingsFromContext(ctx)) != 0 {
-		ctx = withValueBindings(ctx, values)
-	}
+	shape := unionSplitFor(ctx, query)
 	// A UNION body: each branch runs for the row, and the shared UNION
 	// combiner (executeUnion) joins them, as for a top-level UNION.
-	if _, unionAll, _, union := parseTopLevelUnionBranches(ctx, query); union {
-		return e.executeUnion(ctx, query, unionAll, func(ctx context.Context, branch string) (*ExecuteResult, error) {
+	if shape.union {
+		return e.executeUnion(ctx, query, shape.all, func(ctx context.Context, branch string) (*ExecuteResult, error) {
 			return e.runCorrelatedSubquery(ctx, branch, values)
 		})
 	}
-	correlated := e.correlatedSubqueryExecutor(ctx, values)
-	outcome := correlated.executePipeline(ctx, query)
-	if outcome.terminal() {
+	run := e.subqueryRun(ctx, query, values, shape.mayWith)
+	outcome := run.executor.executePipelineRun(run.ctx, query, run)
+	if !outcome.terminal() {
+		outcome.result, outcome.err = run.executor.executeInternal(run.ctx, query, getParamsFromContext(run.ctx))
+		run.give(true)
 		return outcome.result, outcome.err
 	}
-	return correlated.executeInternal(ctx, query, getParamsFromContext(ctx))
+	run.give(outcome.err != nil)
+	return outcome.result, outcome.err
 }
 
 // boundNodeLookupCount counts the rows of a body that is one labelled node
@@ -465,17 +551,20 @@ func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeSh
 		properties[key] = normalizePropValue(value)
 	}
 	pattern := nodePatternInfo{variable: shape.variable, labels: shape.labels, properties: properties}
-	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, pattern, "", pipelineMatchPhysicalHint{})
+	hint := pipelineMatchPhysicalHint{}
+	if first && paths == nil && shape.where == "" {
+		hint.needed = atMost(1) // one node answers it
+	}
+	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, pattern, "", hint)
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return 0, true
 	}
 	// The candidates and the set that drops duplicates count while the
 	// semi-join runs (#1343).
-	memory := memoryScopeFromContext(ctx)
-	mark := memory.mark()
-	defer memory.releaseSince(mark)
-	if err := memory.grow(int64(len(nodes)) * (entityReferenceBytes + mapEntryBytes + stringHeaderBytes)); err != nil {
+	mark := markMemory(ctx)
+	defer mark.giveBack()
+	if err := mark.memory.grow(int64(len(nodes)) * (entityReferenceBytes + mapEntryBytes + stringHeaderBytes)); err != nil {
 		recordExpressionFailure(ctx, err)
 		return 0, true
 	}
@@ -642,7 +731,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			where = strings.TrimSpace(pattern[index+len("WHERE"):])
 			pattern = strings.TrimSpace(pattern[:index])
 		}
-		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) ||
+		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) || len(edgeEndpointVariables(pattern)) > 0 ||
 			extractPathAssignmentVariable(pattern) != "" ||
 			indexASCIIFold(text, "shortestpath") >= 0 || indexASCIIFold(text, repeatableElementsFunction) >= 0 {
 			return boundChainReadPlan{}
@@ -1089,15 +1178,27 @@ func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Nod
 	var edges []*storage.Edge
 	var err error
 	if shape.outgoing {
-		edges, err = store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Node: node.ID, Types: shape.types}))
+		edges, err = readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Node: node.ID, Types: shape.types}))
 	} else {
-		edges, err = store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: node.ID, Types: shape.types}))
+		edges, err = readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: node.ID, Types: shape.types}))
 	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return 0
 	}
-	return int64(len(edges))
+	// This fast path stands in for (node)-->() or (node)<--(). An
+	// adjacency terminating at a relationship cannot bind the empty ().
+	var count int64
+	for _, edge := range edges {
+		other := edge.EndNode
+		if !shape.outgoing {
+			other = edge.StartNode
+		}
+		if _, relationship := storage.ParseEdgeEndpointID(other); !relationship {
+			count++
+		}
+	}
+	return count
 }
 
 // collectProjectionOrigin preserves the established diagnostics of a declared

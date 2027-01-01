@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // The property-key dictionary tokenizes property-key NAMES (not values)
@@ -366,8 +366,7 @@ func (d *propertyKeyDictionary) flushTxnCounters(txn *badger.Txn) propKeyTxnDrai
 
 // persistTxnCounters makes one drain's forward/reverse tokens and namespace
 // counters durable through the commit owner's batch target, and only then marks
-// them persisted. Ordinary commits supply the managed database; replay holding the
-// large-commit gate supplies that existing largeCommit instead of reacquiring it.
+// them persisted.
 func (d *propertyKeyDictionary) persistTxnCounters(ctx context.Context, to batchTarget, drain propKeyTxnDrain) error {
 	if drain.empty() {
 		return nil

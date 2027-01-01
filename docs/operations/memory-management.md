@@ -34,6 +34,27 @@ In server configuration, `database.badger_node_cache_max_entries` controls the e
 
 Direct Go callers can set `storage.BadgerOptions.NodeCacheMaxBytes` to apply the same limit independently to each of the first three budgets. Use `NodeBodyCacheMaxBytes` for decoded MVCC bodies. Zero selects the default for either option.
 
+### Process-wide SST read cache
+
+Badger shares one pool for SST block and encrypted table index reads across the
+process. Shared logical databases, isolated databases and Qdrant collections
+all draw from this pool. Store identity keeps their cached data separate.
+
+Set `NORNICDB_BADGER_READ_CACHE_BYTES` to a whole number of bytes before starting
+NornicDB. The pool assigns two thirds to blocks and one third to encrypted table
+indexes. For example, `NORNICDB_BADGER_READ_CACHE_BYTES=100663296` budgets 64 MiB
+for blocks and 32 MiB for indexes. With the setting unset, the first engine
+selects the process budget from its profile. Normal server startup uses 384 MiB
+and low-memory startup uses 12 MiB. Embedded callers opening engines with mixed
+profiles can set the environment variable to choose the budget independently of
+open order. Restart to apply a different budget.
+
+These capacities cover admitted SST read cache entries. Graph image caches,
+memtables, search indexes and temporary read buffers have separate costs. The
+pool releases its retained entries when the last engine closes. If a workload
+benefits from multiple large active stores, tune the process budget against its
+combined working set.
+
 ## Go runtime target
 
 The canonical settings accept a non-negative **integer number of bytes**:

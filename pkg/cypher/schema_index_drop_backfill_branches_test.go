@@ -43,6 +43,13 @@ func (e *getNodesByLabelErrorEngine) GetStoredNodesByLabelInScope(ctx context.Co
 	return e.GetStoredNodesByLabel(ctx, label)
 }
 
+func (e *getNodesByLabelErrorEngine) StreamStoredNodesByLabelProjectedInScope(ctx context.Context, scope, label string, properties []string, visit func(*storage.Node) error) error {
+	if label == e.errOnLabel {
+		return fmt.Errorf("forced label lookup error for %s", label)
+	}
+	return e.MemoryEngine.StreamStoredNodesByLabelProjectedInScope(ctx, scope, label, properties, visit)
+}
+
 func TestSchema_CreateIndexBranches(t *testing.T) {
 	exec, _ := newTestExecutor(t, "schema_index_cov")
 	ctx := context.Background()

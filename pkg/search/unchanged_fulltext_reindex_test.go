@@ -15,9 +15,9 @@ type countingBM25Index struct {
 	indexed, removed int
 }
 
-func (c *countingBM25Index) Index(id, text string, terms []string, frequency map[string]int, prepared bool) {
+func (c *countingBM25Index) install(id string, parts []preparedPart) {
 	c.indexed++
-	c.bm25Index.Index(id, text, terms, frequency, prepared)
+	c.bm25Index.install(id, parts)
 }
 
 func (c *countingBM25Index) Remove(id string) {
@@ -85,7 +85,7 @@ func TestSearchableTextPolicies(t *testing.T) {
 // Re-indexing a node keeps its fulltext document when the text hasn't
 // changed, also when its vectors change, and replaces it when the text does.
 func TestIndexNodeKeepsUnchangedFulltextDocument(t *testing.T) {
-	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, nil)
+	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, &ServiceOptions{MetadataMemoryMaxBytes: 1 << 20}) // a limit keeps the sizes
 	counting := &countingBM25Index{bm25Index: svc.fulltext()}
 	svc.setFulltext(counting)
 	node := func(id int64, embedding []float32) *storage.Node {
@@ -113,17 +113,17 @@ func TestIndexNodeKeepsUnchangedFulltextDocument(t *testing.T) {
 	require.Equal(t, bm25Resident, svc.bm25ResidentBytes)
 	require.Equal(t, bm25Metadata, svc.bm25MetadataBytes)
 	require.Equal(t, 1, svc.EmbeddingCount())
-	text, ok := svc.fulltext().GetDocument("n1")
+	text, ok := indexedWords(svc.fulltext(), "n1")
 	require.True(t, ok)
-	require.Equal(t, "V id 1 x 1", text)
+	require.Equal(t, sortedWords("V id 1 x 1"), text)
 
 	// New text, same vector; then new text and new vector.
 	require.NoError(t, svc.IndexNode(node(2, []float32{0, 1, 0})))
 	require.NoError(t, svc.IndexNode(node(3, []float32{0, 0, 1})))
 	require.Equal(t, 3, counting.indexed)
 	require.Equal(t, removed+2, counting.removed)
-	text, _ = svc.fulltext().GetDocument("n1")
-	require.Equal(t, "V id 3 x 1", text)
+	text, _ = indexedWords(svc.fulltext(), "n1")
+	require.Equal(t, sortedWords("V id 3 x 1"), text)
 
 	// A document whose size wasn't recorded (as after loading a saved index)
 	// is sized from its text.

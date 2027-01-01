@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+
+	"github.com/orneryd/hbdb"
 )
 
 // nativeAdjacencyReader is one owned physical read cut. Returning the frame
@@ -14,6 +16,11 @@ type nativeAdjacencyReader struct {
 	out, in             adjacencyDirection
 	cachedOut, cachedIn []*Edge
 	view                *badgerReadView
+	point               badger.PointReader
+	adjacencyCursor     *badger.Iterator // shared across a bounded native read window
+	propertyScan        *projectedNodeDecoder
+	namespace           *NamespacedEngine // the immediate projection of a native read window
+	physicalBytes       int64             // window size before trimming the backing strings
 }
 type adjacencyDirection struct {
 	ids        []EdgeID
@@ -115,9 +122,18 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			return nil
 		}
 		if request.Headers {
-			edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, outgoing, edgeGen)
+			edges, err = b.readAdjacentEdgeHeadersInTxn(ctx, txn, request, outgoing, edgeGen, r.adjacencyCursor)
 			if err != nil {
 				return err
+			}
+			if r.namespace != nil {
+				kept := edges[:0]
+				for _, header := range edges {
+					if projected := r.projectWindowEdge(header, true); projected != nil {
+						kept = append(kept, projected)
+					}
+				}
+				edges = kept
 			}
 		} else if !d.hit {
 			prefix := b.incomingIndexPrefixString(nodeID)
@@ -126,12 +142,15 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			}
 			if prefix != nil {
 				var err error
-				edges, d.ids, err = b.collectEdgesByIndexPrefix(txn, prefix, DecayScoringTime(), edgeGen, v, request.Types)
+				edges, d.ids, err = r.collectEdgesByIndexPrefix(ctx, prefix, outgoing, d)
 				if err != nil {
 					return err
 				}
 			}
-			b.adjCacheStore(adjGen, nodeID, d.ids, txn.ReadTs(), outgoing, request.Types...)
+			// Never publish a partial ID list as complete adjacency.
+			if !request.ProbeFirst {
+				b.adjCacheStore(adjGen, nodeID, d.ids, txn.ReadTs(), outgoing, request.Types...)
+			}
 		} else {
 			// Read cached IDs from this transaction, never a later body cache.
 			var cancel bulkReadCancellation
@@ -142,12 +161,18 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 				if _, hidden := d.suppressed[id]; hidden {
 					continue
 				}
-				edge, err := b.readIndexedEdgeInTxn(txn, id, edgeGen)
+				edge, err := b.readIndexedEdgeInTxn(txn, &r.point, id, edgeGen, request.EstimatedPopulation)
 				if err != nil {
 					return err
 				}
 				if edge != nil && adjacentTypesAdmit(request.Types, edge.Type) && !b.filterEntityByDecay(v, edge, DecayScoringTime()) {
+					if request.ProbeFirst && !attachedAt(edge, nodeID, outgoing) {
+						continue
+					}
 					edges = append(edges, edge)
+					if request.ProbeFirst {
+						break
+					}
 				}
 			}
 		}
@@ -164,7 +189,7 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			}
 			edges = visible
 		}
-		if !request.Headers {
+		if !request.Headers && r.namespace == nil {
 			attached := edges[:0]
 			var attachCancel bulkReadCancellation
 			for _, edge := range edges {
@@ -177,6 +202,9 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 			}
 			edges = attached
 		}
+		if request.ProbeFirst && len(edges) > 0 {
+			return nil
+		}
 		var liveCancel bulkReadCancellation
 		for _, edge := range d.live {
 			if err := liveCancel.check(ctx); err != nil {
@@ -186,6 +214,9 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 				continue
 			}
 			edges = append(edges, request.header(copyEdge(edge)))
+			if request.ProbeFirst {
+				break
+			}
 		}
 		return nil
 	})
@@ -193,6 +224,110 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 		return nil, err
 	}
 	return edges, nil
+}
+
+// collectEdgesByIndexPrefix iterates the outgoing/incoming edge index under
+// prefix. Returns the live (non-decayed) edges AND the ordered EdgeID list
+// the caller should hand to the adjacency cache. The ID list is the
+// authoritative cache value only for complete reads. Probes never fill it.
+//
+// Edge bodies are looked up in the per-engine edge cache before falling
+// back to a Badger Txn.Get. The cache turns BFS-style traversals (which
+// revisit a small set of edges thousands of times per request) into
+// memory-bound work after the first encounter. edgeGen is the edge cache's
+// generation captured before txn was opened (cacheGeneration).
+//
+// types is the request's type set. An entry whose value names another type is
+// rejected before its relationship is read, so the unrelated part of a node's
+// adjacency costs one value comparison and no allocation. For one type,
+// ids contains only that type's committed IDs, including decayed edges.
+// Untyped and multi-type reads retain the complete directional list.
+func (r *nativeAdjacencyReader) collectEdgesByIndexPrefix(ctx context.Context, prefix []byte, outgoing bool, d *adjacencyDirection) ([]*Edge, []EdgeID, error) {
+	b, txn, nowNanos := r.engine, r.view.txn, DecayScoringTime()
+	edgeGen, v, types := r.edgeGen, r.visibility, r.request.Types
+	it := r.adjacencyCursor
+	if it == nil {
+		it = txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+	}
+
+	var edges []*Edge
+	var ids []EdgeID
+	var cancel bulkReadCancellation
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+		if err := cancel.check(ctx); err != nil {
+			return nil, nil, err
+		}
+		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(it.Item().Key())
+		if !ok {
+			continue
+		}
+		edgeID, ok := b.idDict.lookupEdgeIDByNum(edgeNum)
+		if !ok {
+			continue
+		}
+		if !r.request.ProbeFirst && len(types) != 1 {
+			ids = append(ids, edgeID)
+		}
+
+		if len(types) > 0 {
+			rejected := false
+			_ = it.Item().Value(func(value []byte) error {
+				matched, known := adjacencyEntryTypeMatches(value, types)
+				rejected = known && !matched
+				return nil
+			})
+			if rejected {
+				continue
+			}
+		}
+		edge, owned, err := b.readIndexedEdgeImage(txn, &r.point, edgeID, edgeGen, r.request.EstimatedPopulation, r.propertyScan)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !r.request.ProbeFirst && len(types) == 1 && edge != nil && edge.Type == types[0] {
+			ids = append(ids, edgeID)
+		}
+		if edge == nil || b.filterEntityByDecay(v, edge, nowNanos) {
+			continue
+		}
+		if len(types) > 0 && !adjacentTypesAdmit(types, edge.Type) {
+			continue
+		}
+		if r.request.ProbeFirst {
+			if _, hidden := d.suppressed[edge.ID]; hidden || !attachedAt(edge, r.request.Node, outgoing) {
+				continue
+			}
+			return []*Edge{edge}, nil, nil
+		}
+		if r.namespace != nil {
+			// Match the physical endpoint and check the scope before rewriting
+			// identities. The window has no pending overlay to apply afterwards.
+			if !attachedAt(edge, r.request.Node, outgoing) {
+				continue
+			}
+			edge = r.projectWindowEdge(edge, owned)
+			if edge == nil {
+				continue
+			}
+		}
+		edges = append(edges, edge)
+	}
+	return edges, ids, nil
+}
+
+// projectWindowEdge accounts for physical IDs before narrowing them to the
+// user-facing window. A cache body always gets a separate header.
+func (r *nativeAdjacencyReader) projectWindowEdge(edge *Edge, owned bool) *Edge {
+	if !r.namespace.hasEdgePrefix(edge.ID) {
+		return nil
+	}
+	r.physicalBytes += EstimateEdgeReadCacheBytes(edge)
+	var destination *Edge
+	if owned {
+		destination = edge
+	}
+	return r.namespace.toUserEdge(edge, destination)
 }
 
 // attachedAt reports whether edge has nodeID at the end an adjacency read in
@@ -248,7 +383,11 @@ func (b *BadgerEngine) cachedAdjacency(ctx context.Context, w *WriteBehindBuffer
 		if len(ids) == 0 && len(live) == 0 {
 			return nil, true, nil
 		}
-		result := make([]*Edge, 0, len(ids)+len(live))
+		capacity := len(ids) + len(live)
+		if request.ProbeFirst {
+			capacity = 1
+		}
+		result := make([]*Edge, 0, capacity)
 		var cancel bulkReadCancellation
 		for _, edgeID := range ids {
 			if err := cancel.check(ctx); err != nil {
@@ -263,6 +402,9 @@ func (b *BadgerEngine) cachedAdjacency(ctx context.Context, w *WriteBehindBuffer
 			}
 			if attachedAt(edge, id, outgoing) && adjacentTypesAdmit(request.Types, edge.Type) && !b.filterEntityByDecay(v, edge, now) {
 				result = append(result, edge)
+				if request.ProbeFirst {
+					return result, true, nil
+				}
 			}
 		}
 		for _, edge := range live {
@@ -273,6 +415,9 @@ func (b *BadgerEngine) cachedAdjacency(ctx context.Context, w *WriteBehindBuffer
 				continue
 			}
 			result = append(result, copyEdge(edge))
+			if request.ProbeFirst {
+				break
+			}
 		}
 		return result, true, nil
 	}
@@ -286,6 +431,9 @@ func (b *BadgerEngine) cachedAdjacency(ctx context.Context, w *WriteBehindBuffer
 			return nil, nil, false, nil
 		}
 		out = edges
+		if request.ProbeFirst && len(out) > 0 {
+			return out, nil, true, nil
+		}
 	}
 	if wantIn {
 		edges, ok, readErr := read(inIDs, false)

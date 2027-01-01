@@ -37,7 +37,7 @@ func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, w
 	var lookupID string
 	var empty, matched bool
 	for _, term := range terms {
-		variable, id, absent, eligible := e.idEqualityLookup(ctx, unwrapOuterParens(strings.TrimSpace(term)), "5")
+		variable, id, absent, eligible := e.idEqualityLookup(ctx, nodeSeekPlanFor(ctx, term, "").wholeIDEquality(ctx), "5")
 		if !eligible {
 			continue
 		}
@@ -97,6 +97,14 @@ func (e *StorageExecutor) pinRelationshipSeeds(ctx context.Context, edges []*sto
 		}
 		id, valid := identity.NodeLookupID(reader.store)
 		if !valid {
+			return nil
+		}
+		if match.startRelationship {
+			// The endpoint walk will fetch and authorize the original relationship
+			// when it reaches this source. A mixed posting may name a node instead.
+			if relID, ok := storage.ParseEdgeEndpointID(id); ok {
+				nodes = append(nodes, relationshipDescriptor(&storage.Edge{ID: relID, Database: identity.Database}))
+			}
 			return nil
 		}
 		node, err := reader.readRetained(ctx, id, nil)

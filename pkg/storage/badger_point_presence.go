@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // readStoredPresence selects acknowledged physical existence through the same
@@ -48,11 +48,11 @@ func (b *BadgerEngine) readStoredPresence(ctx context.Context, kind bufferedEnti
 	return present, nil
 }
 
-// requireStoredNodeBodies checks the final endpoints of a commit under its
-// write-order authority. An acknowledged tombstone takes precedence over a
-// cached or persisted body. Cold bodies must still pass the normal decoder,
-// but checking them does not admit anything to either node cache.
-func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID) error {
+// requireStoredNodeBodies validates final endpoints under write-order and
+// entity authority. Tombstones mask cached bodies. Cold bodies pass the normal
+// decoder without filling the cache. A caller-owned labels map, when supplied,
+// retains the validated labels for positional counts.
+func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID, labels map[NodeID]positionalStoredLabels) error {
 	if len(ids) == 0 {
 		return ctx.Err()
 	}
@@ -63,6 +63,8 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 	var cancel bulkReadCancellation
 	cached := func(buffer *WriteBehindBuffer) (bool, error) {
 		missing = missing[:0]
+		// An optimistic cache pass may restart under the overlay's read lock.
+		clear(labels)
 		b.nodeCacheMu.RLock()
 		defer b.nodeCacheMu.RUnlock()
 		for _, id := range ids {
@@ -76,28 +78,58 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 				if state.deleted || state.node == nil {
 					return false, ErrNotFound
 				}
+				if labels != nil {
+					labels[id] = positionalStoredLabels{labels: state.node.Labels, exists: true}
+				}
 				continue
 			}
-			if _, ok := b.nodeReadCacheImageLocked(id, nodeReadCacheFull); !ok {
+			if node, ok := b.nodeReadCacheImageLocked(id, nodeReadCacheFull); !ok {
 				missing = append(missing, id)
+			} else if labels != nil {
+				labels[id] = positionalStoredLabels{labels: node.Labels, exists: true}
 			}
 		}
 		return len(missing) == 0, nil
 	}
 	return b.withReadView(ctx, nil, func(txn *badger.Txn) error {
+		var point badger.PointReader
+		var noEmbeddings bool
+		var decoder *projectedNodeDecoder
+		// Only labels escape this pass. A small property map can be
+		// borrowed through decoding and sidecar validation, then cleared.
+		var temporaryProperties borrowedPropertyMaps
+		if len(missing) >= snapshotEmbeddingAbsenceProbeReads {
+			var err error
+			noEmbeddings, err = embeddingRecordsAbsentAt(ctx, txn, "")
+			if err != nil {
+				return err
+			}
+			if labels != nil {
+				decoder = &projectedNodeDecoder{b: b, txn: txn, borrowedMaps: &temporaryProperties}
+			}
+		}
 		for _, id := range missing {
 			if err := cancel.check(ctx); err != nil {
 				return err
 			}
-			item, err := txn.Get(nodeKey(id))
+			item, err := point.Get(txn, nodeKey(id))
 			if err == badger.ErrKeyNotFound {
 				return ErrNotFound
 			}
 			if err != nil {
 				return err
 			}
-			if _, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, false, nil); err != nil {
+			valueSize := item.ValueSize()
+			node, err := b.readNodeItemWithDecoderInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, noEmbeddings, nil, decoder)
+			if err != nil {
 				return err
+			}
+			if labels != nil {
+				labels[id] = positionalStoredLabels{labels: node.Labels, exists: true}
+			}
+			temporaryProperties.reset()
+			if valueSize > 1<<20 {
+				point = badger.PointReader{}
 			}
 		}
 		return ctx.Err()

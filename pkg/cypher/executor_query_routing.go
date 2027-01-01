@@ -73,17 +73,17 @@ func topLevelUnion(ctx context.Context, cypher, upperQuery string) (unionAll, un
 	if !strings.Contains(upperQuery, "UNION") {
 		return false, false
 	}
-	branches, unionAll, mixed, ok := parseTopLevelUnionBranches(ctx, cypher)
-	if !ok {
+	split := unionSplitFor(ctx, cypher)
+	if !split.union {
 		return false, false
 	}
 	// Mixed UNION modes return no branch list because they are invalid, but
 	// they still need to reach executeUnion so it can return the canonical
 	// mixed-operator error.
-	if mixed {
+	if split.mixed {
 		return false, true
 	}
-	return unionAll, len(branches) > 1
+	return split.all, len(split.branches) > 1
 }
 
 // executeWithoutTransaction executes query without transaction wrapping (original path).
@@ -450,8 +450,15 @@ func (e *StorageExecutor) executeReturn(ctx context.Context, cypher string) (*Ex
 		}
 	}
 
-	rows := []pipelineRow{row}
-	if result, ok := e.pipelineApplyReturnPlan(ctx, rows, plan, pipelineRowsSource(rows), false); ok {
+	var result *ExecuteResult
+	var projected bool
+	if plan.isPlainReturn() {
+		result, projected = e.pipelinePlainReturn(ctx, plan, []pipelineRow{row}, nil)
+	} else {
+		rows := []pipelineRow{row}
+		result, projected = e.pipelineApplyReturnPlan(ctx, rows, plan, pipelineRowsSource(rows), false)
+	}
+	if projected {
 		return result, nil
 	}
 	if failure := getExpressionFailure(ctx); failure != nil {

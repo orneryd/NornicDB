@@ -85,6 +85,13 @@ func (s *Service) vectorVisibilityForScope(scope *indexedSearchScope) (*vectorVi
 	return view, nil
 }
 
+// reset gives up every decision, for indexes that are emptied.
+func (c *vectorVisibilityCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries, c.order = nil, nil
+}
+
 func (v *vectorVisibilityView) lookup(candidates []indexResult) ([]indexResult, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()

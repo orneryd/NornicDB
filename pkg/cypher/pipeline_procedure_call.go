@@ -93,12 +93,12 @@ func (e *StorageExecutor) fulltextProcedureTailLimit(ctx context.Context, call s
 			return 0, false
 		}
 	}
-	limit, ok := e.parseIntModifier(ctx, ret, "LIMIT")
-	skip, _ := e.parseIntModifier(ctx, ret, "SKIP")
-	if !ok || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+	if !stableWindow(ctx, ret) {
 		return 0, false
 	}
-	return skip + limit, true
+	window, ok := e.clauseWindow(ctx, ret, nil)
+	needed := window.prefix()
+	return needed.rows, ok && needed.known && !needed.none()
 }
 
 // pipelineApplyProcedureCall runs CALL proc(args) YIELD items [WHERE p] for

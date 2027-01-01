@@ -19,7 +19,7 @@ func OpenStores() (int, string) {
 		panic(err)
 	}
 	profile := stacks.String()
-	return strings.Count(profile, "github.com/dgraph-io/badger/v4.(*DB).doWrites("), profile
+	return strings.Count(profile, "github.com/orneryd/hbdb.(*DB).doWrites("), profile
 }
 
 // StoreBoundary checks a whole package after all test cleanups have run.

@@ -17,10 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// startIdleEndBolt serves a persistent database through the database
-// manager (the server's own Bolt route) whose transaction timeout is timeout,
-// with a UNIQUE constraint on (:Doc {id}).
-func startIdleEndBolt(t *testing.T, timeout time.Duration) neo4jdriver.DriverWithContext {
+// startIdleEndServer serves a persistent database through the database
+// manager (the server's own Bolt route) whose transaction timeout is timeout.
+func startIdleEndServer(t *testing.T, timeout time.Duration) (port int) {
 	t.Helper()
 	engine, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
 		DataDir:       t.TempDir(),
@@ -34,7 +33,13 @@ func startIdleEndBolt(t *testing.T, timeout time.Duration) neo4jdriver.DriverWit
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mgr.Close() })
 	server := NewWithDatabaseManager(&Config{Port: 0, MaxConnections: 32, ReadBufferSize: 8192, WriteBufferSize: 8192}, &mockExecutor{}, mgr)
-	port := serveBoltIntegrationServer(t, server)
+	return serveBoltIntegrationServer(t, server)
+}
+
+// startIdleEndBolt is a driver to such a server, with a UNIQUE constraint on (:Doc {id}).
+func startIdleEndBolt(t *testing.T, timeout time.Duration) neo4jdriver.DriverWithContext {
+	t.Helper()
+	port := startIdleEndServer(t, timeout)
 	driver, err := neo4jdriver.NewDriverWithContext(fmt.Sprintf("bolt://127.0.0.1:%d", port), neo4jdriver.NoAuth())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = driver.Close(context.Background()) })

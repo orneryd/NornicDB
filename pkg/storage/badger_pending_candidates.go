@@ -1,10 +1,11 @@
 package storage
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // pendingEmbeddingCandidates is a derived key catalog, not a second durable
@@ -18,6 +19,7 @@ type pendingEmbeddingCandidates struct {
 	generation uint64
 	ids        pendingEmbeddingHeap
 	members    map[NodeID]struct{}
+	admits     func(NodeID) bool // of the search in progress; nil admits all databases
 	// A verified empty snapshot is reusable only while the authoritative
 	// commit timestamp and invalidation generation are unchanged. Hint loss
 	// cannot hide a new durable marker: its commit advances the timestamp.
@@ -26,6 +28,36 @@ type pendingEmbeddingCandidates struct {
 }
 
 type pendingEmbeddingHeap []NodeID
+
+// EmbeddingDatabaseFilter asks Admits for one ID of a database and lets the answer serve
+// all of them, while the IDs come in order. It copies no other ID, as very many can wait.
+type EmbeddingDatabaseFilter struct {
+	Admits   func(NodeID) bool // nil admits all
+	database []byte            // of the last ID, with its colon; empty if that had none
+	admitted bool
+}
+
+func (f *EmbeddingDatabaseFilter) Allows(id []byte) bool {
+	if len(f.database) == 0 || !bytes.HasPrefix(id, f.database) {
+		f.database = nil
+		if name, _, qualified := ParseDatabasePrefix(string(id)); qualified {
+			f.database = []byte(name + ":")
+		}
+		f.admitted = f.Admits == nil || f.Admits(NodeID(id))
+	}
+	return f.admitted
+}
+
+// skip moves an iterator over the pending index past the database of the last ID.
+func (f *EmbeddingDatabaseFilter) skip(it *badger.Iterator) {
+	if len(f.database) == 0 {
+		it.Next()
+		return
+	}
+	past := append([]byte{prefixPendingEmbed}, f.database...)
+	past[len(past)-1]++ // the colon: behind every ID of this database
+	it.Seek(past)
+}
 
 func (h pendingEmbeddingHeap) Len() int           { return len(h) }
 func (h pendingEmbeddingHeap) Less(i, j int) bool { return h[i] < h[j] }
@@ -64,7 +96,8 @@ func (p *pendingEmbeddingCandidates) removeFirst() {
 
 // load runs under mu. A concurrent commit publishes its additions under the
 // same lock, so an addition missed by this snapshot cannot be lost. Failed
-// loads leave the catalog unloaded and can be retried.
+// loads leave the catalog unloaded and can be retried. It passes over the databases that
+// p.admits refuses, without reading their markers.
 func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) error {
 	generation := b.pendingCandidatesGeneration.Load()
 	if p.loaded && p.generation == generation && len(p.ids) > 0 {
@@ -73,6 +106,8 @@ func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) 
 	var ids pendingEmbeddingHeap
 	var members map[NodeID]struct{}
 	var readTs uint64
+	filter := EmbeddingDatabaseFilter{Admits: p.admits}
+	refused := false
 	err := b.withView(func(txn *badger.Txn) error {
 		readTs = txn.ReadTs()
 		if p.loaded && p.generation == generation && p.emptyVerified && p.emptyReadTs == readTs {
@@ -82,6 +117,13 @@ func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) 
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		defer it.Close()
 		for it.Rewind(); it.Valid(); it.Next() {
+			for it.Valid() && len(it.Item().Key()) > 1 && !filter.Allows(it.Item().Key()[1:]) {
+				refused = true
+				filter.skip(it)
+			}
+			if !it.Valid() {
+				return nil
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -103,7 +145,7 @@ func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) 
 	}
 	p.ids, p.members, p.loaded = ids, members, true
 	p.generation = generation
-	p.emptyVerified = len(ids) == 0
+	p.emptyVerified = len(ids) == 0 && !refused
 	p.emptyReadTs = readTs
 	heap.Init(&p.ids)
 	return nil
@@ -118,14 +160,29 @@ func (b *BadgerEngine) setPendingEmbeddingInTxn(txn *badger.Txn, id NodeID) erro
 	return b.setKeyWithPendingHint(txn, pendingEmbedKey(id), []byte{})
 }
 
-// Both synchronous buffered keys and write-behind/replay keys pass here, so
-// there is one reader of the pending-marker key shape and one hint journal.
 func (b *BadgerEngine) setKeyWithPendingHint(txn *badger.Txn, key, value []byte) error {
 	if err := txn.Set(key, value); err != nil {
 		return err
 	}
-	if len(key) <= 1 || key[0] != prefixPendingEmbed {
+	recordPendingEmbeddingKey(b, txn, key)
+	return nil
+}
+
+func (w *batchWriter) writeStagedPut(ctx context.Context, b *BadgerEngine, key string, value []byte) error {
+	return w.write(ctx, func(txn *badger.Txn) error {
+		if err := txn.SetString(key, value); err != nil {
+			return err
+		}
+		recordPendingEmbeddingKey(b, txn, key)
 		return nil
+	})
+}
+
+// Byte and immutable string keys use the same pending marker recognition and
+// journal. Record a hint only after the Badger transaction accepts the write.
+func recordPendingEmbeddingKey[K ~string | ~[]byte](b *BadgerEngine, txn *badger.Txn, key K) {
+	if len(key) <= 1 || key[0] != prefixPendingEmbed {
+		return
 	}
 	id := NodeID(key[1:])
 	journal, ok := b.pendingEmbeddingAdds.Load(txn)
@@ -134,7 +191,6 @@ func (b *BadgerEngine) setKeyWithPendingHint(txn *badger.Txn, key, value []byte)
 		b.pendingEmbeddingAdds.Store(txn, journal)
 	}
 	journal.(map[NodeID]struct{})[id] = struct{}{}
-	return nil
 }
 
 func (cw *commitWriter) collectPendingEmbeddingAdds(txn *badger.Txn) {
@@ -172,6 +228,7 @@ func (cw *commitWriter) discard() {
 		cw.positionalCountsHeld = false
 		cw.engine.edgeTypeCountWriteMu.Unlock()
 	}
+	cw.releaseLargeTurn()
 	cw.engine.pendingEmbeddingAdds.Delete(cw.txn)
 	cw.batchWriter.discard()
 }

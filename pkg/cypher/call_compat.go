@@ -208,42 +208,13 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
+	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	if query == "" {
 		return result, nil
 	}
 
-	// Look up the index's declared scope. A missing index fails as for
-	// queryNodes (requireFulltextIndex); a built-in name, or a node-only index
-	// (no relationship_types declared), falls through to the unscoped scan.
-	var targetTypes []string
-	var targetProperties []string
-	declared := false
-	if ftIdx, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), indexName); exists {
-		targetTypes = ftIdx.RelationshipTypes
-		targetProperties = ftIdx.Properties
-		declared = true
-	}
-	if err := requireFulltextIndex(indexName, declared); err != nil {
-		return nil, err
-	}
-
-	wildcard := isFulltextWildcard(query)
-	presenceProp, isPresenceQuery := fulltextFieldPresenceQuery(query)
-
-	// If the query asks for `<prop>:*` against a field the index didn't
-	// declare, mirror Neo4j-Lucene: empty result set (no postings list).
-	if fulltextPresenceOutsideIndex(isPresenceQuery, presenceProp, targetProperties) {
-		return result, nil
-	}
-
-	if wildcard || isPresenceQuery {
-		if err := e.fulltextUnrankedRows(ctx, indexName, targetTypes, targetProperties, true, wildcard, presenceProp, opts, result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-	hits, err := e.fulltextHits(ctx, indexName, query, targetTypes, targetProperties, true, opts)
+	hits, err := e.askFulltextIndex(ctx, indexName, query, true, opts, result)
 	if err != nil {
 		return nil, err
 	}
@@ -293,34 +264,6 @@ func matchesRelationshipTypes(edge *storage.Edge, targetTypes []string) bool {
 	for _, t := range targetTypes {
 		if edge.Type == t {
 			return true
-		}
-	}
-	return false
-}
-
-// edgePropertiesContain reports whether any of the edge's declared
-// properties (or every property, when targetProperties is empty)
-// contains lowerQuery as a case-insensitive substring.
-func edgePropertiesContain(edge *storage.Edge, targetProperties []string, lowerQuery string) bool {
-	if len(targetProperties) > 0 {
-		for _, prop := range targetProperties {
-			val, ok := edge.Properties[prop]
-			if !ok {
-				continue
-			}
-			if str, ok := val.(string); ok {
-				if strings.Contains(lowerASCII(str), lowerQuery) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, val := range edge.Properties {
-		if str, ok := val.(string); ok {
-			if strings.Contains(lowerASCII(str), lowerQuery) {
-				return true
-			}
 		}
 	}
 	return false
@@ -499,9 +442,8 @@ func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx cont
 		return nil, err
 	}
 
-	// Sort by score descending
 	sort.Slice(scoredEdges, func(i, j int) bool {
-		return scoredEdges[i].score > scoredEdges[j].score
+		return search.HitBefore(scoredEdges[i].score, string(scoredEdges[i].edge.ID), scoredEdges[j].score, string(scoredEdges[j].edge.ID))
 	})
 
 	// Limit to k results
@@ -658,6 +600,9 @@ func (e *StorageExecutor) callDbIndexFulltextCreateIndex(ctx context.Context, ar
 			failure = localization.CypherProceduresCreateRelationshipFulltextIndexFailed(err)
 		}
 		return nil, localizedError(failure, err)
+	}
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return nil, err
 	}
 
 	return &ExecuteResult{

@@ -85,7 +85,7 @@ func openRefusingDB(t *testing.T, limit func(*search.ServiceOptions)) (*DB, *dbS
 // node is read and tried once, not once more for a report of the same write.
 func TestRefusedEmbeddedNodeIsTriedOnce(t *testing.T) {
 	db, entry, store, engine := openRefusingDB(t, func(options *search.ServiceOptions) { options.BM25MemoryMaxBytes = 128 * 1024 })
-	require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: "a", Labels: []string{"Doc"}, Properties: map[string]any{"text": strings.Repeat("payload ", 32768)}}}))
+	require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: "a", Labels: []string{"Doc"}, Properties: map[string]any{"text": payloadWords(32768)}}}))
 	settleQueuedRefreshes()
 	before := engine.count("a")
 	db.indexNodeWriteNotice(storage.NodeWriteNotice{ID: storage.NodeID(db.defaultDatabaseName() + ":a"), EmbeddingOutcome: true})

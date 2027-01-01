@@ -2,7 +2,6 @@ package search
 
 import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,36 +97,28 @@ func (v *visibleFieldCorpus) visibleLengthLocked(docNum uint32) uint32 {
 	if int(docNum) >= len(v.index.docNumToID) {
 		return 0
 	}
-	doc := v.index.fieldDocuments[v.index.docNumToID[docNum]]
+	doc := v.index.documents[v.index.docNumToID[docNum]]
 	var length uint32
-	for field, part := range doc.Fields {
+	for field, part := range doc {
 		if v.fieldAllowed(docNum, field) {
-			length += part.Length
+			length += part.length
 		}
 	}
 	return length
 }
 
-func (v *visibleFieldCorpus) visibleTermFrequencyLocked(docNum uint32, term string) uint16 {
+func (v *visibleFieldCorpus) visibleTermFrequencyLocked(docNum, term uint32) uint16 {
 	if int(docNum) >= len(v.index.docNumToID) {
 		return 0
 	}
-	doc := v.index.fieldDocuments[v.index.docNumToID[docNum]]
+	doc := v.index.documents[v.index.docNumToID[docNum]]
 	var frequency uint32
-	for field, part := range doc.Fields {
+	for field, part := range doc {
 		if !v.fieldAllowed(docNum, field) {
 			continue
 		}
-		count := part.Terms.count()
-		position := sort.Search(count, func(i int) bool { return part.Terms.at(i).Term >= term })
-		if position == count {
-			continue
-		}
-		if hit := part.Terms.at(position); hit.Term == term {
-			frequency += uint32(hit.Frequency)
-			if frequency >= 1<<16-1 {
-				return 1<<16 - 1
-			}
+		if frequency += uint32(part.words.count(term)); frequency >= 1<<16-1 {
+			return 1<<16 - 1
 		}
 	}
 	return uint16(frequency)
@@ -144,7 +135,7 @@ func (v *visibleFieldCorpus) visibleDocumentFrequencyLocked(term string) int {
 	frequency := 0
 	for _, posting := range state.Postings {
 		if int(posting.DocNum) < len(v.index.docLengths) && v.index.docLengths[posting.DocNum] != 0 &&
-			v.visibleTermFrequencyLocked(posting.DocNum, term) != 0 {
+			v.visibleTermFrequencyLocked(posting.DocNum, state.number) != 0 {
 			frequency++
 		}
 	}
@@ -213,7 +204,7 @@ func (v *visibleFieldCorpus) search(query string, limit int, allowed func(string
 			if int(docNum) >= len(f.docLengths) || f.docLengths[docNum] == 0 {
 				continue
 			}
-			tf := v.visibleTermFrequencyLocked(docNum, term)
+			tf := v.visibleTermFrequencyLocked(docNum, state.number)
 			if tf == 0 {
 				continue
 			}

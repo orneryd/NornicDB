@@ -24,7 +24,7 @@ type mutant struct {
 	entry string
 }
 
-const storageHeader = "package storage\n\nimport (\n\t\"context\"\n\n\tbadger \"github.com/dgraph-io/badger/v4\"\n)\n\nvar _ = badger.NewEntry\nvar _ context.Context\n\n"
+const storageHeader = "package storage\n\nimport (\n\t\"context\"\n\n\tbadger \"github.com/orneryd/hbdb\"\n)\n\nvar _ = badger.NewEntry\nvar _ context.Context\n\n"
 
 const commitCountLockBinding = "\tcw.beforeLarge = tx.acquireCommitPublicationLocked\n"
 const commitCountLockInline = "\tif err := tx.acquireCommitPublicationLocked(ctx); err != nil {\n\t\treturn tx.abortCommitLocked(err)\n\t}\n"
@@ -227,7 +227,7 @@ func (b *BadgerEngine) CensusMutantHiddenReplace(n *Node) error {
 	{
 		name: "acquisition whose error is ignored", file: "pkg/storage/zz_census_mutant.go",
 		src: storageHeader + `func (b *BadgerEngine) CensusMutantIgnoredOwner() error {
-	l, _ := b.beginLifecycleWrite(context.Background(), "")
+	l, _ := b.beginLifecycleWrite(context.Background(), "", nil)
 	defer l.finish()
 	return b.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error { return txn.Set(nodeKey("census-mutant"), nil) })
 }

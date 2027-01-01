@@ -245,26 +245,77 @@ func (g *fineGrainedGraph) projectNode(node *storage.Node) *storage.Node {
 }
 
 func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) (*storage.Edge, error) {
+	return g.projectEdgeAt(ctx, edge, nil)
+}
+
+// projectEdgeAt keeps the whole endpoint walk on the supplied comparison cut.
+func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge, read *storage.MutationEndpointReader) (*storage.Edge, error) {
+	// Authorize every referenced relationship and its endpoints in the
+	// caller's graph. A shared ancestor (or a cycle) is visited only once.
+	var seen map[storage.EntityIdentity]bool
+	work := []*storage.Edge{edge}
+	for len(work) > 0 {
+		current := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !g.request.Access.Allows("graph.relationship.traverse", g.edgeResource(current)) {
+			return nil, nil
+		}
+		for _, endpoint := range [...]storage.EntityIdentity{current.StartIdentity(), current.EndIdentity()} {
+			if id, rel := storage.ParseEdgeEndpointID(storage.NodeID(endpoint.LocalID)); rel {
+				endpoint.LocalID = string(id)
+				if seen[endpoint] {
+					continue
+				}
+				key, local := endpoint.LookupID(g.engine, "5")
+				if !local {
+					return nil, nil
+				}
+				var other *storage.Edge
+				var err error
+				if read == nil {
+					other, err = g.engine.GetEdge(g.forRights(ctx), storage.EdgeID(key))
+				} else if read.Edge != nil {
+					other, err = read.Edge(storage.EdgeID(key))
+				} else {
+					// A node-only reader cannot authorize a relationship endpoint.
+					return nil, nil
+				}
+				if errors.Is(err, storage.ErrNotFound) {
+					return nil, nil
+				}
+				if err != nil {
+					return nil, err
+				}
+				if seen == nil {
+					seen = make(map[storage.EntityIdentity]bool)
+				}
+				seen[endpoint] = true
+				work = append(work, other)
+				continue
+			}
+			id, local := endpoint.NodeLookupID(g.engine)
+			if !local {
+				return nil, nil
+			}
+			var node *storage.Node
+			var err error
+			if read == nil {
+				node, err = g.engine.GetNode(g.forRights(ctx), id)
+			} else {
+				node, err = read.Node(id)
+			}
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !g.request.Access.Allows("graph.node.traverse", g.nodeResource(node)) {
+				return nil, nil
+			}
+		}
+	}
 	target := g.edgeResource(edge)
-	if !g.request.Access.Allows("graph.relationship.traverse", target) {
-		return nil, nil
-	}
-	for _, endpoint := range [...]storage.EntityIdentity{edge.StartIdentity(), edge.EndIdentity()} {
-		id, local := endpoint.NodeLookupID(g.engine)
-		if !local {
-			return nil, nil
-		}
-		node, err := g.engine.GetNode(g.forRights(ctx), id)
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !g.request.Access.Allows("graph.node.traverse", g.nodeResource(node)) {
-			return nil, nil
-		}
-	}
 	projected := *edge
 	projected.Properties = g.readProperties("graph.relationship.property.read", target)
 	return &projected, nil
@@ -359,13 +410,58 @@ func (g *fineGrainedGraph) BatchGetNodes(ctx context.Context, ids []storage.Node
 	if err != nil {
 		return nil, err
 	}
+	return g.visibleNodesByID(nodes), nil
+}
+
+// visibleNodesByID is visibleNode for each of nodes, without those that the user may not see.
+func (g *fineGrainedGraph) visibleNodesByID(nodes map[storage.NodeID]*storage.Node) map[storage.NodeID]*storage.Node {
 	visible := make(map[storage.NodeID]*storage.Node, len(nodes))
 	for id, node := range nodes {
 		if projected := g.visibleNode(node); projected != nil {
 			visible[id] = projected
 		}
 	}
-	return visible, nil
+	return visible
+}
+
+// GetNodeWithoutEmbeddings is GetNode without reading the node's vectors.
+func (g *fineGrainedGraph) GetNodeWithoutEmbeddings(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	node, err := storage.PassedReads{Engine: g.engine}.GetNodeWithoutEmbeddings(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if visible := g.visibleNode(node); visible != nil {
+		return visible, nil
+	}
+	return nil, storage.ErrNotFound
+}
+
+// BatchGetNodesWithoutEmbeddings is BatchGetNodes without reading the nodes' vectors.
+func (g *fineGrainedGraph) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+	nodes, err := storage.PassedReads{Engine: g.engine}.BatchGetNodesWithoutEmbeddings(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return g.visibleNodesByID(nodes), nil
+}
+
+// BatchGetNodesWithoutEmbeddingsSupported reports what the store beneath can do.
+func (g *fineGrainedGraph) BatchGetNodesWithoutEmbeddingsSupported() bool {
+	return storage.PassedReads{Engine: g.engine}.BatchGetNodesWithoutEmbeddingsSupported()
+}
+
+// GetNodeEmbeddingMeta returns the metadata of a node's embedding as the user sees it on the
+// node. Both are of one read: the metadata of a second one could belong to a node that has
+// been hidden meanwhile.
+func (g *fineGrainedGraph) GetNodeEmbeddingMeta(ctx context.Context, id storage.NodeID) (map[string]any, error) {
+	node, err := storage.PassedReads{Engine: g.engine}.GetQueryNode(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if visible := g.visibleNode(node); visible != nil {
+		return storage.EmbedMetaWithoutVectors(visible), nil
+	}
+	return nil, storage.ErrNotFound
 }
 
 // StreamNodesByLabelProjected keeps MATCH and LIMIT on the caller's snapshot.
@@ -448,6 +544,7 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	scan := opts
 	scan.Projection = nil
 	scan.PropertyKeysOnly = false // Policy predicates may require values outside the projection.
+	scan.IDsOnly = false          // They are about labels and properties.
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {

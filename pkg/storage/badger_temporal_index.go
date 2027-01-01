@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -60,14 +62,54 @@ func temporalConstraintsForLabels(ctx context.Context, schema *SchemaManager, la
 	}
 	out := constraints[:0]
 	for _, c := range constraints {
-		if c.EffectiveEntityType() != ConstraintEntityNode {
-			continue
-		}
-		if _, ok := splitTemporalKeySpec(c.Properties); ok {
+		if indexesNodeHistory(c) {
 			out = append(out, c)
 		}
 	}
 	return out, nil
+}
+
+// indexesNodeHistory tells whether nodes have entries in the temporal indexes because of
+// this constraint.
+func indexesNodeHistory(c Constraint) bool {
+	if c.Type != ConstraintTemporal || c.EffectiveEntityType() != ConstraintEntityNode {
+		return false
+	}
+	_, ok := splitTemporalKeySpec(c.Properties)
+	return ok
+}
+
+// temporalDatabase is a database with at least one such constraint: only nodes with one of
+// these labels have entries, and only these properties decide about them.
+type temporalDatabase struct {
+	namespace  string
+	labels     map[string]struct{}
+	properties []string
+}
+
+func (b *BadgerEngine) temporalDatabases(ctx context.Context) ([]temporalDatabase, error) {
+	b.schemasMu.RLock()
+	schemas := maps.Clone(b.schemas)
+	b.schemasMu.RUnlock()
+	var databases []temporalDatabase
+	for _, namespace := range slices.Sorted(maps.Keys(schemas)) {
+		database := temporalDatabase{namespace: namespace, labels: make(map[string]struct{})}
+		schema := schemas[namespace]
+		if err := schema.mu.RLockContext(ctx); err != nil {
+			return nil, err
+		}
+		for _, c := range schema.constraints {
+			if indexesNodeHistory(c) {
+				database.labels[c.Label] = struct{}{}
+				database.properties = append(database.properties, c.Properties...)
+			}
+		}
+		schema.mu.RUnlock()
+		if len(database.labels) > 0 {
+			databases = append(databases, database)
+		}
+	}
+	return databases, nil
 }
 
 // makeTemporalDescriptor builds the index descriptor of one grouping key of a
@@ -167,6 +209,17 @@ func temporalNodeState(node *Node, c Constraint) (interface{}, time.Time, time.T
 		return nil, time.Time{}, time.Time{}, false, false
 	}
 	return keyValue, interval.start, interval.end, interval.hasEnd, true
+}
+
+// TemporalWindow returns the time in which node is the valid version of its key under
+// temporal constraint c. ok is false when c says nothing of this node, which then is
+// current at any time (IsCurrentTemporalNode).
+func TemporalWindow(node *Node, c Constraint) (start, end time.Time, hasEnd, ok bool) {
+	if node == nil || c.Type != ConstraintTemporal || c.EffectiveEntityType() != ConstraintEntityNode || !hasLabel(node.Labels, c.Label) {
+		return time.Time{}, time.Time{}, false, false
+	}
+	_, start, end, hasEnd, ok = temporalNodeState(node, c)
+	return start, end, hasEnd, ok
 }
 
 // temporalKeyValuesEqual compares two grouping key values of constraint c.
@@ -844,7 +897,49 @@ func (b *BadgerEngine) rebuildTemporalNodeInTxn(ctx context.Context, txn *badger
 	}
 }
 
-// RebuildTemporalIndexes recreates the temporal history and current-pointer indexes from stored nodes.
+const temporalRebuildBatch = 256
+
+// rebuildTemporalDatabase indexes the nodes of one database that a temporal constraint
+// applies to.
+func (b *BadgerEngine) rebuildTemporalDatabase(ctx context.Context, database temporalDatabase, asOf time.Time) error {
+	var batch []*Node
+	write := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+			for _, node := range batch {
+				if err := b.rebuildTemporalNodeInTxn(ctx, txn, node, asOf); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		batch = batch[:0]
+		return err
+	}
+	// The store's own nodes, every one (no decay filter): StreamStoredNodes on b.
+	if err := b.StreamNodesWithOptions(ctx, StreamNodesOptions{Prefix: database.namespace + ":", Projection: database.properties}, func(node *Node) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(node.Labels, func(label string) bool { _, ruled := database.labels[label]; return ruled }) {
+			return nil
+		}
+		maintenancePause(pauseTemporalRebuildNode)
+		if batch = append(batch, node); len(batch) < temporalRebuildBatch {
+			return nil
+		}
+		return write()
+	}); err != nil {
+		return err
+	}
+	return write()
+}
+
+// RebuildTemporalIndexes recreates the temporal history and current-pointer indexes from
+// stored nodes. Where no temporal constraint exists there is nothing to index, and no
+// node is read.
 func (b *BadgerEngine) RebuildTemporalIndexes(ctx context.Context) error {
 	if err := b.ensureOpen(false); err != nil {
 		return err
@@ -875,17 +970,17 @@ func (b *BadgerEngine) RebuildTemporalIndexes(ctx context.Context) error {
 		return err
 	}
 	asOf := time.Now().UTC()
-	// The store's own nodes, every one (no decay filter): StreamStoredNodes on b.
-	if err := b.StreamNodesWithOptions(ctx, StreamNodesOptions{WithEmbeddings: true}, func(node *Node) error {
-		if err := ctx.Err(); err != nil {
+	databases, err := b.temporalDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	for _, database := range databases {
+		step := BeginStartStep(b.log, "rebuilding the temporal indexes", nil, "database", database.namespace)
+		err := b.rebuildTemporalDatabase(ctx, database, asOf)
+		step.End()
+		if err != nil {
 			return err
 		}
-		maintenancePause(pauseTemporalRebuildNode)
-		return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
-			return b.rebuildTemporalNodeInTxn(ctx, txn, node, asOf)
-		})
-	}); err != nil {
-		return err
 	}
 	// Every node of every temporal constraint is indexed now, in the current
 	// key format; the per-schema runtime marks are superseded.

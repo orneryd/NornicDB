@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -162,7 +163,7 @@ func (scope *indexedSearchScope) nodeBM25(ctx context.Context, index bm25Index) 
 				nodeIDs = append(nodeIDs, storage.NodeID(id))
 			}
 		}
-		nodes, err := ReadHits(readCtx, nodeIDs, scope.engine.BatchGetNodes)
+		nodes, err := scope.readNodes(readCtx, nodeIDs, false)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +248,12 @@ func (s *Service) filterIndexedVectors(ctx context.Context, candidates []indexRe
 		for _, candidate := range batch {
 			owners[candidate.ID] = struct{}{}
 		}
-		if len(owners)*4 > len(batch)*3 {
+		// The vectors themselves are read only to see whether a named one is there.
+		named := slices.ContainsFunc(batch, func(candidate indexResult) bool {
+			entry, ok := decodeVectorEntryKey(candidate.MatchID)
+			return ok && entry.Kind == vectorEntryNamed
+		})
+		if len(owners)*4 > len(batch)*3 && (named || !scope.readsWithoutVectors()) {
 			for _, candidate := range batch {
 				entry, ok := decodeVectorEntryKey(candidate.MatchID)
 				if !ok || entry.NodeID != candidate.ID {
@@ -284,7 +290,7 @@ func (s *Service) filterIndexedVectors(ctx context.Context, candidates []indexRe
 		if len(nodeIDs) == 0 {
 			continue
 		}
-		nodes, err := ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
+		nodes, err := scope.readNodes(ctx, nodeIDs, named)
 		if err != nil {
 			return nil, err
 		}
@@ -307,6 +313,47 @@ func (s *Service) filterIndexedVectors(ctx context.Context, candidates []indexRe
 	return admitted, nil
 }
 
+// readsWithoutVectors reports whether the store can leave the vectors out of a node.
+func (scope *indexedSearchScope) readsWithoutVectors() bool {
+	reader, ok := scope.engine.(storage.BatchNodeWithoutEmbeddingsCapability)
+	return ok && reader.BatchGetNodesWithoutEmbeddingsSupported()
+}
+
+// readNodes reads nodes as the user may see them, with their vectors only when these are
+// asked for or the store cannot leave them out.
+func (scope *indexedSearchScope) readNodes(ctx context.Context, ids []storage.NodeID, vectors bool) (map[storage.NodeID]*storage.Node, error) {
+	if reader, ok := scope.engine.(storage.BatchNodeWithoutEmbeddingsReader); ok && !vectors && scope.readsWithoutVectors() {
+		return ReadHits(ctx, ids, reader.BatchGetNodesWithoutEmbeddings)
+	}
+	return ReadHits(ctx, ids, scope.engine.BatchGetNodes)
+}
+
+// checkedNodes returns a reader of these nodes for a check: those that do without their vectors
+// are read together now, any other one by itself when it is asked for, so that never more than
+// one node with its vectors is held.
+func (scope *indexedSearchScope) checkedNodes(ctx context.Context, ids []storage.NodeID, whole func(storage.NodeID) bool) (func(storage.NodeID) (*storage.Node, error), error) {
+	single := func(id storage.NodeID) (*storage.Node, error) { return ReadHit(ctx, id, scope.engine.GetNode) }
+	if !scope.readsWithoutVectors() {
+		return single, nil
+	}
+	together := slices.DeleteFunc(slices.Clone(ids), whole)
+	var nodes map[storage.NodeID]*storage.Node
+	if len(together) > 0 {
+		var err error
+		if nodes, err = scope.readNodes(ctx, together, false); err != nil {
+			return nil, err
+		}
+	}
+	return func(id storage.NodeID) (*storage.Node, error) {
+		if whole(id) {
+			return single(id)
+		}
+		return nodes[id], nil
+	}, nil
+}
+
+// indexedVectorVisible reports whether node, as the user sees it, has the vector of entry. A
+// node read without its vectors tells by its metadata how many chunks it has.
 func indexedVectorVisible(node *storage.Node, entry vectorEntry) bool {
 	switch entry.Kind {
 	case vectorEntryNamed:
@@ -315,6 +362,9 @@ func indexedVectorVisible(node *storage.Node, entry vectorEntry) bool {
 		_, ok := node.Properties[entry.Name]
 		return ok
 	case vectorEntryMain, vectorEntryChunk:
+		if len(node.ChunkEmbeddings) == 0 {
+			return entry.Chunk < storage.EmbeddedChunkCount(nil, node.EmbedMeta)
+		}
 		return entry.Chunk < len(node.ChunkEmbeddings) && len(node.ChunkEmbeddings[entry.Chunk]) != 0
 	default:
 		return false

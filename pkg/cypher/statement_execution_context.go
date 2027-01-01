@@ -121,7 +121,8 @@ type statementExecutionContext struct {
 	mutationSources        *pipelineRecordedSources // Immutable inherited slot; child scopes override through context.WithValue.
 	nodeImages             statementNodeImagePolicy
 	guardRelationshipReads storage.EdgeMatchReadPolicy
-	apocIO                 apocio.Capability // One handle to this statement's APOC I/O capability.
+	apocIO                 apocio.Capability           // One handle to this statement's APOC I/O capability.
+	notes                  atomic.Pointer[resultNotes] // Allocated only when the result is to be cached.
 }
 
 func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, instant time.Time, outcome *statementOutcome) *statementExecutionContext {

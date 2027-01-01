@@ -91,11 +91,14 @@ var deliveringReads = map[string]func(ctx context.Context, tx *BadgerTransaction
 // notDelivering have an entity in their signature and hand out none that a peer
 // could have changed.
 var notDelivering = map[string]string{
-	"StoredNodeImage":               "the image of a body the transaction staged",
-	"StoredEdgeImage":               "the image of a body the transaction staged",
-	"LockNodeForWrite":              "read under the node's own lock",
-	"LockEdgeForWrite":              "read under the relationship's own lock",
-	"LookupEdgesByPropertyEquality": "merges its rows as GetEdgesByType does",
+	"StoredNodeImage":                  "the image of a body the transaction staged",
+	"StoredEdgeImage":                  "the image of a body the transaction staged",
+	"LockNodeForWrite":                 "read under the node's own lock",
+	"LockEdgeForWrite":                 "read under the relationship's own lock",
+	"LookupEdgesByPropertyEquality":    "merges its rows as GetEdgesByType does",
+	"ValidateMutationEdgePopulation":   "passes comparison images only to a membership predicate and returns the write's admission error",
+	"ValidateMutationEdgePopulationAt": "the same membership check with transaction-bound endpoint readers, returning only an admission error",
+	"ValidateMutationNodePopulation":   "passes comparison images only to a membership predicate and returns the write's admission error",
 }
 
 func nodeRead(read func(context.Context, *BadgerTransaction) (*Node, error)) func(context.Context, *BadgerTransaction) (any, error) {
@@ -427,7 +430,15 @@ func TestBufferedStateAtBeginIsTheSameForManyLookups(t *testing.T) {
 	for _, resolved := range []bool{false, true} {
 		require.Equal(t, resolved, tx.beginPresence.resolved)
 		for index, key := range keys {
-			state, err := tx.beginPresence.readBufferedBeginState(key.kind, key.id)
+			if !resolved && index == beginPrefixSearches {
+				stopped, cancel := context.WithCancel(ctx)
+				cancel()
+				_, err := tx.beginPresence.readBufferedBeginState(stopped, key.kind, key.id)
+				require.ErrorIs(t, err, context.Canceled)
+				require.False(t, tx.beginPresence.resolved)
+				require.Len(t, tx.beginPresence.states, beginPrefixSearches)
+			}
+			state, err := tx.beginPresence.readBufferedBeginState(ctx, key.kind, key.id)
 			require.NoError(t, err)
 			require.Equal(t, searched[index], state, key)
 		}

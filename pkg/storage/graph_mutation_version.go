@@ -145,3 +145,48 @@ func (t *TracedEngine) GraphMutationVersion() (uint64, bool) {
 func (t *TracedEngine) GraphMutationVersionInNamespace(namespace string) (uint64, bool) {
 	return graphMutationVersion(t.Engine, namespace)
 }
+
+// schemaRevisions numbers the schema changes of the process.
+var schemaRevisions atomic.Uint64
+
+// schemaChangedLocked gives the schema a number that no schema has had before.
+// REQUIRES: caller holds sm.mu or exclusively owns sm.
+func (sm *SchemaManager) schemaChangedLocked() { sm.revision.Store(schemaRevisions.Add(1)) }
+
+// ReadSchemaRevision reports a revision of the indexes and constraints that engine
+// shows, as ReadGraphMutationVersion does for its graph: it moves on with every change,
+// whoever makes it, and with a schema that takes the place of another one. It is 0 for
+// an engine without a schema. For example, a kept list of indexes holds as long as
+//
+//	revision, err := storage.ReadSchemaRevision(engine)
+//
+// is the one read before the list.
+func ReadSchemaRevision(engine any) (uint64, error) {
+	for current := engine; current != nil; {
+		if composite, ok := current.(*CompositeEngine); ok {
+			// Its schema is made of those of its parts, whose revisions only grow.
+			var total uint64
+			err := walkReadableConstituents(composite, constituentAccessRequired, func(_ string, part Engine) error {
+				revision, err := ReadSchemaRevision(part)
+				total += revision
+				return err
+			})
+			return total, err
+		}
+		wrapper, ok := current.(EngineUnwrapper)
+		if !ok {
+			break
+		}
+		inner := wrapper.GetInnerEngine()
+		if inner == nil || any(inner) == current {
+			break
+		}
+		current = inner
+	}
+	if owner, ok := engine.(interface{ GetSchema() *SchemaManager }); ok {
+		if schema := owner.GetSchema(); schema != nil {
+			return schema.revision.Load(), nil
+		}
+	}
+	return 0, nil
+}

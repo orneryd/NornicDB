@@ -107,7 +107,7 @@ func TestGDSProjectionFollowUpExactIntegerStorage(t *testing.T) {
 }
 
 func TestGDSProjectionFollowUpEmptySelections(t *testing.T) {
-	for _, selection := range []string{"nodeLabels: []", "relationshipTypes: []", "nodeLabels: [], relationshipTypes: []"} {
+	for selection, relationships := range map[string]int{"nodeLabels: []": 1, "relationshipTypes: []": 0, "nodeLabels: [], relationshipTypes: []": 0} {
 		t.Run(selection, func(t *testing.T) {
 			gdsFollowUpCatalog(t)
 			exec, run := newGDSEngineGraph(t, "selection", gdsNode("a", "N", nil), gdsNode("b", "N", nil))
@@ -120,13 +120,27 @@ func TestGDSProjectionFollowUpEmptySelections(t *testing.T) {
 			require.Len(t, result.Rows, 2)
 			baseline, err := run("CALL gds.fastRP.stream('selection', {embeddingDimension:16, randomSeed:42})")
 			require.NoError(t, err)
-			require.Equal(t, baseline.Rows, result.Rows)
+			// GDS: no label means every label, but no type means no
+			// relationship, which leaves every vector zero.
+			if relationships > 0 {
+				require.Equal(t, baseline.Rows, result.Rows)
+			} else {
+				for _, row := range result.Rows {
+					require.Equal(t, make([]float64, 16), row[1])
+				}
+			}
+			config, err := fastRPConfiguration(map[string]interface{}{"embeddingDimension": int64(16)})
+			require.NoError(t, err)
+			config.NodeLabels = []string{}
+			if relationships == 0 {
+				config.RelationshipTypes = []string{}
+			}
 			proj, err := lookupGraphProjection(t.Context(), storageDatabaseName(exec.storage), "selection")
 			require.NoError(t, err)
-			graph, err := fastRPSubgraph(proj, FastRPConfig{NodeLabels: []string{}, RelationshipTypes: []string{}})
+			graph, err := fastRPSubgraph(t.Context(), proj, config)
 			require.NoError(t, err)
 			require.Len(t, graph.nodes, 2)
-			require.Len(t, graph.outgoing[graph.index["a"]], 1)
+			require.Len(t, graph.outgoing[graph.index["a"]], relationships)
 		})
 	}
 }
@@ -183,7 +197,7 @@ func TestGDSProjectionFollowUpMissingWeightSelection(t *testing.T) {
 	// Also retain a missing map entry: shared selection cannot validate weights
 	// on behalf of every algorithm that reuses its topology reader.
 	delete(proj.Relationships[0].Properties, "w")
-	graph, err := fastRPSubgraph(proj, FastRPConfig{RelationshipWeightProperty: "w"})
+	graph, err := fastRPSubgraph(t.Context(), proj, FastRPConfig{RelationshipWeightProperty: "w"})
 	require.NoError(t, err)
 	require.True(t, math.IsNaN(graph.outgoing[0][0].weight))
 	_, err = run("CALL gds.fastRP.stream('missingWeights',{embeddingDimension:16,iterationWeights:[],nodeSelfInfluence:1.0,relationshipWeightProperty:'w'})")

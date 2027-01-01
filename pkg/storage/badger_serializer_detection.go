@@ -3,7 +3,7 @@ package storage
 import (
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // detectedSerializer is what the in-place migration tool finds in an

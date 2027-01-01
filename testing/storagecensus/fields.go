@@ -26,17 +26,26 @@ type fieldRow struct {
 	readers []string
 }
 
-// ownedFieldClasses are the classes of fields that hold entity counts, quota
-// usage, suppression state or runtime publication order: only their owners change them.
-var ownedFieldClasses = map[string]bool{"entity-count": true, "derived-count": true, "quota": true, "suppression": true, "publication-order": true}
+const postingPositionClass = "derived posting positions"
+
+// Only the declared owners may change these fields.
+var ownedFieldClasses = map[string]bool{
+	"entity-count": true, "derived-count": true, "quota": true, "suppression": true,
+	"publication-order": true, postingPositionClass: true,
+}
 
 // Author: declared-list-owners lane (Claude), 2026-10-30: one row per
 // ownership group that several fields share.
 var (
+	// Posting maintenance is private to CompositeIndex under its mu. The
+	// ordered ID slices remain authoritative. Both key forms append ordinals;
+	// only removal and rebuild change the deletion bitmap and prefix counts.
+	postingDeletionOwners = []string{"pkg/storage.postingPositions.remove", "pkg/storage.postingPositions.rebuild"}
+	postingOrdinalOwners  = append([]string{"pkg/storage.filePosting[interface{}]", "pkg/storage.filePosting[string]"}, postingDeletionOwners...)
 	// Exact empty-range indexes share one transaction-local publication owner.
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
 	// A transaction indexes its pending creates in operation order under tx.mu.
-	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
+	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked", "pkg/storage.BadgerTransaction.releaseStagedImagesLocked"}}
 	// Physical scope generation changes are owned independently of timestamps.
 	// The snapshot capture reads both families; node candidate planning also
 	// compares the node generation before reusing a complete changed-ID scope.
@@ -67,14 +76,36 @@ var (
 // or a map, slice or array of them), and the non-numeric fields that hold
 // suppression state. A written numeric field with no row is a violation.
 var fieldClasses = map[string]fieldRow{
+	// The private index records the published physical cut it has caught up to.
+	"pkg/storage.onlineNodeIndexBuild.populationCut": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerTransaction.PrepareOnlineSchemaCommit",
+	}, readers: []string{"pkg/storage.BadgerTransaction.catchUpOnlineNodeIndexLocked"}},
+	// A staged create remembers its numeric binding until the publication
+	// owner validates it under the entity write authority.
+	"pkg/storage.BadgerTransaction.reusedNumericIDs": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerTransaction.recordReusedNumericID", "pkg/storage.BadgerTransaction.releaseStagedImagesLocked",
+	}, readers: []string{"pkg/storage.BadgerTransaction.validateReusedNumericIDs"}},
 	// Windowed ordered reads compare the captured index and pending revisions
 	// before continuing. Membership changes, schema replacement and a copied
 	// pending candidate advance the respective revision under their owner lock.
 	// These are publication fences, not entity counts or query-local cursors.
 	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
 		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
-		"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues", "pkg/storage.BadgerTransaction.StageSchemaChanges",
+		"pkg/storage.CompositeIndex.resetForReading", "pkg/storage.BadgerTransaction.StageSchemaChanges",
 	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
+	// These in-memory offsets are rebuilt from the value, full-key and
+	// prefix postings. They carry neither entity counts nor publication cuts.
+	"pkg/storage.postingPositions.slots": {class: postingPositionClass, owners: postingOrdinalOwners, readers: []string{
+		"pkg/storage.postingPositions.home", "pkg/storage.postingPositions.find",
+		"pkg/storage.unfilePosting[interface{}]", "pkg/storage.unfilePosting[string]",
+	}},
+	"pkg/storage.postingPositions.lastOrdinal": {class: postingPositionClass, owners: postingOrdinalOwners},
+	"pkg/storage.postingPositions.deletedWords": {class: postingPositionClass, owners: postingDeletionOwners, readers: []string{
+		"pkg/storage.postingPositions.find", "pkg/storage.postingPositions.indexAfterDeletion",
+	}},
+	"pkg/storage.postingPositions.deletedTree": {class: postingPositionClass, owners: postingDeletionOwners, readers: []string{
+		"pkg/storage.postingPositions.indexAfterDeletion",
+	}},
 	// How many keys wait beside an ordered index's sorted list to be merged
 	// into it; it sizes that index's own reads and counts no entities.
 	"pkg/storage.sortedKeyPieces.count": {class: "ordered index noted keys"},
@@ -89,6 +120,49 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
+	// The comparison and pending-read owners charge and release their own
+	// memory. These counters do not describe persisted entity state.
+	"pkg/storage.MutationPendingSession.bytes":  {class: "pending mutation read memory accounting"},
+	"pkg/storage.MutationReadComparison.bytes":  {class: "mutation comparison memory accounting"},
+	"pkg/storage.MutationReadPhase.bytes":       {class: "mutation read phase memory accounting"},
+	"pkg/storage.mutationEqualityScratch.bytes": {class: "equality comparison scratch accounting"},
+	"pkg/storage.mutationOwnedNames.bytes":      {class: "mutation dependency name memory accounting"},
+	// Each ordinal identifies a delivery of one source within a transaction.
+	"pkg/storage.MutationPendingSource.deliveries": {class: "publication-order", owners: []string{"pkg/storage.MutationPendingSession.deliveredLocked"}},
+	// These transitions decide which guards have to survive until commit.
+	"pkg/storage.mutationPendingUse.state": {class: "publication-order", owners: []string{
+		"pkg/storage.MutationPendingSession.activateDirect", "pkg/storage.MutationReadComparison.ResolvePendingRead",
+	}, readers: []string{
+		"pkg/storage.MutationPendingSession.unresolvedLocked", "pkg/storage.MutationPendingSource.KeepLegacyNoAdvance",
+		"pkg/storage.MutationPendingSession.remainingScopesLocked", "pkg/storage.MutationPendingSession.captureSplitLocked", "pkg/storage.MutationPendingSession.endLocked",
+	}},
+	// The endpoint memo may only be reused at the pinned validation timestamp.
+	"pkg/storage.BadgerTransaction.nodeHeadCacheTs":   {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.validateSnapshotIsolationConflictsWithHeadMemo"}},
+	"pkg/storage.borrowedPropertyMaps.used":           {class: "borrowed adjacency property map cursor"},
+	"pkg/storage.nativeAdjacencyReader.physicalBytes": {class: "native adjacency window memory accounting"},
+	// The projection cursor and history certify which published snapshot can
+	// reuse indexed documents. Writers and readers hold the registry lock.
+	"pkg/storage.PublishedEntityChanges.through": {class: "publication-order", owners: []string{"pkg/storage.PublishedEntityChanges.Advance"}, readers: []string{
+		"pkg/storage.PublishedEntityChanges.Pending", "pkg/storage.PublishedEntityChanges.tellLost", "pkg/storage.publishedEntityLog.oldestReader", "pkg/storage.publishedEntityLog.record"}},
+	"pkg/storage.publishedEntityLog.bytes": {class: "publication-order", owners: []string{
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.empty"},
+		readers: []string{"pkg/storage.publishedEntityLog.full", "pkg/storage.PublishedChangesHeldForTesting"}},
+	"pkg/storage.publishedEntityLog.changed": {class: "publication-order", owners: []string{
+		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.empty"},
+		readers: []string{"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.PublishedEntityChanges.Pending"}},
+	"pkg/storage.publishedEntityLog.floor": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.raiseFloor"}, readers: []string{
+		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.PublishedEntityChanges.WaitCovered", "pkg/storage.PublishedEntityChanges.Pending", "pkg/storage.PublishedEntityChanges.tellLost",
+		"pkg/storage.publishedEntityLog.oldestReader", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"}},
+	"pkg/storage.publishedEntityLog.newest": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.record"}, readers: []string{
+		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}},
+	// Reports of commits that wait behind one with a lower version, for a record that
+	// begins now: what they take, the last version that is not among them, and the
+	// published version they were last cleared up to. The registry lock orders them.
+	"pkg/storage.unpublished.bytes": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep", "pkg/storage.unpublished.drop"},
+		readers: []string{"pkg/storage.PublishedChangesHeldForTesting"}},
+	"pkg/storage.unpublished.missed": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep", "pkg/storage.unpublished.drop"},
+		readers: []string{"pkg/storage.nodePresences.addPublished"}},
+	"pkg/storage.unpublished.visible": {class: "publication-order", owners: []string{"pkg/storage.unpublished.keep"}},
 	// Counts bytes in one encrypted restore preflight stream before any live
 	// database replacement. It is owned by that request's temporary stage.
 	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
@@ -97,8 +171,12 @@ var fieldClasses = map[string]fieldRow{
 	// Both cursors are request-local framing state, not published entity state.
 	"pkg/storage.nativeBackupPayloadWriter.size": {class: "native backup payload framing byte count"},
 	"pkg/storage.stagedNativeBackup.payloadSize": {class: "native restore payload frame boundary"},
-	"pkg/storage.valueEncoder.walCompressed":     {class: "caller-owned WAL compression scratch"},
-	"pkg/storage.walBufferedAppend.sequence":     {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
+	// The published cut that a backup reads, and how many backups are taking
+	// theirs: until then a commit goes past the write-behind buffer.
+	"pkg/storage.backupView.readTs":          {class: "publication-order", owners: []string{"pkg/storage.backupViews.register"}, readers: []string{"pkg/storage.writeBadgerBackup"}},
+	"pkg/storage.WriteBehindBuffer.bypass":   {class: "publication-order", owners: []string{"pkg/storage.takeBackupMoment"}, readers: []string{"pkg/storage.BadgerTransaction.PublishCommit"}},
+	"pkg/storage.valueEncoder.walCompressed": {class: "caller-owned WAL compression scratch"},
+	"pkg/storage.walBufferedAppend.sequence": {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The
 	// WAL manifest's segment size is refreshed from the converted file before
 	// the manifest is published; none of these is entity or quota state.
@@ -150,13 +228,17 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked", "pkg/storage.BadgerTransaction.ReadBufferedNodeProjection", "pkg/storage.BadgerTransaction.mutationReadCutAdvancedLocked", "pkg/storage.BadgerTransaction.populationEqualityCandidates"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
 	// loaded is a transaction-local progress cursor over the append-only held
 	// write locks. Only the locked-image loader advances it after admitting or
 	// skipping a held image; a second writer could hide an image from later
 	// reads, so keep both concrete generic owners explicit.
 	"pkg/storage.lockedImageCache.loaded": {class: "publication-order", owners: []string{"pkg/storage.loadLockedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.loadLockedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
+	// asked is a cursor of the same kind over the held locks: up to it none is known
+	// to lock a committed node. A second writer could hide such a lock, and with it
+	// that an index must not answer for the end of a walk (mayCorrectLocked).
+	"pkg/storage.entityWriteLocks.asked": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.locksCommittedNodeLocked"}},
 	// Exact empty-range lookup metadata is written and read only by its transaction owner.
 	"pkg/storage.entityWriteLocks.absenceIndex":      adjacencyDecisionIndexRow,
 	"pkg/storage.entityWriteLocks.absenceCollisions": adjacencyDecisionIndexRow,
@@ -164,7 +246,7 @@ var fieldClasses = map[string]fieldRow{
 	// Runtime publication order is assigned only by stage registration, not an entity MVCC field.
 	"pkg/storage.commitPublication.ts": {class: "publication-order", owners: []string{"pkg/storage.publicationStage.register"}},
 	// The commit's physical version, for the index entries it publishes.
-	"pkg/storage.commitCacheImages.version": {class: "publication-order", owners: []string{"pkg/storage.commitWriter.runPublication"}, readers: []string{
+	"pkg/storage.commitCacheImages.version": {class: "publication-order", owners: []string{"pkg/storage.commitWriter.publishDerivedState"}, readers: []string{
 		"pkg/storage.BadgerEngine.publishCommitOperations", "pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed"}},
 	// An accepted command's pending reports reach its outer receipt in the
 	// order their cause arose: ObservePending sequences a cause, and
@@ -184,14 +266,14 @@ var fieldClasses = map[string]fieldRow{
 	// direct write, a transaction commit and a write-behind replay), the
 	// prefix delete, the recount at open, and construction and close.
 	"pkg/storage.BadgerEngine.nodeCount": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.BadgerEngine.initializeCounts"}, readers: []string{"pkg/storage.BadgerEngine.NodeCount", "pkg/storage.BadgerEngine.labelCoversScope"}},
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.storeReading.publish"}, readers: []string{"pkg/storage.BadgerEngine.NodeCount", "pkg/storage.BadgerEngine.labelCoversScope"}},
 	"pkg/storage.BadgerEngine.edgeCount": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.BadgerEngine.initializeCounts"}, readers: []string{"pkg/storage.BadgerEngine.EdgeCount"}},
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.publishTotalCountChange", "pkg/storage.storeReading.publish"}, readers: []string{"pkg/storage.BadgerEngine.EdgeCount"}},
 	"pkg/storage.BadgerEngine.namespaceNodeCounts": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceNodeCount", "pkg/storage.BadgerEngine.initializeCounts",
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceNodeCount", "pkg/storage.storeReading.publish",
 		"pkg/storage.BadgerEngine.releaseClosedStateLocked", "pkg/storage.openBadgerEngine"}, readers: []string{"pkg/storage.BadgerEngine.entityCountByPrefix", "pkg/storage.BadgerEngine.ListNamespaces"}},
 	"pkg/storage.BadgerEngine.namespaceEdgeCounts": {class: "entity-count", owners: []string{
-		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceEdgeCount", "pkg/storage.BadgerEngine.initializeCounts",
+		"pkg/storage.BadgerEngine.deleteByPrefixHeld", "pkg/storage.BadgerEngine.addNamespaceEdgeCount", "pkg/storage.storeReading.publish",
 		"pkg/storage.BadgerEngine.releaseClosedStateLocked", "pkg/storage.openBadgerEngine"}, readers: []string{"pkg/storage.BadgerEngine.entityCountByPrefix", "pkg/storage.BadgerEngine.ListNamespaces"}},
 	// Counts of acknowledged write-behind commits not yet applied.
 	"pkg/storage.bufferedCardinalityDeltas.nodes":     bufferedCardinalityRow,
@@ -225,7 +307,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.pendingNodeCountDelta":           {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.createNode", "pkg/storage.BadgerTransaction.recordNodeDeletionLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.PendingNodeCountDelta"}},
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
-	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
+	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.completeCommitLocked", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
 	// Direct entity writes stage positional changes alongside the entity
 	// update and publish them through the same commit writer.
 	"pkg/storage.entityWriteContext.positional": {class: "derived-count", owners: []string{
@@ -260,6 +342,16 @@ var fieldClasses = map[string]fieldRow{
 	// are reset after each batch and do not represent stored entity totals.
 	"pkg/storage.recoverySnapshotVisitor.nodeBytes": {class: "recovery snapshot batch byte budget"},
 	"pkg/storage.recoverySnapshotVisitor.edgeBytes": {class: "recovery snapshot batch byte budget"},
+
+	// The write budget of one transaction of a maintenance pass: how many records it
+	// takes, halved after a conflict or an overflow. It is local to the pass and decides
+	// no entity count and no order.
+	"pkg/storage.chunkBudget.limit": {class: "maintenance transaction budget of a new chunk"},
+	"pkg/storage.chunkBudget.size":  {class: "maintenance transaction budget of this attempt"},
+
+	// The database whose answer a pass over waiting nodes remembers, so that it asks once
+	// for each. It is local to the pass and decides no entity count and no order.
+	"pkg/storage.EmbeddingDatabaseFilter.database": {class: "database of the last ID in one pass over waiting nodes"},
 
 	// The bulk read owns this stack-local polling countdown. It controls only
 	// when ctx.Err is observed; it is neither an entity count nor a persisted,
@@ -319,6 +411,7 @@ var fieldClasses = map[string]fieldRow{
 	// quotas or write ordering. Keep each classification field-specific.
 	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
 	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
+	"pkg/storage.mvccPruneReaders.floor":  {class: "staged prune floor cache key published only after its native transaction commits"},
 
 	// A retry resets freed bytes for the current key. The pass carries the
 	// number of retained keys across resumes and reports work to its caller.
@@ -389,6 +482,12 @@ var fieldClasses = map[string]fieldRow{
 
 	// Not entity state.
 	"pkg/storage.BadgerEngine.activeMVCCSnapshotReaders": {class: "snapshot readers"},
+	"pkg/storage.BadgerEngine.edgeCachePeak":             {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeTypeCachePeak":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.labelFirstCachePeak":       {class: "read cache"},
+	"pkg/storage.BadgerEngine.nodeBodyCachePeak":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.nodeCachePeak":             {class: "read cache"},
+	"pkg/storage.BadgerEngine.queryNodeCachePeak":        {class: "read cache"},
 	"pkg/storage.BadgerEngine.adjCacheMaxNodes":          {class: "configuration"},
 	"pkg/storage.BadgerEngine.edgeCacheMaxItems":         {class: "configuration"},
 	"pkg/storage.BadgerEngine.edgeTypeCacheMaxTypes":     {class: "configuration"},
@@ -451,26 +550,37 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.nodeCacheBytes":                    {class: "read cache"},
 	"pkg/storage.BadgerEngine.mvccLegacyGlobalSeed":              {class: "MVCC sequence"},
 	"pkg/storage.BadgerEngine.storageVersion":                    {class: "store metadata"},
-	"pkg/storage.BadgerTransaction.chunkSourceReadTS":            {class: "transaction snapshot for cached vector chunks"},
 	"pkg/storage.BadgerTransaction.badgerReadTs":                 {class: "transaction snapshot"},
+	"pkg/storage.BadgerTransaction.endedOperations":              {class: "number of operations of an ended transaction"},
+	"pkg/storage.BadgerTransaction.counterMax":                   {class: "ID counters a written commit saves (completeCommitLocked)"},
+	"pkg/storage.bufferedCommit.counterNodeMax":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.counterEdgeMax":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.labelDeltas":                     {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.edgeTypeDeltas":                  {class: "count or counter handed over with a buffered commit"},
+	"pkg/storage.bufferedCommit.edgeTypeLabelDeltas":             {class: "count or counter handed over with a buffered commit"},
 	"pkg/storage.BadgerTransaction.bufferEpoch":                  {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.lifecycleSeq":                 {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.pendingWrites":                {class: "transaction staging size"},
 	"pkg/storage.BadgerTransaction.snapshotEdgeBytes":            {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotEdgeBytesByID":        {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.snapshotLabelPopulationBytes": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotLabelPrefixBytes":     {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotLabelPrefixNodeBytes": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotNodeLabelBytes":       {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes":      {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID":  {class: "transaction read cache"},
+	"pkg/storage.snapshotLabelPopulation.bytes":                  {class: "transaction read cache"},
 	// The current label probe records only a lower bound on a label
 	// population that exceeded a candidate bound. The bound only selects
 	// between the complete label population and the complete changed-ID
 	// alternative; a stale bound can skip a probe but never narrow a candidate
-	// set, so these transaction-local planning bounds are cache.
+	// set, so these transaction-local planning bounds are cache. labelNodes is the
+	// size of a label as first asked: it only chooses between two complete ways to
+	// the same nodes (propertyIndexPays) and is never given out as a count.
 	"pkg/storage.BadgerTransaction.indexFills":                 {class: "index fills before the transaction's snapshot"},
 	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelGen": {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin": {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.labelNodes":                 {class: "transaction read cache"},
 	"pkg/storage.CommitBuffer.deletes":                         {class: "write-behind generation contents"},
 	"pkg/storage.CommitBuffer.ops":                             {class: "write-behind generation size"},
 	"pkg/storage.CommitBuffer.beginPins":                       {class: "transaction snapshot readers"},
@@ -506,6 +616,16 @@ var typeClasses = map[string]string{
 	"pkg/storage.WALEngine":                    "WAL snapshot bookkeeping",
 	"pkg/storage.WALIntegrityReport":           "report",
 	"pkg/storage.WALManifest":                  "WAL file bookkeeping",
+	"pkg/storage.walBlockReader":               "a WAL check's read buffer",
+	"pkg/storage.walFile":                      "WAL file bookkeeping",
+	"pkg/storage.readRecoverySnapshot":         "what is known of a recovery snapshot file",
+	"pkg/storage.walReadGaps":                  "what one WAL read could not deliver",
+	"pkg/storage.WALSegment":                   "WAL file bookkeeping",
+	"pkg/storage.walTailScan":                  "one WAL pass's reading state",
+	"pkg/storage.RecoverySource":               "recovery snapshot headers read so far",
+	"pkg/storage.RecoveryPoint":                "recovery snapshot selection",
+	"pkg/storage.RecoverySnapshotFile":         "recovery snapshot selection",
+	"pkg/storage.NativeRestore":                "restore boundary of the WAL",
 	"pkg/storage.v4WALControlRewrite":          "WAL upgrade staging offsets",
 	"pkg/storage.RecoveryStreamStatus":         "report",
 	"pkg/storage.PreparedDatabase":             "offline store seal and initial graph counts",
@@ -517,6 +637,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.nodeIndexPast":                "past index entries that open transactions read",
 	"pkg/storage.nodeIndexCut":                 "past index entries that open transactions read",
 	"pkg/storage.nodeIndexHold":                "past index entries that open transactions read",
+	"pkg/storage.transactionIndexEntries":      "one index read's correction for a transaction (local value)",
 	"pkg/storage.deleteCleanup":                "background cleanup scheduling",
 	"pkg/storage.idDictShard":                  "id dictionary",
 	"pkg/storage.idDictionary":                 "id dictionary",
@@ -526,23 +647,49 @@ var typeClasses = map[string]string{
 	"pkg/storage.embeddingRangeManifestRecord": "embedding sidecar layout",
 	"pkg/storage.largeCommit":                  "large-commit batching",
 	"pkg/storage.namespaceMVCCState":           "MVCC timestamps",
-	"pkg/storage.labelScanTail":                "an ordered label scan cursor",
-	"pkg/storage.nodeIndexReader":              "a scan cursor",
-	"pkg/storage.nodeSelectionRead":            "one node selection read's scratch state",
-	"pkg/storage.selectedNodeRecord":           "one node selection read's scratch state",
-	"pkg/storage.NodePresence":                 "a search's retained memory of nodes seen to exist, with the versions of their last changes",
-	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
-	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",
-	"pkg/storage.projectedNodeDecoder":         "a decoder's scratch state",
-	"pkg/storage.temporalCreationGroups":       "a temporal index build's scratch state",
-	"pkg/storage.v1ToV2IndexStats":             "migration statistics",
-	"pkg/storage.v1ToV2PassStats":              "migration statistics",
-	"pkg/multidb.ConnectionLimits":             "limits configuration",
-	"pkg/multidb.QueryLimits":                  "limits configuration",
-	"pkg/multidb.RateLimits":                   "limits configuration",
-	"pkg/multidb.StorageLimits":                "limits configuration",
-	"pkg/multidb.ConnectionTracker":            "connection counts (not stored state)",
-	"pkg/multidb.rateLimiter":                  "rate-limit tokens",
+	// The one reading of a store that is opened or restored. Its counts and versions
+	// reach the engine only through storeReading.publish.
+	"pkg/storage.storeReading":               "opening read working state",
+	"pkg/storage.relationshipIndexReading":   "opening read working state",
+	"pkg/storage.storedCounts":               "opening read working state",
+	"pkg/storage.storedKeyCounter":           "opening read working state",
+	"pkg/storage.storedKeyPart":              "opening read working state",
+	"pkg/storage.ownedNames":                 "opening read working state",
+	"pkg/storage.indexChunk":                 "opening read working state",
+	"pkg/storage.numberSet":                  "opening read working state",
+	"pkg/storage.labelSets":                  "opening read working state",
+	"pkg/storage.labelSetReader":             "opening read working state",
+	"pkg/storage.labelRecount":               "opening read working state",
+	"pkg/storage.nodeCheck":                  "opening read working state",
+	"pkg/storage.relationshipCheck":          "opening read working state",
+	"pkg/storage.kindFindings":               "what a comparison of version heads has found",
+	"pkg/storage.headComparison":             "what a comparison of version heads has found",
+	"pkg/storage.headRepairs":                "what a comparison of version heads has found",
+	"pkg/storage.storedVersions":             "what a comparison of version heads has found",
+	"pkg/storage.namespaceVersions":          "opening read working state",
+	"pkg/storage.storeReaderPool":            "opening read shares of readers and memory",
+	"pkg/storage.orderedReading":             "opening read shares of readers and memory",
+	"pkg/storage.partOutput":                 "opening read shares of readers and memory",
+	"pkg/storage.labelScanTail":              "an ordered label scan cursor",
+	"pkg/storage.nodeIndexReader":            "a scan cursor",
+	"pkg/storage.nodeSelectionRead":          "one node selection read's scratch state",
+	"pkg/storage.nodeSelectionWorker":        "one goroutine's cursor and buffers of a node selection read",
+	"pkg/storage.helperPool":                 "how many goroutines help the process's selection reads now",
+	"pkg/storage.selectedNodeRecord":         "one node selection read's scratch state",
+	"pkg/storage.reportGathering":            "the entities of one commit while its report is made (local value)",
+	"pkg/storage.NodePresence":               "a search's retained memory of nodes seen to exist, with the versions of their last changes",
+	"pkg/storage.overlayScopeEpoch":          "write-behind read scopes",
+	"pkg/storage.pendingEmbeddingCandidates": "pending-embedding index cache",
+	"pkg/storage.projectedNodeDecoder":       "a decoder's scratch state",
+	"pkg/storage.temporalCreationGroups":     "a temporal index build's scratch state",
+	"pkg/storage.v1ToV2IndexStats":           "migration statistics",
+	"pkg/storage.v1ToV2PassStats":            "migration statistics",
+	"pkg/multidb.ConnectionLimits":           "limits configuration",
+	"pkg/multidb.QueryLimits":                "limits configuration",
+	"pkg/multidb.RateLimits":                 "limits configuration",
+	"pkg/multidb.StorageLimits":              "limits configuration",
+	"pkg/multidb.ConnectionTracker":          "connection counts (not stored state)",
+	"pkg/multidb.rateLimiter":                "rate-limit tokens",
 }
 
 // stateTypes hold stored-entity counts, quota usage or suppression state

@@ -13,9 +13,9 @@ import (
 func TestSizeTrackingEngineForwardsPropertyKeyLookup(t *testing.T) {
 	inner := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { _ = inner.Close() })
-	tracked := &sizeTrackingEngine{Engine: storage.NewNamespacedEngine(inner, "db")}
+	tracked := &sizeTrackingEngine{PassedReads: storage.PassedReads{Engine: storage.NewNamespacedEngine(inner, "db")}}
 	require.False(t, tracked.PropertyKeyKnown("k"))
 	inner.NotePropertyKeysInNamespace("db", map[string]interface{}{"k": int64(1)})
 	require.True(t, tracked.PropertyKeyKnown("k"))
-	require.False(t, (&sizeTrackingEngine{Engine: inner}).PropertyKeyKnown("k"))
+	require.False(t, (&sizeTrackingEngine{PassedReads: storage.PassedReads{Engine: inner}}).PropertyKeyKnown("k"))
 }

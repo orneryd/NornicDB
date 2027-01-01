@@ -7,11 +7,15 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// computedNodeProperty reports whether a read of n.name computes its value: no node
+// stores it, so no scan can ask for it.
+func computedNodeProperty(name string) bool { return name == "has_embedding" }
+
 func getNodePropertyValue(node *storage.Node, propName string) (any, bool) {
 	if node == nil {
 		return nil, false
 	}
-	if propName == "has_embedding" {
+	if computedNodeProperty(propName) {
 		return nodeHasEmbeddingValue(node), true
 	}
 	val, ok := node.Properties[propName]

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -80,7 +80,7 @@ func (b *BadgerEngine) createNodeWithWriteContext(ctx context.Context, node *Nod
 	}
 	var publicationFrame commitFrame
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(dbName, schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpCreateNode, Node: image}}
@@ -92,7 +92,7 @@ func (b *BadgerEngine) createNodeWithWriteContext(ctx context.Context, node *Nod
 		}
 		publicationFrame = frame
 		capturePublicationOperations(notification, operations)
-		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, nil, image)
+		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, nil, image, true)
 	}
 	err = b.withPublishingUpdate(write.ctx, func(txn *badger.Txn) error {
 		version, err := b.allocateMVCCVersion(ctx, txn, namespaceForNodeID(node.ID), time.Now())
@@ -166,7 +166,7 @@ func (b *BadgerEngine) admitCreatedNode(node *Node, tx *BadgerTransaction) (stri
 		}
 		return "", ErrInvalidData
 	}
-	if node.ID == "" {
+	if node.ID == "" || IsReservedNodeID(node.ID) {
 		return "", ErrInvalidID
 	}
 	if tx == nil {
@@ -309,13 +309,7 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		// capture so copying does not extend either read lock or its hot frame.
 		node = hitCopy(node)
 	}
-	// Cache fills and durable reads already bind this immutable record. Inspect
-	// just the owner pair before copying/comparing the complete runtime state.
-	if node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id {
-		state := node.runtimeState()
-		state.embeddingOwner, state.embeddingOwnerID = b, id
-		node.setRuntimeState(state)
-	}
+	b.bindNodeReadOwner(node, id)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -338,6 +332,16 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 		b.cacheFillNode(gen, node, cacheMode, sourceTs)
 	}
 	return node, nil
+}
+
+// bindNodeReadOwner preserves a read image's existing revision while binding
+// an acknowledged body that did not need to read a physical item.
+func (b *BadgerEngine) bindNodeReadOwner(node *Node, id NodeID) {
+	if node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id {
+		state := node.runtimeState()
+		state.embeddingOwner, state.embeddingOwnerID = b, id
+		node.setRuntimeState(state)
+	}
 }
 
 // GetNode retrieves a node by ID.
@@ -393,7 +397,7 @@ func (b *BadgerEngine) GetQueryNode(ctx context.Context, id NodeID) (*Node, erro
 func (b *BadgerEngine) readNodeMetadata(ctx context.Context, id NodeID, v readVisibility, hydration nodeItemHydration) (*Node, error) {
 	copyImage, cache := copyNode, nodeReadCacheQuery
 	if hydration == nodeItemBodyOnly {
-		copyImage, cache = copyNodeWithoutEmbeddings, nodeReadCacheProjection
+		copyImage, cache = func(node *Node) *Node { return copyNodeForStrippedRead(node, nil) }, nodeReadCacheProjection
 	}
 	return b.getNodeByID(ctx, id, v, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
 		return b.readNodeItemInTxn(txn, item, id, hydration, nodeBodyCacheAdmit, false, nil)
@@ -561,7 +565,7 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 	}
 	var publicationFrame commitFrame
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(dbName, schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{{Type: OpUpdateNode, Node: image, OldNode: existingNode, nodeAnchorEligible: true}}
@@ -576,7 +580,7 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 		}
 		publicationFrame = frame
 		capturePublicationOperations(notification, operations)
-		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, existingNode, image)
+		return appendNodePublicationKeys(preparationContext, nil, &constraints, node.ID, existingNode, image, wasInsert)
 	}
 	err := b.withPublishingUpdate(write.ctx, func(txn *badger.Txn) error {
 		version, err := b.allocateMVCCVersion(ctx, txn, namespaceForNodeID(node.ID), time.Now())
@@ -838,7 +842,7 @@ func (b *BadgerEngine) DeleteNode(ctx context.Context, id NodeID) error {
 		return preparationErr
 	}
 	publish := func(images *commitCacheImages) {
-		b.publishCommitOperations(namespaceForNodeID(id), schema, publicationFrame, true, true, images)
+		b.publishCommitOperations(publicationFrame, true, true, images)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		operations := []Operation{result.operation(id)}
@@ -885,7 +889,7 @@ func (b *BadgerEngine) removeNodeRecordKeys(w kvWriter, node *Node) error {
 // lockEngineWriteKeys takes node's constraint key locks for a direct engine
 // write, under an owner of its own (a variable so tests can make it fail).
 var lockEngineWriteKeys = func(ctx context.Context, schema *SchemaManager, node *Node, owner string) (func(), error) {
-	keys, err := schema.appendConstraintValueKeys(ctx, nil, []*Node{node}, nil)
+	keys, err := schema.appendConstraintValueKeys(ctx, nil, []nodeValueImage{{node: node}}, nil)
 	if err != nil {
 		return nil, err
 	}

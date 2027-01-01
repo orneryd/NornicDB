@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -63,8 +64,40 @@ func deferredExpressionValue(ctx context.Context, evaluate func(context.Context)
 	})
 }
 
+// operandContext is the context of one evaluation of an operand: it keeps the
+// operand's errors apart, and is its parent for everything else.
+type operandContext struct {
+	context.Context
+	failure expressionFailure
+}
+
+func (c *operandContext) Value(key any) any {
+	if _, own := key.(expressionOperandFailureKey); own {
+		return &c.failure
+	}
+	return c.Context.Value(key)
+}
+
+// statementPart is ctx without the operands it is evaluated for: what is the same
+// for every row that reaches the same place of a statement. It is also without the
+// values of the row, which a body replaces with its own.
+func statementPart(ctx context.Context) context.Context {
+	for {
+		switch layer := ctx.(type) {
+		case *operandContext:
+			ctx = layer.Context
+		case *readAttemptContext:
+			ctx = layer.Context
+		case *valueBindingsContext:
+			ctx = layer.Context
+		default:
+			return ctx
+		}
+	}
+}
+
 func deferredExpressionResult(ctx context.Context, evaluate func(context.Context) (interface{}, bool, error)) (interface{}, bool, error) {
-	ctx = context.WithValue(ctx, expressionOperandFailureKey{}, &expressionFailure{})
+	ctx = &operandContext{Context: ctx}
 	value, ok, err := evaluate(ctx)
 	if err == nil {
 		err = getExpressionFailure(ctx)
@@ -81,7 +114,7 @@ func withExpressionFailureSlot(ctx context.Context) context.Context {
 		return ctx
 	}
 	if statement, ok := ctx.Value(statementContextKey{}).(*statementContext); ok {
-		statement.failureActive.Store(true)
+		statement.failure.active.Store(true)
 		return ctx
 	}
 	return context.WithValue(ctx, expressionFailureKey{}, &expressionFailure{})
@@ -97,11 +130,29 @@ type expressionFailure struct {
 	readScopeEngine *storage.BadgerEngine
 	readScopes      storage.RevealScopes
 	mapKeyOrders    map[uintptr][]string
+	// noMapKeyOrders is set once the rows go to a consumer that does not read
+	// the orders (dropMapKeyOrders).
+	noMapKeyOrders bool
+	active         atomic.Bool // The running statement has exposed this slot.
+}
+
+// dropMapKeyOrders forgets the statement's map orders and records no more. A
+// transport that takes rows while they are made reads only their values; the
+// orders of all of them would outlive every row.
+func dropMapKeyOrders(ctx context.Context) {
+	if failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure); ok && failure != nil {
+		failure.mu.Lock()
+		failure.mapKeyOrders, failure.noMapKeyOrders = nil, true
+		failure.mu.Unlock()
+	}
 }
 
 func (failure *expressionFailure) recordMapKeyOrder(value map[string]interface{}, keys []string) {
 	failure.mu.Lock()
 	defer failure.mu.Unlock()
+	if failure.noMapKeyOrders {
+		return
+	}
 	if failure.mapKeyOrders == nil {
 		failure.mapKeyOrders = make(map[uintptr][]string)
 	}
@@ -120,6 +171,21 @@ func (failure *expressionFailure) copyMapKeyOrder(source, copied map[string]inte
 	failure.mu.Lock()
 	defer failure.mu.Unlock()
 	transferMapKeyOrder(failure.mapKeyOrders, failure.mapKeyOrders, source, copied)
+}
+
+// mapKeyOrder is the order in which the statement wrote value's keys, nil when
+// value is no map literal of the statement.
+func mapKeyOrder(ctx context.Context, value map[string]interface{}) []string {
+	failure, ok := ctx.Value(expressionFailureKey{}).(*expressionFailure)
+	if !ok {
+		return nil
+	}
+	failure.mu.Lock()
+	defer failure.mu.Unlock()
+	if keys := failure.mapKeyOrders[uintptr(reflect.ValueOf(value).UnsafePointer())]; len(keys) == len(value) {
+		return slices.Clone(keys)
+	}
+	return nil
 }
 
 func snapshotMapKeyOrders(ctx context.Context) map[uintptr][]string {
@@ -149,13 +215,30 @@ func recordExpressionFailure(ctx context.Context, err error) {
 	}
 }
 
+// getExpressionFailure returns the first error, or the condition's failure
+// when the active slot belongs to an attempted read.
 func getExpressionFailure(ctx context.Context) error {
-	if failure := expressionErrorSlot(ctx); failure != nil {
-		failure.mu.Lock()
-		defer failure.mu.Unlock()
-		return failure.err
+	if operand, ok := ctx.Value(expressionOperandFailureKey{}).(*expressionFailure); ok {
+		if attempt, ok := ctx.Value(readAttemptKey{}).(*readAttemptContext); ok && operand == &attempt.failure {
+			err, condition := attempt.failures()
+			if err != nil {
+				return err
+			}
+			return condition
+		}
+		return operand.currentError()
 	}
-	return nil
+	failure, _ := ctx.Value(expressionFailureKey{}).(*expressionFailure)
+	return failure.currentError()
+}
+
+func (failure *expressionFailure) currentError() error {
+	if failure == nil {
+		return nil
+	}
+	failure.mu.Lock()
+	defer failure.mu.Unlock()
+	return failure.err
 }
 
 func expressionErrorSlot(ctx context.Context) *expressionFailure {

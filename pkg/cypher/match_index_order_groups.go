@@ -10,12 +10,13 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 func (e *StorageExecutor) indexedOrderRequiresNonNull(ctx context.Context, variable, property, where string) bool {
 	for _, term := range splitTopLevelAndConjuncts(ctx, unwrapOuterParens(strings.TrimSpace(where))) {
 		required, ok := e.parseSimpleIndexedIsNotNull(ctx, variable, unwrapOuterParens(strings.TrimSpace(term)))
-		if ok && strings.EqualFold(required, property) {
+		if ok && required == property {
 			return true
 		}
 	}
@@ -41,6 +42,23 @@ func (h *indexedOrderHeap) Pop() interface{} {
 	return value
 }
 
+// retain keeps the best limit nodes seen so far.
+func (h *indexedOrderHeap) retain(node *storage.Node, limit int) {
+	if h.Len() < limit {
+		heap.Push(h, node)
+	} else if h.compare(node, h.nodes[0]) < 0 {
+		h.nodes[0] = node
+		heap.Fix(h, 0)
+	}
+}
+
+func (e *StorageExecutor) compareIndexedOrderNodes(a, b *storage.Node, specs []nodeOrderSpec) int {
+	if cmp := e.compareNodeOrderSpecs(a, b, specs); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(string(a.ID), string(b.ID))
+}
+
 // collectIndexedOrderWindow applies filtering and all sort keys before
 // truncation. A primary-key group may be much larger than the requested page;
 // only the best limit nodes are retained while every boundary tie is examined.
@@ -53,16 +71,13 @@ func (h *indexedOrderHeap) Pop() interface{} {
 // instead of every entry after its bound (N152-656, N152-919), without copying
 // or reading an entry twice. Every window capture releases its locks before
 // callbacks, and no group is split across windows.
-func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds, distinctPrimary bool) ([]*storage.Node, bool, error) {
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
+func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds, distinctPrimary, single bool) ([]*storage.Node, bool, error) {
+	indexes, ok := propertyIndexesOf(e.storage, single)
+	if !ok {
 		return nil, false, nil
 	}
 	compareWithinGroup := func(a, b *storage.Node) int {
-		if cmp := e.compareNodeOrderSpecs(a, b, specs); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(string(a.ID), string(b.ID))
+		return e.compareIndexedOrderNodes(a, b, specs)
 	}
 	// The window keeps only a page of the ordered index. Internal system
 	// nodes (labels starting with "_") are not MATCH rows, so they are
@@ -71,18 +86,21 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	// query does show would be the wrong ones.
 	hideSystemNodes := shouldHideSystemNodes(e.getStorage(ctx))
 	var filter func(*storage.Node) bool
+	asked, stopped := askCondition(ctx, where), false
 	if strings.TrimSpace(where) != "" {
-		filter = e.compileNodeWhereFilter(ctx, pattern.variable, where)
+		holds := e.compileNodeWhereFilter(asked.ctx, pattern.variable, where)
+		filter = func(node *storage.Node) bool { return asked.answered(holds(node)) }
 	}
-	nodes := make([]*storage.Node, 0, limit)
+	nodes := make([]*storage.Node, 0, util.LimitCap(limit))
 	var accepted map[storage.NodeID]struct{}
 	var after storage.PropertyIndexGroupContinuation
 	visited := false
 	var distinctValues cypherValueIndex
-	fullSnapshotRetry := false
+	fullSnapshotRetry, account := false, openReadAccount(ctx)
+	compared, examined := strings.TrimSpace(where) == "" && len(pattern.properties) == 0, 0
 	for window := limit; ; {
 		var visitErr error
-		found, next, err := schema.VisitPropertyIndexGroupsWindow(ctx, label, specs[0].propName, specs[0].descending, bounds, window, after, func(ids []storage.NodeID) bool {
+		found, next, err := indexes.VisitGroupsWindow(ctx, label, specs[0].propName, specs[0].descending, bounds, window, after, func(ids []storage.NodeID) bool {
 			visited = true
 			remaining := limit - len(nodes)
 			var groupTop *indexedOrderHeap
@@ -118,6 +136,9 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 					continue
 				}
 				if filter != nil && !filter(node) {
+					if stopped = asked.stops(); stopped {
+						return false
+					}
 					continue
 				}
 				if accepted != nil {
@@ -136,12 +157,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 					}
 					continue
 				}
-				if groupTop.Len() < remaining {
-					heap.Push(groupTop, node)
-				} else if compareWithinGroup(node, groupTop.nodes[0]) < 0 {
-					groupTop.nodes[0] = node
-					heap.Fix(groupTop, 0)
-				}
+				groupTop.retain(node, remaining)
 			}
 			if !distinctPrimary {
 				if err := ctxsort.Sort(ctx, groupTop.nodes, compareWithinGroup, false); err != nil {
@@ -161,6 +177,9 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			}
 			return true
 		})
+		if stopped {
+			return nil, false, nil
+		}
 		if errors.Is(err, storage.ErrPropertyIndexValueOrderUnavailable) {
 			return nil, false, nil
 		}
@@ -169,6 +188,7 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			// and capture one complete index view; only concurrent mutation pays
 			// for that larger snapshot.
 			fullSnapshotRetry = true
+			account.giveBack()
 			nodes = nodes[:0]
 			distinctValues = cypherValueIndex{}
 			accepted = nil
@@ -203,6 +223,13 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			}
 		}
 		after = next
+		// Most pages are full by now. For one that is not, another index may read less.
+		if examined = min(examined, math.MaxInt-window) + window; !compared && examined > orderedReadCompared {
+			compared = true
+			if pays, err := e.orderedReadPays(ctx, pattern, where, limit); err != nil || !pays {
+				return nil, false, err
+			}
+		}
 		if window > math.MaxInt/2 {
 			window = math.MaxInt
 		} else {

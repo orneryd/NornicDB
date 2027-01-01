@@ -203,7 +203,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 
 	t.Run("empty clause", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, "", &seeks))
+		require.NoError(t, exec.equalitySeeksOfText(ctx, pattern, "", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
 		require.False(t, used)
@@ -213,7 +213,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 	t.Run("simple equality still seeds", func(t *testing.T) {
 		pctx := withEqualityParams(ctx, map[string]interface{}{"repo_id": "repo-0000"})
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			pctx, pattern, "n.repo_id = $repo_id", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, pctx, &seeks)
 		require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 	t.Run("AND-conjunct param equality seeds", func(t *testing.T) {
 		pctx := withEqualityParams(ctx, map[string]interface{}{"repo_id": "repo-0001", "generation_id": "gen-2"})
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			pctx, pattern,
 			"n.repo_id = $repo_id AND n.evidence_source = 'projector/canonical' AND n.generation_id <> $generation_id",
 			&seeks))
@@ -236,7 +236,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 
 	t.Run("AND-conjunct literal equality seeds", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			ctx, pattern,
 			"n.evidence_source = 'projector/canonical' AND n.generation_id <> 'gen-2' AND n.repo_id = 'repo-0000'",
 			&seeks))
@@ -249,7 +249,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 	t.Run("non-indexed equality conjunct is skipped", func(t *testing.T) {
 		pctx := withEqualityParams(ctx, map[string]interface{}{"repo_id": "repo-0000"})
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			pctx, pattern,
 			"n.uid = 'fn-0000-0000' AND n.repo_id = $repo_id", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, pctx, &seeks)
@@ -260,7 +260,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 
 	t.Run("empty conjunct term is skipped", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			ctx, pattern, "() AND n.repo_id = 'repo-0000'", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 	t.Run("no indexed conjunct falls back", func(t *testing.T) {
 		pctx := withEqualityParams(ctx, map[string]interface{}{"generation_id": "gen-2"})
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			pctx, pattern, "n.generation_id <> $generation_id AND n.uid <> 'x'", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, pctx, &seeks)
 		require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestAddPropertyIndexEqualityCompoundSeeks(t *testing.T) {
 	t.Run("no match still reports used", func(t *testing.T) {
 		pctx := withEqualityParams(ctx, map[string]interface{}{"repo_id": "repo-no-such"})
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexEqualityCompoundSeeks(
+		require.NoError(t, exec.equalitySeeksOfText(
 			pctx, pattern, "n.repo_id = $repo_id AND n.generation_id <> 'gen-2'", &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, pctx, &seeks)
 		require.NoError(t, err)

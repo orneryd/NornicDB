@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -407,7 +408,7 @@ func TestGh713AggregatePrefixScanning(t *testing.T) {
 		})
 	}
 	for _, name := range traversalAggFnNames {
-		for _, prefix := range []string{name.lower, name.upper} {
+		for _, prefix := range []string{name, strings.ToUpper(name)} {
 			expression := prefix + "(n)"
 			spans := findAggregateSpans(expression)
 			require.Equal(t, []aggregateSpan{{start: 0, end: len(expression)}}, spans)
@@ -849,4 +850,21 @@ func TestCartesianOffsetArithmeticExact(t *testing.T) {
 	// Floats still compare through float64.
 	require.True(t, cartesianOffsetValuesEqual(2.5, 1.5, 1))
 	require.False(t, cartesianOffsetValuesEqual("x", int64(1), 1))
+}
+
+// SHOW FUNCTIONS flags as aggregating exactly the functions that aggregate:
+// traversalAggFnNames and their GQL aliases.
+func TestAggregatingFunctionsAreOneSet(t *testing.T) {
+	flagged := map[string]bool{}
+	for _, function := range cypherFunctionCatalog {
+		name := function.name
+		if called, isAlias := cypherFunctionAliases[name]; isAlias {
+			name = called
+		}
+		require.Equal(t, aggregateCallName(name), function.aggregating, function.name)
+		if function.aggregating {
+			flagged[strings.ToLower(name)] = true
+		}
+	}
+	require.Len(t, flagged, len(traversalAggFnNames))
 }
