@@ -223,9 +223,18 @@ docker compose -f docker-compose.ha.yml logs -f
 | Mode        | Description                                                  | Latency | Data Safety       |
 | ----------- | ------------------------------------------------------------ | ------- | ----------------- |
 | `async`     | Acknowledge immediately, without waiting for the write's own replication WAL record to publish | Lowest  | Risk of data loss |
-| `quorum`    | Wait until the primary's own record is published, then until the standby acknowledges that exact record | Highest | Strongest         |
+| `quorum`    | Wait until the primary's own record is published and the standby confirms that prefix is synced | Highest | Strongest         |
 
-`NORNICDB_CLUSTER_HA_SYNC_MODE` controls this behavior. Default is `async`.
+The primary's `NORNICDB_CLUSTER_HA_SYNC_MODE` selects the policy. The default
+`async` returns after local acceptance. A lagging standby can miss recent
+acknowledged writes if the primary is lost.
+
+A `quorum` request makes the standby flush its replication journal, drain any
+graph write-behind work, and sync native storage before replying. Enable quorum
+after upgrading both peers to a version that supports durable acknowledgements.
+A missing standby, a standby sync failure, or an older peer can leave a write
+unconfirmed even after it committed locally. Check the transaction outcome
+before retrying a write that is unsafe to repeat.
 
 `quorum` spends one deadline on both steps: record publication and the standby
 acknowledgement share the write timeout, and publication delay reduces the time
@@ -690,7 +699,7 @@ The cluster transport listens on its own port (default `7000`) — separate from
 | -------------------------------------- | ------- | --------------------------------------- |
 | `NORNICDB_CLUSTER_HA_ROLE`             | -       | `primary` or `standby` (required)       |
 | `NORNICDB_CLUSTER_HA_PEER_ADDR`        | -       | Address of peer node (required)         |
-| `NORNICDB_CLUSTER_HA_SYNC_MODE`        | `async` | Write ack mode: `async`, `quorum`       |
+| `NORNICDB_CLUSTER_HA_SYNC_MODE`        | `async` | Write acknowledgement mode. `async` is primary-only. `quorum` waits for durable standby confirmation.       |
 | `NORNICDB_CLUSTER_HA_HEARTBEAT_MS`     | `1000`  | Heartbeat interval in ms                |
 | `NORNICDB_CLUSTER_HA_FAILOVER_TIMEOUT` | `30s`   | Time before failover                    |
 | `NORNICDB_CLUSTER_HA_AUTO_FAILOVER`    | `true`  | Request failover after loss of contact; native promotion refuses without verification |
@@ -887,7 +896,7 @@ Formula: heartbeat_timeout < election_timeout / 2
 | Mode        | Acknowledgment                                                 | Data Safety       | Latency |
 | ----------- | -------------------------------------------------------------- | ----------------- | ------- |
 | `async`     | Primary only                                                   | Risk of data loss | Lowest  |
-| `quorum`    | Primary record published and standby applied that same record   | Strongest         | Highest |
+| `quorum`    | Primary record published and standby synced that same record   | Strongest         | Highest |
 
 Default is `async` for lowest write latency; opt into `quorum` only when you need replication-acknowledged writes.
 

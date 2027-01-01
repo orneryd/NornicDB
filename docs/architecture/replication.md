@@ -299,7 +299,7 @@ Client                  Primary                 Standby
 | Mode | Acknowledgment | Data Safety | Latency |
 |------|----------------|-------------|---------|
 | `async` | Primary only | Risk of data loss | Lowest |
-| `quorum` | Standby applied | Strongest | Highest |
+| `quorum` | Standby journal and native storage synced | Strongest | Highest |
 
 ### Failover Process
 

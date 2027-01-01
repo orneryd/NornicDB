@@ -149,6 +149,9 @@ type ConnectionHandler func(conn PeerConnection)
 type WALBatchResponse struct {
 	AckedPosition    uint64
 	ReceivedPosition uint64
+	// Durable confirms that the acknowledged prefix reached the standby's
+	// storage sync boundary. Omission is an ordinary, non-durable response.
+	Durable bool `json:"durable,omitempty"`
 }
 
 // HeartbeatRequest is a heartbeat message.
@@ -441,13 +444,31 @@ func (r *HAStandbyReplicator) streamPendingWAL(ctx context.Context) {
 		return
 	}
 
+	requireDurable := r.config.HAStandby.SyncMode == SyncQuorum
+	if requireDurable {
+		// The journal window owns shared, immutable entry pointers.
+		marked := make([]WALEntry, len(entries))
+		entries = append([]*WALEntry(nil), entries...)
+		for i, entry := range entries {
+			marked[i] = *entry
+			marked[i].RequireDurable = true
+			entries[i] = &marked[i]
+		}
+	}
 	resp, err := conn.SendWALBatch(ctx, entries)
 	if err != nil {
 		r.config.logPrintf(ctx, slog.LevelError, "[HA Primary] Failed to send WAL batch: %v", err)
 		return
 	}
-
-	r.walStreamer.AcknowledgeBatch(entries, resp.AckedPosition)
+	if resp == nil || (requireDurable && !resp.Durable) {
+		return
+	}
+	for _, entry := range entries {
+		if resp.AckedPosition == entry.Position {
+			r.walStreamer.AcknowledgeBatch(entries, resp.AckedPosition)
+			return
+		}
+	}
 }
 
 // primaryHeartbeatLoop sends heartbeats to standby.
@@ -775,11 +796,14 @@ func (r *HAStandbyReplicator) applyCommand(ctx context.Context, cmd *Command) er
 	// Quorum is the only write-ack mode that needs this command's own
 	// publication receipt. Every other mode keeps the nonwaiting asynchronous
 	// native result and acquires no publication wait or timer.
-	if r.config.HAStandby.SyncMode != SyncQuorum || r.walStreamer == nil {
+	if r.config.HAStandby.SyncMode != SyncQuorum {
 		_, err := r.storage.ApplyCommand(r.work.Context(), cmd, WALQueued)
 		return err
 	}
 
+	if r.walStreamer == nil {
+		return ErrNotReady
+	}
 	publication, err := r.storage.ApplyCommand(ctx, cmd, WALPublished)
 	applyDur := time.Since(start)
 	if err != nil {
@@ -1003,7 +1027,8 @@ func (r *HAStandbyReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchResp
 	r.primaryHealthy.Store(true)
 	r.mu.Unlock()
 
-	lastApplied, err := r.walApplier.ApplyBatch(r.work.Context(), entries)
+	requireDurable := len(entries) > 0 && entries[0] != nil && entries[0].RequireDurable
+	lastApplied, err := r.walApplier.applyBatch(r.work.Context(), entries, requireDurable)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,6 +1036,7 @@ func (r *HAStandbyReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchResp
 	return &WALBatchResponse{
 		AckedPosition:    lastApplied,
 		ReceivedPosition: lastApplied,
+		Durable:          requireDurable,
 	}, nil
 }
 
@@ -1155,6 +1181,7 @@ func (w *WALStreamer) LastAcked() uint64 {
 type WALApplier struct {
 	storage      Storage
 	lastApplied  uint64
+	lastDurable  uint64
 	pendingBatch []*WALEntry
 	mu           sync.Mutex
 }
@@ -1166,26 +1193,52 @@ func NewWALApplier(storage Storage) *WALApplier {
 
 // ApplyBatch applies a batch of WAL entries; ctx is the caller's work context.
 func (a *WALApplier) ApplyBatch(ctx context.Context, entries []*WALEntry) (uint64, error) {
+	return a.applyBatch(ctx, entries, false)
+}
+
+type standbyBatchSyncer interface {
+	syncStandbyBatch(context.Context) error
+}
+
+func (a *WALApplier) applyBatch(ctx context.Context, entries []*WALEntry, durable bool) (uint64, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	var lastApplied uint64
+	var position uint64
+	for _, entry := range entries {
+		if entry == nil || entry.Command == nil || entry.Position <= position || entry.RequireDurable != durable {
+			return 0, fmt.Errorf("replication: invalid or unordered HA WAL batch")
+		}
+		position = entry.Position
+	}
+	syncer, canSync := a.storage.(standbyBatchSyncer)
+	if durable && !canSync {
+		return 0, fmt.Errorf("replication: standby does not support durable acknowledgements")
+	}
+	var applied uint64
 	for _, entry := range entries {
 		if entry.Position <= a.lastApplied {
-			continue // Already applied
+			continue
 		}
-
-		// The applier owns no request-scoped lifetime: it keeps its existing
-		// unbounded completion policy and never waits for publication.
+		// Accepted apply completes even if the transport caller goes away.
 		if _, err := a.storage.ApplyCommand(context.Background(), entry.Command, WALQueued); err != nil {
-			return lastApplied, err
+			return applied, err
 		}
-
 		a.lastApplied = entry.Position
-		lastApplied = entry.Position
+		applied = entry.Position
 	}
-
-	return lastApplied, nil
+	if !durable {
+		return applied, nil
+	}
+	if position > a.lastDurable {
+		if err := syncer.syncStandbyBatch(ctx); err != nil {
+			// Keep the applied cursor so a resend can retry the sync without
+			// applying an already-applied command again.
+			return 0, err
+		}
+		a.lastDurable = a.lastApplied
+	}
+	return position, nil
 }
 
 // Flush ensures all pending entries are applied; ctx is the caller's work

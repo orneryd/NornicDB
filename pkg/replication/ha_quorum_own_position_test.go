@@ -217,3 +217,19 @@ func TestHAAsyncApplyAcquiresNoPublicationWait(t *testing.T) {
 	require.Len(t, records, 1)
 	require.Equal(t, uint64(1), records[0].Position)
 }
+
+func TestHAQuorumRejectsAppliedOnlyPeerAcknowledgement(t *testing.T) {
+	fixture := setupTestAdapter(t)
+	primary := startOwnPositionPrimary(t, fixture.adapter, SyncQuorum)
+	primary.mu.RLock()
+	peer := primary.standbyConn.(*MockPeerConn)
+	primary.mu.RUnlock()
+	peer.mu.Lock()
+	peer.legacyWALAck = true
+	peer.mu.Unlock()
+
+	err := primary.Apply(t.Context(), deletePrefixCommand(t, "test:"), 150*time.Millisecond)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Zero(t, primary.walStreamer.LastAcked())
+	require.Positive(t, peer.GetWALBatchCalls())
+}

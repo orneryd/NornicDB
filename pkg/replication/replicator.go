@@ -301,6 +301,9 @@ type WALEntry struct {
 
 	// Command is the replicated command.
 	Command *Command
+
+	// RequireDurable is set on the HA wire copy for quorum acknowledgements.
+	RequireDurable bool `json:"require_durable,omitempty"`
 }
 
 // SnapshotWriter is used to write snapshot data.

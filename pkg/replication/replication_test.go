@@ -199,6 +199,7 @@ type MockPeerConn struct {
 	fenceErr        error
 	promoteErr      error
 	lastWALBatch    []*WALEntry
+	legacyWALAck    bool
 	lastHeartbeat   *HeartbeatRequest
 	simulatedLag    int64
 	simulatedWALPos uint64
@@ -220,6 +221,7 @@ func (c *MockPeerConn) SendWALBatch(ctx context.Context, entries []*WALEntry) (*
 	c.walBatchCalls++
 	c.lastWALBatch = entries
 	err := c.walBatchErr
+	legacy := c.legacyWALAck
 	c.mu.Unlock()
 
 	// Simulate network latency (cross-region can be 2000ms+)
@@ -243,6 +245,7 @@ func (c *MockPeerConn) SendWALBatch(ctx context.Context, entries []*WALEntry) (*
 	return &WALBatchResponse{
 		AckedPosition:    lastPos,
 		ReceivedPosition: lastPos,
+		Durable:          !legacy && len(entries) > 0 && entries[0].RequireDurable,
 	}, nil
 }
 

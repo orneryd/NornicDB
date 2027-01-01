@@ -2,6 +2,9 @@ package replication
 
 import (
 	"context"
+	"errors"
+	"github.com/orneryd/nornicdb/internal/testfixture"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,7 +17,17 @@ import (
 // TCP/MessagePack cluster transport with the existing startup fixtures, instead
 // of a protocol-shaped mock peer.
 func TestHAWireStandbyAcknowledgesOwnPublishedRecord(t *testing.T) {
-	standbyFixture := setupTestAdapter(t)
+	native, err := testfixture.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	standbyFixture := setupTestAdapter(t, adapterFixtureOptions{backing: storage.NewNamespacedEngine(native, "test")})
+	syncReached, allowSync := make(chan struct{}), make(chan struct{})
+	var syncOnce, allowOnce sync.Once
+	unblock := func() { allowOnce.Do(func() { close(allowSync) }) }
+	standbyStore := &testDurableStandby{Storage: standbyFixture.adapter, sync: func(ctx context.Context) error {
+		syncOnce.Do(func() { close(syncReached) })
+		<-allowSync
+		return standbyFixture.adapter.syncStandbyBatch(ctx)
+	}}
 	primaryFixture := setupTestAdapter(t)
 
 	standbyCfg := DefaultConfig()
@@ -25,7 +38,7 @@ func TestHAWireStandbyAcknowledgesOwnPublishedRecord(t *testing.T) {
 	standbyCfg.HAStandby.PeerAddr = "127.0.0.1:0"
 	standbyCfg.HAStandby.AutoFailover = false
 	standbyCfg.HAStandby.HeartbeatInterval = 5 * time.Millisecond
-	standby, err := NewHAStandbyReplicator(standbyCfg, standbyFixture.adapter)
+	standby, err := NewHAStandbyReplicator(standbyCfg, standbyStore)
 	require.NoError(t, err)
 	standbyTransport := NewClusterTransport(&ClusterTransportConfig{NodeID: standbyCfg.NodeID, BindAddr: standbyCfg.BindAddr})
 	RegisterClusterHandlers(standbyTransport, standby)
@@ -70,9 +83,28 @@ func TestHAWireStandbyAcknowledgesOwnPublishedRecord(t *testing.T) {
 		return primary.standbyConn != nil && primary.standbyConn.IsConnected()
 	}, 5*time.Second, time.Millisecond, "the primary must connect to the wire standby")
 
-	engine := NewReplicatedEngine(primaryFixture.adapter.engine, primary, time.Second)
-	_, err = engine.CreateNode(t.Context(), &storage.Node{ID: "test:wire-own-record", Labels: []string{"Wire"}})
-	require.NoError(t, err, "quorum succeeds only after the wire standby acknowledges the leader's own record")
+	engine := NewReplicatedEngine(primaryFixture.adapter.engine, primary, 5*time.Second)
+	result := make(chan error, 1)
+	go func() {
+		_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "test:wire-own-record", Labels: []string{"Wire"}})
+		result <- err
+	}()
+	t.Cleanup(unblock)
+	select {
+	case <-syncReached:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	case <-time.After(5 * time.Second):
+		t.Fatal("standby did not reach the durability barrier")
+	}
+	require.Zero(t, primary.walStreamer.LastAcked(), "an applied-only write cannot advance the durable frontier")
+	select {
+	case err := <-result:
+		t.Fatalf("quorum returned ahead of the standby sync: %v", err)
+	default:
+	}
+	unblock()
+	require.NoError(t, <-result, "quorum succeeds after the wire standby syncs and acknowledges the leader's record")
 
 	position, err := primaryFixture.adapter.GetWALPosition()
 	require.NoError(t, err)
@@ -101,4 +133,51 @@ func TestHAWireStandbyAcknowledgesOwnPublishedRecord(t *testing.T) {
 	require.True(t, local.UpdatedAt.Equal(remote.UpdatedAt))
 	require.Empty(t, local.EmbedMeta)
 	require.Empty(t, remote.EmbedMeta)
+}
+
+type testDurableStandby struct {
+	Storage
+	sync func(context.Context) error
+}
+
+func (s *testDurableStandby) syncStandbyBatch(ctx context.Context) error {
+	return s.sync(ctx)
+}
+
+func TestHAStandbyDurabilityRetryDoesNotReapply(t *testing.T) {
+	mock := NewMockStorage()
+	flushErr := errors.New("standby sync failed")
+	syncs := 0
+	store := &testDurableStandby{Storage: mock, sync: func(context.Context) error {
+		syncs++
+		return flushErr
+	}}
+	cfg := DefaultConfig()
+	cfg.Mode, cfg.NodeID = ModeHAStandby, "standby"
+	cfg.HAStandby.Role, cfg.HAStandby.PeerAddr = "standby", "127.0.0.1:1"
+	replicator, err := NewHAStandbyReplicator(cfg, store)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, replicator.Shutdown()) })
+
+	batch := []*WALEntry{{Position: 1, Command: &Command{Type: CmdCreateNode}}}
+	resp, err := replicator.HandleWALBatch(batch)
+	require.NoError(t, err)
+	require.False(t, resp.Durable)
+	require.Zero(t, syncs)
+
+	batch[0].RequireDurable = true
+	resp, err = replicator.HandleWALBatch(batch)
+	require.ErrorIs(t, err, flushErr)
+	require.Nil(t, resp)
+	require.Equal(t, 1, mock.GetApplyCount())
+
+	flushErr = nil
+	resp, err = replicator.HandleWALBatch(batch)
+	require.NoError(t, err)
+	require.True(t, resp.Durable)
+	require.EqualValues(t, 1, resp.AckedPosition)
+	require.Equal(t, 1, mock.GetApplyCount())
+	_, err = replicator.HandleWALBatch(batch)
+	require.NoError(t, err)
+	require.Equal(t, 2, syncs, "a second durable retry already has a synced prefix")
 }

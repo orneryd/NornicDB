@@ -444,6 +444,25 @@ func (a *StorageAdapter) syncWAL() error {
 	return nil
 }
 
+// syncStandbyBatch settles the journal and materializes acknowledged graph
+// writes before syncing native storage. Startup reads the native database.
+func (a *StorageAdapter) syncStandbyBatch(ctx context.Context) error {
+	native, ok := storage.UnwrapEngine(a.engine).(*storage.BadgerEngine)
+	if !ok || native.IsInMemory() {
+		return fmt.Errorf("replication: durable standby acknowledgements require persistent native storage")
+	}
+	if err := a.FlushWAL(); err != nil {
+		return fmt.Errorf("replication: sync standby journal: %w", err)
+	}
+	if err := native.FlushWriteBehind(ctx); err != nil {
+		return fmt.Errorf("replication: drain standby write-behind: %w", err)
+	}
+	if err := native.Sync(); err != nil {
+		return fmt.Errorf("replication: sync standby native storage: %w", err)
+	}
+	return nil
+}
+
 // Close releases replication resources (WAL file handles/background goroutines).
 func (a *StorageAdapter) Close() error {
 	if a.journalWriter != nil {

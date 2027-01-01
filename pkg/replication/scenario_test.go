@@ -2357,7 +2357,7 @@ func (m *MockPeerConnection) SendWALBatch(ctx context.Context, entries []*WALEnt
 	if m.walBatchHandler != nil {
 		return m.walBatchHandler(entries)
 	}
-	return &WALBatchResponse{AckedPosition: entries[len(entries)-1].Position}, nil
+	return &WALBatchResponse{AckedPosition: entries[len(entries)-1].Position, Durable: entries[0].RequireDurable}, nil
 }
 
 func (m *MockPeerConnection) SendHeartbeat(ctx context.Context, req *HeartbeatRequest) (*HeartbeatResponse, error) {
