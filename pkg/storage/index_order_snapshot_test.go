@@ -25,9 +25,9 @@ func BenchmarkOrderedIndexSnapshot(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
-			w := &WriteBehindBuffer{active: newCommitBuffer()}
+			w := newOverlayTestBuffer(newCommitBuffer())
 			for i := range pending {
-				w.active.addNode(&Node{ID: NodeID(fmt.Sprintf("nornic:p%d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
+				w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprintf("nornic:p%d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
 			}
 			sm.attachPendingWrites(w, "nornic")
 			ctx := b.Context()
@@ -84,7 +84,7 @@ func TestOrderedIndexSnapshotMergesPendingMutations(t *testing.T) {
 		nodes[n.ID] = n
 		require.NoError(t, sm.PropertyIndexInsert("Item", "rank", n.ID, rank))
 	}
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(w, "test")
 	changed := func(id NodeID, labels []string, rank interface{}) Operation {
 		return Operation{Type: OpUpdateNode, OldNode: nodes[id], Node: &Node{ID: id, Labels: labels, Properties: map[string]interface{}{"rank": rank}}}
@@ -131,7 +131,7 @@ func TestOrderedIndexSnapshotConservativeMixedBounds(t *testing.T) {
 	require.NoError(t, sm.AddPropertyIndex("ordered", "Item", []string{"rank"}))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:one", int64(1)))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:three", int64(3)))
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(w, "test")
 	w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: &Node{ID: "test:string", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": "text"}}}}})
 	bounds := PropertyIndexBounds{HasLower: true, Lower: int64(2), LowerInclusive: true}
@@ -151,7 +151,7 @@ func TestOrderedIndexSnapshotCallbacksReleaseEveryLease(t *testing.T) {
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddPropertyIndex("ordered", "Item", []string{"rank"}))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:one", int64(1)))
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(w, "test")
 	w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: &Node{ID: "test:two", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(2)}}}}})
 	idx, exists, err := sm.GetPropertyIndex(t.Context(), "Item", "rank")
@@ -183,9 +183,9 @@ func TestOrderedIndexSnapshotCallbacksReleaseEveryLease(t *testing.T) {
 func TestOrderedIndexSnapshotCancellationAndRetry(t *testing.T) {
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddPropertyIndex("ordered", "Item", []string{"rank"}))
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	for i := range 2048 {
-		w.active.addNode(&Node{ID: NodeID(fmt.Sprintf("test:n%04d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
+		w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprintf("test:n%04d", i)), Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(i % 64)}})
 	}
 	sm.attachPendingWrites(w, "test")
 	for _, at := range []int64{1, 64, 1024} {
@@ -209,14 +209,14 @@ func TestOrderedIndexSnapshotEmptyViewKeepsSourceLease(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			sm := NewSchemaManager()
 			require.NoError(t, sm.AddPropertyIndex("ordered", "Item", []string{"rank"}))
-			w := &WriteBehindBuffer{active: newCommitBuffer()}
+			w := newOverlayTestBuffer(newCommitBuffer())
 			sm.attachPendingWrites(w, "test")
 			node := &Node{ID: "test:n", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(1)}}
 			switch kind {
 			case "delete-only":
 				w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpDeleteNode, NodeID: node.ID, OldNode: node}}})
 			case "raw-order":
-				w.active.addNode(node)
+				w.queue.ActiveLocked().addNode(node)
 			case "draining":
 				w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: node}}})
 				if _, rotateErr := w.rotate(t.Context()); rotateErr != nil {
@@ -259,7 +259,7 @@ func TestOrderedIndexSnapshotCanceledPendingWaiter(t *testing.T) {
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddPropertyIndex("ordered", "Item", []string{"rank"}))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:n", int64(1)))
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(w, "test")
 	base, cancel := context.WithCancel(t.Context())
 	ctx := &indexWaitContext{Context: base, entered: make(chan struct{})}

@@ -624,7 +624,7 @@ func TestHistoricalReadBufferedProjectionAtCommitSequence(t *testing.T) {
 	version := func() MVCCVersion {
 		engine.writeBehind.mu.RLock()
 		defer engine.writeBehind.mu.RUnlock()
-		commits := engine.writeBehind.active.commits
+		commits := engine.writeBehind.queue.ActiveLocked().commits
 		require.Len(t, commits, 2)
 		return commits[1].version
 	}()

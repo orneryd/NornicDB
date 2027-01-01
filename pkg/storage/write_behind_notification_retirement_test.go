@@ -113,7 +113,7 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
 		t.Fatal(rotateErr)
 	}
 	b.writeBehind.mu.RLock()
-	buf := b.writeBehind.draining[0]
+	buf := b.writeBehind.queue.DrainingLocked()[0]
 	b.writeBehind.mu.RUnlock()
 	commits := buf.Commits()
 	// Badger rejects an empty physical key before publication. The failed
@@ -123,7 +123,7 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
 	require.ErrorIs(t, err, badger.ErrEmptyKey)
 	require.False(t, buf.IsApplied())
 	b.writeBehind.mu.RLock()
-	retained := len(b.writeBehind.draining) == 1 && b.writeBehind.draining[0] == buf
+	retained := len(b.writeBehind.queue.DrainingLocked()) == 1 && b.writeBehind.queue.DrainingLocked()[0] == buf
 	b.writeBehind.mu.RUnlock()
 	require.True(t, retained)
 	b.drainCommitNotifications()
@@ -133,7 +133,7 @@ func TestReplayFailedApplyKeepsGenerationForRetry(t *testing.T) {
 	require.NoError(t, b.writeBehind.LastErr())
 	require.True(t, buf.IsApplied())
 	b.writeBehind.mu.RLock()
-	remaining := len(b.writeBehind.draining)
+	remaining := len(b.writeBehind.queue.DrainingLocked())
 	b.writeBehind.mu.RUnlock()
 	require.Zero(t, remaining)
 	require.Equal(t, 1, notified)
@@ -171,7 +171,7 @@ func TestReplayListenersCannotMutateBufferedImages(t *testing.T) {
 	require.NoError(t, err)
 
 	b.writeBehind.mu.RLock()
-	generation := b.writeBehind.draining[0]
+	generation := b.writeBehind.queue.DrainingLocked()[0]
 	b.writeBehind.mu.RUnlock()
 	b.writeBehind.drainOne(true, nil)
 	require.NoError(t, b.writeBehind.LastErr())

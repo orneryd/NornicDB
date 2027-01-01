@@ -72,7 +72,7 @@ func runAtHeldWALAppend(t *testing.T, wal *WAL, run func() error, blocked func()
 func walClientEntries(t *testing.T, wal *WAL) []WALEntry {
 	t.Helper()
 	require.NoError(t, wal.Sync())
-	entries, err := ReadWALEntries(t.Context(), wal.file.Name(), nil)
+	entries, err := ReadWALEntries(t.Context(), wal.physical.Handle().Name(), nil)
 	require.NoError(t, err)
 	return entries
 }

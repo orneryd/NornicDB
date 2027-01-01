@@ -139,7 +139,7 @@ func TestReadEpochTellsWhetherTheBufferHoldsACommit(t *testing.T) {
 			default:
 			}
 			w.mu.RLock()
-			epoch, holds := w.readEpoch.Load(), w.opCount != 0 || len(w.draining) != 0
+			epoch, holds := w.readEpoch.Load(), w.queue.ActiveOpsLocked() != 0 || len(w.queue.DrainingLocked()) != 0
 			w.mu.RUnlock()
 			if holds != (epoch&1 == 1) || epoch < last {
 				t.Errorf("epoch %d after %d, the buffer holds a commit: %v", epoch, last, holds)

@@ -29,11 +29,9 @@ func TestStorageAdapterClosePersistsAlreadyAcceptedQueue(t *testing.T) {
 	// The real writer has removed a batch and is held at the existing physical
 	// WAL mutex; additional accepted requests remain in its real buffered queue.
 	require.Eventually(t, func() bool {
-		a.walBatchMu.Lock()
-		defer a.walBatchMu.Unlock()
-		return len(a.walBatch) == 0 && len(a.walQueue) > 0
+		return a.journalWriter.Pending() == 0 && a.journalWriter.Queued() > 0
 	}, 5*time.Second, time.Millisecond)
-	pendingAtStop := len(a.walQueue)
+	pendingAtStop := a.journalWriter.Queued()
 	closed := make(chan error, 1)
 	go func() { closed <- a.Close() }()
 	require.Eventually(t, a.work.Closing, 5*time.Second, time.Millisecond)
@@ -60,5 +58,5 @@ func TestStorageAdapterClosePersistsAlreadyAcceptedQueue(t *testing.T) {
 	t.Logf("native=%d pending_at_stop=%d reopened=%d position=%d wal_bytes=%d", nativeCount, pendingAtStop, len(entries), position, len(raw))
 	require.Len(t, entries, accepted, "graceful Close must retain accepted commands for real WAL restart/streaming")
 	require.Equal(t, uint64(accepted), position)
-	require.Empty(t, a.walQueue, "graceful Close must consume already-accepted replication records")
+	require.Zero(t, a.journalWriter.Queued(), "graceful Close must consume already-accepted replication records")
 }

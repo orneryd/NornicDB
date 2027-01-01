@@ -227,10 +227,10 @@ func (w *WriteBehindBuffer) entityStateLocked(kind bufferedEntityKind, id string
 	if w == nil {
 		return bufferedEntityState{}
 	}
-	state := w.active.entityState(kind, id)
+	state := w.queue.ActiveLocked().entityState(kind, id)
 	if !state.found {
-		for i := len(w.draining) - 1; i >= 0; i-- {
-			state = w.draining[i].entityState(kind, id)
+		for i := len(w.queue.DrainingLocked()) - 1; i >= 0; i-- {
+			state = w.queue.DrainingLocked()[i].entityState(kind, id)
 			if state.found {
 				break
 			}
@@ -289,9 +289,9 @@ func (w *WriteBehindBuffer) visitEntityOverlayLocked(ctx context.Context, kind b
 			cancelErr = buf.deletedEntityIDs(ctx, kind, emit)
 		}
 	}
-	collect(w.active)
-	for i := len(w.draining) - 1; i >= 0 && cancelErr == nil; i-- {
-		collect(w.draining[i])
+	collect(w.queue.ActiveLocked())
+	for i := len(w.queue.DrainingLocked()) - 1; i >= 0 && cancelErr == nil; i-- {
+		collect(w.queue.DrainingLocked()[i])
 	}
 	if cancelErr != nil {
 		return cancelErr

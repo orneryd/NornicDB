@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -11,17 +10,18 @@ import (
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 )
 
+// installFileLocked adopts the new append handle and rebinds its encoder.
+func (w *WAL) installFileLocked(file *os.File) {
+	w.physical.Install(file)
+	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.physical.Writer())
+}
+
 // setWriterLocked installs a fresh bufio writer over target. A failed writer
 // is replaced only through this owner, so its sticky error state is cleared
 // together with the buffer that still held bytes the file never accepted.
 func (w *WAL) setWriterLocked(target io.Writer) {
-	if target == nil {
-		target = w.file
-	}
-	w.writerTarget = target
-	w.writer = bufio.NewWriterSize(target, 64*1024)
-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
-	w.writerPoisoned = false
+	w.physical.ResetWriter(target)
+	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.physical.Writer())
 }
 
 // writerRecoveryNeeded reports whether the journal's writer has a sticky error
@@ -34,7 +34,7 @@ func (w *WALEngine) writerRecoveryNeeded(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { w.wal.mu.Unlock() }()
-	return w.wal.writerPoisoned, nil
+	return w.wal.physical.Poisoned(), nil
 }
 
 // settleWriterForRecoveryReadLocked recovers a poisoned bufio writer and
@@ -48,7 +48,7 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
 	if err := w.readyActiveLocked(); err != nil {
 		return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", err)
 	}
-	if w.writerPoisoned {
+	if w.physical.Poisoned() {
 		if err := w.recoverPoisonedWriterLocked(); err != nil {
 			return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", err)
 		}
@@ -65,7 +65,7 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
 	// from bytes that still fail the configured sync barrier. Reuse the
 	// ordinary WAL durability owner while admission remains excluded.
 	if err := w.syncLocked(); err != nil {
-		w.writerPoisoned = true
+		w.physical.MarkPoisoned()
 		return fmt.Errorf("wal: sync journal before accepted command recovery: %w", err)
 	}
 	return nil
@@ -75,12 +75,12 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
 // buffered write so appends can resume without restarting the process. The
 // caller holds w.mu.
 func (w *WAL) recoverPoisonedWriterLocked() error {
-	if w.config == nil || w.config.Dir == "" || w.file == nil {
+	if w.config == nil || w.config.Dir == "" || w.physical.Handle() == nil {
 		return errors.New("wal: writer recovery requires an active journal")
 	}
-	target := w.writerTarget
+	target := w.physical.Target()
 	if target == nil {
-		target = w.file
+		target = w.physical.Handle()
 	}
 	activePath := walActivePath(w.config.Dir)
 	rw, err := os.OpenFile(activePath, os.O_RDWR, 0)
@@ -109,9 +109,7 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
 		if err := rw.Truncate(boundary); err != nil {
 			return fmt.Errorf("wal: writer recovery truncate to record boundary %d: %w", boundary, err)
 		}
-		w.syncMu.Lock()
-		syncErr := rw.Sync()
-		w.syncMu.Unlock()
+		syncErr := w.physical.Sync(rw)
 		if syncErr != nil {
 			return fmt.Errorf("wal: writer recovery sync truncated journal: %w", syncErr)
 		}
@@ -139,11 +137,11 @@ func (w *WAL) recoverPoisonedWriterLocked() error {
 	}
 
 	if err := w.probeRecoveredWriterLocked(rw, target, boundary); err != nil {
-		w.writerPoisoned = true
+		w.physical.MarkPoisoned()
 		return err
 	}
 	if err := w.loadActiveFile(); err != nil {
-		w.writerPoisoned = true
+		w.physical.MarkPoisoned()
 		return fmt.Errorf("wal: writer recovery read: %w", err)
 	}
 	// The writer's buffered bytes are the failed flush's bytes. The verified
@@ -170,9 +168,7 @@ func (w *WAL) probeRecoveredWriterLocked(rw *os.File, target io.Writer, boundary
 		if truncErr != nil {
 			return fmt.Errorf("truncate probe to boundary %d: %w", boundary, truncErr)
 		}
-		w.syncMu.Lock()
-		syncErr := rw.Sync()
-		w.syncMu.Unlock()
+		syncErr := w.physical.Sync(rw)
 		if syncErr != nil {
 			return fmt.Errorf("sync probe truncation: %w", syncErr)
 		}

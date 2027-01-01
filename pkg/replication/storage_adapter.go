@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	hbdbreplication "github.com/orneryd/hbdb/replication"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -20,12 +21,6 @@ import (
 // StorageAdapter bridges the replication.Storage interface to storage.Engine.
 // It translates replication commands into storage operations and maintains WAL state.
 type StorageAdapter struct {
-	// calls seals WAL producer/barrier ingress before the writer stop. Close waits
-	// owned queue/I/O admissions, never foreign native application/listeners. The worker
-	// never takes this lock, so admitted barriers can finish before sealing.
-	calls  sync.RWMutex
-	sealed bool
-
 	engine storage.Engine
 
 	// Persistent WAL for replication commands
@@ -50,13 +45,13 @@ type StorageAdapter struct {
 	memWAL   []*WALEntry // sorted by Position asc
 
 	// Async WAL writing for performance
-	walQueue   chan *walWriteRequest
-	walBatch   []*walWriteRequest
-	walBatchMu sync.Mutex
+	journalWriter *hbdbreplication.JournalWriter[*walWriteRequest]
 	// work is the adapter's one owner: the async WAL writer is its accepted
 	// work, its cancellation is the writer's stop, and Close is its one stop.
 	work lifecycle.WorkLifetime
 }
+
+const replicationWALQueueCapacity = 1000
 
 // walCompletion is the sole writer's typed outcome for one queued request.
 // position is the physical WAL sequence that request's own record received and
@@ -75,12 +70,6 @@ type walWriteRequest struct {
 	// buffered outcome channel, replacing the former record error channel and
 	// barrier position/error channels; the writer sends exactly once.
 	done chan walCompletion
-
-	// barrier marks a sentinel request. flushWALBatch does not append a
-	// barrier to the WAL but does signal done once the surrounding batch
-	// completes. Used by FlushWAL to deterministically wait for every
-	// previously-queued request to drain without sleeping.
-	barrier bool
 }
 
 // complete delivers this request's single typed outcome without blocking the
@@ -124,6 +113,12 @@ func NewStorageAdapterWithWALKey(engine storage.Engine, walDir string, key []byt
 		return nil, localizedError(localization.ReplicationStorageWALDirectoryCreateFailed(err), err)
 	}
 
+	// Preserve the existing bounded queue and flush policy.
+	writer, err := hbdbreplication.NewJournalWriter[*walWriteRequest](replicationWALQueueCapacity, 100, 10*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create persistent WAL
 	walConfig := storage.DefaultWALConfig()
 	walConfig.Dir = walDir
@@ -137,12 +132,11 @@ func NewStorageAdapterWithWALKey(engine storage.Engine, walDir string, key []byt
 	}
 
 	adapter := &StorageAdapter{
-		engine:   engine,
-		wal:      wal,
-		walDir:   walDir,
-		walKey:   append([]byte(nil), key...),
-		walQueue: make(chan *walWriteRequest, 1000), // Buffered channel for async WAL writes
-		walBatch: make([]*walWriteRequest, 0, 100),  // Pre-allocated batch buffer
+		engine:        engine,
+		wal:           wal,
+		walDir:        walDir,
+		walKey:        append([]byte(nil), key...),
+		journalWriter: writer,
 	}
 
 	// Load existing WAL position
@@ -360,12 +354,9 @@ func awaitWALCompletion(ctx context.Context, done <-chan walCompletion) (walComp
 // Close waits these producers before stopping/draining the writer. Full queues
 // exert backpressure; a later command cannot append ahead of their prefix.
 func (a *StorageAdapter) enqueueWAL(req *walWriteRequest) error {
-	a.calls.RLock()
-	defer a.calls.RUnlock()
-	if a.sealed {
+	if err := a.journalWriter.Enqueue(req); err != nil {
 		return ErrClosed
 	}
-	a.walQueue <- req
 	return nil
 }
 
@@ -392,66 +383,15 @@ func (a *StorageAdapter) TotalWALPayloadBytes() uint64 { return a.walPayloadByte
 func (a *StorageAdapter) walWriterLoop() {
 	defer a.work.Leave()
 
-	ticker := time.NewTicker(10 * time.Millisecond) // Batch interval
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-a.work.Context().Done():
-			// Ingress is sealed and all admitted calls have returned. Drain the
-			// finite accepted queue through the same physical append owner.
-			a.flushWALBatch(true)
-			return
-		case req := <-a.walQueue:
-			// Add to batch
-			a.walBatchMu.Lock()
-			a.walBatch = append(a.walBatch, req)
-			batchSize := len(a.walBatch)
-			a.walBatchMu.Unlock()
-
-			// Flush if batch is large enough (100 items)
-			if batchSize >= 100 {
-				a.flushWALBatch(false)
-			}
-		case <-ticker.C:
-			// Periodic flush
-			a.flushWALBatch(false)
-		}
-	}
+	a.journalWriter.Run(a.work.Context().Done(), a.flushWALBatch, a.work.Err)
 }
 
-// flushWALBatch writes all pending WAL entries.
-// Uses individual appends but processes them in a batch to reduce lock contention.
-func (a *StorageAdapter) flushWALBatch(drain bool) {
-	a.walBatchMu.Lock()
-	if drain {
-	drainQueue:
-		for {
-			select {
-			case req := <-a.walQueue:
-				a.walBatch = append(a.walBatch, req)
-			default:
-				break drainQueue
-			}
-		}
-	}
-	if len(a.walBatch) == 0 {
-		a.walBatchMu.Unlock()
-		return
-	}
-	batch := a.walBatch
-	// The batch belongs to this worker through replay and barrier delivery.
-	defer clear(batch)
-	a.walBatch = a.walBatch[:0] // Clear batch
-	a.walBatchMu.Unlock()
-
+// flushWALBatch appends one nonempty FIFO batch and completes its requests.
+func (a *StorageAdapter) flushWALBatch(batch []*walWriteRequest) {
 	// Write each entry to WAL in a single lock to reduce contention
 	// The WAL's internal buffering will batch the actual file writes
 	a.walMu.Lock()
 	for _, req := range batch {
-		if req.barrier {
-			continue
-		}
 		position, err := a.appendProjectionLocked(req.record, req.identity)
 		if err != nil {
 			a.work.RecordError("replication WAL append", err)
@@ -464,18 +404,6 @@ func (a *StorageAdapter) flushWALBatch(drain bool) {
 	a.walPosition.Store(currentPos)
 	a.walMu.Unlock()
 
-	// Release any barrier waiters now that every real entry in the
-	// batch has been appended and walPosition has been updated.
-	for _, req := range batch {
-		if !req.barrier {
-			continue
-		}
-		if err := a.work.Err(); err != nil {
-			req.complete(walCompletion{err: err})
-		} else {
-			req.complete(walCompletion{position: currentPos})
-		}
-	}
 }
 
 func decodeDeleteByPrefix(data []byte) (string, error) {
@@ -492,33 +420,17 @@ func decodeDeleteByPrefix(data []byte) (string, error) {
 }
 
 func (a *StorageAdapter) FlushWAL() error {
-	a.calls.RLock()
-	defer a.calls.RUnlock()
-	if a.sealed {
+	appendErr, syncErr := a.journalWriter.Flush(a.syncWAL)
+	if appendErr == hbdbreplication.ErrJournalClosed {
 		return ErrClosed
 	}
-
-	// Build a sentinel write request. barrier=true tells flushWALBatch
-	// to skip the WAL append for this entry but still complete after
-	// the surrounding batch completes — so the writer goroutine drives
-	// the synchronization without us touching its channels directly.
-	barrier := &walWriteRequest{
-		done:    make(chan walCompletion, 1),
-		barrier: true,
+	if appendErr != nil {
+		return localizedError(localization.ReplicationStorageFlushWALFailed(appendErr), appendErr)
 	}
+	return syncErr
+}
 
-	// The admission keeps the writer running until this barrier returns.
-	// Ingress cannot be sealed and the worker cannot stop while calls.RLock is held.
-	a.walQueue <- barrier
-
-	// Wait for the writer goroutine to flush the batch containing the
-	// barrier. The outcome is signaled inside flushWALBatch after the WAL
-	// append completes, so by the time we read it every prior request is
-	// also persisted. FlushWAL keeps its existing unbounded barrier policy.
-	if outcome := <-barrier.done; outcome.err != nil {
-		return localizedError(localization.ReplicationStorageFlushWALFailed(outcome.err), outcome.err)
-	}
-
+func (a *StorageAdapter) syncWAL() error {
 	// Sync the WAL to ensure all writes are on disk.
 	a.walMu.Lock()
 	defer a.walMu.Unlock()
@@ -534,9 +446,9 @@ func (a *StorageAdapter) FlushWAL() error {
 
 // Close releases replication resources (WAL file handles/background goroutines).
 func (a *StorageAdapter) Close() error {
-	a.calls.Lock()
-	a.sealed = true
-	a.calls.Unlock()
+	if a.journalWriter != nil {
+		a.journalWriter.CloseAdmission()
+	}
 
 	// The owner's stop: the writer flushes and returns, then the WAL closes
 	// once. Every caller joins the same stop and outcome.

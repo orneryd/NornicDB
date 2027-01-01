@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -699,9 +698,9 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
 
 		bad := &WAL{
 			config: &WALConfig{SyncMode: "none"},
-			writer: bufio.NewWriterSize(&fixtureowner.ErrorWriter{Err: errors.New("flush boom")}, 16),
 		}
-		_, _ = bad.writer.Write([]byte("trigger flush"))
+		bad.physical.ResetWriter(&fixtureowner.ErrorWriter{Err: errors.New("flush boom")})
+		_, _ = bad.physical.Writer().Write([]byte("trigger flush"))
 		require.ErrorContains(t, bad.syncLocked(), "flush failed")
 
 	})
@@ -710,9 +709,9 @@ func TestWAL_InternalBranchErrors(t *testing.T) {
 		cfg := &WALConfig{Dir: t.TempDir(), SyncMode: "none", MaxFileSize: 8}
 		w := &WAL{
 			config: cfg,
-			writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
-			file:   os.NewFile(^uintptr(0), "invalid"),
 		}
+		w.physical.Install(os.NewFile(^uintptr(0), "invalid"))
+		w.physical.ResetWriter(bytes.NewBuffer(nil))
 
 		require.NoError(t, w.maybeRotateLocked())   // no record: fast path
 		require.NoError(t, w.rotateSegmentLocked()) // no record: fast path
@@ -2571,9 +2570,9 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 				Dir:      filepath.Join(realDir, "missing-parent"),
 				SyncMode: "none",
 			},
-			file:   f,
-			writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
 		}
+		w.physical.Install(f)
+		w.physical.ResetWriter(bytes.NewBuffer(nil))
 
 		err = w.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
 		require.ErrorContains(t, err, "journal file wal.log is unreadable")
@@ -2608,10 +2607,10 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 
 			w := &WAL{
 				config: &WALConfig{Dir: dir, SyncMode: "none"},
-				file:   f,
-				writer: bufio.NewWriterSize(&fixtureowner.ErrorWriter{Err: fmt.Errorf("flush-fail")}, 16),
 			}
-			_, _ = w.writer.WriteString("pending")
+			w.physical.Install(f)
+			w.physical.ResetWriter(&fixtureowner.ErrorWriter{Err: fmt.Errorf("flush-fail")})
+			_, _ = w.physical.Writer().WriteString("pending")
 			err = w.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate)
 			require.ErrorContains(t, err, "failed to flush before truncate")
 		})
@@ -2625,9 +2624,9 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 
 			w := &WAL{
 				config: &WALConfig{Dir: dir, SyncMode: "none"},
-				file:   f,
-				writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
 			}
+			w.physical.Install(f)
+			w.physical.ResetWriter(bytes.NewBuffer(nil))
 			w.active = walFile{first: 1, end: 1, last: 1, counted: 1}
 			err = w.ManageSnapshot(t.Context(), 1, WALSnapshotTruncate)
 			require.ErrorIs(t, err, os.ErrClosed)
@@ -2645,9 +2644,9 @@ func TestWAL_TruncateAfterSnapshot(t *testing.T) {
 
 			w := &WAL{
 				config: &WALConfig{Dir: dir, SyncMode: "none"},
-				file:   backingFile,
-				writer: bufio.NewWriterSize(bytes.NewBuffer(nil), 16),
 			}
+			w.physical.Install(backingFile)
+			w.physical.ResetWriter(bytes.NewBuffer(nil))
 
 			err = w.ManageSnapshot(t.Context(), 0, WALSnapshotTruncate)
 			require.ErrorContains(t, err, "journal file wal.log is unreadable")

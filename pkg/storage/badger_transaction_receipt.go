@@ -93,11 +93,11 @@ func (w *WriteBehindBuffer) logicalReceiptPresentLocked(ctx context.Context, nam
 		}
 		return false, nil
 	}
-	present, err := contains(ctx, w.active)
+	present, err := contains(ctx, w.queue.ActiveLocked())
 	if err != nil || present {
 		return present, err
 	}
-	for _, generation := range w.draining {
+	for _, generation := range w.queue.DrainingLocked() {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}

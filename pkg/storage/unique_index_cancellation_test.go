@@ -109,7 +109,8 @@ func TestUniqueIndexPendingOverlayCancellationAndRetry(t *testing.T) {
 	for i := 0; i < 1024; i++ {
 		add(NodeID(fmt.Sprintf("other%d:holder", i)), "kept")
 	}
-	pending := &WriteBehindBuffer{active: buffer, pendingIndex: index}
+	pending := newOverlayTestBuffer(buffer)
+	pending.pendingIndex = index
 	schema.attachPendingWrites(pending, "target")
 	ctx := newIndexPollCancelContext(t, 16)
 	id, found, _, _, err := schema.LookupUniqueConstraintValue(ctx, "Item", "uid", "kept")

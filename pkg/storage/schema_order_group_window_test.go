@@ -179,7 +179,7 @@ func TestVisitPropertyIndexGroupsWindowSnapshotsBeforeCallbacks(t *testing.T) {
 		sm := NewSchemaManager()
 		require.NoError(t, sm.AddPropertyIndex("rank_window", "Item", []string{"rank"}))
 		require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:one", int64(1)))
-		w := &WriteBehindBuffer{active: newCommitBuffer()}
+		w := newOverlayTestBuffer(newCommitBuffer())
 		sm.attachPendingWrites(w, "test")
 		w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: &Node{ID: "test:two", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(2)}}}}})
 		idx, exists, err := sm.GetPropertyIndex(t.Context(), "Item", "rank")
@@ -215,7 +215,7 @@ func TestVisitPropertyIndexGroupsWindowSnapshotsBeforeCallbacks(t *testing.T) {
 		}{{"test:committed-1", 1}, {"test:committed-3", 3}, {"test:committed-5", 5}} {
 			require.NoError(t, sm.PropertyIndexInsert("Item", "rank", entry.id, entry.value))
 		}
-		w := &WriteBehindBuffer{active: newCommitBuffer()}
+		w := newOverlayTestBuffer(newCommitBuffer())
 		sm.attachPendingWrites(w, "test")
 		w.AppendCommit(bufferedCommit{ops: []Operation{
 			{Type: OpCreateNode, Node: &Node{ID: "test:pending-2", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(2)}}},

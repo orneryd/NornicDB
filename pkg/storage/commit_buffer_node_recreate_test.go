@@ -28,7 +28,7 @@ func TestCommitBuffer_NodeRecreationSupersedesDeletion(t *testing.T) {
 				newest = &Node{ID: old.ID, Labels: []string{"Person"}, Properties: map[string]any{"version": int64(3)}}
 				generation.AddCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: newest}}})
 			}
-			buffer := &WriteBehindBuffer{active: generation}
+			buffer := newOverlayTestBuffer(generation)
 			t.Run("point-read", func(t *testing.T) {
 				got, found, deleted := generation.getNode(newest.ID)
 				require.True(t, found)
@@ -69,7 +69,7 @@ func TestCommitBuffer_NodeFinalDeletionStillWins(t *testing.T) {
 			require.True(t, found)
 			require.True(t, deleted)
 			require.Nil(t, got)
-			buffer := &WriteBehindBuffer{active: generation}
+			buffer := newOverlayTestBuffer(generation)
 			nodes, touched := buffer.LabelOverlay("Person")
 			require.True(t, touched[node.ID])
 			require.Empty(t, nodes)

@@ -141,11 +141,11 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = wal.Close() })
 
-	wal.syncMu.Lock()
+	releaseSync := holdPhysicalSync(t, wal)
 	syncBlocked := true
 	defer func() {
 		if syncBlocked {
-			wal.syncMu.Unlock()
+			releaseSync()
 		}
 	}()
 	results := make(chan error, 2)
@@ -173,7 +173,7 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
 		t.Fatalf("close returned while sync was blocked: %v", err)
 	default:
 	}
-	wal.syncMu.Unlock()
+	releaseSync()
 	syncBlocked = false
 	for range 2 {
 		require.NoError(t, <-results)
@@ -196,11 +196,11 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = wal.Close() })
 
-	wal.syncMu.Lock()
+	releaseSync := holdPhysicalSync(t, wal)
 	held := true
 	defer func() {
 		if held {
-			wal.syncMu.Unlock()
+			releaseSync()
 		}
 	}()
 	result := make(chan error, 1)
@@ -212,8 +212,8 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
 		defer wal.mu.Unlock()
 		return wal.appendAckRunning && wal.appendAcks.sync == nil
 	}, time.Second, time.Millisecond)
-	require.NoError(t, wal.file.Close())
-	wal.syncMu.Unlock()
+	require.NoError(t, wal.physical.Handle().Close())
+	releaseSync()
 	held = false
 	require.ErrorIs(t, <-result, os.ErrClosed)
 }
@@ -227,6 +227,30 @@ func TestWALSyncPreservesCurrentHandleFailure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = wal.Close() })
 	// A broken current handle is not a successfully retired segment.
-	require.NoError(t, wal.file.Close())
+	require.NoError(t, wal.physical.Handle().Close())
 	require.ErrorIs(t, wal.Sync(), os.ErrClosed)
+}
+
+// Hold the HBDB sync gate without coupling these tests to its mutex.
+func holdPhysicalSync(t *testing.T, wal *WAL) func() {
+	t.Helper()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = wal.physical.SerializeSync(func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	stop := sync.OnceFunc(func() { close(release); <-done })
+	t.Cleanup(stop)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("WAL sync gate did not reach the test barrier")
+	}
+	return stop
 }

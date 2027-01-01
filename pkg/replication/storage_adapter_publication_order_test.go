@@ -24,11 +24,11 @@ func TestStorageAdapterOverflowKeepsPublishedPositionsOrdered(t *testing.T) {
 		require.NoError(t, applyQueued(t, a, command(i)))
 	}
 	require.Eventually(t, func() bool { return a.wal.Sequence() > 0 }, 5*time.Second, time.Millisecond, "first real native batch must reach disk before memory publication")
-	free := cap(a.walQueue) - len(a.walQueue)
+	free := replicationWALQueueCapacity - a.journalWriter.Queued()
 	for i := 100; i < 100+free; i++ {
 		require.NoError(t, applyQueued(t, a, command(i)))
 	}
-	require.Equal(t, cap(a.walQueue), len(a.walQueue))
+	require.Equal(t, replicationWALQueueCapacity, a.journalWriter.Queued())
 	overflow := make(chan error, 1)
 	go func() { overflow <- applyQueued(t, a, command(100+free)) }()
 	// Neither path may finish while its streaming publication is blocked.

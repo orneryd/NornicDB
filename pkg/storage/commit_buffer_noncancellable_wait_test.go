@@ -14,7 +14,7 @@ import (
 func claimedFlushWaitFixture() (*WriteBehindBuffer, *CommitBuffer) {
 	generation := newCommitBuffer()
 	generation.claimDrain()
-	return &WriteBehindBuffer{active: newCommitBuffer(), draining: []*CommitBuffer{generation}, flushCh: make(chan struct{}, 1)}, generation
+	return newOverlayTestBuffer(newCommitBuffer(), generation), generation
 }
 
 func TestFlushNoncancellableWaitAllocationParity(t *testing.T) {
@@ -37,7 +37,7 @@ func TestFlushNoncancellableWaitAllocationParity(t *testing.T) {
 			restore()
 			require.NoError(t, err)
 			require.Equal(t, 5, waits)
-			require.Empty(t, w.draining)
+			require.Empty(t, w.queue.DrainingLocked())
 		})
 	}
 	base := allocations(context.Background())
@@ -83,7 +83,7 @@ func TestFlushClaimedWaitCancellationKeepsReplayOwnership(t *testing.T) {
 			}
 			require.True(t, g.draining.Load(), "wait cancellation cannot steal accepted replay")
 			require.False(t, g.IsApplied())
-			require.Equal(t, []*CommitBuffer{g}, w.draining)
+			require.Equal(t, []*CommitBuffer{g}, w.queue.DrainingLocked())
 		})
 	}
 }

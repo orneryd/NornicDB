@@ -60,7 +60,7 @@ func TestAcceptedEntityCommitDiskFullRecoveryWithoutRestart(t *testing.T) {
 			base.OnNodeCreated(func(*Node) { publications.Add(1) })
 			// Deterministic write failure through the real bufio writer: the disk is
 			// full when the journal acknowledgement of the accepted command is written.
-			target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: scenario == "journaled-record"}
+			target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: scenario == "journaled-record"}
 			target.full.Store(true)
 			wal.mu.Lock()
 			wal.setWriterLocked(target)

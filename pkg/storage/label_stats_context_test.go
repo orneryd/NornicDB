@@ -84,9 +84,9 @@ func TestCountNodesWithLabelCanceledMetadataAdmission(t *testing.T) {
 			if bufferCountRoute {
 				// The merge this read is waiting to perform has real
 				// acknowledged counts: the buffer still owns them.
-				require.False(t, engine.writeBehind.active.countsApplied.Load(), "buffer must still own the acknowledged counts")
+				require.False(t, engine.writeBehind.queue.ActiveLocked().countsApplied.Load(), "buffer must still own the acknowledged counts")
 				var pending int64
-				for _, commit := range engine.writeBehind.active.commits {
+				for _, commit := range engine.writeBehind.queue.ActiveLocked().commits {
 					for key, delta := range commit.labelDeltas {
 						if key.label != "Person" || route == "namespace_buffer" && key.namespace != "alpha" {
 							continue

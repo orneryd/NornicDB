@@ -105,13 +105,13 @@ func BenchmarkPublicBufferedEntityCommitPreparation(b *testing.B) {
 				b.Fatalf("fixture graph count=%d want=%d", count, size+b.N)
 			}
 			engine.writeBehind.mu.RLock()
-			acknowledgments := len(engine.writeBehind.active.commits)
+			acknowledgments := len(engine.writeBehind.queue.ActiveLocked().commits)
 			ackOperations := 0
-			rawOrder := len(engine.writeBehind.active.order)
-			for _, commit := range engine.writeBehind.active.commits {
+			rawOrder := len(engine.writeBehind.queue.ActiveLocked().order)
+			for _, commit := range engine.writeBehind.queue.ActiveLocked().commits {
 				ackOperations += len(commit.ops)
 			}
-			for _, generation := range engine.writeBehind.draining {
+			for _, generation := range engine.writeBehind.queue.DrainingLocked() {
 				acknowledgments += len(generation.commits)
 				rawOrder += len(generation.order)
 				for _, commit := range generation.commits {

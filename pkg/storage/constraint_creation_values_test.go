@@ -46,7 +46,7 @@ func TestUniqueConstraintCachePrecisionAndPendingCandidates(t *testing.T) {
 		buffer.nodes[id] = node
 		index.add(node)
 	}
-	view := pendingWriteView{index: index, owner: &WriteBehindBuffer{active: buffer}}
+	view := pendingWriteView{index: index, owner: newOverlayTestBuffer(buffer)}
 	for i, value := range values {
 		want := NodeID([]string{"even", "odd", "uintmax", "negative", "platformuint"}[i])
 		got, found, _, _, uniqueLookupErr1 := schema.LookupUniqueConstraintValue(t.Context(), "N", "v", value)
@@ -220,7 +220,7 @@ func TestUniqueConstraintPendingNamespaceAndOrdinaryKeys(t *testing.T) {
 		buffer.nodes[entry.id] = node
 		index.add(node)
 	}
-	view := pendingWriteView{index: index, owner: &WriteBehindBuffer{active: buffer}, namespace: "tenant"}
+	view := pendingWriteView{index: index, owner: newOverlayTestBuffer(buffer), namespace: "tenant"}
 	for _, tc := range []struct {
 		value interface{}
 		want  NodeID

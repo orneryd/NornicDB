@@ -58,5 +58,5 @@ func TestSnapshotTailFailurePreservesJournal(t *testing.T) {
 	current, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, current, len(original))
-	require.NoError(t, w.file.Sync())
+	require.NoError(t, w.physical.Handle().Sync())
 }

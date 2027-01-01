@@ -46,13 +46,13 @@ func (w *WriteBehindBuffer) markReadScopeLocked(id string) {
 	if !ok {
 		scope = ""
 	}
-	if w.active.readScopes == nil {
-		w.active.readScopes = make(map[string]struct{})
+	if w.queue.ActiveLocked().readScopes == nil {
+		w.queue.ActiveLocked().readScopes = make(map[string]struct{})
 	}
-	if _, seen := w.active.readScopes[scope]; seen {
+	if _, seen := w.queue.ActiveLocked().readScopes[scope]; seen {
 		return
 	}
-	w.active.readScopes[scope] = struct{}{}
+	w.queue.ActiveLocked().readScopes[scope] = struct{}{}
 	value, _ := w.readScopes.LoadOrStore(scope, &overlayScopeEpoch{})
 	entry := value.(*overlayScopeEpoch)
 	entry.generations++

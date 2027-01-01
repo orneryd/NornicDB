@@ -35,9 +35,9 @@ func attachedPreparedSchema(t *testing.T) (*SchemaManager, *WriteBehindBuffer) {
 	t.Helper()
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddUniqueConstraint("doc_slug", "Doc", "slug"))
-	buffer := &WriteBehindBuffer{active: newCommitBuffer()}
+	buffer := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(buffer, "target")
-	buffer.active.addNode(&Node{ID: "target:one", Labels: []string{"Doc"}, Properties: map[string]interface{}{"slug": "one"}})
+	buffer.queue.ActiveLocked().addNode(&Node{ID: "target:one", Labels: []string{"Doc"}, Properties: map[string]interface{}{"slug": "one"}})
 	require.Equal(t, []nodePropertyKey{{label: "Doc", property: "slug"}}, trackedPairsForTest(buffer))
 	return sm, buffer
 }
@@ -111,7 +111,7 @@ func TestReplaceFromDefinitionCanceledOrRejectedPreparationDoesNoSchemaWork(t *t
 // the caller's preparation context was.
 func TestReplaceFromDefinitionAcceptedPreparationTracksPendingPairs(t *testing.T) {
 	sm := NewSchemaManager()
-	buffer := &WriteBehindBuffer{active: newCommitBuffer()}
+	buffer := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(buffer, "target")
 	require.Empty(t, trackedPairsForTest(buffer))
 

@@ -180,7 +180,7 @@ func TestCommitBuffer_TypedIdentityRevivesOnlyMatchingKind(t *testing.T) {
 			} else {
 				generation.AddCommit(bufferedCommit{ops: []Operation{{Type: OpCreateEdge, Edge: edge}}})
 			}
-			w := &WriteBehindBuffer{active: generation}
+			w := newOverlayTestBuffer(generation)
 			_, nodeFound, nodeDeleted := w.GetNode(node.ID)
 			_, edgeFound, edgeDeleted := w.GetEdge(edge.ID)
 			require.True(t, nodeFound)
@@ -226,7 +226,7 @@ func TestWriteBehindBuffer_AppliedTypedStateRemainsUntilRetirement(t *testing.T)
 	old := newCommitBuffer()
 	old.AddCommit(bufferedCommit{ops: []Operation{{Type: OpDeleteNode, NodeID: "test:gone", DeletedEdgeIDs: []EdgeID{"test:gone"}}}})
 	old.markApplied()
-	w := &WriteBehindBuffer{active: newCommitBuffer(), draining: []*CommitBuffer{old}}
+	w := newOverlayTestBuffer(newCommitBuffer(), old)
 	check := func(retained bool) {
 		_, nodeFound, nodeDeleted := w.GetNode("test:gone")
 		_, edgeFound, edgeDeleted := w.GetEdge("test:gone")
@@ -257,7 +257,7 @@ func TestWriteBehindBuffer_NewestEdgeBodyControlsTypeAndEndpoints(t *testing.T) 
 	active := newCommitBuffer()
 	after := &Edge{ID: before.ID, StartNode: "test:new-start", EndNode: "test:new-end", Type: "NEW"}
 	active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpUpdateEdge, Edge: after, OldEdge: before}}})
-	w := &WriteBehindBuffer{active: active, draining: []*CommitBuffer{old}}
+	w := newOverlayTestBuffer(active, old)
 	require.Empty(t, w.TypeEdges("OLD"))
 	require.Equal(t, []*Edge{after}, w.TypeEdges("NEW"))
 	assertBufferedEndpointMove(t, w, before, after)
@@ -269,7 +269,7 @@ func TestWriteBehindBuffer_EndpointDirectionChange(t *testing.T) {
 	active := newCommitBuffer()
 	active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpCreateEdge, Edge: before}}})
 	active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpUpdateEdge, Edge: after, OldEdge: before}}})
-	assertBufferedEndpointMove(t, &WriteBehindBuffer{active: active}, before, after)
+	assertBufferedEndpointMove(t, newOverlayTestBuffer(active), before, after)
 }
 
 func assertBufferedEndpointMove(t *testing.T, w *WriteBehindBuffer, before, after *Edge) {

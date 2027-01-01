@@ -46,6 +46,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/orneryd/hbdb/replication/walfile"
+
 	"github.com/orneryd/nornicdb/pkg/config"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
@@ -434,27 +436,14 @@ type WAL struct {
 	// The durable marker gates v4 control conversion at compaction and close.
 	propertyEpochUnsealed bool
 	nativeRestore         *NativeRestore // guarded by mu, from the durable replacement marker
-	// syncMu serializes fsync syscalls without blocking Append. w.mu
-	// only guards Go-side state (bufio writer, encoder, segment
-	// bookkeeping) — the kernel-level fsync on w.file is independent
-	// once the bufio buffer has been drained. Holding w.mu across
-	// fsync was the top source of mutex contention during bulk seed
-	// workloads (see perf investigation notes), because batchSyncLoop
-	// ticks every 100ms and fsync can take tens of ms, blocking every
-	// Append waiting on w.mu for that duration.
-	syncMu sync.Mutex
-	config *WALConfig
-	file   *os.File
-	writer *bufio.Writer
-	// writerTarget is the buffer's underlying destination. The active file is
-	// the normal target; recovery resets a sticky bufio writer over the same
-	// target so a failed device remains the one the next attempt observes.
-	writerTarget   io.Writer
-	writerPoisoned bool // guarded by mu; the writer holds a sticky write error
-	encoder        *valueconvert.JSONEncoder
-	sequence       atomic.Uint64
-	entries        atomic.Int64
-	bytes          atomic.Int64
+	// physical owns the active append handle and serializes physical syncs.
+	// mu still owns frame encoding, handle changes and roll-over bookkeeping.
+	physical walfile.Active
+	config   *WALConfig
+	encoder  *valueconvert.JSONEncoder
+	sequence atomic.Uint64
+	entries  atomic.Int64
+	bytes    atomic.Int64
 	// recordPolicy is config.RecordPolicy as NewWAL received it. Writers
 	// read this copy, so the policy cannot change while the WAL lives.
 	recordPolicy            WALRecordPolicy
@@ -627,7 +616,7 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	}
 
 	// Open or create WAL file
-	file, err := os.OpenFile(walPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := walfile.OpenAppend(walPath)
 	if err != nil {
 		return nil, fmt.Errorf("wal: failed to open file: %w", err)
 	}
@@ -639,10 +628,7 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	}
 
 	w := &WAL{
-		config:       cfg,
-		file:         file,
-		writer:       bufio.NewWriterSize(file, 64*1024), // 64KB buffer
-		writerTarget: file,
+		config: cfg,
 		// D-07 subsystem-tag once: walLog inherits cfg.SlogLogger with
 		// subsystem=wal. Recovery, truncation, and corruption paths reuse it.
 		walLog: cfg.SlogLogger.With("subsystem", "wal"),
@@ -655,7 +641,7 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		recoverySnapshotEncryptionSuite: cfg.RecoverySnapshotEncryptionSuite,
 	}
 	// cfg.Logger is guaranteed non-nil above.
-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
+	w.installFileLocked(file)
 	// An unreadable marker is treated as present: conversion is then attempted.
 	if _, err := os.Stat(walPropertyEpochUnsealedPath(cfg.Dir)); !os.IsNotExist(err) {
 		w.propertyEpochUnsealed = true
@@ -1028,7 +1014,7 @@ func (w *WAL) ackAppendBatches() {
 		}
 		batch.flush.finish(err)
 		if err == nil && batch.sync != nil {
-			file := w.file
+			file := w.physical.Handle()
 			w.mu.Unlock()
 			err = w.syncFlushedFile(file, true)
 			w.mu.Lock()
@@ -1039,8 +1025,7 @@ func (w *WAL) ackAppendBatches() {
 }
 
 func (w *WAL) flushWriterLocked() error {
-	if err := w.writer.Flush(); err != nil {
-		w.writerPoisoned = true
+	if err := w.physical.Flush(); err != nil {
 		return fmt.Errorf("wal: flush failed: %w", err)
 	}
 	w.written = max(w.written, w.active.end)
@@ -1209,7 +1194,7 @@ func (w *WAL) Sync() error {
 		w.mu.Unlock()
 		return err
 	}
-	file := w.file
+	file := w.physical.Handle()
 	syncMode := w.config.SyncMode
 	w.mu.Unlock()
 
@@ -1226,16 +1211,14 @@ func (w *WAL) Sync() error {
 func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
 	// Step 2: fsync without w.mu, so concurrent Appends don't block.
 	// syncMu serializes fsyncs themselves so we don't pile them up.
-	w.syncMu.Lock()
-	err := file.Sync()
-	w.syncMu.Unlock()
+	err := w.physical.Sync(file)
 	if err != nil {
 		// Rotation fsyncs a segment before closing it. If it retired this
 		// captured handle while Sync waited, its flushed prefix is durable.
 		retired := false
 		if errors.Is(err, os.ErrClosed) {
 			w.mu.Lock()
-			retired = file != w.file && (enrolled || !w.work.Closing())
+			retired = file != w.physical.Handle() && (enrolled || !w.work.Closing())
 			w.mu.Unlock()
 		}
 		if !retired {
@@ -1261,9 +1244,7 @@ func (w *WAL) syncLocked() error {
 	if w.config.SyncMode != "none" {
 		// Even under w.mu, coordinate with concurrent Sync() callers
 		// on syncMu so we don't double-fsync.
-		w.syncMu.Lock()
-		err := w.file.Sync()
-		w.syncMu.Unlock()
+		err := w.physical.Sync(w.physical.Handle())
 		if err != nil {
 			return fmt.Errorf("wal: sync failed: %w", err)
 		}
@@ -1331,9 +1312,9 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	if entry.Operation == OpUpdateEmbedding {
 		w.advanceManagedVectorAudit(entry)
 	}
-	alignedRecordLen, err := record.write(w.writer, w.cipher)
+	alignedRecordLen, err := record.write(w.physical.Writer(), w.cipher)
 	if err != nil {
-		w.writerPoisoned = true
+		w.physical.MarkPoisoned()
 		return err
 	}
 	// Publish only a complete appended record.
@@ -1376,7 +1357,7 @@ func (w *WAL) rotateSegmentLocked() error {
 	if err := w.syncLocked(); err != nil {
 		return err
 	}
-	if err := w.file.Close(); err != nil {
+	if err := w.physical.Close(); err != nil {
 		return err
 	}
 	w.activeClosed = true
@@ -1441,7 +1422,7 @@ func (w *WAL) closeFile() error {
 		return nil // every record is in a sealed file
 	}
 	syncErr := w.syncLocked()
-	closeErr := w.file.Close()
+	closeErr := w.physical.Close()
 	return compose.Outcomes(syncErr, closeErr)
 }
 
@@ -1982,7 +1963,7 @@ func (w *WAL) reopenWAL() error {
 	if err := w.reached(walStepOpen); err != nil {
 		return fmt.Errorf("wal: failed to reopen: %w", err)
 	}
-	file, err := os.OpenFile(walActivePath(w.config.Dir), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := walfile.OpenAppend(walActivePath(w.config.Dir))
 	if err != nil {
 		return fmt.Errorf("wal: failed to reopen: %w", err)
 	}
@@ -1997,8 +1978,8 @@ func (w *WAL) reopenWAL() error {
 	}
 
 	w.propertyEpochKnown, w.propertyEpochFormatChecked = false, false
-	w.file, w.activeClosed = file, false
-	w.setWriterLocked(file)
+	w.activeClosed = false
+	w.installFileLocked(file)
 	w.active.bytes = info.Size() // closing a property epoch has rewritten the file with the same records
 
 	return nil

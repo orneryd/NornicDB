@@ -137,7 +137,7 @@ func TestFlushSettlesGenerationAppliedOutsideTheDrain(t *testing.T) {
 				t.Fatal(rotateErr)
 			}
 			b.writeBehind.mu.RLock()
-			buf := b.writeBehind.draining[len(b.writeBehind.draining)-1]
+			buf := b.writeBehind.queue.DrainingLocked()[len(b.writeBehind.queue.DrainingLocked())-1]
 			b.writeBehind.mu.RUnlock()
 			if claimed {
 				require.True(t, buf.claimDrain())

@@ -184,9 +184,9 @@ func TestPendingTrackingCancellationPublishesAtomically(t *testing.T) {
 		t.Run(fmt.Sprintf("existing=%v/pairs=%d", tc.existing, tc.count), func(t *testing.T) {
 			pairs := pairs[:tc.count]
 			fresh := func() *WriteBehindBuffer {
-				w := &WriteBehindBuffer{active: newCommitBuffer()}
+				w := newOverlayTestBuffer(newCommitBuffer())
 				for i := range 1024 {
-					w.active.addNode(&Node{ID: NodeID(fmt.Sprint(i)), Labels: []string{"Tuple"}, Properties: map[string]interface{}{"a": int64(i), "b": int64(i), "unchanged": int64(i)}})
+					w.queue.ActiveLocked().addNode(&Node{ID: NodeID(fmt.Sprint(i)), Labels: []string{"Tuple"}, Properties: map[string]interface{}{"a": int64(i), "b": int64(i), "unchanged": int64(i)}})
 				}
 				if tc.existing {
 					require.NoError(t, w.trackPendingValues(t.Context(), []nodePropertyKey{{label: "Tuple", property: "unchanged"}}))

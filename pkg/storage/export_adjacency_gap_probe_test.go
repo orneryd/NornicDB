@@ -19,8 +19,8 @@ func (b *BadgerEngine) GapProbeAcrossReplay(t *testing.T, run func() (int64, err
 	}
 	var frontier *CommitBuffer
 	b.writeBehind.mu.RLock()
-	if len(b.writeBehind.draining) > 0 {
-		frontier = b.writeBehind.draining[len(b.writeBehind.draining)-1]
+	if len(b.writeBehind.queue.DrainingLocked()) > 0 {
+		frontier = b.writeBehind.queue.DrainingLocked()[len(b.writeBehind.queue.DrainingLocked())-1]
 	}
 	b.writeBehind.mu.RUnlock()
 	require.NotNil(t, frontier)

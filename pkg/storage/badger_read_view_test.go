@@ -81,7 +81,7 @@ func TestSnapshotOverlayCaptureClasses(t *testing.T) {
 			defer view.Close()
 			// Replay and remove the captured generation before consuming either side.
 			require.NoError(t, b.FlushWriteBehind(context.Background()))
-			require.Empty(t, b.writeBehind.draining)
+			require.Empty(t, b.writeBehind.queue.DrainingLocked())
 			_, err = view.txn.Get(edgeKey("test:r"))
 			require.ErrorIs(t, err, badger.ErrKeyNotFound)
 			item, err := view.txn.Get(nodeKey("test:a"))
@@ -310,7 +310,7 @@ func TestSnapshotOverlaySchemaAndCounterRetirement(t *testing.T) {
 		t.Fatal(rotateErr)
 	}
 	b.writeBehind.mu.RLock()
-	generation := b.writeBehind.draining[0]
+	generation := b.writeBehind.queue.DrainingLocked()[0]
 	b.writeBehind.mu.RUnlock()
 	require.NoError(t, b.replayWriteBehind(generation))
 	require.True(t, generation.IsApplied())
@@ -329,7 +329,7 @@ func TestSnapshotOverlayLateSchemaTracking(t *testing.T) {
 		t.Fatal(rotateErr)
 	}
 	b.writeBehind.mu.RLock()
-	generation := b.writeBehind.draining[0]
+	generation := b.writeBehind.queue.DrainingLocked()[0]
 	b.writeBehind.mu.RUnlock()
 	require.NoError(t, b.replayWriteBehind(generation))
 	// A newly tracked property must use the same retained entity population.

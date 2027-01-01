@@ -74,7 +74,7 @@ func TestAcceptedEntityCommitDiskFullRecoveryPreservesAcknowledgedRecordAndTrunc
 	require.NoError(t, err)
 	require.NotEmpty(t, beforeEntries)
 
-	target := &acceptedPartialDiskTarget{file: wal.file}
+	target := &acceptedPartialDiskTarget{file: wal.physical.Handle()}
 	target.remaining.Store(64)
 	target.full.Store(true)
 	wal.mu.Lock()
@@ -237,7 +237,7 @@ func TestAcceptedEntityCommitRecoverySerializesWithRestoreAndSnapshotAdmission(t
 		}, nil
 	}, nil))
 
-	target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: true}
+	target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: true}
 	target.full.Store(true)
 	wal.mu.Lock()
 	wal.setWriterLocked(target)

@@ -161,7 +161,7 @@ func TestPR1655BeginPresenceImplicitAdvanceReplacesPins(t *testing.T) {
 	require.NoError(t, engine.FlushWriteBehind(context.Background()))
 	pr1655PresenceLifetimeCreate(t, engine, "test:next")
 	engine.writeBehind.mu.RLock()
-	newGeneration := engine.writeBehind.active
+	newGeneration := engine.writeBehind.queue.ActiveLocked()
 	engine.writeBehind.mu.RUnlock()
 	require.NotSame(t, oldGeneration, newGeneration)
 	require.NoError(t, reader.ResumeAfterIndependentCommit(t.Context()))
@@ -195,7 +195,7 @@ func TestPR1655BeginPresenceDoesNotRetainFutureGenerations(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		pr1655PresenceLifetimeCreate(t, engine, NodeID(fmt.Sprintf("test:future-%02d", i)))
 		engine.writeBehind.mu.RLock()
-		future := engine.writeBehind.active
+		future := engine.writeBehind.queue.ActiveLocked()
 		engine.writeBehind.mu.RUnlock()
 		require.NotSame(t, initial, future)
 		require.Zero(t, future.beginPins.Load(), "an old frame never pins a future generation")

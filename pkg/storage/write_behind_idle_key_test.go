@@ -21,7 +21,7 @@ func TestWriteBehind_NodeKeyAfterBufferRetirement(t *testing.T) {
 	require.NoError(t, bufferedTry(t, b, factNode("holder", 1, "name", 1)))
 	require.Error(t, bufferedTry(t, b, factNode("pending-duplicate", 1, "name", 1)))
 	require.NoError(t, b.FlushWriteBehind(context.Background()))
-	require.Empty(t, b.writeBehind.draining)
+	require.Empty(t, b.writeBehind.queue.DrainingLocked())
 	require.Zero(t, b.writeBehind.PendingOps())
 	require.Len(t, checkedIndexRead[[]NodeID](t)(idx.LookupFull(t.Context(), int64(1), "name", int64(1))), 1)
 	err := bufferedTry(t, b, factNode("retired-duplicate", 1, "name", 1))
@@ -52,7 +52,7 @@ func TestWriteBehind_IdleFilledKeyConstraints(t *testing.T) {
 					_, err := b.CreateNode(t.Context(), factNode("holder", 1, "name", 1))
 					require.NoError(t, err)
 				}
-				require.Empty(t, b.writeBehind.draining)
+				require.Empty(t, b.writeBehind.queue.DrainingLocked())
 				require.Zero(t, b.writeBehind.PendingOps())
 				require.Len(t, checkedIndexRead[[]NodeID](t)(idx.LookupFull(t.Context(), int64(1), "name", int64(1))), 1)
 				require.Error(t, bufferedTry(t, b, factNode("duplicate", 1, "name", 1)))

@@ -29,7 +29,7 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
 			t.Cleanup(func() { _ = owner.Close() })
 			var publications, settlements atomic.Int32
 			base.OnNodeCreated(func(*Node) { publications.Add(1) })
-			target := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: recorded}
+			target := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: recorded}
 			target.full.Store(true)
 			wal.mu.Lock()
 			wal.setWriterLocked(target)
@@ -46,11 +46,13 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
 			failedSync, err := os.Open(walActivePath(dir))
 			require.NoError(t, err)
 			require.NoError(t, failedSync.Close())
-			original := wal.file
+			original := wal.physical.Handle()
 			wal.mu.Lock()
-			wal.file = failedSync
+			wal.installFileLocked(failedSync)
+			wal.setWriterLocked(target)
+			wal.physical.MarkPoisoned()
 			wal.mu.Unlock()
-			t.Cleanup(func() { wal.mu.Lock(); wal.file = original; wal.mu.Unlock() })
+			t.Cleanup(func() { wal.mu.Lock(); wal.installFileLocked(original); wal.setWriterLocked(target); wal.mu.Unlock() })
 			settled, err := owner.recoverPendingEntityCommits(t.Context())
 			require.ErrorIs(t, err, os.ErrClosed)
 			require.Zero(t, settled)
@@ -60,7 +62,9 @@ func TestAcceptedDiskFullRecoveryKeepsReceiptPendingUntilSyncWorks(t *testing.T)
 			require.Equal(t, map[string]int{"test/sync-recovery": 1}, pendingEntityCommitIdentities(owner))
 
 			wal.mu.Lock()
-			wal.file = original
+			wal.installFileLocked(original)
+			wal.setWriterLocked(target)
+			wal.physical.MarkPoisoned()
 			wal.mu.Unlock()
 			settled, err = owner.recoverPendingEntityCommits(t.Context())
 			require.NoError(t, err)

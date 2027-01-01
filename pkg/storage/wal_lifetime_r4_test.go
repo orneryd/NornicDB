@@ -22,7 +22,7 @@ func TestWALR4CloseRetainsSiblingOutcomes(t *testing.T) {
 	require.NoError(t, err)
 	// Native I/O failure setup only; the workload calls the public composed owner.
 	// Closing the os.File marks its descriptor closed, so no descriptor is reused.
-	require.NoError(t, wal.file.Close())
+	require.NoError(t, wal.physical.Handle().Close())
 	sibling := errors.New("r4 underlying engine close failure")
 	engine := NewWALEngine(&r4WALInnerClose{Engine: fixtureowner.Own(t, fixtureowner.Track(t, NewMemoryEngine(), ErrStorageClosed)), failure: sibling}, wal)
 	result := engine.Close()

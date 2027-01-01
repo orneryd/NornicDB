@@ -72,7 +72,7 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
 	seedPropertyUpdateVectorNode(t, base, wrapped, "test:other-anchor", 8)
 	wal := wrapped.GetWAL()
 	require.NoError(t, wal.Sync())
-	before, err := os.Stat(wal.file.Name())
+	before, err := os.Stat(wal.physical.Handle().Name())
 	require.NoError(t, err)
 
 	node, err := wrapped.GetNode(t.Context(), id)
@@ -80,7 +80,7 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
 	node.Properties["flag"] = true
 	require.NoError(t, wrapped.UpdateNode(t.Context(), NodeUpdateRequest{After: node}))
 	require.NoError(t, wal.Sync())
-	after, err := os.Stat(wal.file.Name())
+	after, err := os.Stat(wal.physical.Handle().Name())
 	require.NoError(t, err)
 	require.Less(t, after.Size()-before.Size(), int64(32<<10), "the first property edit must not re-journal unchanged vectors")
 	for round := int64(0); round < 3; round++ {

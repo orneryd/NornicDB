@@ -147,7 +147,7 @@ func TestWritesAreAnsweredWhileAnOrderedReadSortsKeys(t *testing.T) {
 				require.NoError(t, sm.AddPropertyIndex("item_rank", "Item", []string{"rank"}))
 				_, err := engine.CreateNode(t.Context(), &Node{ID: "test:plain", Labels: []string{"Item"}, Properties: map[string]interface{}{"state": "new"}})
 				require.NoError(t, err)
-				buffer := &WriteBehindBuffer{active: newCommitBuffer()}
+				buffer := newOverlayTestBuffer(newCommitBuffer())
 				sm.attachPendingWrites(buffer, "test")
 				probe := &orderProbe{}
 				probe.fill(t, sm, 0, keys)
@@ -535,7 +535,7 @@ func TestOrderedReadsMatchANewIndexAfterRandomChanges(t *testing.T) {
 
 				// Pending creations, updates and deletions on top, some of them
 				// with a value whose key the index just lost.
-				pending := &WriteBehindBuffer{active: newCommitBuffer()}
+				pending := newOverlayTestBuffer(newCommitBuffer())
 				index.sm.attachPendingWrites(pending, "test")
 				merged := map[NodeID]interface{}{}
 				for id, stored := range index.values {

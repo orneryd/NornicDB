@@ -3,9 +3,10 @@ package replication
 import (
 	"runtime"
 	"testing"
+	"time"
 	"weak"
 
-	"github.com/orneryd/nornicdb/pkg/storage"
+	hbdbreplication "github.com/orneryd/hbdb/replication"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,21 +25,25 @@ func TestRetiredReplicationWALCollectible(t *testing.T) {
 }
 
 func TestRetiredReplicationBatchCollectible(t *testing.T) {
-	wal, err := storage.NewWAL(t.TempDir(), nil)
+	writer, err := hbdbreplication.NewJournalWriter[*walWriteRequest](1, 1, time.Hour)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = wal.Close() })
-	owner := &StorageAdapter{wal: wal}
 	reference := func() weak.Pointer[walWriteRequest] {
-		request := &walWriteRequest{barrier: true, done: make(chan walCompletion, 1)}
-		owner.walBatch = []*walWriteRequest{request}
+		request := &walWriteRequest{done: make(chan walCompletion, 1)}
 		ref := weak.Make(request)
-		owner.flushWALBatch(false)
-		require.Equal(t, wal.Sequence(), (<-request.done).position)
+		require.NoError(t, writer.Enqueue(request))
+		writer.CloseAdmission()
+		stop := make(chan struct{})
+		close(stop)
+		writer.Run(stop, func(batch []*walWriteRequest) {
+			require.Len(t, batch, 1)
+			batch[0].complete(walCompletion{position: 1})
+		}, nil)
+		require.Equal(t, uint64(1), (<-request.done).position)
 		return ref
 	}()
 	runtime.GC()
 	require.Nil(t, reference.Value())
-	runtime.KeepAlive(owner)
+	runtime.KeepAlive(writer)
 }
 
 func TestRetiredRaftConflictTailCollectible(t *testing.T) {

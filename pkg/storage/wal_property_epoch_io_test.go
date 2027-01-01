@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bufio"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -93,10 +92,10 @@ func TestWALPropertyEpochHeaderlessLegacyBoundary(t *testing.T) {
 			t.Cleanup(func() { _ = wal.Close() })
 			path := walActivePath(wal.Config().Dir)
 			require.NoError(t, os.WriteFile(path, content, 0600))
-			require.NoError(t, wal.file.Close())
-			wal.file, err = os.Open(path)
+			require.NoError(t, wal.physical.Handle().Close())
+			file, err := os.Open(path)
 			require.NoError(t, err)
-			wal.writer = bufio.NewWriter(wal.file)
+			wal.installFileLocked(file)
 			require.ErrorIs(t, wal.AppendBufferedCommit(commit, source.propKeyDict), ErrWALUnsupportedVersion)
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -154,7 +153,7 @@ func TestWALPropertyEpochSealingFailureKeepsControls(t *testing.T) {
 					require.NoError(t, manifestErr)
 				}
 			case "sync failure":
-				require.NoError(t, wal.file.Close())
+				require.NoError(t, wal.physical.Handle().Close())
 			}
 			// The attachment published a current-framing control; a failed
 			// seal must leave it exactly as it was.
@@ -184,7 +183,7 @@ func TestWALPropertyEpochFailedSyncCannotPublishCleanProof(t *testing.T) {
 	wal, err := NewWAL(t.TempDir(), DefaultWALConfig())
 	require.NoError(t, err)
 	dest.SetBufferedCommitWAL(wal)
-	require.NoError(t, wal.file.Close())
+	require.NoError(t, wal.physical.Handle().Close())
 	closeErr = dest.Close()
 	require.ErrorIs(t, closeErr, os.ErrClosed)
 	require.ErrorContains(t, closeErr, "wal: sync failed")

@@ -244,10 +244,11 @@ func TestWALPropertyEpochCannotAcknowledgeUnboundOrFailedHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries, "a failed binding must precede any acknowledged body")
 	wal.mu.Lock()
-	writer := wal.writer
-	wal.writer = bufio.NewWriterSize(epochFailWriter{}, 1)
+	writer := wal.physical.Writer()
+	previousWriter := *writer
+	*writer = *bufio.NewWriterSize(epochFailWriter{}, 1)
 	err = wal.ensurePropertyEpochLocked(source.propKeyDict, true)
-	wal.writer = writer
+	*writer = previousWriter
 	wal.mu.Unlock()
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	// Attachment has no error return, so failed metadata must remain sticky
@@ -268,7 +269,7 @@ func TestWALPropertyEpochCannotAcknowledgeUnboundOrFailedHeader(t *testing.T) {
 	_, _, err = RecoverIntoEngine(t.Context(), closed, wal.Config().Dir, "")
 	require.ErrorIs(t, err, ErrStorageClosed)
 	failedSource, failedWAL, failedCommit := bindingCostFixture(t, 1)
-	require.NoError(t, failedWAL.file.Close())
+	require.NoError(t, failedWAL.physical.Handle().Close())
 	failedWAL.bindPropertyDictionary(failedSource.propKeyDict)
 	require.ErrorIs(t, failedWAL.AppendBufferedCommit(failedCommit, failedSource.propKeyDict), os.ErrClosed)
 	raw, err := os.ReadFile(walActivePath(failedWAL.Config().Dir))

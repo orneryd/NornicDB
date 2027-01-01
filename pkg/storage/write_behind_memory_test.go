@@ -53,18 +53,17 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
 	require.Eventually(t, func() bool {
 		engine.writeBehind.mu.RLock()
 		defer engine.writeBehind.mu.RUnlock()
-		return engine.writeBehind.opCount == 0 && len(engine.writeBehind.draining) == 0
+		return engine.writeBehind.queue.ActiveOpsLocked() == 0 && len(engine.writeBehind.queue.DrainingLocked()) == 0
 	}, 60*time.Second, time.Millisecond, "buffer must retire every generation after the burst")
 	require.Zero(t, engine.writeBehind.PendingOps(), "buffer must drain after the burst")
 
 	// The active generation rotates on the flush cadence, so what the burst
 	// appended is gone from the buffer shortly after it ends.
 	engine.writeBehind.mu.RLock()
-	activeCommits := len(engine.writeBehind.active.commits)
-	activeNodes := len(engine.writeBehind.active.nodes)
+	activeCommits := len(engine.writeBehind.queue.ActiveLocked().commits)
+	activeNodes := len(engine.writeBehind.queue.ActiveLocked().nodes)
 	pendingIndex := engine.writeBehind.pendingIndex
-	draining := len(engine.writeBehind.draining)
-	targetOps := engine.writeBehind.targetOps
+	draining := len(engine.writeBehind.queue.DrainingLocked())
 	engine.writeBehind.mu.RUnlock()
 	require.Zero(t, draining, "no draining generations may remain")
 	require.True(t, activeCommits == 0 && activeNodes == 0,
@@ -84,7 +83,7 @@ func TestWriteBehind_MemoryComesDownAfterBurst(t *testing.T) {
 	// is free.
 	settled := heapMB()
 	t.Logf("retired burst: target=%d active_commits=%d active_nodes=%d draining=%d pending_index_released=%t heap_growth=%.1fMB",
-		targetOps, activeCommits, activeNodes, draining, pendingIndex == nil, settled-base)
+		engine.writeBehind.TargetSize(), activeCommits, activeNodes, draining, pendingIndex == nil, settled-base)
 	const perNodeBudgetMB = float64(n) * 0.002 // ~2KB/node of stored data
 	if settled-base > perNodeBudgetMB {
 		t.Fatalf("heap did not come down after the burst: baseline=%.1fMB settled=%.1fMB growth=%.1fMB > budget=%.1fMB",

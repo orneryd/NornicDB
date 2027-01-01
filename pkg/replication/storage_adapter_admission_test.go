@@ -57,14 +57,13 @@ func TestStorageAdapterCloseJoinsOwnedBarrierIO(t *testing.T) {
 	t.Cleanup(unlock)
 	require.NoError(t, applyQueued(t, a, &Command{Type: CmdCreateNode, Data: fixtureowner.Encode(t, storage.EncodeNodePayload, &storage.Node{ID: "barrier-close"}), Timestamp: time.Now()}))
 	flushed, closed := make(chan error, 1), make(chan error, 1)
+	require.Eventually(t, func() bool {
+		return a.journalWriter.Queued() == 0 && a.journalWriter.Pending() == 0
+	}, 5*time.Second, time.Millisecond, "the worker must be blocked in physical append")
 	go func() { flushed <- a.FlushWAL() }()
 	require.Eventually(t, func() bool {
-		if a.calls.TryLock() {
-			a.calls.Unlock()
-			return false
-		}
-		return true
-	}, 5*time.Second, time.Millisecond, "barrier must hold its actual admission while physical I/O is blocked")
+		return a.journalWriter.Queued() == 1
+	}, 5*time.Second, time.Millisecond, "the admitted barrier must wait behind the blocked append")
 	go func() { closed <- a.Close() }()
 	select {
 	case err := <-closed:

@@ -37,7 +37,7 @@ func TestAcceptedCommandCapacityRejectsBeforeQueueOwnership(t *testing.T) {
 	require.ErrorContains(t, err, "maximum WAL frame size")
 	require.False(t, ran.Load())
 	require.Equal(t, before, adapter.wal.Sequence())
-	require.Empty(t, adapter.walQueue)
+	require.Zero(t, adapter.journalWriter.Queued())
 	_ = engine
 }
 

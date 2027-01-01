@@ -43,12 +43,12 @@ func (w *WriteBehindBuffer) pinTransactionBeginLocked() (*transactionBeginPresen
 	if w.beginPresenceClosed {
 		return nil, ErrStorageClosed
 	}
-	presence := &transactionBeginPresence{buffer: w, active: w.active, listed: true}
-	presence.commits = w.active.commits[:len(w.active.commits):len(w.active.commits)]
-	w.active.beginPins.Add(1)
+	presence := &transactionBeginPresence{buffer: w, active: w.queue.ActiveLocked(), listed: true}
+	presence.commits = w.queue.ActiveLocked().commits[:len(w.queue.ActiveLocked().commits):len(w.queue.ActiveLocked().commits)]
+	w.queue.ActiveLocked().beginPins.Add(1)
 	presence.draining = presence.drainingBuf[:0]
-	for i := len(w.draining) - 1; i >= 0; i-- {
-		generation := w.draining[i]
+	for i := len(w.queue.DrainingLocked()) - 1; i >= 0; i-- {
+		generation := w.queue.DrainingLocked()[i]
 		generation.beginPins.Add(1)
 		presence.draining = append(presence.draining, generation)
 	}

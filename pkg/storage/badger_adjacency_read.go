@@ -479,9 +479,9 @@ func (w *WriteBehindBuffer) liveAdjacencyLocked(ctx context.Context, id NodeID, 
 			}
 		}
 	}
-	visit(w.active)
-	for i := len(w.draining) - 1; i >= 0 && cancelErr == nil; i-- {
-		visit(w.draining[i])
+	visit(w.queue.ActiveLocked())
+	for i := len(w.queue.DrainingLocked()) - 1; i >= 0 && cancelErr == nil; i-- {
+		visit(w.queue.DrainingLocked()[i])
 	}
 	if cancelErr != nil {
 		return nil, cancelErr

@@ -157,10 +157,10 @@ func (w *WriteBehindBuffer) commitsAfterBegin(ctx context.Context, begin *transa
 		return err
 	}
 	defer w.mu.RUnlock()
-	for generation := -1; generation < len(w.draining); generation++ {
-		buf := w.active
+	for generation := -1; generation < len(w.queue.DrainingLocked()); generation++ {
+		buf := w.queue.ActiveLocked()
 		if generation >= 0 {
-			buf = w.draining[generation]
+			buf = w.queue.DrainingLocked()[generation]
 		}
 		first := 0
 		if begin != nil && buf == begin.active {

@@ -23,7 +23,7 @@ func TestPropertyIndexNonNilMembershipTransitions(t *testing.T) {
 			if owner == "pending" {
 				previous.Properties["value"] = []byte{9}
 				require.NoError(t, idx.IndexNode(t.Context(), previous.ID, previous.Properties))
-				w = &WriteBehindBuffer{active: newCommitBuffer()}
+				w = newOverlayTestBuffer(newCommitBuffer())
 				sm.attachPendingWrites(w, "test")
 				w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: &Node{ID: "other:foreign", Labels: []string{"Item"}, Properties: map[string]interface{}{"value": []byte{8}}}}}})
 			}

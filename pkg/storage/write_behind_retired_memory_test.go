@@ -22,7 +22,7 @@ func TestWriteBehindBuffer_RetiredGenerationCollectible(t *testing.T) {
 			w.Close()
 			retire := func() weak.Pointer[CommitBuffer] {
 				require.NoError(t, w.Append(BufferedMutation{Kind: BufferedOpNode, Node: &Node{ID: "test:retired"}}))
-				generation := weak.Make(w.active)
+				generation := weak.Make(w.queue.ActiveLocked())
 				if _, rotateErr := w.rotate(t.Context()); rotateErr != nil {
 					t.Fatal(rotateErr)
 				}

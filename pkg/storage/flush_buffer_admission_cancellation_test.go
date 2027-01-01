@@ -44,9 +44,9 @@ func TestFlushWriteBehindCancellationBeforeRotationAdmission(t *testing.T) {
 		}
 	}))
 	b.writeBehind.mu.Lock()
-	active := b.writeBehind.active
-	pending := b.writeBehind.opCount
-	draining := len(b.writeBehind.draining)
+	active := b.writeBehind.queue.ActiveLocked()
+	pending := b.writeBehind.queue.ActiveOpsLocked()
+	draining := len(b.writeBehind.queue.DrainingLocked())
 	var unlockOnce sync.Once
 	unlock := func() { unlockOnce.Do(b.writeBehind.mu.Unlock) }
 	done := make(chan error, 1)
@@ -71,9 +71,9 @@ func TestFlushWriteBehindCancellationBeforeRotationAdmission(t *testing.T) {
 	var result error
 	select {
 	case result = <-done:
-		assert.Same(t, active, b.writeBehind.active, "cancellation before admission must not rotate accepted payload")
-		assert.Equal(t, pending, b.writeBehind.opCount)
-		assert.Equal(t, draining, len(b.writeBehind.draining))
+		assert.Same(t, active, b.writeBehind.queue.ActiveLocked(), "cancellation before admission must not rotate accepted payload")
+		assert.Equal(t, pending, b.writeBehind.queue.ActiveOpsLocked())
+		assert.Equal(t, draining, len(b.writeBehind.queue.DrainingLocked()))
 	case <-time.After(5 * time.Second):
 		t.Error("FlushWriteBehind stayed blocked after cancellation at held buffer admission")
 		unlock()
@@ -143,8 +143,8 @@ func TestFlushWriteBehindCancellationAfterRotationKeepsReplayOwner(t *testing.T)
 	}
 	b.writeBehind.mu.Lock()
 	heldBuffer = true
-	require.Len(t, b.writeBehind.draining, 1)
-	generation = b.writeBehind.draining[0]
+	require.Len(t, b.writeBehind.queue.DrainingLocked(), 1)
+	generation = b.writeBehind.queue.DrainingLocked()[0]
 	require.False(t, generation.IsApplied())
 	cancel()
 	require.NoError(t, replayContext.Err(), "caller cancellation must not cancel accepted replay")
@@ -183,18 +183,18 @@ func TestRotationCaptureCancellationLeavesOwnershipUnchanged(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, w.Append(BufferedMutation{Kind: BufferedOpNode, Node: &Node{ID: "test:rotation-active"}}))
-	active := w.active
-	oldDraining := len(w.draining)
-	oldOps := w.opCount
+	active := w.queue.ActiveLocked()
+	oldDraining := len(w.queue.DrainingLocked())
+	oldOps := w.queue.ActiveOpsLocked()
 	// Admission, first copy poll, then the next two inner copy polls. The last
 	// actual poll cancels before the active generation can change ownership.
 	ctx := newIndexPollCancelContext(t, 4)
 	partial, err := w.rotate(ctx, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, partial)
-	require.Same(t, active, w.active)
-	require.Len(t, w.draining, oldDraining)
-	require.Equal(t, oldOps, w.opCount)
+	require.Same(t, active, w.queue.ActiveLocked())
+	require.Len(t, w.queue.DrainingLocked(), oldDraining)
+	require.Equal(t, oldOps, w.queue.ActiveOpsLocked())
 	captured, err := w.rotate(t.Context(), true)
 	require.NoError(t, err)
 	require.Len(t, captured, generations+1)

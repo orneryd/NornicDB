@@ -105,8 +105,8 @@ func TestChangeCaptureDecisionHoldsFromAdmissionToApplication(t *testing.T) {
 			captureDecisionSeed(t, b)
 			w := b.bufferedCommitWAL
 			w.mu.Lock()
-			require.NoError(t, w.writer.Flush())
-			w.writer.Reset(&captureSwitchWriter{Writer: w.file, change: func() { b.SetChangeCapture("test", ChangeCaptureFull) }})
+			require.NoError(t, w.physical.Flush())
+			w.physical.Writer().Reset(&captureSwitchWriter{Writer: w.physical.Handle(), change: func() { b.SetChangeCapture("test", ChangeCaptureFull) }})
 			w.mu.Unlock()
 
 			require.NoError(t, admissionCommit(t, b, CommitModeExplicit, "capture-switch", captureFlag), "the commit is applied in the mode it was decided in")

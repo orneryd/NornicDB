@@ -93,7 +93,7 @@ func TestJournalStateMatchesTheFilesAfterEveryEvent(t *testing.T) {
 					require.NoError(t, wal.ManageSnapshot(t.Context(), wal.Sequence()-2, WALSnapshotRetention))
 				}},
 				{"a repaired writer", func() {
-					target := &acceptedDiskFullTarget{file: wal.file}
+					target := &acceptedDiskFullTarget{file: wal.physical.Handle()}
 					target.full.Store(true)
 					wal.mu.Lock()
 					wal.setWriterLocked(target)

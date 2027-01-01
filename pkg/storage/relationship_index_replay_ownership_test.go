@@ -37,7 +37,7 @@ func TestRelationshipEqualityIndexRecoversBufferedCascade(t *testing.T) {
 	func() {
 		engine.writeBehind.mu.RLock()
 		defer engine.writeBehind.mu.RUnlock()
-		commits := engine.writeBehind.active.commits
+		commits := engine.writeBehind.queue.ActiveLocked().commits
 		require.NotEmpty(t, commits)
 		for _, op := range commits[len(commits)-1].ops {
 			require.Empty(t, op.cascadeEdges, "physical replay retains only the cascaded IDs")

@@ -242,9 +242,9 @@ func (w *WAL) clearPropertyEpochUnsealedLocked() error {
 }
 
 func (w *WAL) writePropertyEpochLocked(epoch *WALPropertyEpoch) error {
-	n, err := w.writePropertyEpochFrameLocked(w.writer, epoch, w.sequence.Load())
+	n, err := w.writePropertyEpochFrameLocked(w.physical.Writer(), epoch, w.sequence.Load())
 	if err != nil {
-		w.writerPoisoned = true
+		w.physical.MarkPoisoned()
 		return err
 	}
 	w.bytes.Add(n)
@@ -337,7 +337,7 @@ func (w *WAL) prepareUnboundWALRecordLocked(op OperationType) error {
 // Check the active file's format once per open before appending. Recognizing
 // a nonempty atomic log does not establish its last dictionary epoch.
 func (w *WAL) prepareEpochFormatLocked() error {
-	if w.propertyEpochFormatChecked || w.file == nil {
+	if w.propertyEpochFormatChecked || w.physical.Handle() == nil {
 		return nil
 	}
 	if err := validateWALFileVersion(walActivePath(w.config.Dir), false, w.frameReader()); err != nil {

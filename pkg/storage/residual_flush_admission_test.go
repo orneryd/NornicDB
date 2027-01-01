@@ -46,7 +46,7 @@ func TestResidualFlushWaitCancellation(t *testing.T) {
 	}
 	ack("test:flush-two")
 	b.writeBehind.mu.RLock()
-	second := b.writeBehind.active
+	second := b.writeBehind.queue.ActiveLocked()
 	b.writeBehind.mu.RUnlock()
 	b.db.commitGate.Lock()
 	held := true

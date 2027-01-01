@@ -294,7 +294,7 @@ func (w *WAL) applyPropertyEpochSealLocked(plans []walPropertyEpochSealPlan) err
 	}
 	// Release the append handle before replacement (also required on Windows).
 	if !w.handleReleased {
-		if err := w.file.Close(); err != nil {
+		if err := w.physical.Close(); err != nil {
 			return err
 		}
 	}

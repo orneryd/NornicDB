@@ -143,7 +143,7 @@ func TestWriteBehindBuffer_AdaptiveTargetTracksDrainRate(t *testing.T) {
 	require.Positive(t, rate)
 	require.Less(t, buf.CurrentInterval(), interval, "delay must track measured drain latency")
 	target := buf.TargetSize()
-	require.GreaterOrEqual(t, target, minAdaptiveOps)
+	require.GreaterOrEqual(t, target, 1000)
 	require.LessOrEqual(t, target, 1_000_000)
 	require.InDelta(t, rate*buf.CurrentInterval().Seconds(), target, 5000,
 		"target must track measured rate × adaptive delay")
@@ -170,11 +170,7 @@ func TestWriteBehindBuffer_AutoDefaultsUseResearchedCaps(t *testing.T) {
 
 	// The sentinel 0 must select the researched default cap (not 2M and not
 	// unbounded), so oversized hardware cannot balloon the buffer.
-	buf.mu.RLock()
-	effectiveMax := buf.effectiveMaxLocked()
-	buf.mu.RUnlock()
-	require.Equal(t, defaultWriteBehindMaxOps, effectiveMax)
-	require.Equal(t, 100_000, defaultWriteBehindMaxOps)
+	require.Equal(t, 100_000, buf.TargetSize())
 
 	// The adaptive delay clamp must match the documented 5ms-1s band.
 	require.Equal(t, 5*time.Millisecond, defaultWriteBehindMinDelay)
@@ -458,4 +454,11 @@ func (k BufferedOpKind) String() string {
 		return "delete"
 	}
 	return "unknown"
+}
+
+// newOverlayTestBuffer supplies fixed generations without starting background replay.
+func newOverlayTestBuffer(active *CommitBuffer, sealed ...*CommitBuffer) *WriteBehindBuffer {
+	w := &WriteBehindBuffer{}
+	w.initQueue(active, sealed, time.Hour, 0)
+	return w
 }

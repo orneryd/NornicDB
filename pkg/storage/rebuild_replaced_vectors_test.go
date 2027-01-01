@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bufio"
 	"context"
 	"io"
 	"math"
@@ -405,13 +404,13 @@ func TestJournaledEmbeddingClearStopsAtAJournalWriteError(t *testing.T) {
 	}
 	before := lab.wal.sequence.Load()
 	lab.wal.mu.Lock()
-	require.NoError(t, lab.wal.writer.Flush())
-	working := lab.wal.writer
-	lab.wal.writer = bufio.NewWriter(&rrvFullDisk{w: lab.wal.file, allowed: 1})
+	require.NoError(t, lab.wal.physical.Writer().Flush())
+	working := lab.wal.physical.Target()
+	lab.wal.setWriterLocked(&rrvFullDisk{w: lab.wal.physical.Handle(), allowed: 1})
 	lab.wal.mu.Unlock()
 	t.Cleanup(func() {
 		lab.wal.mu.Lock()
-		lab.wal.writer = working
+		lab.wal.setWriterLocked(working)
 		lab.wal.mu.Unlock()
 	})
 

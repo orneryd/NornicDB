@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -126,11 +125,11 @@ func checkSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T, key []byte) 
 	require.True(t, ok)
 	budget := &storedWireBudgetWriter{remaining: int(walMaxEntrySize)}
 	w.mu.Lock()
-	w.writer.Reset(io.MultiWriter(budget, w.file))
+	w.physical.Writer().Reset(io.MultiWriter(budget, w.physical.Handle()))
 	w.mu.Unlock()
 	seq, err := w.appendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: input}, "test", nil, envelope)
 	w.mu.Lock()
-	w.writer.Reset(w.file)
+	w.physical.Writer().Reset(w.physical.Handle())
 	w.mu.Unlock()
 	require.ErrorIs(t, err, errStoredWireWrite)
 	require.Zero(t, seq)
@@ -250,12 +249,12 @@ func checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T, key 
 			failure := errors.New("injected " + cause + " failure")
 			if cause == "writer" {
 				w.mu.Lock()
-				writer := w.writer
-				w.writer = bufio.NewWriter(&testfixture.ErrorWriter{Err: failure})
+				target := w.physical.Target()
+				w.setWriterLocked(&testfixture.ErrorWriter{Err: failure})
 				w.mu.Unlock()
 				defer func() {
 					w.mu.Lock()
-					w.writer = writer
+					w.setWriterLocked(target)
 					w.mu.Unlock()
 				}()
 			}
@@ -298,10 +297,10 @@ func TestPortableWALFramesShareEncodedEnvelope(t *testing.T) {
 		var starts []uintptr
 		var lengths []int
 		w.mu.Lock()
-		w.writer.Reset(walFlushProbe(func(frame []byte) (int, error) {
+		w.physical.Writer().Reset(walFlushProbe(func(frame []byte) (int, error) {
 			starts = append(starts, reflect.ValueOf(frame).Pointer())
 			lengths = append(lengths, len(frame))
-			return w.file.Write(frame)
+			return w.physical.Handle().Write(frame)
 		}))
 		w.mu.Unlock()
 		record := &walEntityCommitData{Payload: input}

@@ -303,6 +303,8 @@ github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd h1:JlNNi+Q7R0Vz
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd/go.mod h1:RthGEXzQqswFJ7+diFa5fDOZTLzPQXbFpIcfJWFzlwA=
 github.com/orneryd/hbdb v1.0.0 h1:RR6LaEnLd1zH9w1ci9gcS7LGtz5FNl4/k0vYZ+MAlXo=
 github.com/orneryd/hbdb v1.0.0/go.mod h1:y5h3O2urBKV+ani/B5WQmyhKcxMGQBId2Qdwbs4BFaE=
+github.com/orneryd/hbdb v1.0.1-0.20261231234825-3947c85b9129 h1:OUC18AO76UggtMTN/prpzffo9/2Ob9xS7wyRjeTLj/s=
+github.com/orneryd/hbdb v1.0.1-0.20261231234825-3947c85b9129/go.mod h1:y5h3O2urBKV+ani/B5WQmyhKcxMGQBId2Qdwbs4BFaE=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=

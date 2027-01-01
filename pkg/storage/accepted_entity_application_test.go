@@ -154,7 +154,7 @@ func TestAcceptedApplicationPendingRecoverySettlesOnce(t *testing.T) {
 			}
 			if scenario == "uncertain-append" {
 				failure = errors.New("durable append acknowledgement failed")
-				wal.writer.Reset(&acceptedRecordedWriteError{file: wal.file, failure: failure})
+				wal.physical.Writer().Reset(&acceptedRecordedWriteError{file: wal.physical.Handle(), failure: failure})
 			}
 			require.NoError(t, base.InitializeStoredEntityObserver("test", func(StoredEntitySnapshot) (StoredEntityObserver, error) {
 				return func(StoredEntityPublication) (func(), error) {
@@ -213,7 +213,7 @@ func TestAcceptedApplicationPendingRecoverySettlesOnce(t *testing.T) {
 			} else {
 				if scenario == "uncertain-append" {
 					wal.mu.Lock()
-					wal.writer.Reset(wal.file)
+					wal.physical.Writer().Reset(wal.physical.Handle())
 					wal.mu.Unlock()
 					n, err := RecoverBufferedCommitsAtOpen(base, wal)
 					require.NoError(t, err)

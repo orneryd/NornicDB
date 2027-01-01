@@ -26,14 +26,12 @@ func TestStorageAdapterLeaderBackpressureReplaysExactNativeState(t *testing.T) {
 	t.Cleanup(unlock)
 	require.NoError(t, update(1))
 	require.Eventually(t, func() bool {
-		a.walBatchMu.Lock()
-		defer a.walBatchMu.Unlock()
-		return len(a.walQueue) == 0 && len(a.walBatch) == 0
+		return a.journalWriter.Queued() == 0 && a.journalWriter.Pending() == 0
 	}, 5*time.Second, time.Millisecond)
 	for i := 2; i <= 1001; i++ {
 		require.NoError(t, update(i))
 	}
-	require.Equal(t, 1000, len(a.walQueue))
+	require.Equal(t, 1000, a.journalWriter.Queued())
 	applied := make(chan error, 1)
 	go func() { applied <- update(1002) }()
 	select {

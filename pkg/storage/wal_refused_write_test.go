@@ -49,7 +49,7 @@ func (d *fullDisk) Write(p []byte) (int, error) {
 func refuseWrites(w *WAL, torn bool) *fullDisk {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	disk := &fullDisk{file: w.file, full: true, torn: torn}
+	disk := &fullDisk{file: w.physical.Handle(), full: true, torn: torn}
 	w.setWriterLocked(disk)
 	return disk
 }
@@ -319,7 +319,7 @@ func TestLastRecordIsTheLastOneInTheFile(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, wal.Close()) })
 		require.NoError(t, wal.Append(OpCheckpoint, map[string]any{"i": 1}))
-		disk := &acceptedDiskFullTarget{file: wal.file, recordBeforeFailure: true}
+		disk := &acceptedDiskFullTarget{file: wal.physical.Handle(), recordBeforeFailure: true}
 		disk.full.Store(true)
 		wal.mu.Lock()
 		wal.setWriterLocked(disk)

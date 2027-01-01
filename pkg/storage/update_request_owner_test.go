@@ -224,8 +224,8 @@ func TestAcceptedReplayCountsSurviveCallerCancellation(t *testing.T) {
 	}
 	engine.writeBehind.mu.Lock()
 	heldBuffer = true
-	require.Len(t, engine.writeBehind.draining, 1)
-	generation = engine.writeBehind.draining[0]
+	require.Len(t, engine.writeBehind.queue.DrainingLocked(), 1)
+	generation = engine.writeBehind.queue.DrainingLocked()[0]
 
 	cancel()
 	require.NoError(t, replayContext.Err(), "real caller cancellation must not cancel acknowledged replay")

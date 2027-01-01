@@ -42,13 +42,13 @@ func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
 					close(release)
 				}
 			}()
-			wal.writer.Reset(walFlushProbe(func(data []byte) (int, error) {
+			wal.physical.Writer().Reset(walFlushProbe(func(data []byte) (int, error) {
 				started <- wal.appendAckRunning
 				<-release
-				return wal.file.Write(data)
+				return wal.physical.Handle().Write(data)
 			}))
-			wal.syncMu.Lock()
-			defer wal.syncMu.Unlock()
+			releaseSync := holdPhysicalSync(t, wal)
+			defer releaseSync()
 
 			result := make(chan error, 1)
 			if semanticOnly {
@@ -90,11 +90,11 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
 	wal.mu.Lock()
 	wal.config.SyncMode = "immediate"
 	wal.mu.Unlock()
-	wal.syncMu.Lock()
+	releaseSync := holdPhysicalSync(t, wal)
 	held := true
 	defer func() {
 		if held {
-			wal.syncMu.Unlock()
+			releaseSync()
 		}
 	}()
 
@@ -118,7 +118,7 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- wal.Close() }()
 	require.Eventually(t, wal.work.Closing, 5*time.Second, time.Millisecond)
-	wal.syncMu.Unlock()
+	releaseSync()
 	held = false
 	require.NoError(t, <-strict)
 	require.NoError(t, <-buffered)
@@ -173,7 +173,7 @@ func killProcess(t *testing.T, b *BadgerEngine) {
 	t.Helper()
 	w := b.bufferedCommitWAL
 	w.mu.Lock()
-	w.writer.Reset(w.file)
+	w.physical.Writer().Reset(w.physical.Handle())
 	w.mu.Unlock()
 	crashClose(t, b, w)
 }
@@ -264,7 +264,7 @@ func TestBufferedCommitWithoutItsRecordLeavesNoJournalBytesInTheProcess(t *testi
 				require.Positive(t, b.writeBehind.PendingOps(), "from the write buffer")
 				w := b.bufferedCommitWAL
 				w.mu.Lock()
-				inProcess := w.writer.Buffered()
+				inProcess := w.physical.Writer().Buffered()
 				w.mu.Unlock()
 				require.Zero(t, inProcess, "the journal's writer holds no bytes in the process after the commit returned")
 
@@ -307,8 +307,8 @@ func TestBufferedCommitWithoutItsRecordFailsWhenAShortJournalWriteFails(t *testi
 	w.config.DeferAppendFlush = true
 	injected := errors.New("injected flush failure")
 	w.mu.Lock()
-	require.NoError(t, w.writer.Flush())
-	w.writer.Reset(failingTailWriter{Writer: w.file, err: injected})
+	require.NoError(t, w.physical.Writer().Flush())
+	w.physical.Writer().Reset(failingTailWriter{Writer: w.physical.Handle(), err: injected})
 	w.mu.Unlock()
 	err := admissionCommit(t, b, CommitModeImplicit, "failed-flush", admissionNodes(8, flushLabFloats()))
 	require.Error(t, err, "the commit returns an error")
@@ -318,7 +318,7 @@ func TestBufferedCommitWithoutItsRecordFailsWhenAShortJournalWriteFails(t *testi
 	require.NoError(t, err)
 	require.Empty(t, nodes, "and no Admission node is visible")
 	w.mu.Lock()
-	w.writer.Reset(w.file)
+	w.physical.Writer().Reset(w.physical.Handle())
 	w.mu.Unlock()
 }
 

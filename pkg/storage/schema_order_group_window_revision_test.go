@@ -43,7 +43,7 @@ func TestVisitPropertyIndexGroupsWindowRejectsMovedPendingPosting(t *testing.T) 
 	require.NoError(t, sm.AddPropertyIndex("rank_window", "Item", []string{"rank"}))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:a", int64(1)))
 	require.NoError(t, sm.PropertyIndexInsert("Item", "rank", "test:c", int64(30)))
-	w := &WriteBehindBuffer{active: newCommitBuffer()}
+	w := newOverlayTestBuffer(newCommitBuffer())
 	sm.attachPendingWrites(w, "test")
 	oldB := &Node{ID: "test:b", Labels: []string{"Item"}, Properties: map[string]interface{}{"rank": int64(20)}}
 	w.AppendCommit(bufferedCommit{ops: []Operation{{Type: OpCreateNode, Node: oldB}}})
