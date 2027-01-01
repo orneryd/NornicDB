@@ -3,17 +3,18 @@
 package search
 
 import (
-	"os"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// vectorPageInMemory asks the system whether the page of a mapped file that has the
-// byte at is in memory. The page is not read.
-var vectorPageInMemory = func(data []byte, at int) bool {
-	var state byte
-	page := uintptr(unsafe.Pointer(&data[at])) &^ uintptr(os.Getpagesize()-1)
-	_, _, failed := unix.Syscall(unix.SYS_MINCORE, page, 1, uintptr(unsafe.Pointer(&state)))
-	return failed != 0 || state&1 != 0
+const passesReadCodes = true
+
+// pagesInMemory asks the system which of the pages of a mapped file from start on are in
+// memory: the lowest bit of each. The pages are not read. A system that does not tell
+// counts as if they are. Tests replace it.
+var pagesInMemory = func(pages []byte, start uintptr) {
+	if _, _, failed := unix.Syscall(unix.SYS_MINCORE, start, uintptr(len(pages)*pageSize), uintptr(unsafe.Pointer(&pages[0]))); failed != 0 {
+		tellInMemory(pages)
+	}
 }

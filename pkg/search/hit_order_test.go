@@ -48,7 +48,7 @@ func TestIndexedSearchTakesTheLowestOfEqualNodes(t *testing.T) {
 				svc = inMemory
 			}
 			if codes == "all" {
-				if !vectorFileMappingSupported || vectorPageInMemory == nil {
+				if !passesReadCodes {
 					continue
 				}
 				makeCodesBySearching(t, svc)

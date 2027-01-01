@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
+	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/util"
@@ -53,31 +55,34 @@ type rowSearch struct {
 
 // sweep makes the pass over the rows. most hits are wanted at most, as far as is known.
 func (s *rowSearch) sweep(ctx context.Context, most int) error {
-	var coded *codedQuery
-	_, err := s.store.sweepRows(ctx, most, s.rows, func(entry vfsCandidateOffset, row []float32, code rowCode) bool {
-		found := exactBound[rowPlace]{place: rowPlace{ordinal: uint32(entry.ordinal), known: row != nil}}
+	coded := sync.OnceValue(func() *codedQuery {
+		coded := newCodedQuery(s.query)
+		coded.blind = coded.blind || len(s.query) != s.store.dimensions
+		return coded
+	})
+	var cut atomic.Int64
+	cut.Store(-1)
+	var err error
+	s.bounds, _, err = sweepRows(ctx, s.store, most, s.rows, func(found []exactBound[rowPlace], ordinal int64, _ float32, row []float32, code rowCode) []exactBound[rowPlace] {
 		var bound float64
 		switch {
 		case row != nil:
 			bound = vector.DotProduct(s.query, row)
 		case code != nil:
-			if coded == nil {
-				coded = newCodedQuery(s.query)
-				coded.blind = coded.blind || len(s.query) != s.store.dimensions
-			}
-			_, highest := coded.product(code, func(highest float64) bool { return !(highest < s.minimum) })
+			_, highest := coded().product(code, func(highest float64) bool { return !(highest < s.minimum) })
 			bound = highest
 		default:
-			s.cutOff(entry.ordinal)
-			return false
+			cut.Store(ordinal)
+			return found
 		}
 		if !(bound >= s.minimum) {
-			return false
+			return found
 		}
-		found.bound = atLeast32(bound) // a known product is a float32 already
-		s.bounds = append(s.bounds, found)
-		return true
+		return append(found, exactBound[rowPlace]{place: rowPlace{ordinal: uint32(ordinal), known: row != nil}, bound: atLeast32(bound)}) // a known product is a float32 already
 	})
+	if ordinal := cut.Load(); ordinal >= 0 {
+		s.cutOff(ordinal)
+	}
 	return err
 }
 
@@ -117,7 +122,7 @@ func (s *rowSearch) resolve(ctx context.Context, bounds []exactBound[rowPlace]) 
 				unread, places = append(unread, block[i].place.ordinal), append(places, i)
 			}
 		}
-		if err := s.store.visitPlaces(ctx, s.rows, unread, func(float32) bool { return true }, true, func(i int, row []float32, _ float32) {
+		if err := s.store.visitPlaces(ctx, s.rows, unread, func(float32) bool { return true }, func(i int, row []float32, _ float32) {
 			found(places[i], vector.DotProduct(s.query, row))
 		}); err != nil {
 			return err

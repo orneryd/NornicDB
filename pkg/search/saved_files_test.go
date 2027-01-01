@@ -495,7 +495,7 @@ func TestCopiedAndCompactedVectorFilesShareNoNonce(t *testing.T) {
 }
 
 // A row that is changed while the server runs ends the reads that meet it with
-// an error, and the store refuses to certify the file.
+// an error, and the store refuses to certify the file, also in a save that had begun before.
 func TestDamagedSealedRowFailsTheStore(t *testing.T) {
 	for _, suite := range encryptionSuites {
 		for _, mapped := range []bool{true, false} {
@@ -531,6 +531,10 @@ func TestDamagedSealedRowFailsTheStore(t *testing.T) {
 						require.NoError(t, store.Add(id, sealedVector(id)))
 					}
 					require.NoError(t, store.Save())
+					certified, err := os.ReadFile(base + ".meta")
+					require.NoError(t, err)
+					begun, err := store.captureCheckpoint(nil)
+					require.NoError(t, err)
 					other, err := os.OpenFile(base+".vec", os.O_RDWR, 0)
 					require.NoError(t, err)
 					at := store.rows.offset(1) + int64(store.rows.stride())/2
@@ -550,7 +554,12 @@ func TestDamagedSealedRowFailsTheStore(t *testing.T) {
 					require.Equal(t, 1, reported, "%s: logged once", name)
 					require.ErrorIs(t, store.rowErr.err(), errVectorRow, name)
 					require.ErrorIs(t, store.checkpointHealth(), errVectorRow, name)
+					require.ErrorIs(t, begun.publish(), errVectorRow, name)
+					require.NoError(t, store.publicationErr, name)
 					require.ErrorIs(t, store.Save(), errVectorRow, name)
+					after, err := os.ReadFile(base + ".meta")
+					require.NoError(t, err)
+					require.Equal(t, certified, after, name)
 					require.NoError(t, store.Close())
 				}
 			})

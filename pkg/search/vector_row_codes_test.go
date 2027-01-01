@@ -3,9 +3,7 @@ package search
 import (
 	"bytes"
 	"cmp"
-	"container/list"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,59 +12,84 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/rowcodes"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
-	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
-func needRowCodes(t testing.TB) {
-	t.Helper()
-	if !vectorFileMappingSupported || vectorPageInMemory == nil {
-		t.Skip("codes are made only where the system tells what is in memory")
+// withCodes lets the store make its codes, or keeps it from that. A fixture begins without,
+// so that a test can ask the vectors themselves first.
+func withCodes(svc *Service, make bool) {
+	store := svc.vectorFileStore
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.background = nil; make {
+		store.background = func(work func(context.Context)) bool {
+			return svc.RunBackgroundTask(func() { work(svc.lifecycleCtx) })
+		}
 	}
 }
 
-// shortOfMemory makes the store believe that its vectors do not stay in memory, or
-// that they do.
-func shortOfMemory(store *VectorFileStore, short bool) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.pageInMemory = func([]byte, int) bool { return !short }
-	store.readBack = readBack{}
-	if short {
-		store.readBack.pause = math.MaxInt // nothing is read back
+// needsCodes skips a test of the codes where the server makes none.
+func needsCodes(t *testing.T) {
+	t.Helper()
+	if !passesReadCodes {
+		t.Skip("no codes on this system: TestNoCodesWhereNobodyReadsThem")
 	}
+}
+
+// Where a pass cannot ask what is in memory, searches answer and nobody makes codes.
+func TestNoCodesWhereNobodyReadsThem(t *testing.T) {
+	if passesReadCodes {
+		t.Skip("this system has codes")
+	}
+	store, err := NewVectorFileStore(filepath.Join(t.TempDir(), "vectors"), 3)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	for i := range exactBlock {
+		require.NoError(t, store.Add(fmt.Sprint(i), []float32{1, 0, 0}))
+	}
+	store.background = func(func(context.Context)) bool { t.Error("codes are made"); return false }
+	store.wantRowCodes()
+	hits, _, err := store.bestRows(t.Context(), []float32{1, 0, 0}, 1, .9)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.NoFileExists(t, store.vecPath+rowcodes.Suffix)
+}
+
+// makerBusy reads the state that only the maker itself may set.
+func makerBusy(store *VectorFileStore) bool {
+	return atomic.LoadInt32((*int32)(reflect.ValueOf(&store.maker).Elem().Field(0).FieldByName("v").Addr().UnsafePointer())) == 1
 }
 
 func codedRows(store *VectorFileStore) int64 {
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	if store.codes == nil {
-		return 0
-	}
-	return store.codes.made.Load()
+	coded, _, _ := store.rowCodeStatus()
+	return coded
 }
 
 // makeCodesBySearching asks questions until every whole block of rows has its codes.
 func makeCodesBySearching(t testing.TB, svc *Service) {
 	t.Helper()
 	store := svc.vectorFileStore
-	shortOfMemory(store, true)
+	inMemory(t, no) // otherwise no search needs them
+	withCodes(svc, true)
 	query := make([]float32, store.GetDimensions())
 	query[0] = 1
 	require.Eventually(t, func() bool {
 		_, err := svc.VectorQueryNodesWithOptions(t.Context(), query, VectorQuerySpec{Property: "vec", Limit: 1, Exact: true}, nil)
 		require.NoError(t, err)
 		_, rows, _ := store.stateVersion()
-		return codedRows(store) == rows/exactBlock*exactBlock && !store.makingCodes.Load()
+		return codedRows(store) == rows/exactBlock*exactBlock && !makerBusy(store)
 	}, time.Minute, 5*time.Millisecond)
 	require.NotZero(t, codedRows(store))
 }
@@ -190,7 +213,13 @@ func newCodeServiceOver(t *testing.T, engine storage.Engine, dims int, nodes []*
 		require.NoError(t, err)
 	}
 	require.NoError(t, svc.BuildIndexes(t.Context()))
-	require.NotNil(t, svc.vectorFileStore)
+	store := svc.vectorFileStore
+	require.NotNil(t, store)
+	withCodes(svc, false)
+	require.Eventually(t, func() bool { return !makerBusy(store) }, time.Minute, time.Millisecond)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	require.NoError(t, store.useCodesLocked(nil).Remove())
 	return svc, spy
 }
 
@@ -198,10 +227,10 @@ func newCodeServiceOver(t *testing.T, engine storage.Engine, dims int, nodes []*
 // bit, and reads the same stored nodes. As a control, codes that hide their errors
 // lose hits.
 func TestExactSearchOverCodesAnswersTheSame(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	for _, structured := range []bool{true, false} {
+		// One after the other: inMemory is for the whole process.
 		t.Run(fmt.Sprintf("structured=%v", structured), func(t *testing.T) {
-			t.Parallel()
 			nodes := codePopulation(structured, 2*exactBlock+300, 512)
 			svc, spy := newCodeService(t, 512, nodes)
 			store := svc.vectorFileStore
@@ -214,7 +243,7 @@ func TestExactSearchOverCodesAnswersTheSame(t *testing.T) {
 				point, _ := spy.reads()
 				reads = append(reads, len(point))
 			}
-			require.Zero(t, codedRows(store), "codes although the vectors are in memory")
+			require.Zero(t, codedRows(store))
 
 			makeCodesBySearching(t, svc)
 			hits := 0
@@ -227,10 +256,16 @@ func TestExactSearchOverCodesAnswersTheSame(t *testing.T) {
 			}
 			t.Logf("%d questions, %d hits", len(questions), hits)
 
-			code := make([]byte, 4)
-			for row := range codedRows(store) {
-				_, err := store.codes.file.WriteAt(code, store.codes.view.rows.offset(row)+4)
+			// Codes that say they have no error, written as the maker writes them.
+			size := rowCodeSize(512)
+			stored, opened := store.passScratch(store.passForm()).room()
+			for block := range codedRows(store) / exactBlock {
+				codes, err := store.codes.Read(block, stored, opened)
 				require.NoError(t, err)
+				for row := range exactBlock {
+					clear(codes[row*size+4:][:4])
+				}
+				require.NoError(t, store.codes.Put(block, codes))
 			}
 			lost := 0
 			for i, asked := range questions {
@@ -246,7 +281,7 @@ func TestExactSearchOverCodesAnswersTheSame(t *testing.T) {
 // The candidates that a pass over the file gives an indexed search, while there is no
 // graph, are the best vectors with their exact products, and their number is right.
 func TestFileCandidatesOverCodesAreTheSame(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	const dims = 256
 	nodes := codePopulation(true, 2*exactBlock+300, dims)
 	svc, _ := newCodeService(t, dims, nodes)
@@ -394,7 +429,7 @@ func TestNoScoreLiesAboveItsBound(t *testing.T) {
 // The same questions as over the vectors in memory, with queries and vectors of any
 // length.
 func TestExactSearchOverCodesWithAnyLength(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	const dims = 24
 	random := rand.New(rand.NewSource(12))
 	nodes := make([]*storage.Node, exactBlock+200)
@@ -431,24 +466,16 @@ func TestExactSearchOverCodesWithAnyLength(t *testing.T) {
 	require.Greater(t, hits, 10_000)
 }
 
-// Codes are made only when the vectors do not stay in memory. Nobody waits for them,
-// vectors written since are found, and nothing of them is left on the disk.
+// Vectors written since are found and get their codes, and codes of rows that have other
+// numbers now are not used.
 func TestRowCodesFollowTheRows(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_OBSOLETE", "1")
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_SIZE_MB", "0")
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_DEAD_RATIO", "0")
 	nodes := codePopulation(true, 3*exactBlock, 64)
 	svc, spy := newCodeService(t, 64, nodes[:2*exactBlock])
 	store := svc.vectorFileStore
-	files := func() (names []string) {
-		require.NoError(t, filepath.WalkDir(filepath.Dir(store.vecPath), func(path string, _ os.DirEntry, err error) error {
-			names = append(names, filepath.Base(path))
-			return err
-		}))
-		return names
-	}
-	saved := files()
 	check := func() {
 		t.Helper()
 		memory := ownVectorService(t, spy, 64)
@@ -472,9 +499,7 @@ func TestRowCodesFollowTheRows(t *testing.T) {
 
 	makeCodesBySearching(t, svc)
 	require.Equal(t, int64(2*exactBlock), codedRows(store))
-	require.Equal(t, saved, files())
 	check()
-
 	for i, node := range nodes[2*exactBlock:] { // a new vector, an old node with it, and one that goes
 		write(node, true)
 		if i%3 == 0 {
@@ -487,10 +512,6 @@ func TestRowCodesFollowTheRows(t *testing.T) {
 			require.NoError(t, svc.RemoveNode(nodes[i].ID))
 		}
 	}
-	shortOfMemory(store, false)
-	check()
-	shortOfMemory(store, true)
-	check()
 	makeCodesBySearching(t, svc)
 	require.Equal(t, int64(3*exactBlock), codedRows(store))
 	check()
@@ -499,19 +520,19 @@ func TestRowCodesFollowTheRows(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, compacted)
 	require.Zero(t, codedRows(store), "codes of rows that have other numbers now")
+	require.NoFileExists(t, store.vecPath+rowcodes.Suffix)
 	check()
 	makeCodesBySearching(t, svc)
 	check()
-	require.Equal(t, saved, files())
+	require.FileExists(t, store.vecPath+rowcodes.Suffix)
 }
 
 // Questions beside writes: a node that nobody touches is never missing, and once the
 // writes are over the answer is that of the vectors in memory.
 func TestExactSearchOverCodesBesideWrites(t *testing.T) {
-	needRowCodes(t)
 	nodes := codePopulation(true, 2*exactBlock, 32)
 	svc, spy := newCodeService(t, 32, nodes)
-	shortOfMemory(svc.vectorFileStore, true)
+	withCodes(svc, true)
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
 	go func() {
@@ -552,7 +573,7 @@ func TestExactSearchOverCodesBesideWrites(t *testing.T) {
 	}
 	stop()
 	require.NoError(t, <-ended)
-	require.NotZero(t, codedRows(svc.vectorFileStore))
+	require.Equal(t, passesReadCodes, codedRows(svc.vectorFileStore) > 0)
 	memory := ownVectorService(t, spy, 32)
 	memory.FixVectorDimensions()
 	require.NoError(t, memory.BuildIndexes(t.Context()))
@@ -564,7 +585,7 @@ func TestExactSearchOverCodesBesideWrites(t *testing.T) {
 // In an encrypted store the codes are sealed, and a search opens the codes and the
 // vectors that can be hits, not all vectors.
 func TestRowCodesOfAnEncryptedStore(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	const count, dims = 2 * exactBlock, 32
 	random := rand.New(rand.NewSource(5))
 	marked := randomVector(random, dims)
@@ -586,15 +607,14 @@ func TestRowCodesOfAnEncryptedStore(t *testing.T) {
 	store := svc.vectorFileStore
 	plain := make(rowCode, rowCodeSize(dims))
 	plain.encode(vector.Normalize(marked))
-	stored := make([]byte, store.codes.view.rows.stride())
-	_, err := store.codes.file.ReadAt(stored, store.codes.view.rows.offset(0))
+	stored, err := os.ReadFile(store.vecPath + rowcodes.Suffix)
 	require.NoError(t, err)
 	require.NotContains(t, string(stored), string(plain.numbers(dims)))
 	var opened atomic.Int64
 	vectorRowOpenHook = func() { opened.Add(1) }
 	defer func() { vectorRowOpenHook = nil }()
 	require.True(t, sameAnswer(want, answer(t, svc, asked)))
-	require.LessOrEqual(t, opened.Load(), int64(count+2*21))
+	require.LessOrEqual(t, opened.Load(), int64(count/exactBlock+2*21), "a block of codes is opened at once")
 }
 
 func randomVector(random *rand.Rand, dims int) []float32 {
@@ -605,40 +625,10 @@ func randomVector(random *rand.Rand, dims int) []float32 {
 	return vector.Normalize(vec)
 }
 
-// Where most rows are needed the pass reads them and not their codes, and a search for
-// the best few reads no more than those.
-func TestSweepReadsRowsWhereManyAreNeeded(t *testing.T) {
-	needRowCodes(t)
-	svc, _ := newCodeService(t, 32, codePopulation(true, 4*exactBlock, 32))
-	store := svc.vectorFileStore
-	makeCodesBySearching(t, svc)
-	for _, test := range []struct {
-		name               string
-		most, needed, rows int
-	}{
-		{"few needed", math.MaxInt, 10, 0},
-		{"most needed", math.MaxInt, 2, 3 * exactBlock},
-		{"most possible, the best few wanted", 10, 1, 0},
-	} {
-		seen, rows := 0, 0
-		coded, err := store.sweepRows(t.Context(), test.most, store.liveRows(), func(_ vfsCandidateOffset, row []float32, code rowCode) bool {
-			if seen++; row != nil {
-				rows++
-				require.Nil(t, code)
-			}
-			return seen%test.needed == 0
-		})
-		require.NoError(t, err)
-		require.True(t, coded, test.name)
-		require.Equal(t, 4*exactBlock, seen, test.name)
-		require.Equal(t, test.rows, rows, test.name)
-	}
-}
-
 // Codes for vectors that come later are made without a word: a steady writer would fill the
 // log.
 func TestMakingRowCodesIsLoggedOnce(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	svc, _ := newCodeService(t, 32, codePopulation(true, 2*exactBlock, 32))
 	store := svc.vectorFileStore
 	logged := &bytes.Buffer{}
@@ -663,7 +653,6 @@ func TestMakingRowCodesIsLoggedOnce(t *testing.T) {
 // When the codes cannot be made, searches go on over the vectors, and that is logged
 // once. A store that is closed meanwhile ends the work.
 func TestRowCodesThatCannotBeMade(t *testing.T) {
-	needRowCodes(t)
 	nodes := codePopulation(true, 2*exactBlock, 32)
 	svc, _ := newCodeService(t, 32, nodes)
 	store := svc.vectorFileStore
@@ -673,111 +662,118 @@ func TestRowCodesThatCannotBeMade(t *testing.T) {
 	store.logSlot = slot
 	questions := codeQuestions(t, svc, nodes, 1)
 	want := answer(t, svc, questions[0])
-	real := store.mapFile
-	store.mapFile = func(file *os.File, size int) ([]byte, func() error, error) {
-		if file != store.file.File {
-			return nil, nil, errors.New("no space left on device")
-		}
-		return real(file, size)
-	}
-	shortOfMemory(store, true)
+	inTheWay := store.vecPath + rowcodes.Suffix
+	require.NoError(t, os.MkdirAll(filepath.Join(inTheWay, "something"), 0o755))
+	withCodes(svc, true)
 	for range 5 {
 		require.True(t, sameAnswer(want, answer(t, svc, questions[0])))
-		require.Eventually(t, func() bool { return !store.makingCodes.Load() }, 10*time.Second, time.Millisecond)
+		require.Eventually(t, func() bool { return !makerBusy(store) }, 10*time.Second, time.Millisecond)
 	}
 	require.Zero(t, codedRows(store))
-	require.Equal(t, 1, strings.Count(logged.String(), "no space left on device"))
+	if passesReadCodes {
+		require.Equal(t, 1, strings.Count(logged.String(), "making codes"))
+	}
+	require.NoError(t, store.Save(), "the vectors are saved all the same")
 
-	store.mapFile = real
+	require.NoError(t, os.RemoveAll(inTheWay))
 	store.mu.Lock()
-	require.NoError(t, store.dropRowCodesLocked())
+	store.maker.Retry()
 	store.mu.Unlock()
 	answer(t, svc, questions[0])
 	require.NoError(t, svc.Close())
-	require.False(t, store.makingCodes.Load(), "the service ended before the work on its codes")
+	require.False(t, makerBusy(store), "the service ended before the work on its codes")
 	require.Nil(t, store.codes)
 }
 
-// Codes are made when memory is short: from the second block on that takes no more.
+// From the second block on the maker takes no more memory.
 func TestMakingRowCodesReusesItsBuffers(t *testing.T) {
 	const dims = 64
-	rows, codeRows := vectorRows{dimensions: dims}, vectorRows{dimensions: rowCodeSize(dims)}
-	file := make([]byte, vecHeaderSize)
-	random := rand.New(rand.NewSource(2))
-	var want []byte
-	for range 2 * exactBlock {
-		vec, code := randomVector(random, dims), make(rowCode, codeRows.dimensions)
-		file = encodeVectorRow(file, vec)
-		code.encode(vec)
-		want = encodeVectorRow(want, code)
-	}
-	portions := codePortions{reader: bytes.NewReader(file), rows: rows, codeRows: codeRows}
-	for block := range int64(2) {
-		got, err := portions.of(block * exactBlock)
-		require.NoError(t, err)
-		require.Equal(t, want[len(want)/2*int(block):][:len(want)/2], got)
-	}
-	require.Zero(t, testing.AllocsPerRun(5, func() { _, _ = portions.of(exactBlock) }))
-	_, err := portions.of(2 * exactBlock)
-	require.ErrorIs(t, err, io.EOF)
-}
-
-// When the codes cannot be completed, those that were made go too: they give the disk
-// back, and searches read the vectors.
-func TestRowCodesGoAfterAFailure(t *testing.T) {
-	needRowCodes(t)
-	nodes := codePopulation(true, 2*exactBlock, 32)
-	svc, spy := newCodeService(t, 32, nodes[:exactBlock])
-	store := svc.vectorFileStore
-	makeCodesBySearching(t, svc)
-	logged := &bytes.Buffer{}
-	slot := &atomic.Pointer[slog.Logger]{}
-	slot.Store(slog.New(slog.NewTextHandler(logged, nil)))
-	store.logSlot = slot
-	// The same file, but it takes no more.
-	full, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", store.codes.file.Fd()))
+	store, err := NewVectorFileStore(filepath.Join(t.TempDir(), "vectors"), dims)
 	require.NoError(t, err)
-	require.NoError(t, store.codes.file.File.Close())
-	store.codes.file.File = full
-	for _, node := range nodes[exactBlock:] {
-		_, err := spy.CreateNode(t.Context(), node)
+	t.Cleanup(func() { _ = store.Close() })
+	random := rand.New(rand.NewSource(2))
+	var want []rowCode
+	for i := range 2 * exactBlock {
+		vec, code := randomVector(random, dims), make(rowCode, rowCodeSize(dims))
+		require.NoError(t, store.Add(fmt.Sprint(i), vec))
+		code.encode(vector.Normalize(vec))
+		want = append(want, code)
+	}
+	codes, err := rowcodes.Create(store.vecPath, store.rowCodesKind(), rowcodes.Content{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = codes.Remove() })
+	maker := codeMaker{store: store, layout: store.layout, codes: codes}
+	for block := range int64(2) {
+		require.NoError(t, maker.make(block))
+		stored, opened := store.passScratch(store.passForm()).room()
+		made, err := codes.Read(block, stored, opened)
 		require.NoError(t, err)
-		require.NoError(t, svc.IndexNode(node))
+		for row := range exactBlock {
+			require.Equal(t, want[int(block)*exactBlock+row], rowCode(made[row*rowCodeSize(dims):][:rowCodeSize(dims)]))
+		}
 	}
-	memory := ownVectorService(t, spy, 32)
-	memory.FixVectorDimensions()
-	require.NoError(t, memory.BuildIndexes(t.Context()))
-	for i, asked := range codeQuestions(t, memory, nodes, 2) {
-		require.True(t, sameAnswer(answer(t, memory, asked), answer(t, svc, asked)), "question %d", i)
-		require.Eventually(t, func() bool { return !store.makingCodes.Load() }, 10*time.Second, time.Millisecond)
-	}
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	require.Nil(t, store.codes)
-	require.True(t, store.codesFailed)
-	require.Equal(t, 1, strings.Count(logged.String(), "making codes"))
+	require.LessOrEqual(t, testing.AllocsPerRun(5, func() { _ = maker.make(1) }), 2.0)
+	require.ErrorIs(t, maker.make(2), errVectorRow)
 }
 
 // A search over codes ends as soon after its cancellation as one over the vectors.
 func TestSweepOverCodesEndsOnCancellation(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	svc, _ := newCodeService(t, 32, codePopulation(true, 2*exactBlock, 32))
 	makeCodesBySearching(t, svc)
+	store := svc.vectorFileStore
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	visited, overCodes := 0, 0
-	_, err := svc.vectorFileStore.sweepRows(ctx, math.MaxInt, svc.vectorFileStore.liveRows(), func(_ vfsCandidateOffset, _ []float32, code rowCode) bool {
+	var visited, overCodes atomic.Int64
+	_, _, err := sweepRows(ctx, store, 0, store.liveRows(), func(found []int64, _ int64, _ float32, _ []float32, code rowCode) []int64 {
 		if code != nil {
-			overCodes++
+			overCodes.Add(1)
 		}
-		if visited++; visited == 100 {
+		if visited.Add(1) == 100 {
 			cancel()
 		}
-		return false
+		return found
 	})
 	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, visited, overCodes)
-	require.Less(t, visited, 100+2*searchBatchSize)
+	require.Equal(t, visited.Load(), overCodes.Load())
+	require.Less(t, visited.Load(), int64(100+(mostPassReaders+1)*searchBatchSize))
+	require.Zero(t, passHelpers.count)
+}
+
+// A search that panics, in the goroutine of the caller or in one of its helpers, gives
+// everything back before the panic reaches the caller, who may recover it.
+func TestPassGivesEverythingBackAfterAPanic(t *testing.T) {
+	needsCodes(t)
+	stretch := passStretch
+	passStretch = 4
+	t.Cleanup(func() { passStretch = stretch })
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(16))
+	const dims, blocks = 32, 12
+	svc, _ := newCodeService(t, dims, codePopulation(true, blocks*exactBlock, dims))
+	store := svc.vectorFileStore
+	makeCodesNow(store) // nothing goes on in the background, where it could have the lock
+	query := make([]float32, dims)
+	query[0] = 1
+	for _, here := range []func() bool{yes, no} { // over the vectors, and over the codes
+		inMemory(t, here)
+		for at := range int64(blocks * 2) {
+			var looked atomic.Int64
+			require.PanicsWithValue(t, "in the callback", func() {
+				_, _, _ = sweepRows(t.Context(), store, 0, store.liveRows(), func(found []int, _ int64, _ float32, _ []float32, _ rowCode) []int {
+					if looked.Add(1) == 1+at*exactBlock/2 {
+						panic("in the callback")
+					}
+					return found
+				})
+			}, "after %d half blocks", at)
+			require.Zero(t, passHelpers.count)
+			require.Zero(t, passHelpers.bytes)
+			require.True(t, store.mu.TryLock(), "a reader still has the lock")
+			store.mu.Unlock()
+		}
+		_, _, err := store.bestRows(t.Context(), query, 5, -1)
+		require.NoError(t, err)
+	}
 }
 
 // A query of another width has the product 0 with every row, and a row that the disk
@@ -811,475 +807,91 @@ func TestFileCandidatesOfAnotherWidthOrACutFile(t *testing.T) {
 
 // One store at a time makes its codes.
 func TestRowCodesAreMadeByOneStoreAtATime(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	svc, _ := newCodeService(t, 32, codePopulation(true, exactBlock, 32))
 	store := svc.vectorFileStore
 	rowCodeTurn <- struct{}{}
-	shortOfMemory(store, true)
+	giveBack := sync.OnceFunc(func() { <-rowCodeTurn })
+	defer giveBack()
+	withCodes(svc, true)
 	query := make([]float32, 32)
 	query[0] = 1
 	for range 3 {
 		answer(t, svc, codeQuestion{query, VectorQuerySpec{Property: "vec", Limit: 1, Exact: true}})
 	}
-	require.True(t, store.makingCodes.Load())
+	require.True(t, makerBusy(store))
 	require.Zero(t, codedRows(store))
-	<-rowCodeTurn
+	giveBack()
 	require.Eventually(t, func() bool { return codedRows(store) == exactBlock }, 10*time.Second, time.Millisecond)
 }
 
-// The question whether the vectors are in memory takes a bounded number of calls, and
-// one missing page answers it.
-func TestRowsInMemoryAsksFewPages(t *testing.T) {
-	store := &VectorFileStore{dimensions: 2048, rows: vectorRows{dimensions: 2048}}
-	require.False(t, store.anyAwayLocked(), "no mapping")
-	store.rowKeys, store.rowDead = make([]vectorEntryID, 3*exactBlock), make([]bool, 3*exactBlock)
-	store.queryReadMap = &vectorFileReadLease{data: make([]byte, store.rows.offset(3*exactBlock))}
-	asked, missing := 0, -1
-	store.pageInMemory = func([]byte, int) bool { asked++; return asked != missing }
-	require.False(t, store.anyAwayLocked())
-	require.Equal(t, 3*pagesAsked, asked)
-	asked, missing = 0, pagesAsked+1
-	every := func(int64) bool { return true }
-	which := func(parts []filePart) (away []int64) {
-		for _, part := range parts {
-			if part.away {
-				away = append(away, part.row)
-			}
-		}
-		return away
-	}
-	file := store.partsLocked(every)
-	require.Len(t, file.parts, 3)
-	require.Equal(t, []int64{exactBlock}, which(file.parts))
-	require.EqualValues(t, exactBlock, file.rows)
-	require.Equal(t, 1, file.missing)
-	// Pages that no pass reads are not asked for: the first part has no row in use, the
-	// second one a single one.
-	asked, missing = 0, 1
-	file = store.partsLocked(func(ordinal int64) bool { return ordinal == 2*exactBlock-1 || ordinal >= 2*exactBlock })
-	require.Equal(t, []int64{2*exactBlock - 1}, which(file.parts))
-	require.EqualValues(t, -1, file.parts[0].row)
-	require.Equal(t, 1, file.missing)
-	require.Equal(t, 1+pagesAsked, asked)
-	store = &VectorFileStore{dimensions: 1, rows: vectorRows{dimensions: 1}, pageInMemory: store.pageInMemory}
-	store.rowKeys, store.rowDead = make([]vectorEntryID, 2_000_000), make([]bool, 2_000_000)
-	store.queryReadMap = &vectorFileReadLease{data: make([]byte, store.rows.offset(2_000_000))}
-	asked, missing = 0, -1
-	require.False(t, store.anyAwayLocked())
-	require.LessOrEqual(t, asked, mostParts*pagesAsked)
-	file = store.partsLocked(every)
-	require.LessOrEqual(t, len(file.parts), mostParts)
-	require.GreaterOrEqual(t, file.rows*int64(len(file.parts)), int64(2_000_000))
-}
-
-// Lost parts of the file come back in a few passes when there is room, and each is read
-// once. While memory is short one part is read now and then, ever more rarely, and when
-// there is room again all come back. A part that never comes back does not keep the others.
-// madeUpStore is a store of so many parts without a file, whose rows are in memory as this
-// tells.
-func madeUpStore(parts int, inMemory func(row int64) bool) *VectorFileStore {
-	store := &VectorFileStore{dimensions: 4, rows: vectorRows{dimensions: 4}, rowKeys: make([]vectorEntryID, parts*exactBlock), rowDead: make([]bool, parts*exactBlock)}
-	store.queryReadMap = &vectorFileReadLease{data: make([]byte, store.rows.offset(int64(parts)*exactBlock))}
-	store.pageInMemory = func(_ []byte, at int) bool { return inMemory(int64((at - vecHeaderSize) / store.rows.stride())) }
-	return store
-}
-
-func TestReadBackBringsBackWhatStays(t *testing.T) {
-	lost := make([]bool, 60)
-	lose := func(parts int) {
-		clear(lost)
-		for part := range parts {
-			lost[part] = true
-		}
-	}
-	count := func() (missing int) {
-		for _, is := range lost {
-			if is {
-				missing++
-			}
-		}
-		return missing
-	}
-	const rows = exactBlock
-	store := madeUpStore(len(lost), func(row int64) bool { return !lost[row/rows] })
-	r := &store.readBack
-	every := func(int64) bool { return true }
-	pass := func(stays func(part int) bool) (read int) {
-		file, reading := store.beginPassLocked(every)
-		if !reading {
-			for part, is := range file.parts {
-				require.Equal(t, lost[part], is.away)
-				require.Equal(t, file.missing > 0 && (lost[part] || r.wait > 0), is.codes)
-			}
-			return 0
-		}
-		_, second := store.beginPassLocked(every)
-		require.False(t, second, "one pass at a time")
-		r.end(true)
-		for part := range lost {
-			if lost[part] && !file.parts[part].away {
-				read++
-				lost[part] = !stays(part)
-			}
-		}
-		return read
-	}
-	all, none := func(int) bool { return true }, func(int) bool { return false }
-	passes, read := 0, 0
-	for lose(49); count() > 0; passes++ {
-		read += pass(all)
-	}
-	require.Equal(t, 6, passes) // 1, 2, 4, 8, 16, 18
-	require.Equal(t, 49, read)
-	pass(all)
-	require.Zero(t, r.wait)
-
-	lose(30)
-	read = 0
-	for range 10_000 { // short of memory
-		read += pass(none)
-	}
-	require.Less(t, read, 10_000/mostPassesBetween+40)
-	require.Greater(t, read, 10_000/mostPassesBetween-10, "it has given up")
-	for passes = 0; count() > 0; passes++ { // room again
-		pass(all)
-	}
-	require.LessOrEqual(t, passes, mostPassesBetween+6)
-
-	r.forget()
-	lose(30)
-	for passes = 0; count() > 1; passes++ { // the first one cannot be read back
-		require.Less(t, passes, 20)
-		pass(func(part int) bool { return part != 0 })
-	}
-	require.True(t, lost[0])
-
-	// Memory is short: what is read back stays, but pushes out as much elsewhere.
-	r.forget()
-	lose(30)
-	read = 0
-	for range 1_000 {
-		if n := pass(all); n > 0 {
-			read += n
-			for part := range lost {
-				if n > 0 && !lost[part] && int64(part)*rows != r.from-rows {
-					lost[part] = true
-					n--
-				}
-			}
-		}
-	}
-	require.Less(t, read, 1_000/mostPassesBetween+40)
-
-	r.forget() // a pass that was broken off tells nothing
-	lose(5)
-	_, reading := store.beginPassLocked(every)
-	require.True(t, reading)
-	r.end(false)
-	require.Zero(t, r.read)
-	_, reading = store.beginPassLocked(every)
-	require.True(t, reading)
-}
-
-// A search beside lost pages gives the same hits from codes and rows of the same file.
-// memoryOfRows is a model of a memory with room for so many pieces of 128 rows: of the
-// vectors one needs four times as much of it as its codes. What was used longest ago has to
-// go first.
-type memoryOfRows struct {
-	room, used, read int
-	last             map[int]*list.Element // the pieces, their codes as -1-piece
-	order            list.List             // the one used last in front
-}
-
-const pieceOfRows = exactBlock / 8
-
-func (m *memoryOfRows) size(piece int) int {
-	if piece < 0 {
-		return 1
-	}
-	return 4
-}
-
-func (m *memoryOfRows) use(piece int) {
-	if at := m.last[piece]; at != nil {
-		m.order.MoveToFront(at)
-		return
-	}
-	m.last[piece] = m.order.PushFront(piece)
-	m.read += m.size(piece)
-	m.used += m.size(piece)
-	for m.used > m.room {
-		gone := m.order.Remove(m.order.Back()).(int)
-		m.used -= m.size(gone)
-		delete(m.last, gone)
-	}
-}
-
-// turns are searches that come again and again: in each turn one of every kind, and of each
-// kind another one every time. They tell the pieces that they read.
-type turns [][]func(piece int) bool
-
-func mixesOfSearches(parts int) map[string]turns {
-	kind := func(many int, reads func(turn, piece int) bool) (all []func(piece int) bool) {
-		for turn := range many {
-			all = append(all, func(piece int) bool { return reads(turn, piece) })
-		}
-		return all
-	}
-	whole := kind(1, func(_, _ int) bool { return true })
-	onePart := kind(parts, func(turn, piece int) bool { return piece/8 == turn })
-	stripes := kind(8, func(turn, piece int) bool { return piece%8 == turn }) // a little of every part
-	someStripes := kind(16, func(turn, piece int) bool { return piece%8 == turn%8 && piece/8%4 == turn%4 })
-	halves := kind(2, func(turn, piece int) bool { return piece/8%2 == turn })
-	halfStripes := kind(2, func(turn, piece int) bool { return piece%2 == turn })
-	return map[string]turns{
-		"the whole file":                     {whole},
-		"the whole file and one part":        {whole, onePart},
-		"the whole file and stripes":         {whole, stripes},
-		"the whole file and the same stripe": {whole, stripes[:1]},
-		"the whole file and some stripes":    {whole, someStripes},
-		"the whole file and halves":          {whole, halves},
-		"the whole file and all of these":    {whole, onePart, stripes, someStripes, halves},
-		"one part after another":             {onePart},
-		"stripes":                            {stripes},
-		"the same stripe":                    {stripes[:1]},
-		"halves of the parts":                {halves},
-		"halves of each part":                {halfStripes},
-		"all but the last part, always":      {kind(1, func(_, piece int) bool { return piece/8 < parts-1 })},
-	}
-}
-
-// While memory stays short, searches do not read the file again and again, however much of
-// it has room and whichever rows they go over: on average less than a fiftieth of it. When
-// there is room again, all that they read is back after some searches over codes.
-func TestLastingShortageReadsLittle(t *testing.T) {
-	const settling, measured, soon = 3 * mostPassesBetween, 256, 4 * mostPassesBetween
-	run := func(t *testing.T, parts, room int, kinds turns, dead int, pass func(memory *memoryOfRows, reads func(piece int) bool) (coded bool), memory *memoryOfRows) {
-		whole := parts * 8 * 4
-		memory.room = room
-		for piece := range parts * 8 {
-			memory.use(piece)
-		}
-		at := 0
-		turn := func() (coded bool) {
-			for _, kind := range kinds {
-				coded = pass(memory, func(piece int) bool { return piece < parts*8-dead && kind[at%len(kind)](piece) }) || coded
-			}
-			at++
-			return coded
-		}
-		for range settling { // the time between two attempts grows
-			turn()
-		}
-		before := memory.read
-		for range measured {
-			turn()
-		}
-		share := float64(memory.read-before) / float64(measured*len(kinds)*whole)
-		memory.room = 2 * whole
-		back := func() bool {
-			for _, kind := range kinds {
-				for _, reads := range kind {
-					for piece := range parts*8 - dead {
-						if reads(piece) && memory.last[piece] == nil {
-							return false
-						}
-					}
-				}
-			}
-			return true
-		}
-		coded, all := 0, 0 // turns, only those count that went over codes
-		for ; ; all++ {
-			require.Less(t, coded, soon, "not back")
-			require.Less(t, all, soon*parts, "not back")
-			if turn() {
-				coded++
-			} else if back() {
-				break
-			}
-		}
-		t.Logf("%.4f of the file read for a search, back after %d turns over codes, %d in all", share, coded, all)
-		require.Less(t, share, .02)
-	}
-	for _, parts := range []int{17, 129} {
-		pieces := parts * 8
-		for name, kinds := range mixesOfSearches(parts) {
-			for _, room := range []int{pieces + 8, pieces * 2, pieces*4 - 64, pieces*4 - 8, pieces*4 - 1} {
-				if parts > 100 && room != pieces+8 && room != pieces*4-8 {
-					continue // the others are slow, and the same as with fewer parts
-				}
-				if parts > 100 && room != pieces+8 && name == "one part after another" {
-					continue // almost all of these find their part in memory: it takes very many
-				}
-				for _, dead := range []int{0, 8} { // pieces at the end whose vectors were replaced
-					if dead > 0 && name != "the whole file" {
-						continue
-					}
-					t.Run(fmt.Sprintf("%d parts, %s, room for %d of %d, %d pieces dead", parts, name, room, pieces*4, dead), func(t *testing.T) {
-						memory := &memoryOfRows{last: map[int]*list.Element{}}
-						store := madeUpStore(parts, func(row int64) bool { return memory.last[int(row/pieceOfRows)] != nil })
-						for row := (pieces - dead) * pieceOfRows; row < len(store.rowDead); row++ {
-							store.rowDead[row] = true
-							store.obsoleteCount++
-						}
-						run(t, parts, room, kinds, dead, func(memory *memoryOfRows, reads func(piece int) bool) (coded bool) {
-							file, reading := store.beginPassLocked(func(row int64) bool { return reads(int(row / pieceOfRows)) })
-							for piece := range pieces {
-								if !reads(piece) {
-									continue
-								}
-								if file.missing > 0 && file.parts[int64(piece)*pieceOfRows/file.rows].codes {
-									memory.use(-1 - piece)
-									coded = true
-								} else {
-									memory.use(piece)
-								}
-							}
-							if reading {
-								store.readBack.end(true)
-							}
-							return coded
-						}, memory)
-					})
-				}
-			}
-		}
-	}
-	t.Run("the passes of a store", func(t *testing.T) { // the same through sweepRows
-		needRowCodes(t)
-		const parts = 16
-		svc, _ := newCodeService(t, 4, codePopulation(true, parts*exactBlock, 4))
-		store := svc.vectorFileStore
-		makeCodesBySearching(t, svc)
-		memory := &memoryOfRows{last: map[int]*list.Element{}}
-		store.mu.Lock()
-		store.pageInMemory = func(_ []byte, at int) bool {
-			return memory.last[(at-vecHeaderSize)/(store.rows.stride()*pieceOfRows)] != nil
-		}
-		store.mu.Unlock()
-		store.readBack.forget()
-		run(t, parts, parts*8*2, mixesOfSearches(parts)["the whole file and stripes"], 0, func(memory *memoryOfRows, reads func(piece int) bool) (coded bool) {
-			rows, last := store.liveRows(), -1
-			for row := range rows.rows {
-				rows.rows[row] = rows.rows[row] && reads(row/pieceOfRows)
-			}
-			_, err := store.sweepRows(t.Context(), 1, rows, func(entry vfsCandidateOffset, row []float32, _ rowCode) bool {
-				if piece := int(entry.ordinal / pieceOfRows); piece != last {
-					last = piece
-					if row == nil {
-						piece, coded = -1-piece, true
-					}
-					memory.use(piece)
-				}
-				return false
-			})
-			require.NoError(t, err)
-			return coded
-		}, memory)
-	})
-}
-
-// A search whose rows are all in memory, some of every part, does not end the shortage: the
-// rest of every part is missing.
-func TestRowsOfEveryPartAreNotTheFile(t *testing.T) {
-	needRowCodes(t)
-	const parts = 4
-	svc, _ := newCodeService(t, 4, codePopulation(true, parts*exactBlock, 4))
-	store := svc.vectorFileStore
-	makeCodesBySearching(t, svc)
-	store.mu.Lock()
-	store.pageInMemory = func(_ []byte, at int) bool {
-		return (at-vecHeaderSize)/store.rows.stride()%exactBlock < pieceOfRows
-	}
-	store.mu.Unlock()
-	store.readBack.forget()
-	every, some := store.liveRows(), store.liveRows()
-	for row := range some.rows {
-		some.rows[row] = some.rows[row] && row%exactBlock < pieceOfRows
-	}
-	pass := func(rows *rowSelection) {
-		_, err := store.sweepRows(t.Context(), 1, rows, func(vfsCandidateOffset, []float32, rowCode) bool { return false })
-		require.NoError(t, err)
-	}
-	for range 3 * mostPassesBetween {
-		pass(every)
-	}
-	require.Equal(t, mostPassesBetween, store.readBack.wait)
-	for range 3 * mostPassesBetween {
-		pass(some)
-	}
-	require.Equal(t, mostPassesBetween, store.readBack.wait)
-}
-
-// What decides whether memory is short cannot be given the rows of a search: neither a
-// selection of rows, nor what a pass has found among its rows, nor a function over rows.
-func TestShortageKnowsNoSelection(t *testing.T) {
-	allowed := []reflect.Type{reflect.TypeFor[bool](), reflect.TypeFor[int64](), reflect.TypeFor[wholeFile](), reflect.TypeFor[fileSample]()}
-	only := func(function any) {
-		is := reflect.TypeOf(function)
-		for i := 1; i < is.NumIn(); i++ { // the first one is the receiver
-			require.Contains(t, allowed, is.In(i), is)
-		}
-	}
-	only((*readBack).next)
-	only((*readBack).began)
-	only((*readBack).end)
-	only((*readBack).forget)
-	only(wholeFile.sample)
-	only(wholeFile.again)
-	only(fileSample.against)
-	for _, holds := range []struct {
-		is     reflect.Type
-		fields []string
-	}{
-		{reflect.TypeFor[readBack](), []string{"mu", "reading", "before", "read", "most", "from", "wait", "pause"}},
-		{reflect.TypeFor[wholeFile](), []string{"store"}},
-		{reflect.TypeFor[fileSample](), []string{"rows", "in", "of"}},
-	} {
-		var fields []string
-		for i := range holds.is.NumField() {
-			fields = append(fields, holds.is.Field(i).Name)
-		}
-		require.Equal(t, holds.fields, fields)
-	}
-}
-
-func TestSearchOverPartsOfBothKindsAnswersTheSame(t *testing.T) {
-	needRowCodes(t)
-	nodes := codePopulation(true, 6*exactBlock, 32)
+// Some blocks have their codes and others do not: the answer is the same, with one reader
+// and with as many as there may be.
+func TestSearchOverSomeCodesAnswersTheSame(t *testing.T) {
+	needsCodes(t)
+	stretch := passStretch
+	passStretch = 2
+	t.Cleanup(func() { passStretch = stretch })
+	nodes := codePopulation(true, 9*exactBlock+77, 32)
 	svc, _ := newCodeService(t, 32, nodes)
 	store := svc.vectorFileStore
-	questions := codeQuestions(t, svc, nodes, 1)
-	want := answer(t, svc, questions[0])
-	makeCodesBySearching(t, svc)
-	random := rand.New(rand.NewSource(9))
-	for range 40 {
-		lost, size := map[int]bool{}, 0
-		for part := range 6 {
-			lost[part] = random.Intn(2) == 0
-		}
-		store.mu.Lock()
-		size = int(store.rows.offset(6 * exactBlock))
-		store.pageInMemory = func(_ []byte, at int) bool { return !lost[min(5, at*6/size)] }
-		store.mu.Unlock()
-		require.True(t, sameAnswer(want, answer(t, svc, questions[0])), "lost %v", lost)
+	questions := codeQuestions(t, svc, nodes, 2)
+	var want [][]VectorQueryHit
+	for _, asked := range questions {
+		want = append(want, answer(t, svc, asked))
 	}
+	makeCodesBySearching(t, svc)
+	withCodes(svc, false)
+	var kept [][]byte
+	for block := range codedRows(store) / exactBlock {
+		stored, opened := store.passScratch(store.passForm()).room()
+		codes, err := store.codes.Read(block, stored, opened)
+		require.NoError(t, err)
+		kept = append(kept, append(make([]byte, 0, store.rowCodesKind().OpenedBytes()), codes...))
+	}
+	random := rand.New(rand.NewSource(9))
+	for _, processors := range []int{1, 2, 16} {
+		func() {
+			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(processors))
+			for round := range 12 {
+				for block, codes := range kept {
+					require.NoError(t, store.codes.Put(int64(block), codes))
+					if random.Intn(3) == 0 {
+						writeCodes(t, store, int64(block), 0, make([]byte, store.rowCodesKind().StoredBytes())) // as if it was never written
+					}
+				}
+				for i, asked := range questions {
+					require.True(t, sameAnswer(want[i], answer(t, svc, asked)), "%d processors, round %d, question %d", processors, round, i)
+				}
+			}
+		}()
+	}
+	require.Zero(t, passHelpers.count)
 }
 
-// The system is asked, not guessed at.
-func TestVectorPageInMemory(t *testing.T) {
-	needRowCodes(t)
-	file, err := security.CreateRootedFile(filepath.Join(t.TempDir(), "pages"), 0o600)
-	require.NoError(t, err)
-	defer file.Close()
-	require.NoError(t, file.Truncate(1<<20))
-	data, unmap, err := mapVectorFileReadOnly(file.File, 1<<20)
-	require.NoError(t, err)
-	defer unmap()
-	require.False(t, vectorPageInMemory(data, 700_000), "nobody has read this page")
-	require.Zero(t, data[700_000])
-	require.True(t, vectorPageInMemory(data, 700_000))
+// However many passes run at once, and however large the vectors of each, their helpers are
+// no more than so many and hold no more than so much.
+func TestPassesShareTheirHelpers(t *testing.T) {
+	const small, large = 1 << 20, 5 << 20
+	var back []func()
+	take := func(want, readers, each int) {
+		t.Helper()
+		taken, giveBack := takePassHelpers(passStretch, readers, each)
+		require.Equal(t, want, taken)
+		back = append(back, giveBack)
+	}
+	take(5, 6, small)
+	take(2, 8, small) // the readers
+	take(0, 8, small)
+	back[0]()
+	take(1, 8, large) // 2 and 5 MiB are held, and 5 more by the first reader
+	take(0, 8, large)
+	for _, giveBack := range back[1:] {
+		giveBack()
+	}
+	require.Zero(t, passHelpers.count)
+	require.Zero(t, passHelpers.bytes)
+	require.Equal(t, 1, passReaders(mostPassBytes+1), "one that is larger than what all may hold")
 }
 
 // The bound of a code is never below the dot product, nor far above it.
@@ -1300,7 +912,7 @@ func TestCodedQueryCoversTheDotProduct(t *testing.T) {
 			second, closer, _ := coded.look(1, sum, code)
 			require.InDelta(t, exact, second, closer)
 			require.LessOrEqual(t, closer, off)
-			require.Less(t, closer, 1.1*float64(code[1])+2*exactScoreSlack(dims))
+			require.Less(t, closer, 1.1*float64(code.residual())+2*exactScoreSlack(dims))
 		}
 	}
 	code := make(rowCode, rowCodeSize(3))
@@ -1314,7 +926,7 @@ func TestCodedQueryCoversTheDotProduct(t *testing.T) {
 // however often: vectors that get better, worse, or are removed. After a compaction they
 // begin again.
 func TestSearchOverTheFileIsOfOneInstant(t *testing.T) {
-	needRowCodes(t)
+	needsCodes(t)
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_OBSOLETE", "1")
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_SIZE_MB", "0")
 	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_DEAD_RATIO", "0")

@@ -238,18 +238,11 @@ func (s *vfsScoreScratch) fullRow(rows vectorRows) []float32 {
 	return s.row[:rows.dimensions]
 }
 
-// codeRow is fullRow for the codes of the rows.
-func (s *vfsScoreScratch) codeRow(rows vectorRows) rowCode {
-	if rows.seal != nil && len(s.code) != rows.dimensions {
-		s.code = make(rowCode, rows.dimensions)
-	}
-	return s.code
-}
-
 // vectorRowFailure keeps the first sealed row that could not be read. Its store
 // then refuses reads, writes and saves until the vectors are built again: a
 // query never answers with fewer hits instead, and a damaged file is never
-// certified. Readers share it without the store's lock.
+// certified. Readers share it without the store's lock. Every file has its own: who reads on
+// in the one before, which was compacted or moved, says nothing of the one in use.
 type vectorRowFailure struct {
 	first  atomic.Pointer[error]
 	report func(error) // logs the first one

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/rowcodes"
 	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -94,7 +95,7 @@ func savedSearchFile(dir, name string) bool {
 	}
 	switch strings.TrimSuffix(strings.TrimSuffix(name, ".tmp"), ".previous") {
 	case "bm25", "bm25.v2", "bm25" + relationshipVectorsFileSuffix, "bm25.v2" + relationshipVectorsFileSuffix,
-		"vectors", "vectors.gob", "vectors.vec", "vectors.meta", "vectors.checkpoint", "vectors.vec.next", "vectors.meta.next",
+		"vectors", "vectors.gob", "vectors.vec", "vectors.vec" + rowcodes.Suffix, "vectors.meta", "vectors.checkpoint", "vectors.vec.next", "vectors.meta.next",
 		"hnsw", "hnsw.gob", "build_settings", "build_settings.population", savedFileListName:
 		return true
 	}

@@ -259,7 +259,7 @@ func domainVectorAPI(recv types.Type) bool {
 func domainKeyMethod(method string) bool {
 	switch method {
 	case "Save", "Load",
-		"relocateCheckpoint", "replaceCheckpointLocked", "stageCheckpointPrefixLocked",
+		"relocateCheckpoint", "replaceCheckpointLocked", "stageCheckpointPrefixLocked", "publishContent",
 		"publishVectorCheckpoint", "recoverVectorCheckpoint", "removeVectorCheckpoint",
 		"decodeVectorCheckpoint":
 		return false

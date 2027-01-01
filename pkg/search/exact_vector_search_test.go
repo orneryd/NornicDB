@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -25,11 +27,12 @@ const exactFileDims = 24
 // engine that counts the reads of whole nodes.
 func newExactFileService(t *testing.T, nodes ...*storage.Node) (*Service, *indexedVectorReadSpy) {
 	t.Helper()
+	dir := t.TempDir() // goes after the service is closed, which can be making codes there
 	spy := &indexedVectorReadSpy{Engine: storage.NewNamespacedEngine(
 		fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "exact")}
 	svc := ownVectorService(t, spy, exactFileDims)
 	svc.FixVectorDimensions()
-	svc.SetVectorIndexPath(filepath.Join(t.TempDir(), "vectors"))
+	svc.SetVectorIndexPath(filepath.Join(dir, "vectors"))
 	svc.SetPersistenceEnabled(true)
 	for _, node := range nodes {
 		_, err := spy.CreateNode(t.Context(), node)
@@ -296,17 +299,21 @@ func TestExactFileSearchNeverMixesTwoVersionsOfANode(t *testing.T) {
 	require.Equal(t, "other", search()[0].ID)
 }
 
-// hookExactSearch runs hook at each step of the exact searches of this test.
+// hookExactSearch runs hook at each step of the exact searches of this test; a pass over
+// the file has one before each block.
 func hookExactSearch(t *testing.T, hook func(stage string)) {
 	t.Helper()
-	exactSearchHook = hook
-	t.Cleanup(func() { exactSearchHook = nil })
+	stretch := passStretch
+	exactSearchHook, passStretch = hook, 1
+	t.Cleanup(func() { exactSearchHook, passStretch = nil, stretch })
 }
 
 // Between the steps of a search, over the file, in memory or over all nodes, it
 // holds no lock that a COMMIT needs, and a step handles no more than exactBlock.
 func TestExactSearchHoldsNoIndexLock(t *testing.T) {
 	file, engine := newExactFileService(t, exactFilePopulation(2500)...)
+	withCodes(file, false) // their maker takes the lock now and then
+	require.Eventually(t, func() bool { return !makerBusy(file.vectorFileStore) }, time.Minute, time.Millisecond)
 	memory := newExactMemoryService(t, engine)
 	for name, svc := range map[string]*Service{"file": file, "memory": memory} {
 		vectors, rows := &memory.vectorIndex.mu, len(memory.vectorIndex.vectors)
@@ -347,15 +354,15 @@ func TestExactFileSearchEndsOnCancellationAndReadErrors(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	visited := 0
-	_, err := svc.vectorFileStore.sweepRows(ctx, 5, svc.vectorFileStore.liveRows(), func(vfsCandidateOffset, []float32, rowCode) bool {
-		if visited++; visited == 100 {
+	var visited atomic.Int64 // by several readers
+	_, _, err := sweepRows(ctx, svc.vectorFileStore, 5, svc.vectorFileStore.liveRows(), func(found []int, _ int64, _ float32, _ []float32, _ rowCode) []int {
+		if visited.Add(1) == 100 {
 			cancel()
 		}
-		return true
+		return found
 	})
 	require.ErrorIs(t, err, context.Canceled)
-	require.Less(t, visited, 100+2*searchBatchSize)
+	require.Less(t, visited.Load(), int64(100+(mostPassReaders+1)*searchBatchSize))
 
 	// A file that cannot be read is an error, not fewer hits and not a scan of
 	// the nodes.
@@ -605,11 +612,11 @@ func (l listedNodes) GetNode(_ context.Context, id storage.NodeID) (*storage.Nod
 	return nil, storage.ErrNotFound
 }
 
-func (l *listedVectors) sweep(_ context.Context, _ int, visit func(int, []float32, rowCode, float32) bool) error {
+func (l *listedVectors) sweep(_ context.Context, _ int, look exactLook[int]) (found []exactBound[int], _ error) {
 	for i, vec := range l.vecs {
-		visit(i, vector.Normalize(vec), nil, rowLength(vec))
+		found = look(found, i, vector.Normalize(vec), nil, rowLength(vec))
 	}
-	return nil
+	return found, nil
 }
 
 func (l *listedVectors) keys(keys []vectorEntryID, places []exactBound[int]) ([]vectorEntryID, error) {
@@ -670,18 +677,17 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 		require.NoError(t, store.Add(fmt.Sprint(i), []float32{1, 0}))
 	}
 	replaced := make(chan error, 1)
-	seen := map[int64][]float32{}
+	var first sync.Once // of several readers
 	rows := store.liveRows()
-	_, err = store.sweepRows(t.Context(), 0, rows, func(row vfsCandidateOffset, vec []float32, _ rowCode) bool {
-		if len(seen) == 0 {
+	seen, _, err := sweepRows(t.Context(), store, 0, rows, func(found [][]float32, _ int64, _ float32, vec []float32, _ rowCode) [][]float32 {
+		first.Do(func() {
 			go func() { replaced <- store.Add("0", []float32{0, 1}) }()
 			for store.mu.TryRLock() { // until the writer waits for this block
 				store.mu.RUnlock()
 				runtime.Gosched()
 			}
-		}
-		seen[row.ordinal] = slices.Clone(vec)
-		return false
+		})
+		return append(found, slices.Clone(vec))
 	})
 	require.NoError(t, err)
 	require.NoError(t, <-replaced)
@@ -689,7 +695,7 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 	require.Equal(t, []float32{1, 0}, seen[0])
 	require.True(t, store.rowDead[0])
 	visited := 0
-	require.NoError(t, store.visitPlaces(t.Context(), rows, []uint32{0, 1}, func(float32) bool { return true }, false, func(_ int, vec []float32, _ float32) {
+	require.NoError(t, store.visitPlaces(t.Context(), rows, []uint32{0, 1}, func(float32) bool { return true }, func(_ int, vec []float32, _ float32) {
 		visited++
 		require.Equal(t, []float32{1, 0}, vec)
 	}))
