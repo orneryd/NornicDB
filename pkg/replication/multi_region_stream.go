@@ -150,7 +150,10 @@ func (r *MultiRegionReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchRe
 		return nil, err
 	}
 	if !r.localRaft.IsLeader() {
-		return nil, ErrNotLeader
+		// An empty acknowledgement lets the sender try another configured
+		// coordinator immediately. A handler error has no WAL reply frame
+		// and would leave the remote sender waiting for its RPC deadline.
+		return &WALBatchResponse{}, nil
 	}
 
 	var position uint64

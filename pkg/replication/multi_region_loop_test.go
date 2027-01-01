@@ -122,3 +122,14 @@ func TestMultiRegionRejectsInvalidBatchBeforeApply(t *testing.T) {
 	require.ErrorContains(t, err, "accepted entity transactions")
 	require.Len(t, region.localRaft.applyCh, 0)
 }
+
+func TestMultiRegionFollowerRepliesWithoutAcknowledging(t *testing.T) {
+	region, _, _ := newLoopMultiRegionReplicator(t, false)
+	reply, err := region.HandleWALBatch([]*WALEntry{
+		{Position: 1, Command: &Command{Type: CmdCommitTransaction}},
+	})
+	require.NoError(t, err)
+	require.Zero(t, reply.AckedPosition)
+	require.Zero(t, reply.ReceivedPosition)
+	require.Len(t, region.localRaft.applyCh, 0)
+}
