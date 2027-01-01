@@ -605,15 +605,16 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	projection []string,
 	keysOnly ...bool,
 ) ([]*storage.Node, error) {
-	return e.collectWindowNodes(ctx, nil, labels, properties, whereVariable, whereClause, needed, projection, keysOnly...)
+	return e.collectWindowNodes(ctx, nil, nil, labels, properties, whereVariable, whereClause, needed, projection, keysOnly...)
 }
 
 // collectWindowNodes is collectNodesWithStreamingProjection for nodes that become
-// the answer: those that window, unless nil, leaves out at the beginning are not kept.
-func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, labels []string, properties map[string]interface{}, whereVariable, whereClause string, needed rowBound, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
+// the answer: those that window, unless nil, leaves out at the beginning are not kept,
+// nor are those that fail keep, unless nil.
+func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, keep func(*storage.Node) bool, labels []string, properties map[string]interface{}, whereVariable, whereClause string, needed rowBound, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
 	collected := make([]*storage.Node, 0, util.LimitCap(needed.rows))
 	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, needed, projection, func(node *storage.Node) error {
-		if window != nil && window.leaveOut() {
+		if keep != nil && !keep(node) || window != nil && window.leaveOut() {
 			return nil
 		}
 		collected = append(collected, node)

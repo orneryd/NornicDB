@@ -253,6 +253,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `s > 0.5` found such nodes all the same, and one without a condition did or did not,
   depending on the index. Now it gives `null` for them in every statement, as for any property
   that is not there. Search them with `db.index.vector.queryNodes` or `db.retrieve`.
+- **A condition that few nodes meet no longer keeps the whole label in memory (N152-1467,
+  part of N152-1452).**
+  `MATCH (n:Article) WHERE n.part < 3 RETURN n.title` collected every `Article` before it
+  tested the first. Comparisons, null tests, `IN` and the text comparisons, joined by `AND`
+  and `OR`, are now tested as each node is read. Still as before: conditions with `NOT (...)`,
+  `EXISTS` or other functions come after, a node is built before it is tested, one reader does
+  the work, and reads through an index are unchanged. With limited rights only the memory
+  gets less.
 - **Names of variables and parameters that differ by case are different ones (N152-1467).**
   `UNWIND $rows AS row MERGE ... WITH $Rows AS r UNWIND r AS row MERGE ...` ran both parts
   over `$rows`, and `any(x IN ['a'] WHERE X * 2 > 1)` was refused because of `x`.

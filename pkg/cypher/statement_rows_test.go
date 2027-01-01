@@ -12,7 +12,7 @@ import (
 func TestSkippedNodesAreNotKept(t *testing.T) {
 	exec, _ := newStreamTestExecutor(t, 80)
 	window := rowWindow{skip: 75, limit: 5}
-	nodes, err := exec.collectWindowNodes(t.Context(), &window, []string{"Item"}, nil, "n", "", atMost(80), nil)
+	nodes, err := exec.collectWindowNodes(t.Context(), &window, nil, []string{"Item"}, nil, "n", "", atMost(80), nil)
 	require.NoError(t, err)
 	require.Len(t, nodes, 5)
 	require.Equal(t, rowWindow{limit: 5}, window)
