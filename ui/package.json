@@ -41,7 +41,7 @@
     "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.4.6"
   },
   "overrides": {
     "browserslist": "4.28.8"
