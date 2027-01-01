@@ -74,16 +74,18 @@ func requireSameIndexes(t *testing.T, want, got *Service, queries []string, vect
 		Types                map[string]string
 		Named, Prop          map[string]map[string]string
 		Chunks               map[string][]string
+		Counts               map[VectorIndexTarget]int
 		Graph                []string
 		TextHits, VectorHits []string
 	}
 	read := func(svc *Service) state {
 		s := state{Texts: map[string]string{}, Vectors: map[string][]float32{}, Graph: []string{},
-			Labels: map[string][]string{}, Chunks: map[string][]string{},
+			Labels: map[string][]string{}, Chunks: map[string][]string{}, Counts: map[VectorIndexTarget]int{},
 			Types: maps.Clone(svc.nodeTypes), Named: maps.Clone(svc.nodeNamedVector), Prop: maps.Clone(svc.nodePropVector)}
 		for id, labels := range svc.nodeLabels {
 			s.Labels[id] = append([]string{}, labels...)
 		}
+		maps.Copy(s.Counts, svc.vectorCounts)
 		for id, chunks := range svc.nodeChunkVectors {
 			s.Chunks[id] = append([]string{}, chunks...)
 		}

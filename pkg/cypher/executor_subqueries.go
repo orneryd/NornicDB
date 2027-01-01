@@ -39,7 +39,7 @@ func appendCorrelatedBinding(result *ExecuteResult, name string, value interface
 		return result
 	}
 	for _, column := range result.Columns {
-		if strings.EqualFold(strings.TrimSpace(column), name) {
+		if strings.TrimSpace(column) == name {
 			return result
 		}
 	}
@@ -68,10 +68,10 @@ func (e *StorageExecutor) resolveCorrelatedImportValue(ctx context.Context, oute
 	seedCol := -1
 	importCol := -1
 	for i, c := range outerResult.Columns {
-		if strings.EqualFold(strings.TrimSpace(c), seedVar) {
+		if strings.TrimSpace(c) == seedVar {
 			seedCol = i
 		}
-		if strings.EqualFold(strings.TrimSpace(c), importVar) {
+		if strings.TrimSpace(c) == importVar {
 			importCol = i
 		}
 	}
@@ -105,7 +105,7 @@ func (e *StorageExecutor) resolveCorrelatedImportValue(ctx context.Context, oute
 	// patterns like:
 	//   MATCH (o) ... OPTIONAL MATCH (o)-[:R]->(t:Label {...}) WITH o,t CALL { ... }
 	// where `t` can be null/non-null per seed.
-	if !strings.EqualFold(importVar, seedVar) {
+	if importVar != seedVar {
 		if optIdx := findMultiWordKeywordIndex(ctx, outerPart, "OPTIONAL", "MATCH"); optIdx >= 0 {
 			optionalPart := strings.TrimSpace(outerPart[optIdx:])
 			end := len(optionalPart)
@@ -125,7 +125,7 @@ func (e *StorageExecutor) resolveCorrelatedImportValue(ctx context.Context, oute
 				if fallbackRes != nil && len(fallbackRes.Rows) > 0 {
 					importCol := -1
 					for i, c := range fallbackRes.Columns {
-						if strings.EqualFold(strings.TrimSpace(c), importVar) {
+						if strings.TrimSpace(c) == importVar {
 							importCol = i
 							break
 						}
@@ -248,7 +248,7 @@ func (e *StorageExecutor) seedNodesFromOuterMatch(ctx context.Context, outerPart
 		if np.variable != "" && !isIdentifierReferenced(trimmedOuter, variable) {
 			return nil, nil
 		}
-		if strings.EqualFold(strings.TrimSpace(np.variable), variable) {
+		if strings.TrimSpace(np.variable) == variable {
 			rowCtx, prepared, prepareErr := e.bindPatternProperties(ctx, matchBody, nil)
 			if prepareErr != nil {
 				return nil, prepareErr
@@ -336,7 +336,7 @@ func (e *StorageExecutor) extractSeedNodesFromResult(ctx context.Context, outerR
 
 	colIdx := -1
 	for i, col := range outerRes.Columns {
-		if strings.EqualFold(strings.TrimSpace(col), variable) {
+		if strings.TrimSpace(col) == variable {
 			colIdx = i
 			break
 		}

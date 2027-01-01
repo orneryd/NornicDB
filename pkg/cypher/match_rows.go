@@ -281,7 +281,7 @@ func (e *StorageExecutor) orderResultRowsForReturnItems(ctx context.Context, row
 
 	return e.orderRowsBySpecs(rows, e.parseOrderBySpecsWithResolver(ctx, orderExpr, columns, func(colName string) int {
 		for _, item := range returnItems {
-			if item.alias == "" || !strings.EqualFold(strings.TrimSpace(item.expr), colName) {
+			if item.alias == "" || strings.TrimSpace(item.expr) != colName {
 				continue
 			}
 			return findOrderByColumnIndex(columns, item.alias)
@@ -349,7 +349,7 @@ func (e *StorageExecutor) parseOrderBySpecsWithResolver(ctx context.Context, ord
 				propPath[left], propPath[right] = propPath[right], propPath[left]
 			}
 			for i, col := range columns {
-				if strings.EqualFold(col, varName) {
+				if col == varName {
 					colIdx = i
 					break
 				}
@@ -370,7 +370,7 @@ func (e *StorageExecutor) parseOrderBySpecsWithResolver(ctx context.Context, ord
 
 func findOrderByColumnIndex(columns []string, colName string) int {
 	for i, col := range columns {
-		if strings.EqualFold(col, colName) {
+		if col == colName {
 			return i
 		}
 	}

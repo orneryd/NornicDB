@@ -225,13 +225,23 @@ func (c *startNodeCondition) refuses(e *StorageExecutor, node *storage.Node) (bo
 // something else (RETURN {q: 0 - n.q} AS n ORDER BY n.q).
 func directNodeOrderForReturnAlias(ctx context.Context, orderExpr string, items []returnItem) string {
 	terms := parseOrderByClause(ctx, orderExpr)
+	before := make(map[string]string, len(terms)) // the names that are sorted by
 	for _, term := range terms {
-		base, _, direct := splitPostfixPropertyAccess(term.column)
-		if !direct {
-			continue
+		if base, _, direct := splitPostfixPropertyAccess(term.column); direct {
+			before[base] = base
 		}
+	}
+	if len(before) > 0 {
+		projected := make(map[string]string, len(before))
 		for _, item := range items {
-			if item.alias == base && item.expr != base {
+			if _, sorted := before[item.alias]; sorted {
+				projected[item.alias] = item.expr
+			}
+		}
+		// Only n AS n is taken for what n was, and (n) AS n is not looked into.
+		behind := scopeAfterProjection(make(map[string]string, len(before)), before, projected)
+		for name := range before {
+			if behind[name] != name {
 				return ""
 			}
 		}

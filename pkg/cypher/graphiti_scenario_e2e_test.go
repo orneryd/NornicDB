@@ -189,7 +189,7 @@ func TestGraphitiScenarioE2E_LargePayloads(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Rows)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "node similarity should route through vector-index fast path")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	assertNonIncreasingScores(t, res.Rows, 1)
 
 	res, err = exec.Execute(ctx, graphitiEdgeSimilarityQuery, map[string]interface{}{
@@ -199,7 +199,7 @@ func TestGraphitiScenarioE2E_LargePayloads(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Rows)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "edge similarity should route through vector-index fast path")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	assertNonIncreasingScores(t, res.Rows, 2)
 
 	res, err = exec.Execute(ctx, graphitiChunkSimilarityQuery, map[string]interface{}{
@@ -209,7 +209,7 @@ func TestGraphitiScenarioE2E_LargePayloads(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Rows)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "chunk similarity should route through vector-index fast path")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	assertNonIncreasingScores(t, res.Rows, 1)
 
 	// Neo4j compatibility: 3-arg fulltext query options map.
@@ -630,11 +630,19 @@ func TestGraphitiScenarioE2E_BulkEdgeSaveIndexedEntityMatchesSurviveIncompleteIn
 // service over the same store, so ingest still feeds the index the read
 // statements consult.
 
+// labelCountingEngine passes on reading by label, as the stores of a server do.
+type labelCountingEngine struct{ *countingStreamingEngine }
+
+func (c labelCountingEngine) StreamNodesByLabelProjected(ctx context.Context, label string, properties []string, visit func(*storage.Node) error) error {
+	c.labelCalls++
+	return c.Engine.(storage.ProjectedLabelNodeReader).StreamNodesByLabelProjected(ctx, label, properties, visit)
+}
+
 func TestGraphitiScenarioE2E_PreWarmupVectorReadsScanStoredPopulationsOnce(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	counting := &countingStreamingEngine{Engine: ns}
-	exec := NewStorageExecutor(counting)
+	exec := NewStorageExecutor(labelCountingEngine{counting})
 	ctx := context.Background()
 
 	const dim = 1024
@@ -684,7 +692,7 @@ func TestGraphitiScenarioE2E_PreWarmupVectorReadsScanStoredPopulationsOnce(t *te
 			})
 			require.NoError(t, err)
 			require.NotEmpty(t, nodeRes.Rows)
-			require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "episode %d node search %d should use vector-index fast path", episode, searchIdx)
+			require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 			edgeQuery := fmt.Sprintf("%s\n/* graphiti_edge_fact_episode_%d_search_%d */", graphitiEdgeSimilarityQuery, episode, searchIdx)
 			edgeRes, err := exec.Execute(ctx, edgeQuery, map[string]interface{}{
@@ -697,10 +705,11 @@ func TestGraphitiScenarioE2E_PreWarmupVectorReadsScanStoredPopulationsOnce(t *te
 		}
 
 		// Startup is incomplete, so both similarity reads answer from the stored
-		// populations: one entity label scan per node query and one edge scan per
-		// edge query, and neither scans every node nor stream-scans.
-		require.Equal(t, searchesPerEpisode, counting.labelCalls, "episode %d must read the entity population from storage once per node query", episode)
-		require.Equal(t, searchesPerEpisode, counting.allEdgesCalls, "episode %d must read the edge population from storage once per edge query", episode)
+		// populations: one entity label scan per query. An edge query goes from each
+		// entity along its relationships of the type, so it reads no others, and
+		// neither query scans every node nor stream-scans.
+		require.Equal(t, 2*searchesPerEpisode, counting.labelCalls, "episode %d must read the entity population from storage once per query", episode)
+		require.Equal(t, 0, counting.allEdgesCalls, "episode %d must not scan every edge", episode)
 		require.Equal(t, 0, counting.allNodesCalls, "episode %d must not scan every node", episode)
 		require.Equal(t, 0, counting.streamNodesCalls, "episode %d must not stream-scan nodes for cosine resolution", episode)
 	}
@@ -776,7 +785,7 @@ func TestGraphitiScenarioE2E_ChunkSimilarityWithoutVectorIndex_UsesExactFastPath
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, res.Rows)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "chunk recall should use the dedicated exact cosine fast path even when Chunk.emb has no vector index")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	assertNonIncreasingScores(t, res.Rows, 1)
 }
 

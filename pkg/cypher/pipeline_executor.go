@@ -131,6 +131,8 @@ type pipelineMatchPhysicalHint struct {
 	// the driving MATCH, whose source then produces its nodes in the page's
 	// order and only as far as the window consumes them.
 	lookupPage *pipelineLookupPage
+	// scored, unless empty, is a property without which a node makes no row (cosineNeeds).
+	scored string
 	// A node-pattern template may prove the same property demand once for
 	// every input row. Values in its inline property map vary by row, but the
 	// names and read tail do not.
@@ -628,6 +630,17 @@ func (e *StorageExecutor) executePipelineRun(ctx context.Context, cypher string,
 	// imported variable) takes the row pipeline, which is seeded with the
 	// imports below.
 	if !hasCallSubquery && !readsInput {
+		if run == nil {
+			from, best, names, left, ok, err := e.bestByCosine(ctx, clauses)
+			if err != nil {
+				return newPipelineDispatchOutcome(nil, true, err)
+			}
+			if ok {
+				clauseRowsRan = true
+				result, handled, err := e.runPipelineClauses(from, best, names, left, left, nil, nil, nil)
+				return newPipelineDispatchOutcome(result, handled, err)
+			}
+		}
 		if outcome := e.tryExecutePipelineSimpleNodeReadPlan(ctx, clauses, params); outcome.terminal() {
 			return outcome
 		}
@@ -1104,7 +1117,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			// An index seek or scan only discovers candidates: the pattern
 			// decides which of them a row may carry, so nodes hidden by query
 			// memory never become MATCH rows.
-			if !e.pipelineNodeMatchesPattern(ctx, node, nodePattern) {
+			if hint.leavesOut(node) || !e.pipelineNodeMatchesPattern(ctx, node, nodePattern) {
 				continue
 			}
 			var path interface{}

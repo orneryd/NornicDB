@@ -316,6 +316,9 @@ func (e *StorageExecutor) runPipelineClauses(ctx context.Context, rows []pipelin
 			}
 			hint.oneRow = source == nil && len(rows) == 1
 			hint.first = hint.oneRow && idx == 0
+			if hint.first {
+				hint.scored = e.cosineNeeds(ctx, clauses)
+			}
 			hint.streamScan = hint.oneRow && len(scope) == 0 && (stream.streamsScan(clauses) ||
 				idx+1 < len(clauses) && pipelineScanFeeds(ctx, clauses[idx+1], hint) && len(pipelineImports(ctx)) == 0 && pipelinePageOnlyParameters(rows[0]))
 			input := source

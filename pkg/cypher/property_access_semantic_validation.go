@@ -82,44 +82,55 @@ func validatePropertyAccessClauses(ctx context.Context, cypher string, outer map
 			if err := checkExpressionPropertyAccesses(ctx, body, types, params); err != nil {
 				return err
 			}
-			next := types
-			if clause.kind == pipelineClauseWith {
-				next = map[string]string{}
-				for _, raw := range splitTopLevelComma(body) {
-					itemSource := readProjectionItemSource(ctx, strings.TrimSpace(raw), projectionAdmitted)
-					expression, alias := itemSource.expression, itemSource.alias
-					if expression == "*" {
-						for variable, typeName := range types {
-							next[variable] = typeName
-						}
-						continue
+			if clause.kind == pipelineClauseReturn && tail == "" {
+				continue // nobody sees what it projects
+			}
+			next := map[string]string{}
+			for _, raw := range splitTopLevelComma(body) {
+				itemSource := readProjectionItemSource(ctx, strings.TrimSpace(raw), projectionAdmitted)
+				expression, alias := itemSource.expression, itemSource.alias
+				if expression == "*" {
+					for variable, typeName := range types {
+						next[variable] = typeName
 					}
-					name := alias
-					if name == "" {
-						name = simpleSemanticIdentifier(expression)
-					}
-					if name == "" {
-						continue
-					}
-					name = normalizeProjectionColumnName(name)
-					next[name] = propertyAccessExpressionType(ctx, expression, types, params)
+					continue
 				}
+				name := alias
+				if name == "" {
+					name = simpleSemanticIdentifier(expression)
+				}
+				if name == "" {
+					continue
+				}
+				name = normalizeProjectionColumnName(name)
+				next[name] = propertyAccessExpressionType(ctx, expression, types, params)
 			}
 			// WHERE and ORDER BY see the projection's names; ORDER BY also
-			// sees the names it replaced.
+			// sees the names it replaced. A term that repeats an item is the
+			// item's column, and was checked with the items.
 			if tail != "" {
-				visible := make(map[string]string, len(types)+len(next))
-				for variable, typeName := range types {
-					visible[variable] = typeName
-				}
-				for variable, typeName := range next {
-					visible[variable] = typeName
-				}
-				if err := checkExpressionPropertyAccesses(ctx, tail, visible, params); err != nil {
+				visible := scopeAfterProjection(make(map[string]string, len(types)+len(next)), types, next)
+				if err := forEachProjectedTailExpression(ctx, body, tail, func(expression string) error {
+					return checkExpressionPropertyAccesses(ctx, expression, visible, params)
+				}); err != nil {
 					return err
 				}
+				window := types
+				if clause.kind == pipelineClauseWith {
+					window = visible
+				}
+				for _, keyword := range [...]string{"SKIP", "LIMIT"} {
+					if at := topLevelKeywordIndex(ctx, tail, keyword); at >= 0 {
+						bound := clauseTextUntil(ctx, tail, at+len(keyword), "SKIP", "LIMIT", "WHERE")
+						if err := checkExpressionPropertyAccesses(ctx, bound, window, params); err != nil {
+							return err
+						}
+					}
+				}
 			}
-			types = next
+			if clause.kind == pipelineClauseWith {
+				types = next
+			}
 		case pipelineClauseUnwind:
 			iteration, found := iterationClauseFor(clause)
 			if !found {

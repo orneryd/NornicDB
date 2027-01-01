@@ -3,23 +3,8 @@ package cypher
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
-
-	"github.com/orneryd/nornicdb/internal/cyphertext"
 )
-
-// traversalCallReadsHeaderOnly reports whether a call of name reads only
-// identity, labels and existence from each argument value: a registered
-// function whose input-image demand is HeaderInputImage (id, elementId, labels,
-// type), or an aggregate whose argument the aggregate path reads as a row. The
-// declaration, not the name, is the promise: a custom implementation that keeps
-// a header scalar's name but declares another demand reads its arguments'
-// values or any visible binding, so it is not header-only here either.
-func traversalCallReadsHeaderOnly(name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	return pipelineCallInputOf(name) == pipelineCallHeader
-}
 
 // traversalUnusedPropertyVariables computes, for every named node variable of
 // match, whether no later clause (the RETURN items or the WHERE predicate)
@@ -145,14 +130,10 @@ func (e *StorageExecutor) traversalUnusedPropertyVariablesForExpressions(ctx con
 
 	unused := make(map[string]bool, len(names))
 	for name := range names {
-		read := false
-		for _, expression := range expressions {
-			if traversalVariablePropertiesRead(expression, name) {
-				read = true
-				break
-			}
-		}
-		if !read {
+		if !slices.ContainsFunc(expressions, func(expression string) bool {
+			properties := nodePropertyDemand(ctx, name, expression, nil, nil)
+			return properties == nil || len(properties) > 0
+		}) {
 			unused[name] = true
 		}
 	}
@@ -160,111 +141,4 @@ func (e *StorageExecutor) traversalUnusedPropertyVariablesForExpressions(ctx con
 		return nil
 	}
 	return unused
-}
-
-// traversalVariablePropertiesRead reports whether expression reads the
-// properties of the named variable: a property access v.x anywhere, or a bare
-// v outside a property-agnostic function (count / id / elementId / labels).
-// Conservative: any reference it cannot prove safe reports true.
-func traversalVariablePropertiesRead(expression, variable string) bool {
-	if variable == "" || expression == "" {
-		return false
-	}
-	want := normalizeProjectionColumnName(variable)
-	for index := 0; index < len(expression); {
-		c := expression[index]
-		if isCypherStringQuoteByte(c) {
-			index = skipQuotedSemanticText(expression, index)
-			continue
-		}
-		if c == '$' {
-			next, ok := cyphertext.ScanIdentifier(expression, index+1)
-			if ok {
-				index = next.End
-				continue
-			}
-			index++
-			continue
-		}
-		nameStart := index
-		name, next, ok := scanSymbolicName(expression, index)
-		if !ok {
-			index++
-			continue
-		}
-		// Mirror forEachSemanticExpressionReference: a name right after '.' is a
-		// property key, and a name followed by '(' is a function name — neither
-		// is a variable reference.
-		before := nameStart
-		for before > 0 && cyphertext.IsWhitespaceAt(expression, before-1) {
-			before--
-		}
-		cursor := next
-		for cursor < len(expression) && cyphertext.IsWhitespaceAt(expression, cursor) {
-			cursor++
-		}
-		index = next
-		isPropertyKey := before > 0 && expression[before-1] == '.' && (before < 2 || expression[before-2] != '.')
-		isCallName := cursor < len(expression) && expression[cursor] == '('
-		if isPropertyKey || isCallName {
-			continue
-		}
-		if normalizeProjectionColumnName(name) != want {
-			continue
-		}
-		if cursor < len(expression) && expression[cursor] == '.' {
-			return true // v.x property access
-		}
-		if !traversalBareVariableInSafeCall(expression, nameStart) {
-			return true // bare v in value position, or inside a property-reading call
-		}
-	}
-	return false
-}
-
-// traversalBareVariableInSafeCall reports whether the bare variable occurrence
-// starting at nameStart is the direct argument of a call that reads only its
-// argument's header: fn(v) or fn(DISTINCT v).
-func traversalBareVariableInSafeCall(expression string, nameStart int) bool {
-	pos := nameStart
-	for pos > 0 && cyphertext.IsWhitespaceAt(expression, pos-1) {
-		pos--
-	}
-	if pos > 0 && expression[pos-1] == '(' {
-		return traversalCallNameIsSafe(expression, pos-1)
-	}
-	if pos >= len("DISTINCT") {
-		distinct := pos - len("DISTINCT")
-		if strings.EqualFold(expression[distinct:pos], "DISTINCT") {
-			p := distinct
-			for p > 0 && cyphertext.IsWhitespaceAt(expression, p-1) {
-				p--
-			}
-			if p > 0 && expression[p-1] == '(' {
-				return traversalCallNameIsSafe(expression, p-1)
-			}
-		}
-	}
-	return false
-}
-
-// traversalCallNameIsSafe reports whether the function whose opening paren is
-// at openParen declares a header-only read of its argument.
-func traversalCallNameIsSafe(expression string, openParen int) bool {
-	end := openParen
-	for end > 0 && cyphertext.IsWhitespaceAt(expression, end-1) {
-		end--
-	}
-	start := end
-	for start > 0 {
-		if cyphertext.NamePartAt(expression, start-1) {
-			start--
-			continue
-		}
-		break
-	}
-	if start == end {
-		return false
-	}
-	return traversalCallReadsHeaderOnly(expression[start:end])
 }

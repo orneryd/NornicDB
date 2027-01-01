@@ -11,8 +11,8 @@ import (
 )
 
 // Relationships with equal scores come in the order of their IDs, and a limit keeps the
-// lowest: in the procedure within a transaction and without a search service, and in the
-// ranking behind ORDER BY in both directions. These read the store themselves.
+// lowest: in the procedure, within a transaction and without one. There is no search service,
+// so it reads the store itself.
 func TestRelationshipsWithEqualScoresComeInTheOrderOfTheirIDs(t *testing.T) {
 	ctx := context.Background()
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
@@ -47,16 +47,6 @@ func TestRelationshipsWithEqualScoresComeInTheOrderOfTheirIDs(t *testing.T) {
 		require.Equal(t, ids[:limit], names(limit), "in a transaction")
 		_, err = exec.Execute(ctx, "ROLLBACK", nil)
 		require.NoError(t, err)
-		for _, descending := range []bool{true, false} {
-			scored, ok, err := exec.fetchCosineRelationshipScores(ctx, "equal_idx", limit, "[1.0, 1.0, 0.0]", descending)
-			require.NoError(t, err)
-			require.True(t, ok)
-			var got []string
-			for _, hit := range scored {
-				got = append(got, string(hit.edge.ID))
-			}
-			require.Equal(t, ids[:limit], got, "descending %v", descending)
-		}
 	}
 }
 

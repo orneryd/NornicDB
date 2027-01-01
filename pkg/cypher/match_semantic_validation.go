@@ -395,17 +395,19 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 		var projectedTypes typeScope
 		if clause.kind == pipelineClauseWith {
 			projectedTypes = projectTypeScopeIn(ctx, types, view, clause)
-			// The projection reads the incoming variables; WITH … WHERE
-			// reads the projected ones.
-			projection := clause.text
-			if where := topLevelKeywordIndex(ctx, clause.text, "WHERE"); where >= 0 {
-				projection = clause.text[:where]
-				if err := graphListOperandTypeError(ctx, clause.text[where:], projectedTypes.kinds()); err != nil {
-					return types, false, err
-				}
-			}
+			// The projection reads the incoming variables; its WHERE and ORDER BY
+			// read what the names stand for behind it.
+			projection, rest := splitWithProjection(ctx, clause.text)
 			if err := graphListOperandTypeError(ctx, projection, scope); err != nil {
 				return types, false, err
+			}
+			if rest != "" {
+				behind := scopeAfterProjection(make(matchSemanticScope, len(scope)+len(projectedTypes)), scope, projectedTypes.kinds())
+				if err := forEachProjectedTailExpression(ctx, projection, rest, func(expression string) error {
+					return graphListOperandTypeError(ctx, expression, behind)
+				}); err != nil {
+					return types, false, err
+				}
 			}
 		}
 		// A clause's EXISTS / COUNT / COLLECT subqueries see its variables, and
@@ -571,16 +573,10 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 				return types, false, err
 			}
 			// The WHERE after WITH reads the projected scope merged over the
-			// incoming one, as at runtime (aliases shadow same-named inputs).
+			// incoming one, as at runtime.
 			if where := topLevelKeywordIndex(ctx, clause.text, "WHERE"); where >= 0 {
 				projected := projectedTypes.kinds()
-				whereScope := make(matchSemanticScope, len(scope)+len(projected))
-				for name, kind := range scope {
-					whereScope[name] = kind
-				}
-				for name, kind := range projected {
-					whereScope[name] = kind
-				}
+				whereScope := scopeAfterProjection(make(matchSemanticScope, len(scope)+len(projected)), scope, projected)
 				if err := e.validateMatchWhereSimpleOperands(ctx, whereScope, clause.text[where+len("WHERE"):]); err != nil {
 					return types, false, err
 				}
@@ -719,8 +715,13 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 			}
 		}
 		if clause.kind != pipelineClauseWith {
-			// Every other clause reads its own and the incoming bindings.
-			if err := graphListOperandTypeError(ctx, clause.text, types.kinds()); err != nil {
+			// Every other clause reads its own and the incoming bindings. The
+			// ORDER BY of a RETURN is read by validateStaticClauseTypes.
+			text := clause.text
+			if clause.kind == pipelineClauseReturn {
+				text, _ = splitWithProjection(ctx, text)
+			}
+			if err := graphListOperandTypeError(ctx, text, types.kinds()); err != nil {
 				return types, false, err
 			}
 		}
@@ -734,29 +735,10 @@ func validateWithOrderBySemanticScope(ctx context.Context, input matchSemanticSc
 	if orderIndex < 0 {
 		return nil
 	}
-	orderBody := strings.TrimSpace(body[keywordEndAt(body, orderIndex, "ORDER BY"):])
-	projectionBody := strings.TrimSpace(body[:orderIndex])
-	hasProjectionAggregate := false
-	for _, item := range splitTopLevelComma(projectionBody) {
-		expression := readProjectionItemSource(ctx, strings.TrimSpace(item), projectionAdmitted).expression
-		if containsAggregateFunc(expression) {
-			hasProjectionAggregate = true
-			break
-		}
-	}
 	if err := validateReturnOrderBySemanticScopeIn(ctx, "RETURN "+body, retained); err != nil {
 		return err
 	}
-	for _, term := range parseOrderByClause(ctx, orderBody) {
-		if containsAggregateFunc(term.column) && !hasProjectionAggregate {
-			return newSemanticError(
-				"Neo.ClientError.Statement.SyntaxError",
-				"InvalidAggregation",
-				"ORDER BY cannot introduce an aggregate after a non-aggregating WITH",
-			)
-		}
-	}
-	return validateOrderByReferences(ctx, input, projectMatchSemanticScope(ctx, input, clause), orderBody)
+	return validateOrderByReferences(ctx, input, projectMatchSemanticScope(ctx, input, clause), strings.TrimSpace(body[keywordEndAt(body, orderIndex, "ORDER BY"):]))
 }
 
 // validateOrderByReferences checks that every variable an ORDER BY of a WITH
@@ -1399,14 +1381,18 @@ func isSchemaCommandStatement(cypher string) bool {
 // clause: function arguments (validateStaticFunctionVariables) and operators
 // (validateStaticOperatorTypes).
 func (e *StorageExecutor) validateStaticClauseTypes(ctx context.Context, clause pipelineClause, scope staticTypeScope) error {
-	if err := validateStaticPropertySubscripts(ctx, clause.text, scope); err != nil {
+	text := clause.text
+	if clause.kind == pipelineClauseReturn {
+		text, _ = splitWithProjection(ctx, text) // its ORDER BY sees projectedScope, below
+	}
+	if err := validateStaticPropertySubscripts(ctx, text, scope); err != nil {
 		return err
 	}
 	if err := staticWriteTokenError(ctx, clause, scope); err != nil {
 		return err
 	}
 	if len(scope.values) > 0 {
-		if err := staticListOperandTypeError(ctx, clause.text, scope); err != nil {
+		if err := staticListOperandTypeError(ctx, text, scope); err != nil {
 			return err
 		}
 	}
@@ -1425,6 +1411,9 @@ func (e *StorageExecutor) validateStaticClauseTypes(ctx context.Context, clause 
 			return err
 		}
 		if err := forEachProjectedTailExpression(ctx, projection, rest, func(expression string) error {
+			if err := graphListOperandTypeError(ctx, expression, projectedScope().kinds); err != nil {
+				return err
+			}
 			return validateStaticFunctionVariablesTyped(ctx, expression, projectedScope, staticTypeScope.staticExpressionType)
 		}); err != nil {
 			return err
@@ -1506,10 +1495,8 @@ func (e *StorageExecutor) validateQuantifiedGroupPredicates(ctx context.Context,
 // sees n as a number, not the node).
 func projectionAliasScope(ctx context.Context, input staticTypeScope, clause pipelineClause) staticTypeScope {
 	types := typeScopeOf(input)
-	for name, operand := range projectTypeScopeIn(ctx, types, input, clause) {
-		types[name] = operand
-	}
-	scope := types.static(input.cypher25, input.params)
+	projected := projectTypeScopeIn(ctx, types, input, clause)
+	scope := scopeAfterProjection(make(typeScope, len(types)+len(projected)), types, projected).static(input.cypher25, input.params)
 	scope.complete = input.complete
 	return scope
 }
@@ -1901,11 +1888,8 @@ func (e *StorageExecutor) validateClauseSubqueries(ctx context.Context, clause p
 	if !mayContainSubqueryExpression(rest) && !containsRelationshipPattern(rest) {
 		return nil
 	}
-	merged := typeScopeOf(view)
-	for name, operand := range projected {
-		merged[name] = operand
-	}
-	tail := merged.static(cypher25, view.params)
+	incoming := typeScopeOf(view)
+	tail := scopeAfterProjection(make(typeScope, len(incoming)+len(projected)), incoming, projected).static(cypher25, view.params)
 	return e.validateSubqueryPatternBindings(ctx, tail, rest)
 }
 

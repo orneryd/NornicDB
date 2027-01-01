@@ -258,7 +258,6 @@
     "stripWithEmbeddingSuffix"
   ],
   "pkg/cypher/executor_match_vector_cosine_fastpath.go": [
-    "collectNodePropertyRefsForProjection",
     "parseVarPropertyRef"
   ],
   "pkg/cypher/executor_mutations.go": [
@@ -922,11 +921,6 @@
     "normalizeAnonymousTraversalRelationships",
     "readChainedTraversalPattern",
     "readTraversalPatternStateMachine"
-  ],
-  "pkg/cypher/traversal_endpoint_analysis.go": [
-    "traversalBareVariableInSafeCall",
-    "traversalCallNameIsSafe",
-    "traversalVariablePropertiesRead"
   ],
   "pkg/cypher/type_predicate.go": [
     "maskTypePredicateTypes",

@@ -156,66 +156,18 @@ func readPipelineNodeDemand(ctx context.Context, variable, whereClause string, r
 //
 // The clauses are read from their retained syntax, so only the property bodies
 // their projection items and ORDER BY, SKIP and LIMIT expressions read are
-// demanded. A WITH that projects the variable on its own carries it to the
-// clauses after it under the item's own name, so a later rename is followed by
-// name; a WITH that binds it to anything else ends the demand, and the item that
-// read it is read as a consumer of the whole value.
+// demanded. What an expression reads of the variable is for the expression to say
+// (nodePropertyDemand). That a mention of its name is not the variable at all is said for
+// one reason only: a WITH or RETURN has given the name to something else
+// (behindProjection). Whatever binds it inside an expression, the mention counts: when a
+// part of an expression is evaluated, and over which rows, is not in its text. A WITH that projects the variable on its own hands
+// it on under the item's name; one that does so under several names has it read whole.
 func pipelineTailDemand(ctx context.Context, variable string, readTail []pipelineClause, header *nodeHeaderDemand) ([]string, bool) {
 	properties := make([]string, 0, len(readTail))
-	// names[i] is the name the variable has entering clause i; carried[i] is
-	// the item of a WITH that hands it on, or -1 when that clause drops it.
-	names := make([]string, len(readTail))
-	carried := make([]int, len(readTail))
-	name := normalizeProjectionColumnName(variable)
-	for index, clause := range readTail {
-		names[index], carried[index] = name, -1
-		if clause.kind != pipelineClauseWith || name == "" {
-			continue
-		}
-		items := projectionItemsFromSyntax(clause.syntax)
-		if len(items) == 0 {
-			name = ""
-			continue
-		}
-		for itemIndex, item := range items {
-			expression := strings.TrimSpace(item.expression)
-			for {
-				inner, enclosed := stripEnclosingExpressionParentheses(expression)
-				if !enclosed {
-					break
-				}
-				expression = strings.TrimSpace(inner)
-			}
-			if simpleSemanticIdentifier(expression) != name {
-				continue
-			}
-			if carried[index] >= 0 {
-				// A second item projects the same variable on its own; it is
-				// read as a whole value below.
-				continue
-			}
-			carried[index] = itemIndex
-			if item.as >= 0 {
-				name = normalizeProjectionColumnName(item.alias)
-			}
-		}
-		if carried[index] < 0 {
-			name = ""
-		}
-	}
-	// A clause's own modifiers, ORDER BY, SKIP, LIMIT and a WITH's attached
-	// WHERE, read the row the clause produced: a WITH's rename renames the
-	// variable they see. The name the clause read before that rename is read
-	// too, so a consumer this model cannot place stays a consumer.
-	consume := func(index int, expression string) bool {
-		output := [2]string{names[index], names[index]}
-		if index+1 < len(names) {
-			output[1] = names[index+1]
-		}
-		for position, name := range output {
-			if name == "" || (position == 1 && name == output[0]) {
-				continue
-			}
+	names := nodeNames{normalizeProjectionColumnName(variable): true}
+	// read adds what expression reads through the names that stand for the variable.
+	read := func(names nodeNames, expression string) bool {
+		for name := range names {
 			used := nodePropertyDemand(ctx, name, expression, nil, header)
 			if used == nil {
 				return false
@@ -224,43 +176,60 @@ func pipelineTailDemand(ctx context.Context, variable string, readTail []pipelin
 		}
 		return true
 	}
-	for index := len(readTail) - 1; index >= 0; index-- {
-		clause := readTail[index]
+	for _, clause := range readTail {
 		switch clause.kind {
 		case pipelineClauseReturn, pipelineClauseWith:
 			items := projectionItemsFromSyntax(clause.syntax)
 			if len(items) == 0 {
 				return nil, false
 			}
-			for itemIndex, item := range items {
-				if itemIndex == carried[index] {
-					// The variable passes on with nothing read; the clauses
-					// after this one hold the demand, read under this item's
-					// name.
-					continue
-				}
-				used := nodePropertyDemand(ctx, names[index], item.expression, nil, header)
-				if used == nil {
+			handsOn := make([]bool, len(items))
+			for index, item := range items {
+				// A WITH passes the variable on with nothing read: the clauses after it
+				// read it under the item's name. A RETURN hands out its value.
+				if clause.kind == pipelineClauseWith && names[projectedVariable(item.expression)] {
+					handsOn[index] = true
+				} else if !read(names, item.expression) {
 					return nil, false
 				}
-				properties = append(properties, used...)
+			}
+			var behind, after nodeNames
+			project := func() {
+				if behind == nil {
+					behind, after = names.behindProjection(pipelineImports(ctx), func(yield func(string, bool) bool) {
+						for index, item := range items {
+							if !yield(item.alias, handsOn[index]) {
+								return
+							}
+						}
+					})
+				}
+			}
+			if clause.kind == pipelineClauseWith {
+				if project(); len(after) > 1 {
+					return nil, false
+				}
+			}
+			modifier := func(expression string) bool {
+				project()
+				return read(behind, expression)
 			}
 			body := clause.syntax.ChildRule(cypherantlr.CypherParserRULE_projectionBody)
 			for part := 0; part < body.ChildCount(); part++ {
-				modifier := body.Child(part)
-				switch modifier.Rule() {
+				child := body.Child(part)
+				switch child.Rule() {
 				case cypherantlr.CypherParserRULE_orderSt:
-					for term := 0; term < modifier.ChildCount(); term++ {
-						item := modifier.Child(term)
+					for term := 0; term < child.ChildCount(); term++ {
+						item := child.Child(term)
 						if item.Rule() != cypherantlr.CypherParserRULE_orderItem {
 							continue
 						}
-						if !consume(index, item.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
+						if !modifier(item.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
 							return nil, false
 						}
 					}
 				case cypherantlr.CypherParserRULE_skipSt, cypherantlr.CypherParserRULE_limitSt:
-					if !consume(index, modifier.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
+					if !modifier(child.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
 						return nil, false
 					}
 				}
@@ -272,18 +241,23 @@ func pipelineTailDemand(ctx context.Context, variable string, readTail []pipelin
 				if where.Rule() != cypherantlr.CypherParserRULE_where {
 					continue
 				}
-				if !consume(index, where.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
+				if !modifier(where.ChildRule(cypherantlr.CypherParserRULE_expression).Code()) {
 					return nil, false
 				}
 			}
+			names = after
 		default:
-			var clauseHeader nodeHeaderDemand
-			used := nodePropertyDemand(ctx, names[index], clause.text, nil, &clauseHeader)
-			if used == nil || clauseHeader.keys {
-				return nil, false
+			for name := range names {
+				var clauseHeader nodeHeaderDemand
+				used := nodePropertyDemand(ctx, name, clause.text, nil, &clauseHeader)
+				if used == nil || clauseHeader.keys {
+					return nil, false
+				}
+				if header != nil {
+					header.add(clauseHeader)
+				}
+				properties = append(properties, used...)
 			}
-			header.add(clauseHeader)
-			properties = append(properties, used...)
 		}
 	}
 

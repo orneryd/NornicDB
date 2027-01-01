@@ -257,15 +257,9 @@ func (e *StorageExecutor) pipelineApplyOpenedWith(ctx context.Context, rows []pi
 				out = append(out, newRow)
 				continue
 			}
-			orderScope := make(pipelineRow, len(group.first)+len(projectedExpressions)+len(newRow))
-			for name, value := range group.first {
-				orderScope[name] = value
-			}
+			orderScope := scopeAfterProjection(make(pipelineRow, len(group.first)+len(projectedExpressions)+len(newRow)), group.first, newRow)
 			for expression, value := range projectedExpressions {
-				orderScope[expression] = value
-			}
-			for name, value := range newRow {
-				orderScope[name] = value
+				nameProjectedExpression(orderScope, newRow, expression, value)
 			}
 			if postWithWhere != "" && !e.evaluateWithWhereCondition(ctx, postWithWhere, orderScope) {
 				continue
@@ -298,12 +292,8 @@ func (e *StorageExecutor) pipelineApplyOpenedWith(ctx context.Context, rows []pi
 	rowPlan.retainRows, rowPlan.skipValidation = true, true
 	if needsOrderScopes {
 		rowPlan.observeScope = func(newRow, scope pipelineRow) {
-			// ORDER BY expression names refer to their projected values while
-			// explicit projected names retain their own values.
 			for _, ordered := range orderedExpressions {
-				if _, projected := newRow[ordered.expression]; !projected {
-					scope[ordered.expression] = newRow[ordered.alias]
-				}
+				nameProjectedExpression(scope, newRow, ordered.expression, newRow[ordered.alias])
 			}
 			orderScopes = append(orderScopes, scope)
 		}
@@ -417,6 +407,14 @@ func (e *StorageExecutor) orderPipelineRows(ctx context.Context, rows []pipeline
 type orderedProjection struct {
 	expression string
 	alias      string
+}
+
+// nameProjectedExpression lets the text of a projected expression, which ORDER BY can
+// repeat, stand for its value in scope. A name that the clause projects keeps its own.
+func nameProjectedExpression(scope, projected pipelineRow, expression string, value interface{}) {
+	if _, named := projected[expression]; !named {
+		scope[expression] = value
+	}
 }
 
 // orderedProjectionExpressions returns the projection items (count of them,
@@ -985,16 +983,12 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 				continue
 			}
 			projected := make(pipelineRow, len(projs))
-			scope := make(pipelineRow, len(group.first)+2*len(projs))
-			for name, value := range group.first {
-				scope[name] = value
-			}
-			for index, projection := range projs {
-				scope[projection.expr] = outRow[index]
-			}
 			for index, column := range result.Columns {
 				projected[column] = outRow[index]
-				scope[column] = outRow[index]
+			}
+			scope := scopeAfterProjection(make(pipelineRow, len(group.first)+2*len(projs)), group.first, projected)
+			for index, projection := range projs {
+				nameProjectedExpression(scope, projected, projection.expr, outRow[index])
 			}
 			projectedRows = append(projectedRows, projected)
 			orderScopes = append(orderScopes, scope)
@@ -1072,15 +1066,9 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		if !needsOrderScopes {
 			continue
 		}
-		scope := make(pipelineRow, len(row)+len(projected)+len(orderedExpressions))
-		for name, value := range row {
-			scope[name] = value
-		}
+		scope := scopeAfterProjection(make(pipelineRow, len(row)+len(projected)+len(orderedExpressions)), row, projected)
 		for _, ordered := range orderedExpressions {
-			scope[ordered.expression] = projected[ordered.alias]
-		}
-		for name, value := range projected {
-			scope[name] = value
+			nameProjectedExpression(scope, projected, ordered.expression, projected[ordered.alias])
 		}
 		orderScopes = append(orderScopes, scope)
 	}

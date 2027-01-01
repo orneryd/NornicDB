@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestE2E_VectorCosine_RelationshipProjectionFastPath_GraphitiShape(t *testing.T) {
+func TestE2E_VectorCosine_RelationshipProjection_GraphitiShape(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -54,12 +54,12 @@ LIMIT $limit`
 		"limit":  5,
 	})
 	require.NoError(t, err)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	require.Len(t, res.Rows, 2)
 	require.Equal(t, "e1", res.Rows[0][0])
 }
 
-func TestE2E_VectorCosine_RelationshipProjectionFastPath_DirectAnalog(t *testing.T) {
+func TestE2E_VectorCosine_RelationshipProjection_DirectAnalog(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -89,12 +89,12 @@ func TestE2E_VectorCosine_RelationshipProjectionFastPath_DirectAnalog(t *testing
 	direct := "MATCH ()-[e:RELATES_TO]->() WITH e, vector.similarity.cosine(e.fact_embedding,$q) AS s RETURN e.uuid, s ORDER BY s DESC LIMIT 5"
 	res, err := exec.Execute(ctx, direct, map[string]interface{}{"q": []float64{1.0, 0.0, 0.0}})
 	require.NoError(t, err)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	require.Len(t, res.Rows, 2)
 	require.Equal(t, "r1", res.Rows[0][0])
 }
 
-func TestE2E_VectorCosine_RelationshipProjectionFastPath_ExplicitTransaction(t *testing.T) {
+func TestE2E_VectorCosine_RelationshipProjection_ExplicitTransaction(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -136,7 +136,7 @@ LIMIT $limit`
 	})
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 3)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "explicit transaction should route relationship cosine through vector-index fast path")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 	_, err = exec.Execute(ctx, "COMMIT", nil)
 	require.NoError(t, err)

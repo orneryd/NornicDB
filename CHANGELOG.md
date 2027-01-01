@@ -223,6 +223,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (N152-1300).** `WITH {q: 3} AS N MATCH (n:F) WHERE N.q = 3 RETURN count(n)` read
   only the `n` whose own `q` is 3, and `WHERE n.Q IS NOT NULL … ORDER BY n.q` left out
   the nodes without `q`.
+- **A name that a scoped `CALL` was given can be given to a node inside it (N152-1467).**
+  `WITH 0 AS a CALL (a) { MATCH (n:Article) WITH n AS a, n.id AS i WITH i RETURN a AS v, i }
+  RETURN i, v.group` returned `null` for every group: `a` goes on through `WITH i`, and the
+  planner did not know that, so it left out the properties read after it.
+- **A value can have the name of the node it is taken from without costing more (N152-1467).**
+  `WITH n.id AS n ORDER BY n` read every node whole, with all its texts, because the
+  planner took the new `n` for the node as well. So did `RETURN ... ORDER BY` and a `WHERE`
+  behind a `WITH`.
+- **`ORDER BY` behind `RETURN` checks a parameter's type against the new name (N152-1467).**
+  With `i = 1`, `WITH $i AS n MATCH (z:Article) RETURN z AS n ORDER BY n.title` was refused,
+  because `n` was still taken for the number. Behind `WITH` it was not.
+- **A search by `vector.similarity.cosine` answers the same with a vector index as without
+  one (N152-1467, N152-1513).** The index only finds the best nodes or relationships now, and
+  `WITH` and `RETURN` do the rest. Before, `ORDER BY s` without `DESC` gave the best first,
+  only the first word behind `LIMIT` counted, `RETURN n.title AS s ORDER BY s DESC` still
+  sorted by the score, and `round(s, 2)` was refused. **What changes for you:** a node without
+  a vector has the score `null`, and as in Neo4j `null` comes first with `DESC`. Such nodes
+  were left out. The index can answer when every node with the label has a vector in it, or
+  when the search leaves the others out; if some have none, add `WHERE s IS NOT NULL` behind
+  the `WITH`. The label is read instead, with the same rows, when the index is not ready, in a
+  transaction that has written, for a view of another time, and when many scores are nearly
+  equal where the `LIMIT` cuts. Nodes whose property is no vector, or one of another width, are
+  not in the index, so a search that uses it goes on without them instead of being refused.
+  Every score is the one that the function gives, to the last digit. A text in place of the
+  vector asked for, or a list that is no vector, gives the function's own error with an index
+  too; until now the index sometimes took it. Embeddings that NornicDB makes itself are kept
+  beside the properties of a node. The function never read them, but a search with
+  `s > 0.5` found such nodes all the same, and one without a condition did or did not,
+  depending on the index. Now it gives `null` for them in every statement, as for any property
+  that is not there. Search them with `db.index.vector.queryNodes` or `db.retrieve`.
+- **Names of variables and parameters that differ by case are different ones (N152-1467).**
+  `UNWIND $rows AS row MERGE ... WITH $Rows AS r UNWIND r AS row MERGE ...` ran both parts
+  over `$rows`, and `any(x IN ['a'] WHERE X * 2 > 1)` was refused because of `x`.
+- **`RETURN DISTINCT n AS x ORDER BY x.title` is answered (N152-1315).** The property of a name
+  that the clause gives was called unknown. Likewise `RETURN [n.id] AS n ORDER BY 'x' IN n` is
+  no longer refused because `n` was a node before.
+- **`RETURN size(labels(n)) + count(*) AS n` is refused, as in Neo4j (N152-1467).** What stands
+  beside an aggregate has to be an item of its own. With another name than `n` the statement was
+  refused before, too. Write `WITH size(labels(n)) AS l RETURN l, l + count(*) AS n` instead.
 - **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
   (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
   nodes by their own `q` and then sorted those by the new value.

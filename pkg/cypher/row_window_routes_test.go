@@ -200,6 +200,7 @@ var windowCallsWithoutRoute = map[string]string{
 	"pipelineMatchHint>clauseWindow":                         "the bound of a read",
 	"fulltextProcedureTailLimit>clauseWindow":                "the bound of a search; without one it uses its own",
 	"streamableReturn>clauseWindow":                          "whether a result is sent while it is read",
+	"bestByCosine>clauseWindow":                              "how many hits a vector index is asked for; the clause itself cuts",
 	"clauseWindow>evaluatePipelinePagination":                "the reader of the numbers",
 	"pipelineClauseBoundary>evaluatePipelinePagination":      "whether a write behind a window can be reached; no rows",
 }

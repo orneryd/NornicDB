@@ -1605,7 +1605,16 @@ func forEachProjectedTailExpression(ctx context.Context, projection, rest string
 		itemSource := readProjectionItemSource(ctx, strings.TrimSpace(items[index]), projectionAdmitted)
 		return itemSource.expression, itemSource.alias
 	}
-	for _, term := range parseOrderByClause(ctx, clauseTextUntil(ctx, rest, order+len("ORDER BY"), "SKIP", "LIMIT", "WHERE")) {
+	terms := parseOrderByClause(ctx, clauseTextUntil(ctx, rest, order+len("ORDER BY"), "SKIP", "LIMIT", "WHERE"))
+	if slices.ContainsFunc(items, containsAggregateFunc) {
+		// The rows of an aggregating projection are ordered by terms aligned with it.
+		expressions := make([]string, len(items))
+		for index := range items {
+			expressions[index], _ = item(index)
+		}
+		terms = alignOrderTerms(terms, expressions)
+	}
+	for _, term := range terms {
 		if orderedProjectionExpressions([]orderByTerm{term}, len(items), item) != nil {
 			continue
 		}

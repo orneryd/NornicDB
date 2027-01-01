@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTraversalVariablePropertiesRead(t *testing.T) {
+func TestTraversalReadsPropertiesOfAVariable(t *testing.T) {
 	tests := []struct {
 		expression string
 		read       bool
@@ -25,16 +25,21 @@ func TestTraversalVariablePropertiesRead(t *testing.T) {
 		{"l.name", true},
 		{"l.name = 'x'", true},
 		{"collect(l)", true},
-		{"size(collect(l))", true},
+		{"size(collect(l))", false}, // only how many there are
 		{"l.age > 30", true},
-		{"l IS NOT NULL", true},
+		{"l IS NOT NULL", false}, // only whether there is one
+		{"[l IN [1] | l]", true}, // whatever binds the name there
+		{"[x IN [1] | l]", true},
 		{"head([l.id])", true},
 		{"other.name", false}, // different variable
 		{"", false},
 	}
+	e := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"))
+	match := &TraversalMatch{EndNode: nodePatternInfo{variable: "l"}}
 	for _, tt := range tests {
 		t.Run(tt.expression, func(t *testing.T) {
-			require.Equal(t, tt.read, traversalVariablePropertiesRead(tt.expression, "l"))
+			unused := e.traversalUnusedPropertyVariablesForExpressions(t.Context(), match, []string{tt.expression})
+			require.Equal(t, tt.read, !unused["l"])
 		})
 	}
 }

@@ -170,6 +170,10 @@ func exactScoreSlack(dimensions int) float64 {
 	return float64(dimensions+4) * math.Ldexp(1, -22)
 }
 
+// ScoreSlack is the same bound on Neo4j's scale, (1 + cosine) / 2: the most that the score
+// of a hit and vector.similarity.cosine of the same vectors differ.
+func ScoreSlack(dimensions int) float64 { return exactScoreSlack(dimensions) / 2 }
+
 // vectorMembersKey carries the Service's index-time node → vector membership
 // to the exact stage of a query (withVectorMembers).
 type vectorMembersKey struct{}

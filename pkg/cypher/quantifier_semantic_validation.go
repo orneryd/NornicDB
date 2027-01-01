@@ -96,7 +96,7 @@ func quantifierPredicateRequiresNumbers(predicate, variable string) bool {
 				continue
 			}
 		}
-		if cyphertext.FindIdentifier(predicate, variable, index, cyphertext.IdentifierFoldAt) != index {
+		if cyphertext.FindIdentifier(predicate, variable, index, cyphertext.IdentifierExactAt) != index {
 			if !cyphertext.IsWhitespaceAt(predicate, index) {
 				previous = predicate[index]
 			}

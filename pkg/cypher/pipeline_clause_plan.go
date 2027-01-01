@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -645,6 +646,7 @@ func (p *boundPrograms) keep(program givenNamesProgram) {
 // (readPipelineNodeDemand).
 type nodeDemand struct {
 	key        nodeDemandKey
+	imports    []string // the names a scoped CALL kept through each WITH when this was read
 	properties []string
 	header     nodeHeaderDemand
 	complete   bool
@@ -655,6 +657,20 @@ type nodeDemand struct {
 type nodeDemandKey struct {
 	variable string
 	tail     clauseTailKey
+}
+
+// readWith reports whether the demand was read with the names of imports: one body text can
+// stand in several CALLs. It is asked for every row of an outer clause and allocates nothing.
+func (demand *nodeDemand) readWith(imports pipelineRow) bool {
+	if len(demand.imports) != len(imports) {
+		return false
+	}
+	for _, name := range demand.imports {
+		if _, given := imports[name]; !given {
+			return false
+		}
+	}
+	return true
 }
 
 type nodeDemands struct {
@@ -670,7 +686,7 @@ func nodeDemandFor(ctx context.Context, variable, where string, readTail []pipel
 		demand.properties, demand.header, demand.complete = readPipelineNodeDemand(ctx, variable, where, readTail)
 		return demand
 	}
-	key := nodeDemandKey{variable: variable}
+	key, imports := nodeDemandKey{variable: variable}, pipelineImports(ctx)
 	named := false
 	key.tail, named = clauseTailKeyOf(readTail)
 	plan := pipelineClausePlanFor(ctx, where)
@@ -683,12 +699,12 @@ func nodeDemandFor(ctx context.Context, variable, where string, readTail []pipel
 	kept.mu.Lock()
 	defer kept.mu.Unlock()
 	for index := range kept.demands {
-		if kept.demands[index].key == key {
+		if kept.demands[index].key == key && kept.demands[index].readWith(imports) {
 			return kept.demands[index]
 		}
 	}
 	if read(); ctx.Err() == nil && len(kept.demands) < clauseTailLimit {
-		demand.key = key
+		demand.key, demand.imports = key, slices.Collect(maps.Keys(imports))
 		kept.demands = append(kept.demands, demand)
 	}
 	return demand

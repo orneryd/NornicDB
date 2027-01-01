@@ -39,6 +39,7 @@ func (s *Service) emptyIndexesLocked(texts bool) {
 	s.vectorMembers.clear()
 	clear(s.edgeTypes)
 	clear(s.edgePropVector)
+	clear(s.vectorCounts)
 	s.leftOut = leftOutNodes{}
 	s.chargeNothingLocked(texts)
 	if texts {
