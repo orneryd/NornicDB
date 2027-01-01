@@ -154,6 +154,10 @@ node, err := db.CreateNode(ctx, []string{"Document"}, map[string]any{
 // Embedding is generated asynchronously
 ```
 
+The worker is woken once the writes have paused for `NORNICDB_EMBED_TRIGGER_DEBOUNCE` (2 seconds by default). So a text that is written several times in a row is usually sent once. A worker that is already at work, for other texts, takes up each state that it finds, and then such a text can be sent a few times. Texts that arrive one by one then go out in small requests, often each in one of its own; a longer `NORNICDB_EMBED_BATCH_DELAY`, the rest after each request, collects more of them if the provider takes several texts in one request. While clients write without a pause, the worker is woken twice that time after the first write, and again. `0s` wakes it with every write. How soon a text is sent after that depends on the texts that wait before it, on `NORNICDB_EMBED_BATCH_DELAY`, and on running HTTP statements, to which the worker gives way.
+
+With asynchronous writes a text can be read by the worker only when its buffer is written. A text whose buffer is written later than the last wake-up waits for the next write, or for the scan every `NORNICDB_EMBED_SCAN_INTERVAL`. With the default settings the buffer is written long before. Nodes written directly on a storage engine with `BulkCreateNodes` wake nobody either.
+
 ### On Node Creation
 
 ```go

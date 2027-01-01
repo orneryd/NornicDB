@@ -80,18 +80,12 @@ func TestEmbedWorkerReembedsNodeChangedWhileEmbedding(t *testing.T) {
 			defer worker.Close()
 			worker.Trigger()
 
-			// The stale writeback leaves the node pending behind the
-			// recently-processed wait; age that wait instead of sleeping it.
+			// The stale writeback leaves the node pending.
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) && !embedder.embedded("omega") {
 				node, err := engine.GetNode(t.Context(), "doc")
 				require.NoError(t, err)
 				require.Empty(t, node.ChunkEmbeddings, "the first version's embedding must not be stored")
-				worker.mu.Lock()
-				for id := range worker.recentlyProcessed {
-					worker.recentlyProcessed[id] = recentNodeEmbedding{at: time.Now().Add(-time.Minute)}
-				}
-				worker.mu.Unlock()
 				worker.Trigger()
 				time.Sleep(20 * time.Millisecond)
 			}
@@ -103,12 +97,4 @@ func TestEmbedWorkerReembedsNodeChangedWhileEmbedding(t *testing.T) {
 			require.Zero(t, base.PendingEmbeddingsCount())
 		})
 	}
-}
-
-// markRecentlyProcessed starts the wait on a worker whose map wasn't made yet.
-func TestEmbedWorkerMarkRecentlyProcessedStartsTheWait(t *testing.T) {
-	worker := &EmbedWorker{}
-	worker.markRecentlyProcessed(&storage.Node{ID: "node"})
-	require.True(t, worker.wasRecentlyProcessed("node"))
-	require.False(t, worker.wasRecentlyProcessed("other"))
 }

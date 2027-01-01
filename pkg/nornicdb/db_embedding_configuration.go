@@ -15,6 +15,20 @@ func configureEmbeddingStore(engine *storage.BadgerEngine, config *Config) {
 		options.PropertiesInclude, options.PropertiesExclude, options.IncludeLabels)))
 }
 
+// embeddingMarksCorrected has the queue look for nodes that wait although nobody has written them
+// (storage.BadgerEngine.OnEmbeddingMarksCorrected).
+func (db *DB) embeddingMarksCorrected(missing bool) {
+	queue := db.GetEmbedQueue()
+	switch {
+	case queue == nil:
+	case missing:
+		queue.turns.ask()
+		queue.signalAllWorkers()
+	default:
+		queue.signalTrigger()
+	}
+}
+
 // embeddingPolicies is the engine that holds the embedding settings of every database,
 // also of those with a store of their own (openIsolatedStore), stopped or not.
 func (db *DB) embeddingPolicies() *storage.BadgerEngine {

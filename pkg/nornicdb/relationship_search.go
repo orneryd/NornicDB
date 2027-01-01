@@ -40,8 +40,9 @@ func (db *DB) relationshipEmbedFunc(dbName string) search.RelationshipEmbedFunc 
 		if text == "" {
 			return search.RelationshipEmbedding{}, nil
 		}
-		question := &submission{ew: queue, subjects: []embeddingSubject{relationshipInWork{ctx.Err, providerbatch.Question(ctx), db, dbName}}}
-		document, err := queue.embedDocument(embed.InBackground(embedder), question.ask, text, storage.NodeID(edge.ID))
+		generation := queue.generation().Context()
+		question := &submission{ew: queue, ctx: generation, subjects: []embeddingSubject{relationshipInWork{ctx.Err, providerbatch.Question(ctx), db, dbName}}}
+		document, err := queue.embedDocument(generation, embed.InBackground(embedder), question.ask, text, storage.NodeID(edge.ID))
 		if err != nil || document == nil {
 			return search.RelationshipEmbedding{}, err
 		}

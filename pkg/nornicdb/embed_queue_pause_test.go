@@ -488,7 +488,9 @@ func TestEmbedWorkerGoesOnBesideAnUnreadableNode(t *testing.T) {
 	failed, err := storage.ReadNodeForEmbedding(t.Context(), queue.MemoryEngine, "docs:failed", nil, nil)
 	require.NoError(t, err)
 	worker.nodeRetries = map[storage.NodeID]*nodeEmbeddingRetry{"docs:failed": {revision: failed.EmbeddingRevision(), failures: 1}}
-	queue.MarkNodeEmbedded("docs:failed")
+	first, err := storage.FindEmbeddingCandidate(t.Context(), queue.MemoryEngine)
+	require.NoError(t, err)
+	queue.MarkNodeEmbedded(first.EmbeddingMark())
 	embedded := func(id storage.NodeID) bool {
 		node, err := queue.GetNode(t.Context(), id)
 		require.NoError(t, err)

@@ -144,7 +144,11 @@ func TestTheQuestionIsTheQueuesOwn(t *testing.T) {
 							return true
 						}
 						calls++
-						switch question := n.Args[1].(type) { // after the context, or after the provider
+						place := 1 // after the context
+						if questionPassed[used.Sel.Name] {
+							place = 2 // and the provider
+						}
+						switch question := n.Args[place].(type) {
 						case *ast.Ident:
 							if own[question.Name] {
 								return true

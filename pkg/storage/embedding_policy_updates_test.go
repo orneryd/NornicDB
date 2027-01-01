@@ -41,7 +41,7 @@ func TestDatabaseEmbeddingEditsPreserveIndependentPolicyFields(t *testing.T) {
 			{"b:other", []string{"Other"}, true},
 			{"b:image", []string{"Image"}, false},
 		} {
-			require.Equal(t, test.allowed, engine.embeddingLabelsAllowed(&Node{ID: test.id, Labels: test.labels}), string(test.id))
+			require.Equal(t, test.allowed, engine.embeddingPolicy(namespaceForNodeID(test.id)).allows(test.labels), string(test.id))
 		}
 	}
 }
@@ -51,7 +51,7 @@ func TestDatabaseEmbeddingEditsPreserveIndependentPolicyFields(t *testing.T) {
 func TestDatabaseEmbeddingPolicyFollowsTheServerDefault(t *testing.T) {
 	engine := &BadgerEngine{}
 	allowed := func(database, label string) bool {
-		return engine.embeddingLabelsAllowed(&Node{ID: NodeID(database + ":n"), Labels: []string{label}})
+		return engine.embeddingPolicy(database).allows([]string{label})
 	}
 	require.True(t, allowed("switched", "Secret"), "no policy at all")
 	engine.SetEmbeddingLabelPolicy("", nil, []string{"Secret"})

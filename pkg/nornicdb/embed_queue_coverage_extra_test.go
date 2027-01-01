@@ -67,7 +67,7 @@ func TestEmbedWorker_StartWorkers_NumWorkersBranches(t *testing.T) {
 	})
 }
 
-func TestEmbedWorker_TriggerDebounce_ClosedAndStaleSequence(t *testing.T) {
+func TestEmbedWorker_TriggerDebounce_Closed(t *testing.T) {
 	newWorker := func() *EmbedWorker {
 		base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 		engine := storage.NewNamespacedEngine(base, "trigger-debounce")
@@ -87,20 +87,14 @@ func TestEmbedWorker_TriggerDebounce_ClosedAndStaleSequence(t *testing.T) {
 		w := newWorker()
 		t.Cleanup(func() { w.Close() })
 
-		w.Trigger()
+		// The wake-up is due at once and has to wait for the lock, and the worker is closed meanwhile.
+		w.triggerMu.Lock()
+		w.lastWrite = time.Now()
+		w.armTriggerLocked(w.generation(), 0)
 		w.work.CloseAdmission()
-		time.Sleep(35 * time.Millisecond)
-		require.Zero(t, w.QueueLen())
-	})
-
-	t.Run("stale debounce sequence does not signal trigger", func(t *testing.T) {
-		w := newWorker()
-		t.Cleanup(func() { w.Close() })
-
-		w.Trigger()
-		w.triggerDebounceSeq.Add(1) // invalidate the callback sequence
-		time.Sleep(35 * time.Millisecond)
-		require.Zero(t, w.QueueLen())
+		w.triggerMu.Unlock()
+		require.Eventually(t, func() bool { return w.generation().Active() == 0 }, 20*time.Second, time.Millisecond, "the wake-up")
+		require.Empty(t, w.trigger)
 	})
 }
 
@@ -198,34 +192,6 @@ func TestEmbedWorker_ProcessNextBatch_AdditionalBranches(t *testing.T) {
 		}
 
 		require.False(t, ew.processNextBatch())
-	})
-
-	t.Run("recently processed node is temporarily skipped", func(t *testing.T) {
-		base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-		engine := storage.NewNamespacedEngine(base, "recently-processed")
-		node := &storage.Node{ID: storage.NodeID("n-recent"), Labels: []string{"Doc"}, Properties: map[string]any{"content": "x"}}
-		_, err := engine.CreateNode(t.Context(), node)
-		require.NoError(t, err)
-
-		snapshot, err := engine.GetNode(t.Context(), node.ID)
-		require.NoError(t, err)
-		snapshot, err = storage.SnapshotNodeForEmbedding(t.Context(), snapshot)
-		require.NoError(t, err)
-
-		qe := &queueBranchEngine{Engine: engine, findNode: &storage.Node{ID: node.ID}}
-		ew := &EmbedWorker{
-			embedder: newMockEmbedder(),
-			storage:  qe,
-			config:   &EmbedWorkerConfig{BatchDelay: time.Millisecond, MaxRetries: 1, ChunkSize: 64, ChunkOverlap: 8},
-			ctx:      context.Background(),
-			trigger:  make(chan struct{}, 1),
-			recentlyProcessed: map[string]recentNodeEmbedding{
-				string(node.ID): {at: time.Now(), revision: snapshot.EmbeddingRevision()},
-			},
-		}
-
-		require.False(t, ew.processNextBatch())
-		require.True(t, ew.loggedSkip[string(node.ID)])
 	})
 
 	t.Run("update embedding error requeues node and records failure", func(t *testing.T) {

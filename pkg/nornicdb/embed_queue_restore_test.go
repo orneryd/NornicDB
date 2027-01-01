@@ -15,7 +15,7 @@ type pendingReadEngine struct {
 	storage.Engine
 	pending storage.NodeID
 	getErr  error
-	marked  []storage.NodeID
+	marked  []storage.NodeID // taken, or shown to the store to decide
 }
 
 func (e *pendingReadEngine) FindNodeNeedingEmbedding(ctx context.Context) (*storage.Node, error) {
@@ -24,8 +24,14 @@ func (e *pendingReadEngine) FindNodeNeedingEmbedding(ctx context.Context) (*stor
 func (e *pendingReadEngine) GetNode(context.Context, storage.NodeID) (*storage.Node, error) {
 	return nil, e.getErr
 }
-func (e *pendingReadEngine) MarkNodeEmbedded(id storage.NodeID) { e.marked = append(e.marked, id) }
-func (*pendingReadEngine) RefreshPendingEmbeddingsIndex() int   { return 0 }
+func (e *pendingReadEngine) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	e.marked = append(e.marked, seen.NodeID())
+	return true
+}
+func (e *pendingReadEngine) AddToPendingEmbeddings(id storage.NodeID) {
+	e.marked = append(e.marked, id)
+}
+func (*pendingReadEngine) RefreshPendingEmbeddingsIndex() int { return 0 }
 
 func newHeldTestWorker(t *testing.T, engine storage.Engine) *EmbedWorker {
 	t.Helper()

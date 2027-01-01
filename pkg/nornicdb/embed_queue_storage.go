@@ -224,13 +224,13 @@ func (s *embeddingQueueStorage) openStoreForNode(id storage.NodeID) (storage.Eng
 	return s.WALEngine, nil
 }
 
-func (s *embeddingQueueStorage) MarkNodeEmbedded(id storage.NodeID) {
-	engine, err := s.openStoreForNode(id)
-	if err == nil {
-		if index, ok := engine.(EmbeddingIndexManager); ok {
-			index.MarkNodeEmbedded(id)
-		}
+func (s *embeddingQueueStorage) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	engine, err := s.openStoreForNode(seen.NodeID())
+	if err != nil {
+		return false
 	}
+	index, ok := engine.(EmbeddingIndexManager)
+	return ok && index.MarkNodeEmbedded(seen)
 }
 
 func (s *embeddingQueueStorage) AddToPendingEmbeddings(id storage.NodeID) {
@@ -243,8 +243,7 @@ func (s *embeddingQueueStorage) AddToPendingEmbeddings(id storage.NodeID) {
 }
 
 // RefreshPendingEmbeddings refreshes every open store, also after one has failed. That of
-// a stopped database is among them: its setting can change meanwhile, and nothing asks
-// for a scan when it is started again.
+// a stopped database is among them: its setting can change meanwhile.
 func (s *embeddingQueueStorage) RefreshPendingEmbeddings(ctx context.Context) (int, error) {
 	stores := []storage.Engine{s.WALEngine}
 	if manager := s.catalog.Load(); manager != nil {

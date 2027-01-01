@@ -131,10 +131,8 @@ func (b *BadgerEngine) createNodeWithWriteContext(ctx context.Context, node *Nod
 		}); err != nil {
 			return localizedError(localization.StorageClientNodeIndexCatalogWriteFailed(err), err)
 		}
-		if b.shouldIndexPendingEmbed(node) {
-			if err := b.setPendingEmbeddingInTxn(txn, node.ID); err != nil {
-				return localizedError(localization.StorageClientNodePendingEmbedIndexWriteFailed(err), err)
-			}
+		if err := b.stageMark(txn, node, true); err != nil {
+			return localizedError(localization.StorageClientNodePendingEmbedIndexWriteFailed(err), err)
 		}
 		if err := b.applyTemporalIndexesForNodeChangeInTxn(write.ctx, txn, dbName, schema, nil, node); err != nil {
 			return err
@@ -627,11 +625,8 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 			if err := b.adjustNodeLabelCountsInTxn(txn, dbName, nil, node.Labels); err != nil {
 				return err
 			}
-			// Add to pending embeddings index if needed (same as CreateNode)
-			if b.shouldIndexPendingEmbed(node) {
-				if err := b.setPendingEmbeddingInTxn(txn, node.ID); err != nil {
-					return err
-				}
+			if err := b.stageMark(txn, node, true); err != nil {
+				return err
 			}
 			// Insert-branch of upsert: primary key IS the current head body.
 			return b.writeNodeMVCCHeadInTxn(txn, node.ID, version, false)
@@ -747,16 +742,8 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 			return err
 		}
 
-		// Manage pending embeddings index atomically
-		if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
-			// Node has embedding - remove from pending index
-			txn.Delete(pendingEmbedKey(node.ID))
-		} else if b.shouldIndexPendingEmbed(node) {
-			// Node needs embedding - ensure it's in pending index
-			b.setPendingEmbeddingInTxn(txn, node.ID)
-		} else {
-			// Never embed system database nodes.
-			txn.Delete(pendingEmbedKey(node.ID))
+		if err := b.stageMark(txn, node, false); err != nil {
+			return err
 		}
 
 		if err := b.applyTemporalIndexesForNodeChangeInTxn(write.ctx, txn, dbName, schema, existingNode, node); err != nil {
@@ -878,7 +865,7 @@ func (b *BadgerEngine) removeNodeRecordKeys(w kvWriter, node *Node) error {
 			}
 		}
 	}
-	if err := w.Delete(pendingEmbedKey(node.ID)); err != nil {
+	if err := b.writeMark(w, node.ID, false); err != nil {
 		return err
 	}
 	return w.Delete(nodeKey(node.ID))

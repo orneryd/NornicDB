@@ -37,6 +37,7 @@ type nodeRuntime struct {
 	embeddingOwnerID         NodeID
 	embeddingRevision        EmbeddingBodyRevision
 	embeddingAttempt         *EmbeddingAttempt
+	embeddingMark            *EmbeddingMark // of a node that a search has found
 	embeddingPublication     embeddingPublicationProof
 }
 

@@ -514,6 +514,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// help an earlier same-key publisher without waiting for that goroutine.
 	operations := tx.operations
 	cw.entityOperations, cw.entityLogicalID, cw.entityMode = physicalOperations, logicalID, tx.commitMode
+	cw.embeddingRule = tx.markRuleLocked()
 	cw.entityCapture = tx.capture
 	namespace := tx.namespace
 	// The commit's logical frame — the operations it reports — is prepared once

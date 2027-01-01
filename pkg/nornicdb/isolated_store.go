@@ -358,6 +358,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	}
 	engine := storage.NewWALEngine(native, wal)
 	configureEmbeddingStore(native, db.config)
+	native.OnEmbeddingMarksCorrected(db.embeddingMarksCorrected)
 	native.ShareEmbeddingPolicies(db.embeddingPolicies())
 	native.SetChangeCapture(name, storage.ParseChangeCaptureMode(options[multidb.OptionTxLogEnrichment]))
 	if _, err := storage.RecoverBufferedCommitsAtOpen(native, wal); err != nil {

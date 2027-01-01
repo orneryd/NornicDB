@@ -37,11 +37,11 @@ func (ew *EmbedWorker) processClaimedNode(node *storage.Node, provider embed.Bac
 }
 
 func (ew *EmbedWorker) embedBatchWithRetry(pieces []string) ([][]float32, error) {
-	return ew.sendPieces(embed.InBackground(ew.currentEmbedder()), permitted, pieces)
+	return ew.sendPieces(ew.ctx, embed.InBackground(ew.currentEmbedder()), permitted, pieces)
 }
 
 func (ew *EmbedWorker) embedChunksInBatches(pieces []string, id storage.NodeID) ([][]float32, error) {
-	vectors, err := ew.embedPieces(embed.InBackground(ew.currentEmbedder()), permitted, pieces, id)
+	vectors, err := ew.embedPieces(ew.ctx, embed.InBackground(ew.currentEmbedder()), permitted, pieces, id)
 	if len(vectors) == 0 {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func (ew *EmbedWorker) embedDocumentBatchIsolated(provider embed.Embedder, texts
 		indexes[i] = i
 	}
 	ew.callIsolated(indexes, func(indexes []int) ([]*embed.DocumentChunkResult, []int, error) {
-		results, err := ew.callProvider(embed.InBackground(provider), permitted, nil, selected(texts, indexes), nil, true)
+		results, err := ew.callProvider(ew.ctx, embed.InBackground(provider), permitted, nil, selected(texts, indexes), nil, true)
 		return results, nil, err
 	}, func(i int, document *embed.DocumentChunkResult, err error) { documents[i], errs[i] = document, err })
 	return documents, errs

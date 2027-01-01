@@ -110,7 +110,7 @@ func runTurnsModel(t *testing.T, workers int, seed int64) {
 		{"ask", func() { m.asked.Store(true); worker.turns.ask(); worker.signalAllWorkers() }},
 		{"write", func() { store.set(func() { store.pending += 1 + random.Intn(3) }); worker.signalTrigger() }},
 		{"a write to nothing", worker.signalTrigger},
-		{"manual", worker.TriggerImmediate},
+		{"manual", func() { m.asked.Store(true); worker.TriggerImmediate() }},
 		{"scans fail", func() { store.set(func() { store.fail = errors.New("the store can't be read") }) }},
 		{"scans succeed", func() { store.set(func() { store.fail = nil }) }},
 		{"scans take longer", func() {

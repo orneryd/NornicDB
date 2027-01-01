@@ -79,6 +79,9 @@ func (b *BadgerEngine) EnqueueDeindexIfSuppressed(ctx context.Context, entityID 
 		}
 		return err
 	}, publish, keys, notification, nil, write.stagePublication)
+	if err == nil && nodeChanged != nil && !becameSuppressed {
+		b.nodeShown(nodeChanged.ID)
+	}
 	return becameSuppressed, err
 }
 

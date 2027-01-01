@@ -20,7 +20,7 @@ func TestBadgerStats_RefreshPendingAndFindNodeBranchCoverage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = engine.CreateNode(t.Context(), &Node{ID: "test:internal", Labels: []string{"_Internal"}, Properties: map[string]any{"title": "skip"}})
 	require.NoError(t, err)
-	engine.MarkNodeEmbedded("test:add")
+	takeMark(engine, "test:add")
 
 	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 		// First-pass pending index cleanup branches.
@@ -48,7 +48,7 @@ func TestBadgerStats_RefreshPendingAndFindNodeBranchCoverage(t *testing.T) {
 	require.Equal(t, NodeID("test:add"), n.ID)
 
 	// Mark as embedded and ensure no candidate remains from seeded entries.
-	engine.MarkNodeEmbedded("test:add")
+	takeMark(engine, "test:add")
 	n = requireEmbeddingCandidate(t, engine.FindNodeNeedingEmbedding)
 	require.Nil(t, n)
 

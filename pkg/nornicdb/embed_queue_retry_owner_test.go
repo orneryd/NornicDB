@@ -65,11 +65,11 @@ func TestEmbedWorkerRetryOwnerAllowsFreshUnindexedWork(t *testing.T) {
 }
 
 // A sidecar/index outage may prevent deletion of the stale pending marker.
-// Its void index API must not let that failed ID hide another MAIN node.
+// A mark that could not be taken must not let that failed ID hide another MAIN node.
 type stuckIndexedRetryOwnerQueue struct{ *unindexedRetryOwnerQueue }
 
-func (*stuckIndexedRetryOwnerQueue) RefreshPendingEmbeddingsIndex() int { return 0 }
-func (*stuckIndexedRetryOwnerQueue) MarkNodeEmbedded(storage.NodeID)    {}
+func (*stuckIndexedRetryOwnerQueue) RefreshPendingEmbeddingsIndex() int          { return 0 }
+func (*stuckIndexedRetryOwnerQueue) MarkNodeEmbedded(storage.EmbeddingMark) bool { return false }
 func TestEmbedWorkerRetryOwnerAllowsFreshWithStuckIndex(t *testing.T) {
 	worker, queue, _ := nodeSaveRetryFixture(t, "whole", 2, 1000)
 	queue.attempts["node-001"] = 1000
@@ -91,13 +91,12 @@ func (s *stuckSearchedStore) FindAdmittedEmbeddingCandidate(ctx context.Context,
 	return storage.FindAdmittedEmbeddingCandidate(ctx, s.BadgerEngine, admits)
 }
 
-func (s *stuckSearchedStore) MarkNodeEmbedded(id storage.NodeID) {
-	if !s.stuck.Load() {
-		s.BadgerEngine.MarkNodeEmbedded(id)
-	}
+func (s *stuckSearchedStore) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	taken := !s.stuck.Load() && s.BadgerEngine.MarkNodeEmbedded(seen)
 	if s.removed != nil {
-		s.removed(id)
+		s.removed(seen.NodeID())
 	}
+	return taken
 }
 
 // The failed node's mark is back in the index and can't be removed, and a new node stands behind it. The

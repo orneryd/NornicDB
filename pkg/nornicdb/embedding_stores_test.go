@@ -112,8 +112,6 @@ func requireNothingKept(t *testing.T, queue *EmbedQueue) {
 	require.Empty(t, queue.claimedNodes)
 	require.Empty(t, queue.callerJobs)
 	require.Empty(t, queue.nodeDeletions)
-	require.Empty(t, queue.recentlyProcessed)
-	require.Empty(t, queue.loggedSkip)
 }
 
 // A failed node of a stopped database is not gone: it is not tried, does not count as
@@ -269,10 +267,12 @@ func TestStatusWithManyFailedNodes(t *testing.T) {
 	require.NoError(t, db.GetStorage().BulkCreateNodes(t.Context(), nodes))
 	queue.claimMu.Lock()
 	queue.nodeRetries = make(map[storage.NodeID]*nodeEmbeddingRetry, count)
-	for i := range nodes {
-		id := storage.NodeID(fmt.Sprintf("nornic:n%06d", i))
-		queue.nodeRetries[id] = &nodeEmbeddingRetry{retryAt: time.Now().Add(time.Hour), failures: 1}
-		queue.markNodeEmbedded(id)
+	for range nodes {
+		node, err := queue.findNodeWithoutEmbedding(t.Context())
+		require.NoError(t, err)
+		require.NotNil(t, node)
+		queue.nodeRetries[node.ID] = &nodeEmbeddingRetry{retryAt: time.Now().Add(time.Hour), failures: 1}
+		queue.markNodeEmbedded(node.EmbeddingMark())
 	}
 	queue.claimMu.Unlock()
 	fastest := func(paused bool) time.Duration {

@@ -56,8 +56,8 @@ func EmbeddingJobInputsFromContext(ctx context.Context) (EmbeddingJobInputs, boo
 	return input, ok
 }
 
-func (ew *EmbedWorker) embeddingAuthorityContext(allProperties bool) context.Context {
-	return context.WithValue(ew.ctx, embeddingJobInputsKey{}, EmbeddingJobInputs{
+func (ew *EmbedWorker) embeddingAuthorityContext(ctx context.Context, allProperties bool) context.Context {
+	return context.WithValue(ctx, embeddingJobInputsKey{}, EmbeddingJobInputs{
 		Text: storage.EmbeddingTextPolicy{
 			Include: ew.config.PropertiesInclude, Exclude: ew.config.PropertiesExclude,
 			IncludeLabels: ew.config.IncludeLabels,
@@ -126,7 +126,7 @@ func (ew *EmbedWorker) clearCallerAuthoritiesLocked() {
 // operation represented in nodes revalidates its own nodes once. The result names, by
 // index, the nodes that a caller does not permit, and why; nodes from other operations and
 // from managed work are unaffected.
-func (ew *EmbedWorker) unauthorizedSubmissions(nodes []*storage.Node, allProperties bool) map[int]error {
+func (ew *EmbedWorker) unauthorizedSubmissions(ctx context.Context, nodes []*storage.Node, allProperties bool) map[int]error {
 	if ew.callerJobCount.Load() == 0 && !slices.ContainsFunc(nodes, interruptedCallerAttempt) {
 		return nil
 	}
@@ -141,7 +141,7 @@ func (ew *EmbedWorker) unauthorizedSubmissions(nodes []*storage.Node, allPropert
 		}
 	}
 	ew.claimMu.Unlock()
-	ctx := ew.embeddingAuthorityContext(allProperties)
+	ctx = ew.embeddingAuthorityContext(ctx, allProperties)
 	for job, indexes := range asked {
 		if err := job.authority.RevalidateEmbeddingJob(ctx, selected(nodes, indexes)); err != nil {
 			for _, i := range indexes {
@@ -165,7 +165,7 @@ func (ew *EmbedWorker) revalidateEmbeddingResult(node *storage.Node, allProperti
 		}
 		return nil
 	}
-	return job.authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(allProperties), []*storage.Node{node})
+	return job.authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(ew.ctx, allProperties), []*storage.Node{node})
 }
 
 // refuseSubmission records a refused provider submission on the terminal
@@ -235,7 +235,7 @@ func (ew *EmbedWorker) regenerateEmbeddingsForCaller(ctx context.Context, databa
 		if !provider.Loaded() {
 			continue
 		}
-		if err := authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(provider.TakesProperties()), []*storage.Node{node}); err != nil {
+		if err := authority.RevalidateEmbeddingJob(ew.embeddingAuthorityContext(ew.generation().Context(), provider.TakesProperties()), []*storage.Node{node}); err != nil {
 			continue
 		}
 		embeddingutil.InvalidateManagedEmbeddings(node) // judged as it is after the reset
@@ -261,7 +261,6 @@ func (ew *EmbedWorker) resetCallerEmbedding(node *storage.Node, job *callerEmbed
 	if err := ew.commitNodeReset(node, job); err != nil {
 		return err
 	}
-	ew.forgetRecentEmbeddings(embeddingNodes{id: string(node.ID)})
 	ew.addNodeToPendingEmbeddings(node.ID)
 	return nil
 }

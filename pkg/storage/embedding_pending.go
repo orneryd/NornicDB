@@ -154,6 +154,8 @@ func SearchesPendingEmbeddings(engine Engine) bool {
 		return true
 	case *WALEngine:
 		return SearchesPendingEmbeddings(e.engine)
+	case *NamespacedEngine:
+		return SearchesPendingEmbeddings(e.inner)
 	case interface {
 		FindAdmittedEmbeddingCandidate(context.Context, func(NodeID) bool) (*Node, error)
 	}:

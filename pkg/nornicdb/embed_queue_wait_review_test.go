@@ -128,7 +128,7 @@ func TestEmbedWorkerModelArrivalWakesEveryWorker(t *testing.T) {
 	worker, store := idleTestWorker(t, poolSize)
 	worker.SetEmbedder(nil)
 	worker.config.EmbedBatchSize = 1
-	// Each worker asks before its work and before its sleep, one at a time.
+	// Each worker asks before its work and before its sleep.
 	var probes atomic.Int32
 	worker.SetShouldYield(func() bool { probes.Add(1); return false })
 	// Discard setup-only notifications before starting; no worker is waiting yet.

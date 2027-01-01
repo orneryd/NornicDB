@@ -79,7 +79,7 @@ func (b *BadgerEngine) executeNodeDeletion(ctx context.Context, w kvWriter, id N
 	if r.node == nil {
 		item, e := raw.Get(nodeKey(id))
 		if errors.Is(e, badger.ErrKeyNotFound) {
-			_ = w.Delete(pendingEmbedKey(id))
+			_ = b.writeMark(w, id, false)
 			return r, ErrNotFound
 		}
 		if e != nil {

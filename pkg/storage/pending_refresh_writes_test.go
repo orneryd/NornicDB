@@ -87,7 +87,7 @@ func TestPendingRefreshReportsAFailure(t *testing.T) {
 		if failing {
 			for i := range 20 {
 				updateStoredNode(t, engine, NodeID(fmt.Sprintf("second:n%06d", i)), int64(call))
-				engine.MarkNodeEmbedded(NodeID(fmt.Sprintf("second:n%06d", i)))
+				takeMark(engine, NodeID(fmt.Sprintf("second:n%06d", i)))
 			}
 		}
 		if call == 5 {
@@ -118,7 +118,7 @@ func TestAddToPendingEmbeddingsBesideAWrite(t *testing.T) {
 	calls := duringMarkerWrites(t, func(call int) {
 		if call == 1 {
 			updateStoredNode(t, engine, id, "changed meanwhile")
-			engine.MarkNodeEmbedded(id)
+			takeMark(engine, id)
 		}
 	})
 	engine.AddToPendingEmbeddings(id)

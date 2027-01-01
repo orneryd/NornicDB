@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/embed"
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -85,10 +89,11 @@ func (s *scannedStore) GetNode(context.Context, storage.NodeID) (*storage.Node, 
 	return nil, storage.ErrNotFound
 }
 
-func (s *scannedStore) MarkNodeEmbedded(storage.NodeID) {
+func (s *scannedStore) MarkNodeEmbedded(storage.EmbeddingMark) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.pending = max(s.pending-1, 0)
-	s.mu.Unlock()
+	return true
 }
 
 func (s *scannedStore) ReadPendingEmbeddingCount(context.Context, func([]byte) bool) (int, error) {
@@ -111,6 +116,12 @@ func (s *scannedStore) scans() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]time.Duration(nil), s.begins...)
+}
+
+func (s *scannedStore) looked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.looks
 }
 
 // scanWorker starts workers over store. Their first look comes after half a second.
@@ -230,10 +241,24 @@ func TestWaitingForAScanDoesNotOutliveAHold(t *testing.T) {
 	})
 }
 
+// within is what comes from a channel, or the end of the test.
+func within[T any](t *testing.T, what string, from <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-from:
+		return value
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not happen", what)
+		panic("unreachable")
+	}
+}
+
 // A claim that has waited for the lock of the queue asks the hold as well, and a restore waits
 // for a claim that is being made.
 func TestAHoldAndAClaimExcludeEachOther(t *testing.T) {
 	entered, goOn := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(goOn) })
+	defer free() // also if the test fails: the end of the worker waits for the claim
 	var once sync.Once
 	finished := false // under the mutex of the store
 	store := &scannedStore{pending: 1}
@@ -248,7 +273,7 @@ func TestAHoldAndAClaimExcludeEachOther(t *testing.T) {
 		defer close(claim)
 		_, _ = worker.claimNextNode()
 	}()
-	<-entered
+	within(t, "the claim", entered)
 	held := make(chan func(), 1)
 	go func() { held <- worker.holdForRestore(5 * time.Second) }()
 	require.Eventually(t, worker.turns.held, 5*time.Second, time.Millisecond)
@@ -257,16 +282,165 @@ func TestAHoldAndAClaimExcludeEachOther(t *testing.T) {
 		t.Fatal("the restore began beside a claim")
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(goOn)
-	release := <-held
+	free()
+	release := within(t, "the hold", held)
 	store.set(func() { require.True(t, finished) })
-	<-claim
+	within(t, "the end of the claim", claim)
 
 	store.set(func() { store.pending, store.claimed = 1, func() { t.Error("a node is claimed inside a hold") } })
 	node, err := worker.claimNextNode()
 	require.NoError(t, err)
 	require.Nil(t, node)
 	release()
+}
+
+// A reset starts as many workers as a start does, and none while that is held back.
+func TestAResetStartsTheConfiguredWorkers(t *testing.T) {
+	for _, test := range []struct {
+		configured int
+		heldBack   bool
+		works      int32
+	}{{0, false, 0}, {1, false, 1}, {3, false, 3}, {3, true, 0}} {
+		t.Run(fmt.Sprintf("workers=%d/held back=%t", test.configured, test.heldBack), func(t *testing.T) {
+			store := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+			store.SetEmbeddingsEnabled(true)
+			config := DefaultEmbedWorkerConfig()
+			config.NumWorkers, config.DeferWorkerStart, config.EmbedBatchSize, config.BatchDelay = test.configured, test.heldBack, 1, 0
+			provider := newRecordingEmbedder()
+			var at atomic.Int32 // the workers that are with the provider
+			goOn := make(chan struct{})
+			provider.answering = func([]string) error { at.Add(1); <-goOn; return nil }
+			worker := NewEmbedWorker(provider, store, config)
+			t.Cleanup(worker.Close)
+			defer close(goOn)
+			worker.Reset()
+			for i := range 5 {
+				idleTestCreate(t, store, fmt.Sprintf("db:%d", i))
+			}
+			worker.signalAllWorkers()
+			require.Eventually(t, func() bool { return at.Load() >= test.works }, 10*time.Second, time.Millisecond)
+			time.Sleep(time.Second)
+			require.Equal(t, test.works, at.Load())
+		})
+	}
+}
+
+// A reset beside relationships that a search has embedded: they belong to no worker, so nobody
+// waits for them. It is for the race detector.
+func TestAResetBesideRelationships(t *testing.T) {
+	db := openEmbeddingPauseDB(t, t.TempDir(), func(c *Config) { c.Memory.SearchRelationshipsEnabled = true })
+	require.True(t, db.SetEmbedder(&staticTestEmbedder{dims: 8}))
+	embedEdge := db.relationshipEmbedFunc(db.defaultDatabaseName())
+	edge := &storage.Edge{ID: "r", Type: "CITES", Properties: map[string]any{"content": "text"}}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for range 75 {
+			_, _ = embedEdge(context.Background(), edge)
+		}
+	}()
+	for range 25 {
+		require.NoError(t, db.ResetEmbedWorker())
+		db.PendingEmbeddingsCount()
+	}
+	within(t, "the end of the relationships", ended)
+	_, err := embedEdge(t.Context(), edge)
+	require.NoError(t, err)
+}
+
+// heldDocuments is a provider that holds its answer.
+type heldDocuments struct {
+	*staticTestEmbedder
+	asked, goOn chan struct{}
+}
+
+func (e heldDocuments) EmbedDocumentChunks(context.Context, string, int, int) (*embed.DocumentChunkResult, error) {
+	close(e.asked)
+	<-e.goOn
+	return nil, context.Canceled
+}
+
+// A relationship whose call a reset has ended does not rest after it for the workers that came
+// then.
+func TestACallThatAResetEndsDoesNotRest(t *testing.T) {
+	db := openEmbeddingPauseDB(t, t.TempDir(), func(c *Config) {
+		c.Memory.SearchRelationshipsEnabled, c.EmbeddingWorker.BatchDelay = true, time.Minute
+	})
+	provider := heldDocuments{&staticTestEmbedder{dims: 8}, make(chan struct{}), make(chan struct{})}
+	goOn := sync.OnceFunc(func() { close(provider.goOn) })
+	defer goOn()
+	require.True(t, db.SetEmbedder(provider))
+	ended := make(chan error, 1)
+	go func() {
+		_, err := db.relationshipEmbedFunc(db.defaultDatabaseName())(context.Background(), &storage.Edge{ID: "r", Type: "CITES", Properties: map[string]any{"content": "text"}})
+		ended <- err
+	}()
+	within(t, "the call", provider.asked)
+	require.NoError(t, db.ResetEmbedWorker())
+	goOn()
+	require.ErrorIs(t, within(t, "the end of the call", ended), context.Canceled)
+}
+
+// heldTakes is a store that holds a claim before it takes a mark.
+type heldTakes struct {
+	*storage.BadgerEngine
+	reached, goOn chan struct{}
+	once          *sync.Once
+}
+
+func (s heldTakes) FindAdmittedEmbeddingCandidate(ctx context.Context, admits func(storage.NodeID) bool) (*storage.Node, error) {
+	return storage.FindAdmittedEmbeddingCandidate(ctx, s.BadgerEngine, admits)
+}
+
+func (s heldTakes) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	s.once.Do(func() { close(s.reached); <-s.goOn })
+	return s.BadgerEngine.MarkNodeEmbedded(seen)
+}
+
+// A claim has read a node as hidden and takes its mark only after the rule was dropped that hid
+// it. A database is switched on meanwhile, and the scan that this asks for comes behind that claim.
+func TestAScanComesBehindTheClaimsBeforeIt(t *testing.T) {
+	db := openEmbeddingPauseDB(t, t.TempDir(), func(c *Config) {
+		c.Memory.DecayEnabled, c.EmbeddingWorker.NumWorkers, c.EmbeddingWorker.ScanInterval = true, 0, time.Hour
+	})
+	require.True(t, db.SetEmbedder(&staticTestEmbedder{dims: 8}))
+	queue, disk, database := db.GetEmbedQueue(), unwrapToBadgerEngine(db.baseStorage), db.defaultDatabaseName()
+	store := heldTakes{disk, make(chan struct{}), make(chan struct{}), new(sync.Once)}
+	queue.storage = store
+	schema := disk.GetSchemaForNamespace(database)
+	require.NoError(t, schema.CreateDecayProfileBundle(knowledgepolicy.DecayProfileBundle{
+		Name: "soon", Scope: knowledgepolicy.ScopeNode, Function: knowledgepolicy.DecayFunctionExponential, HalfLifeSeconds: 1,
+		VisibilityThreshold: 0.1, ScoreFrom: knowledgepolicy.ScoreFromCreated, Enabled: true, DecayEnabled: true,
+	}))
+	require.NoError(t, schema.CreateDecayProfileBinding(knowledgepolicy.DecayProfileBinding{Name: "old", ProfileRef: "soon", TargetLabels: []string{"Old"}}))
+	then := time.Now().Add(-72 * time.Hour)
+	_, err := disk.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID(database + ":old"), Labels: []string{"Old"}, Properties: map[string]any{"content": "text"}, CreatedAt: then, UpdatedAt: then})
+	require.NoError(t, err)
+	db.SetDatabaseEmbeddingsEnabled("other", false)
+	queue.scanStores(scanBeforeWork)
+
+	goOn := sync.OnceFunc(func() { close(store.goOn) })
+	defer goOn()
+	claimed, scanned := make(chan error, 1), make(chan struct{})
+	go func() {
+		_, err := queue.claimNextNode()
+		claimed <- err
+	}()
+	within(t, "the claim", store.reached)
+	require.NoError(t, schema.DropDecayProfile("old"))
+	db.SetDatabaseEmbeddingsEnabled("other", true)
+	go func() {
+		defer close(scanned)
+		queue.scanStores(scanBeforeWork)
+	}()
+	select {
+	case <-scanned: // it has come before the claim
+	case <-time.After(300 * time.Millisecond):
+	}
+	goOn()
+	require.NoError(t, within(t, "the end of the claim", claimed))
+	within(t, "the scan", scanned)
+	require.Equal(t, 1, disk.PendingEmbeddingsCount())
 }
 
 // A reset begins with a scan, also after one that failed.

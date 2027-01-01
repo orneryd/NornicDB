@@ -1250,10 +1250,9 @@ func (w *WALEngine) RefreshPendingEmbeddingsIndex() int {
 }
 
 // MarkNodeEmbedded delegates to underlying engine if it supports it.
-func (w *WALEngine) MarkNodeEmbedded(nodeID NodeID) {
-	if mgr, ok := w.engine.(interface{ MarkNodeEmbedded(NodeID) }); ok {
-		mgr.MarkNodeEmbedded(nodeID)
-	}
+func (w *WALEngine) MarkNodeEmbedded(seen EmbeddingMark) bool {
+	mgr, ok := w.engine.(interface{ MarkNodeEmbedded(EmbeddingMark) bool })
+	return ok && mgr.MarkNodeEmbedded(seen)
 }
 
 // AddToPendingEmbeddings delegates to underlying engine if it supports it.

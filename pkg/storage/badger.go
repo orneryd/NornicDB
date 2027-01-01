@@ -544,9 +544,10 @@ type BadgerEngine struct {
 	// embeddingsEnabled gates the pending-embed index write on node creates.
 	// When false, new nodes skip the pendingEmbed marker since no embed worker
 	// will consume it — saves one Badger Set per user node on hot-path writes.
-	embeddingsEnabled      atomic.Bool
-	embeddingLabelPolicies atomic.Pointer[embeddingLabelPolicies]
-	embeddingPolicyOwner   *BadgerEngine // ShareEmbeddingPolicies; nil: this engine
+	embeddingsEnabled    atomic.Bool
+	embeddingRules       atomic.Pointer[embeddingLabelPolicies] // updateEmbeddingLabelPolicy
+	embeddingPolicyOwner *BadgerEngine                          // ShareEmbeddingPolicies; nil: this engine
+	markCorrections      markCorrections
 	// embeddingTextPolicy says which properties and labels feed managed
 	// embedding text (SetEmbeddingTextPolicy, #963).
 	embeddingTextPolicy atomic.Pointer[EmbeddingTextPolicy]

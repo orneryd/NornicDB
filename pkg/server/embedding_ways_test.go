@@ -307,7 +307,25 @@ var embeddingWays = []embeddingWay{
 	{name: "found by a scan", stored: func(s *waysServer, store map[string]storage.Engine, labels []string, text string) {
 		_, err := store["data"].CreateNode(s.Context(), &storage.Node{ID: "data:scan", Labels: labels, Properties: map[string]any{"content": text}})
 		require.NoError(s, err)
-		storage.UnwrapEngine(store["data"]).(*storage.BadgerEngine).MarkNodeEmbedded("data:scan") // its marker is lost
+		engine := storage.UnwrapEngine(store["data"]).(*storage.BadgerEngine)
+		// Its marker is lost. Those of the other ways stay. A node that is held back by its
+		// database or its label has none.
+		var others []storage.NodeID
+		for {
+			found, err := storage.FindEmbeddingCandidate(s.Context(), engine)
+			require.NoError(s, err)
+			if found == nil {
+				break
+			}
+			require.True(s, engine.MarkNodeEmbedded(found.EmbeddingMark()))
+			if found.ID == "data:scan" {
+				break
+			}
+			others = append(others, found.ID)
+		}
+		for _, id := range others {
+			engine.AddToPendingEmbeddings(id)
+		}
 		if s.layout == "memory" {
 			// No start looks for it. The queue does so every 15 minutes, by this.
 			_, err := storage.RefreshPendingEmbeddings(s.Context(), store["data"])

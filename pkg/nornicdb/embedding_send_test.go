@@ -748,6 +748,196 @@ func TestNodeWrittenAfterTheClaimIsReadAgain(t *testing.T) {
 	}
 }
 
+// heldAuthority holds the first question to a caller, and permits what its context permits.
+type heldAuthority struct {
+	asked, goOn chan struct{}
+	once        *sync.Once
+}
+
+func (a heldAuthority) RevalidateEmbeddingJob(ctx context.Context, _ []*storage.Node) error {
+	a.once.Do(func() { close(a.asked); <-a.goOn })
+	return ctx.Err()
+}
+
+// A reset ends the question that is under way, and no other one of the same regeneration.
+func TestAResetEndsOneQuestionOfARegeneration(t *testing.T) {
+	s := openSendingServer(t, plainProvider, false)
+	setEmbeddingPaused(t, s.db, true)
+	for _, id := range []storage.NodeID{"a", "b", "c"} {
+		_, err := s.view("last").CreateNode(t.Context(), &storage.Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"content": "text"}, ChunkEmbeddings: [][]float32{{1, 0, 0, 0, 0, 0, 0, 0}}})
+		require.NoError(t, err)
+	}
+	caller := heldAuthority{make(chan struct{}), make(chan struct{}), new(sync.Once)}
+	goOn := sync.OnceFunc(func() { close(caller.goOn) })
+	defer goOn()
+	queued := make(chan int, 1)
+	go func() {
+		count, err := s.db.RegenerateDatabaseEmbeddingsForCaller(context.Background(), "last", caller)
+		if err != nil {
+			t.Errorf("the regeneration: %v", err)
+		}
+		queued <- count
+	}()
+	within(t, "the question", caller.asked)
+	require.NoError(t, s.db.ResetEmbedWorker())
+	goOn()
+	require.Equal(t, 2, within(t, "the end of the regeneration", queued))
+}
+
+// Texts arrive one by one while the worker is at work. The longer it rests after a request, the
+// more of them go out together.
+func TestALongerBatchDelayCollectsMoreTexts(t *testing.T) {
+	const texts = 15
+	delays := []time.Duration{500 * time.Millisecond, 3 * time.Second}
+	requests := make([]int, len(delays))
+	t.Run("side by side", func(t *testing.T) {
+		for i, delay := range delays {
+			t.Run(delay.String(), func(t *testing.T) {
+				t.Parallel()
+				s := openSendingServer(t, func(e *recordingEmbedder) embed.Embedder { return recordingDocuments{e} }, false, func(c *Config) {
+					c.EmbeddingWorker.BatchDelay, c.EmbeddingWorker.TriggerDebounceDelay = delay, 2*time.Second
+				})
+				queue := s.db.GetEmbedQueue()
+				queue.config.EmbedBatchSize = 32
+				for n := range texts {
+					id := fmt.Sprintf("text-%02d", n)
+					s.createSending("last", id, id)
+					queue.Enqueue("last:" + id)
+					time.Sleep(800 * time.Millisecond)
+				}
+				require.Eventually(t, func() bool { return len(s.provider.pieces("text-")) >= texts && s.idle() }, 20*time.Second, 10*time.Millisecond)
+				require.Len(t, s.provider.pieces("text-"), texts, "each text once")
+				s.provider.guard.Lock()
+				defer s.provider.guard.Unlock()
+				requests[i] = len(s.provider.requests)
+			})
+		}
+	})
+	t.Logf("requests for %d texts: %d with %v, %d with %v", texts, requests[0], delays[0], requests[1], delays[1])
+	require.Less(t, requests[1], requests[0])
+}
+
+// answeringEmbedder changes the answers of the service.
+type answeringEmbedder struct {
+	*recordingEmbedder
+	change func([][]float32) [][]float32
+}
+
+func (e *answeringEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	vectors, err := e.recordingEmbedder.EmbedBatch(ctx, texts)
+	if err == nil && e.change != nil {
+		vectors = e.change(vectors)
+	}
+	return vectors, err
+}
+
+// Each call is paid for. However an attempt ends, an unchanged text costs one call, or those
+// that the retry rule gives it: the first and two more here. Scans and wake-ups go on meanwhile.
+// Texts that the service refuses are in TestEmbedWorkerDLQPublicProviderTerminal, writes that
+// change no text in TestNodeWrittenAfterTheClaimIsReadAgain.
+func TestEachEndOfAnAttemptCostsItsCalls(t *testing.T) {
+	const text, retried = "the text", 3
+	buffered := func(c *Config) {
+		c.Database.AsyncWritesEnabled, c.Database.AsyncFlushInterval = true, 600*time.Millisecond
+	}
+	for name, end := range map[string]struct {
+		config    func(*Config)
+		answer    func([][]float32) [][]float32
+		meanwhile func(*sendingServer) // the service has the text
+		after     func(*sendingServer) // its vectors are saved
+		node      map[string]any
+		counted   string // instead of the text
+		calls     int
+		bare      bool // it has no vectors in the end
+	}{
+		"saved":                         {calls: 1},
+		"saved, the store writes later": {config: buffered, calls: 1},
+		"written, the store writes later": {config: buffered, counted: "another text", calls: 1, meanwhile: func(s *sendingServer) {
+			require.NoError(s, s.run("last", "MATCH (n:Doc) SET n.content = 'another text'"))
+		}},
+		"no vector":            {answer: func([][]float32) [][]float32 { return nil }, calls: retried, bare: true},
+		"an empty vector":      {answer: func(v [][]float32) [][]float32 { return make([][]float32, len(v)) }, calls: retried, bare: true},
+		"fewer vectors":        {answer: func(v [][]float32) [][]float32 { return v[:1] }, node: map[string]any{"content": text + " | its end"}, calls: retried, bare: true},
+		"a vector of zeros":    {answer: func(v [][]float32) [][]float32 { return [][]float32{make([]float32, 8)} }, calls: 1},
+		"a vector of length 7": {answer: func(v [][]float32) [][]float32 { return [][]float32{v[0][:7]} }, calls: retried, bare: true},
+		"written meanwhile, old": {calls: 1, meanwhile: func(s *sendingServer) {
+			require.NoError(s, s.run("last", "MATCH (n:Doc) SET n.content = 'another one'"))
+		}},
+		"written meanwhile, new": {counted: "another text", calls: 1, meanwhile: func(s *sendingServer) {
+			require.NoError(s, s.run("last", "MATCH (n:Doc) SET n.content = 'another text'"))
+		}},
+		"its label left out meanwhile": {calls: 1, meanwhile: func(s *sendingServer) { s.db.SetEmbeddingLabelPolicy("last", nil, []string{"Doc"}) }},
+		"switched off and on meanwhile": {calls: 1, meanwhile: func(s *sendingServer) {
+			require.NoError(s, s.switched("last", false))
+			require.NoError(s, s.switched("last", true))
+		}},
+		"deleted meanwhile": {calls: 1, bare: true, meanwhile: func(s *sendingServer) { require.NoError(s, s.view("last").DeleteNode(s.Context(), "a")) }},
+		"deleted and made anew": {calls: 2, meanwhile: func(s *sendingServer) { // two nodes
+			require.NoError(s, s.view("last").DeleteNode(s.Context(), "a"))
+			s.createSending("last", "a", text)
+		}},
+		"nothing to send": {node: map[string]any{"other": "not for the service"}, calls: 1, config: func(c *Config) {
+			c.EmbeddingWorker.PropertiesInclude, c.EmbeddingWorker.IncludeLabels = []string{"content"}, false
+		}},
+		"cleared on purpose": {calls: 2, after: func(s *sendingServer) {
+			cleared, err := s.db.ClearDatabaseEmbeddings("last", s.view("last"))
+			require.NoError(s, err)
+			require.Equal(s, 1, cleared)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := func(e *recordingEmbedder) embed.Embedder { return &answeringEmbedder{e, end.answer} }
+			s := openSendingServer(t, provider, false, func(c *Config) {
+				if end.config != nil {
+					end.config(c)
+				}
+			})
+			queue := s.db.GetEmbedQueue()
+			queue.config.MaxRetries = retried - 1
+			queue.config.ProviderRetryBackoff, queue.config.ProviderRetryBackoffMax = 20*time.Millisecond, 20*time.Millisecond
+			counted, node := text, end.node
+			switch {
+			case end.counted != "":
+				counted = end.counted
+			case node["other"] != nil:
+				counted = "" // every text
+			}
+			if node == nil {
+				node = map[string]any{"content": text}
+			}
+			var held *haltPoint
+			if end.meanwhile != nil {
+				held = s.halts[whenAnswering].arm(t, text, 0)
+			}
+			_, err := s.view("last").CreateNode(t.Context(), &storage.Node{ID: "a", Labels: []string{"Doc"}, Properties: node})
+			require.NoError(t, err)
+			queue.TriggerImmediate()
+			if held != nil {
+				held.await(t)
+				end.meanwhile(s)
+				held.goOn()
+			}
+			goesOn := func() {
+				for range 8 {
+					_, err := storage.RefreshPendingEmbeddings(t.Context(), storeOf(t, s.manager, "last"))
+					require.NoError(t, err)
+					queue.TriggerImmediate()
+					time.Sleep(200 * time.Millisecond)
+				}
+			}
+			goesOn()
+			if end.after != nil {
+				require.True(t, s.embedded("last", "a", false))
+				end.after(s)
+				goesOn()
+			}
+			require.Len(t, s.provider.pieces(counted), end.calls, "%q", s.provider.pieces(""))
+			require.Equal(t, !end.bare, s.embedded("last", "a", false))
+			require.Zero(t, s.db.PendingEmbeddingsCount())
+		})
+	}
+}
+
 // A node whose database is not in the catalog is not sent, does not count and holds up no
 // other. The database was dropped, or an offline import has written the nodes before it is
 // created: then they are embedded once it is there.
@@ -774,6 +964,9 @@ func TestNodesOfARestoredDatabaseAreSent(t *testing.T) {
 	s := openSendingServer(t, plainProvider, false)
 	require.NoError(t, s.manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "again", Options: map[string]string{multidb.OptionStorageLayout: multidb.StorageShared}}))
 	s.goesOn("before")
+	awaitWakeUps(t, s.db.GetEmbedQueue())
+	// The worker looks once more after its last node, and has gone to sleep by now.
+	time.Sleep(500 * time.Millisecond)
 	s.createSending("again", "a", "waits in the backup") // into the store, so nothing wakes the queue
 	backup := filepath.Join(t.TempDir(), "backup")
 	require.NoError(t, s.db.Backup(t.Context(), backup))
@@ -874,7 +1067,7 @@ func TestDueRetryComesBeforeAWrittenNodeThatHasWaited(t *testing.T) {
 		waitingOnly bool
 		next        storage.NodeID
 	}{{false, "last:z"}, {true, "last:a"}} {
-		next, err := queue.nextEmbeddingNodeID(due, want.waitingOnly)
+		next, _, err := queue.nextEmbeddingNodeID(due, want.waitingOnly)
 		require.NoError(t, err)
 		require.Equal(t, want.next, next)
 	}
