@@ -44,7 +44,7 @@ func TestClusterStartupResolution(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.clusterDir+"/"+tc.dataDir, func(t *testing.T) {
 			t.Setenv("NORNICDB_CLUSTER_MODE", tc.mode)
 			t.Setenv("NORNICDB_CLUSTER_DATA_DIR", tc.clusterDir)
-			startup := resolveClusterStartup(tc.dataDir)
+			startup := resolveClusterStartup(tc.dataDir, nil)
 			require.Equal(t, tc.wantPolicy, startup.walRecordPolicy())
 			require.Equal(t, tc.wantWALDir, startup.replicationWALDir)
 			require.Equal(t, tc.wantReplication, startup.replication != nil)
@@ -52,6 +52,50 @@ func TestClusterStartupResolution(t *testing.T) {
 				require.Equal(t, replication.ReplicationMode(tc.mode), startup.replication.Mode)
 				require.Equal(t, filepath.Dir(tc.wantWALDir), startup.replication.DataDir)
 			}
+		})
+	}
+}
+
+func TestOpenWithReplicationUsesCallerAcknowledgementPolicy(t *testing.T) {
+	t.Setenv("NORNICDB_CLUSTER_MODE", "standalone")
+	envDir := filepath.Join(t.TempDir(), "env-replication")
+	t.Setenv("NORNICDB_CLUSTER_DATA_DIR", envDir)
+
+	for _, mode := range []replication.SyncMode{replication.SyncAsync, replication.SyncQuorum} {
+		t.Run(string(mode), func(t *testing.T) {
+			envMode := replication.SyncQuorum
+			if mode == replication.SyncQuorum {
+				envMode = replication.SyncAsync
+			}
+			t.Setenv("NORNICDB_CLUSTER_HA_SYNC_MODE", string(envMode))
+
+			clusterConfig := replication.DefaultConfig()
+			clusterConfig.Mode = replication.ModeHAStandby
+			clusterConfig.NodeID = "typed-primary"
+			clusterConfig.BindAddr = "127.0.0.1:0"
+			clusterConfig.DataDir = ""
+			clusterConfig.HAStandby.Role = "primary"
+			clusterConfig.HAStandby.PeerAddr = "127.0.0.1:0"
+			clusterConfig.HAStandby.SyncMode = mode
+
+			dir := t.TempDir()
+			db, err := OpenWithReplication(dir, startupConfig(), *clusterConfig)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			require.IsType(t, &replication.HAStandbyReplicator{}, db.GetReplicator())
+			require.DirExists(t, filepath.Join(dir, "replication", "wal"))
+			require.NoDirExists(t, envDir)
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err = db.CreateNode(ctx, []string{"ConfigProbe"}, nil)
+			if mode == replication.SyncAsync {
+				require.NoError(t, err)
+				return
+			}
+			var accepted *storage.AcceptedCommitError
+			require.ErrorAs(t, err, &accepted)
+			require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 		})
 	}
 }

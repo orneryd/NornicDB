@@ -620,7 +620,20 @@ type DatabaseAndStorage struct {
 //   - Search system keeps the catalog updated
 //
 // You just add books and search - the rest happens automatically!
-func Open(dataDir string, config *Config) (opened *DB, openErr error) {
+func Open(dataDir string, config *Config) (*DB, error) {
+	return open(dataDir, config, nil)
+}
+
+// OpenWithReplication opens a database with caller-supplied cluster settings.
+// Use replication.DefaultConfig as the starting point and set the node ID,
+// mode, and peer settings before opening. An empty cluster DataDir places
+// the replication journal under dataDir. The server TLS policy takes
+// precedence when it is enabled.
+func OpenWithReplication(dataDir string, config *Config, clusterConfig replication.Config) (*DB, error) {
+	return open(dataDir, config, &clusterConfig)
+}
+
+func open(dataDir string, config *Config, clusterConfig *replication.Config) (opened *DB, openErr error) {
 	if config == nil {
 		config = DefaultConfig()
 	}
@@ -728,13 +741,13 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if err := nornicConfig.ValidateMemoryRecoveryTimings(intervalMS, rearmMS); err != nil {
 		return nil, err
 	}
-	// The cluster configuration is read here, before any storage opens. This
+	// Resolve the cluster configuration before any storage opens. This
 	// one result prepares the replication WAL, selects the journal record
 	// policy and starts replication; Open does not read it again.
-	cluster := resolveClusterStartup(dataDir)
-	if cluster.replication != nil {
+	cluster := resolveClusterStartup(dataDir, clusterConfig)
+	if cluster.replication != nil && config.Server.TLSPolicy.Active() {
 		cluster.replication.TLS.Policy = config.Server.TLSPolicy
-		if config.Server.TLSPolicy.Active() && !cluster.replication.TLS.Enabled {
+		if !cluster.replication.TLS.Enabled {
 			return nil, errors.New("replication TLS policy requires cluster TLS")
 		}
 	}
@@ -1714,10 +1727,9 @@ func resolveDurabilityOptions(dataDir string, config *Config) (storage.BadgerOpt
 	return badgerOptions, walConfig
 }
 
-// clusterStartup is the cluster configuration one Open runs with. Open reads
-// it from the environment before any storage is opened (resolveClusterStartup).
+// clusterStartup is the configuration resolved before storage opens.
 type clusterStartup struct {
-	// mode is NORNICDB_CLUSTER_MODE; unset or empty is standalone.
+	// mode selects the replication implementation and journal record policy.
 	mode replication.ReplicationMode
 	// replicationWALDir is the separate replication log's directory, or
 	// empty when this server has none.
@@ -1728,16 +1740,30 @@ type clusterStartup struct {
 	replication *replication.Config
 }
 
-// resolveClusterStartup reads the cluster configuration of the server opening
-// dataDir. An unknown mode is not standalone: it gets a cluster member's
-// settings (the standard record policy and a replication configuration).
-func resolveClusterStartup(dataDir string) clusterStartup {
-	startup := clusterStartup{mode: replication.ReplicationMode(envutil.Get("NORNICDB_CLUSTER_MODE", string(replication.ModeStandalone)))}
-	startup.replicationWALDir = replicationWALDirectory(dataDir, string(startup.mode))
-	if startup.mode != replication.ModeStandalone {
-		startup.replication = replication.LoadFromEnv()
-		startup.replication.Mode = startup.mode
-		startup.replication.DataDir = filepath.Dir(startup.replicationWALDir)
+// resolveClusterStartup translates the legacy environment or the caller's
+// configuration into the same storage and runtime initialization inputs.
+func resolveClusterStartup(dataDir string, explicit *replication.Config) clusterStartup {
+	var mode replication.ReplicationMode
+	var dir string
+	if explicit == nil {
+		mode = replication.ReplicationMode(envutil.Get("NORNICDB_CLUSTER_MODE", string(replication.ModeStandalone)))
+		dir = os.Getenv("NORNICDB_CLUSTER_DATA_DIR")
+		if mode != replication.ModeStandalone {
+			explicit = replication.LoadFromEnv()
+		}
+	} else {
+		mode, dir = explicit.Mode, explicit.DataDir
+		if mode == "" {
+			mode = replication.ModeStandalone
+		}
+	}
+
+	startup := clusterStartup{mode: mode, replicationWALDir: replicationWALDirectory(dataDir, dir, mode)}
+	if mode != replication.ModeStandalone {
+		resolved := *explicit
+		resolved.Mode = mode
+		resolved.DataDir = filepath.Dir(startup.replicationWALDir)
+		startup.replication = &resolved
 	}
 	return startup
 }
@@ -1753,11 +1779,10 @@ func (c clusterStartup) walRecordPolicy() storage.WALRecordPolicy {
 	return storage.WALRecordsStandard
 }
 
-func replicationWALDirectory(dataDir, mode string) string {
-	replicationDir := os.Getenv("NORNICDB_CLUSTER_DATA_DIR")
+func replicationWALDirectory(dataDir, replicationDir string, mode replication.ReplicationMode) string {
 	if replicationDir == "" {
 		if dataDir == "" {
-			if mode == "" || mode == string(replication.ModeStandalone) {
+			if mode == "" || mode == replication.ModeStandalone {
 				return ""
 			}
 			replicationDir = filepath.Join("data", "replication")
@@ -1812,7 +1837,7 @@ func (db *DB) maybeEnableReplication(base storage.Engine) (storage.Engine, error
 		if db.config != nil {
 			dataDir, allowUpgrade = db.config.Database.DataDir, db.config.Database.AllowStorageUpgrade
 		}
-		resolved := resolveClusterStartup(dataDir)
+		resolved := resolveClusterStartup(dataDir, nil)
 		if db.config != nil && resolved.replication != nil {
 			resolved.replication.TLS.Policy = db.config.Server.TLSPolicy
 		}

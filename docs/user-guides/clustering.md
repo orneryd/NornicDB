@@ -225,7 +225,7 @@ docker compose -f docker-compose.ha.yml logs -f
 | `async`     | Acknowledge immediately, without waiting for the write's own replication WAL record to publish | Lowest  | Risk of data loss |
 | `quorum`    | Wait until the primary's own record is published and the standby confirms that prefix is synced | Highest | Strongest         |
 
-The primary's `NORNICDB_CLUSTER_HA_SYNC_MODE` selects the policy. The default
+For the NornicDB server, `NORNICDB_CLUSTER_HA_SYNC_MODE` selects the primary's policy. The default
 `async` returns after local acceptance. A lagging standby can miss recent
 acknowledged writes if the primary is lost.
 
@@ -244,6 +244,33 @@ applying and publishing the write and the standby may still receive it, so a
 timed-out `quorum` write can be present after the client saw an error. Retry
 writes with an application idempotency key rather than assuming the write was
 rejected. `async` never waits for publication and acquires no per-write timer.
+
+### Go initialization
+
+An embedding application supplies the HA policy as
+`replication.Config.HAStandby.SyncMode` when it opens NornicDB. The explicit
+cluster configuration takes precedence over the cluster environment.
+
+```go
+cluster := replication.DefaultConfig()
+cluster.Mode = replication.ModeHAStandby
+cluster.NodeID = "graph-primary"
+cluster.BindAddr = "127.0.0.1:7000"
+cluster.HAStandby.Role = "primary"
+cluster.HAStandby.PeerAddr = "127.0.0.1:7001"
+cluster.HAStandby.SyncMode = replication.SyncQuorum
+cluster.DataDir = "" // store the replication journal under the database directory
+
+db, err := nornicdb.OpenWithReplication(dataDir, dbConfig, *cluster)
+if err != nil {
+    return err
+}
+defer db.Close()
+```
+
+NornicDB owns the HA acknowledgement policy. HBDB receives its storage
+options during initialization and serves the standby's local sync barrier
+through its storage API.
 
 ### Local Dev (Two Processes)
 
