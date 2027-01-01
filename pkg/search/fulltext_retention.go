@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -14,8 +15,8 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// FulltextRetentionStatus describes an optional procedure corpus. Released
-// indexes remain searchable: the same acquisition reads their data from storage.
+// FulltextRetentionStatus describes the copy of a full-text index. StorageReads says that it
+// was given up for want of memory while nobody used it: the next search reads it again.
 type FulltextRetentionStatus struct {
 	Index         string `json:"index"`
 	Relationships bool   `json:"relationships"`
@@ -39,7 +40,7 @@ func (s *Service) documentOwner() *fulltextDocumentOwner {
 		o.closed = s.lifecycleCtx.Done()
 		o.reportTransition = s.reportFulltextTransition
 		o.follow = func(projection *fulltextDocumentProjection) bool { return s.followFulltextCorpus(o, projection) }
-		o.cache = memory.RegisterRetainedCache(s.memoryPolicy, o.releaseDocuments)
+		o.cache = memory.RegisterRetainedCache(s.memoryPolicy, o.release)
 		s.fulltextDocuments = o
 	}
 	return s.fulltextDocuments
@@ -80,43 +81,62 @@ func (s *Service) FulltextRetention() []FulltextRetentionStatus {
 	return result
 }
 
-// released reports whether the copy of r was given up for want of memory.
-func (o *fulltextDocumentOwner) released(r *fulltextRegistration) bool {
+// givenUp reports whether the copy of r was given up for want of memory.
+func (o *fulltextDocumentOwner) givenUp(r *fulltextRegistration) bool {
 	o.changes.Lock()
 	defer o.changes.Unlock()
 	return r.status != nil && r.status.StorageReads
 }
 
-// releaseDocuments detaches whole generations under the metadata mutex, without
-// waiting for a reader or mutating its view. That reader now owns request data
-// only: registry identity prevents it from reinstalling the detached generation.
-func (o *fulltextDocumentOwner) releaseDocuments(budget memory.Budget) {
+// release gives up the copies that may go (mayGoLocked), for the owner of the memory budget
+// (memory.RetainedCache), which decides when. gone is about how much memory they held, and
+// spared how much those hold that stay and that nobody uses at this moment.
+func (o *fulltextDocumentOwner) release(budget memory.Budget, wanted bool) (gone, spared int64) {
+	report, now := false, time.Now()
 	o.changes.Lock()
-	report := false
+	last := o.lastUsedLocked()
 	for _, r := range o.registrations {
+		if !r.mayGoLocked(now, wanted, last) {
+			if r.projection != nil && r.users == 0 {
+				spared += r.bytes
+			}
+			continue
+		}
+		gone += r.bytes
 		if r.policy {
 			o.endLocked(r)
 			continue
 		}
-		if r.projection == nil {
-			continue
-		}
-		if r.status == nil || !r.status.StorageReads {
-			index, relationships := fulltextRetentionIdentity(r.name)
-			r.status = &FulltextRetentionStatus{Index: index, Relationships: relationships, StorageReads: true,
-				MemoryUsed: budget.Used, MemoryLimit: budget.Limit, MemorySource: budget.Source}
-			report = o.queueTransition(*r.status, false) || report
-		}
-		// Do not touch projection.view: an active lease may still be evaluating
-		// it. Taking the copy out is the cache's complete retirement. A first
-		// preparation is not going to go on, so nobody waits for it.
-		r.expected = false
+		report = o.tellLocked(r, FulltextRetentionStatus{StorageReads: true}, budget, !wanted) || report
+		o.expectLocked(r, false)
 		o.detachLocked(r)
 	}
 	o.changes.Unlock()
 	if report {
 		o.reportTransitions()
 	}
+	return gone, spared
+}
+
+// tellLocked notes what is told of the copy of r. It tells whether the caller has to report
+// that the copy went, or that one came back whose going was reported (reportTransitions).
+// reported is false for one that only makes room for the copy of a question: with several
+// indexes that do not fit together that is every question.
+func (o *fulltextDocumentOwner) tellLocked(r *fulltextRegistration, status FulltextRetentionStatus, budget memory.Budget, reported bool) (report bool) {
+	gone := r.status != nil && r.status.StorageReads
+	if gone && status.StorageReads {
+		return false
+	}
+	status.Index, status.Relationships = fulltextRetentionIdentity(r.name)
+	status.MemoryUsed, status.MemoryLimit, status.MemorySource = budget.Used, budget.Limit, budget.Source
+	r.status = &status
+	if status.StorageReads {
+		r.reported = r.reported || reported
+		return reported && o.queueTransition(status, false)
+	}
+	came := r.reported
+	r.reported = false
+	return came && o.queueTransition(status, true)
 }
 
 func (o *fulltextDocumentOwner) retireDocuments() {
@@ -124,29 +144,28 @@ func (o *fulltextDocumentOwner) retireDocuments() {
 	for _, r := range o.registrations {
 		o.endLocked(r)
 	}
+	clear(o.sizes)
 	o.changes.Unlock()
 }
 
-func (o *fulltextDocumentOwner) admitDocuments(projection *fulltextDocumentProjection, view *fulltextDocumentView) {
-	// The estimate is the resident documents plus their hash table and the one
-	// retained frequency set this view may hold.
+// fulltextCopyBytes estimates the resident documents with their hash table, the one
+// retained frequency set and the literal index.
+func fulltextCopyBytes(view *fulltextDocumentView) int64 {
 	bytes := view.retainedBytes + int64(len(view.documents))*192 + fulltextFrequencyBytes(view.frequencies)
 	if view.literals != nil {
 		bytes += view.literals.retainedBytes()
 	}
-	// The read reaches here after it materialized this generation, so the
-	// physical usage the budget observes already contains it. Admitting the
-	// corpus as forecast growth would charge it twice and demand room for a
-	// second corpus: a released corpus near the limit could then never refill,
-	// and every read would repopulate the whole corpus, be denied, and release
-	// it again. Admit the resident copy against current usage and keep bytes as
-	// the reported estimate. Refill keeps its own hysteresis: released
-	// still selects the stricter recovered-capacity threshold.
-	budget, allowed := o.cache.Admission(0, o.released(projection.registration))
-	if !allowed {
-		o.releaseDocuments(budget)
-		return
+	if len(view.images) > 0 {
+		bytes += view.retainedBytes // the entities beside their documents
 	}
+	return bytes
+}
+
+// accountDocuments notes the size of a copy that was made or changed. The caller holds its
+// lease. A copy that is in use stays, however short memory is. One for limited rights is
+// told to nobody.
+func (o *fulltextDocumentOwner) accountDocuments(projection *fulltextDocumentProjection, view *fulltextDocumentView) {
+	bytes, budget := fulltextCopyBytes(view), o.cache.Budget()
 	o.changes.Lock()
 	if !o.holdsLocked(projection) {
 		o.changes.Unlock()
@@ -159,12 +178,8 @@ func (o *fulltextDocumentOwner) admitDocuments(projection *fulltextDocumentProje
 	default:
 	}
 	r := projection.registration
-	refilled := r.status != nil && r.status.StorageReads
-	index, relationships := fulltextRetentionIdentity(r.name)
-	status := FulltextRetentionStatus{Index: index, Relationships: relationships, Retained: true,
-		Documents: view.documentCount(), Bytes: bytes, MemoryUsed: budget.Used, MemoryLimit: budget.Limit, MemorySource: budget.Source}
-	r.status = &status
-	report := refilled && o.queueTransition(status, true)
+	r.sizedLocked(bytes)
+	report := !r.policy && o.tellLocked(r, FulltextRetentionStatus{Retained: true, Documents: view.documentCount(), Bytes: bytes}, budget, true)
 	o.changes.Unlock()
 	if report {
 		o.reportTransitions()
@@ -228,7 +243,7 @@ func (s *Service) fulltextDatabase() string {
 
 func (s *Service) reportFulltextTransition(status FulltextRetentionStatus, refilled bool) {
 	database := s.fulltextDatabase()
-	message := "Full-text retained copies released: database=%q index=%q relationships=%t memory_used_bytes=%d memory_limit_bytes=%d memory_source=%s; searches on this index now read from storage"
+	message := "Full-text retained copies released: database=%q index=%q relationships=%t memory_used_bytes=%d memory_limit_bytes=%d memory_source=%s; memory is short and no search used this copy; the next search on this index reads it again"
 	level := slog.LevelWarn
 	if refilled {
 		message = "Full-text retained copies refilled: database=%q index=%q relationships=%t memory_used_bytes=%d memory_limit_bytes=%d memory_source=%s; searches on this index reuse the maintained corpus"

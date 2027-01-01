@@ -213,6 +213,20 @@ func TestCgroupMemoryHeadroomPairsAncestorUsageWithItsLimit(t *testing.T) {
 	require.Equal(t, int64(50), available)
 }
 
+func TestCgroupFileCacheIsTheProcessesOwn(t *testing.T) {
+	require.EqualValues(t, 70, fakeCgroupFS(t, map[string]string{
+		"proc/self/cgroup":                       "0::/parent/child\n",
+		"sys/fs/cgroup/parent/memory.stat":       "active_file 900\ninactive_file 900\n",
+		"sys/fs/cgroup/parent/child/memory.stat": "anon 5\nfile 100\nshmem 30\ninactive_file 50\nactive_file 20\n",
+	}).fileCache(), "without what is held in shared memory")
+	require.EqualValues(t, 70, fakeCgroupFS(t, map[string]string{
+		"proc/self/cgroup": "12:memory:/docker/child\n",
+		"sys/fs/cgroup/memory/docker/child/memory.stat": "active_file 1\ninactive_file 1\ntotal_active_file 20\ntotal_inactive_file 50\n",
+	}).fileCache())
+	require.Zero(t, fakeCgroupFS(t, map[string]string{"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.stat": "active_file many\n"}).fileCache())
+	require.Zero(t, fakeCgroupFS(t, map[string]string{"proc/self/cgroup": "0::/\n"}).fileCache())
+}
+
 func TestCgroupMemoryHeadroomRejectsHiddenV1AncestorUsage(t *testing.T) {
 	fs := fakeCgroupFS(t, map[string]string{
 		"proc/self/cgroup": "12:memory:/docker/child\n",

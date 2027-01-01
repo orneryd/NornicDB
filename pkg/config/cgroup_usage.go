@@ -1,6 +1,11 @@
 package config
 
-import "path"
+import (
+	"os"
+	"path"
+	"strconv"
+	"strings"
+)
 
 // DetectCgroupMemoryHeadroom returns the least free space across every
 // visible cgroup memory ceiling and its own usage counter. A caller must not
@@ -94,4 +99,44 @@ func (fs cgroupFS) memoryUsage() (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// DetectCgroupFileCache reports how much of DetectCgroupMemoryUsage is file cache, which
+// the kernel takes back when memory is wanted. It is 0 where that cannot be read.
+func DetectCgroupFileCache() int64 {
+	return cgroupFS{root: "/"}.fileCache()
+}
+
+func (fs cgroupFS) fileCache() (cached int64) {
+	unified, v1 := fs.selfCgroups()
+	mounts := fs.cgroupMounts()
+	if len(mounts) == 0 {
+		mounts = []cgroupMount{{root: "/", point: "sys/fs/cgroup", unified: true}, {root: "/", point: "sys/fs/cgroup/memory", memory: true}}
+	}
+	for _, mount := range mounts {
+		cgroup, prefix := v1, "total_"
+		if mount.unified {
+			cgroup, prefix = unified, ""
+		}
+		relative, contains := mount.relative(cgroup)
+		if !contains {
+			continue
+		}
+		data, err := os.ReadFile(fs.path(path.Join(mount.point, relative, "memory.stat")))
+		if err != nil {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if name == prefix+"active_file" || name == prefix+"inactive_file" {
+				bytes, err := strconv.ParseInt(value, 10, 64)
+				if err != nil || bytes < 0 {
+					return 0
+				}
+				cached += bytes
+			}
+		}
+		return cached
+	}
+	return 0
 }

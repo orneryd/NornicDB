@@ -30,7 +30,14 @@ type fulltextTarget struct {
 	relationships      bool
 	// declaration is the index in the schema, nil for one that needs none.
 	declaration *storage.FulltextIndex
+	// alone says that the question reads the corpus for itself at once, and waits for nothing.
+	alone bool
 }
+
+// fulltextIndexLooks is how often a question that waits for the corpus of an index looks
+// this index up, because it was dropped or declared anew meanwhile. After that it reads for
+// itself: who drops and declares an index again and again keeps no question waiting for ever.
+const fulltextIndexLooks = 3
 
 // defaultFulltextProperties are searched where a node index declares none.
 var defaultFulltextProperties = []string{"content", "text", "title", "name", "description", "body", "summary", "path", "workerRole", "requirements"}
@@ -46,8 +53,8 @@ var defaultFulltextProperties = []string{"content", "text", "title", "name", "de
 func (e *StorageExecutor) askFulltextIndex(ctx context.Context, name, query string, relationships bool, opts fulltextQueryOptions, result *ExecuteResult) ([]fulltextHit, error) {
 	wildcard := isFulltextWildcard(query)
 	presence, isPresence := fulltextFieldPresenceQuery(query)
-	for {
-		target := fulltextTarget{name: name, relationships: relationships}
+	for look := 1; ; look++ {
+		target := fulltextTarget{name: name, relationships: relationships, alone: look > fulltextIndexLooks}
 		index, declared := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), name)
 		if declared {
 			target.declaration, target.properties = index, index.Properties
@@ -99,7 +106,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, target full
 	// Decay and REVEAL can change the visible corpus without a graph write.
 	// Its owner remains the same, but its document view is request-scoped.
 	engine := e.storage
-	fresh := requestLocal
+	fresh := requestLocal || target.alone
 	var policyRequest *auth.FineGrainedRequest
 	var policySource storage.Engine
 	if request := e.fineGrainedGraph; request != nil {

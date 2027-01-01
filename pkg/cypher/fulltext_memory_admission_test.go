@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/internal/testutil/memorypressure"
@@ -15,9 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Application admission is exercised before search: copies must already have
-// been released when another workload's forecast is rejected. The sampler is
-// real; this checks release ordering without prescribing GC/recovery timing.
+// Another workload asks the application's limit for more than there is. A copy that was used
+// just now stays all the same. One that nobody has used for some time goes, the next
+// question reads it again, and both are told once. The sampler reads the real heap and no
+// container: garbage and file cache beside it are the business of
+// TestWhatComesBackCostsNoCopyUnlessItDoesNotComeBack in pkg/memory.
 func TestFulltextRetainedMemoryApplicationPublic(t *testing.T) {
 	memorypressure.WithoutRuntimePressure(t)
 	warmExecutor, store := fulltextMaintainedFixture(t, 160)
@@ -45,7 +48,13 @@ func TestFulltextRetainedMemoryApplicationPublic(t *testing.T) {
 	require.True(t, service.FulltextRetention()[0].Retained)
 	_, err = policy.Reserve(1 << 30)
 	require.ErrorIs(t, err, memory.ErrLimitExceeded)
-	require.Len(t, logs.matching("Full-text retained copies released:"), 1, "admission rejection must not precede cache release/warning")
+	require.True(t, service.FulltextRetention()[0].Retained, "a copy that was used just now stays")
+	require.Eventually(t, func() bool {
+		require.NoError(t, policy.Refresh())
+		_, err = policy.Reserve(1 << 30)
+		require.ErrorIs(t, err, memory.ErrLimitExceeded)
+		return len(logs.matching("Full-text retained copies released:")) == 1
+	}, 30*time.Second, 50*time.Millisecond, "a copy that nobody uses goes while another workload is refused")
 	require.True(t, service.FulltextRetention()[0].StorageReads)
 	before := store.scans.Load()
 	got, err := executor.Execute(t.Context(), query, nil)

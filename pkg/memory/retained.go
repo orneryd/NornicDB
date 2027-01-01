@@ -12,7 +12,7 @@ import (
 )
 
 // Budget describes an existing memory boundary, not a separately configured
-// cache limit. Runtime usage includes Go's heap, stacks and runtime metadata.
+// cache limit. Runtime usage is what a collection cannot give back (neededMemory).
 // Application usage retains Policy's physical sample/ancestor semantics.
 type Budget struct {
 	Source    string
@@ -25,59 +25,88 @@ type Budget struct {
 
 // RuntimeBudget observes the limit already installed by configuration (including
 // NORNICDB_MEMORY_LIMIT and GOMEMLIMIT). No limit is installed or changed here.
-func RuntimeBudget() Budget {
+func RuntimeBudget() Budget { return runtimeBudget(neededMemory()) }
+
+// runtimeBudget is the runtime's limit with used of it taken.
+func runtimeBudget(used int64) Budget {
 	limit := debug.SetMemoryLimit(-1)
-	samples := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
-	metrics.Read(samples)
-	used := int64(samples[0].Value.Uint64() - samples[1].Value.Uint64())
 	if limit == math.MaxInt64 {
 		return Budget{Source: "runtime", Used: used, Limit: limit, Fresh: true, Available: math.MaxInt64}
 	}
-	// An optional cache is released before the runtime reaches its configured
-	// boundary. Refill requires this same margin twice, preventing oscillation.
+	// An unused copy is given up before the runtime reaches its configured
+	// boundary. Work ahead of a question requires this same margin twice.
 	return Budget{Source: "runtime", Used: used, Limit: limit, Available: limit - used, Headroom: limit / 20, Fresh: true}
 }
 
-// RuntimeLiveHeapHeadroom preserves the search build queue's existing
-// post-collection live-heap reservation contract. Both consumers observe the
-// same applied runtime limit; this projection is not a pressure measurement.
-func RuntimeLiveHeapHeadroom() int64 {
-	limit := debug.SetMemoryLimit(-1)
-	if limit == math.MaxInt64 {
-		return -1
-	}
-	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	metrics.Read(sample)
-	if sample[0].Value.Kind() != metrics.KindUint64 {
-		return -1
-	}
-	return max(int64(0), limit-int64(sample[0].Value.Uint64()))
+// neededMemory is the memory in use that a collection cannot give back: what the last
+// one left alive, and everything that is not heap. Garbage and free pages do not count.
+// Under a limit the runtime lets the heap grow to about 97 per cent of it before it
+// collects, and gives free pages back from 95 per cent on, so memory in use is near the
+// limit in every busy process and says nothing about a shortage. The runtime's own goal
+// is computed from the same sum (memoryLimitHeapGoal in runtime/mgcpacer.go). What was
+// allocated since the last collection counts as garbage until the next one, which the
+// runtime makes by itself unless collecting is switched off and there is no limit.
+func neededMemory() int64 {
+	needed, _ := readMemory()
+	return needed
 }
 
+// collectableMemory is what is in use besides.
+func collectableMemory() int64 {
+	needed, used := readMemory()
+	return used - needed
+}
+
+func readMemory() (needed, used int64) {
+	samples := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"}, {Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(samples)
+	value := func(i int) int64 { return int64(samples[i].Value.Uint64()) }
+	used = value(0) - value(1)
+	needed = used - value(2) - value(3) + value(4)
+	return max(0, min(used, needed)), used
+}
+
+// RuntimeLiveHeapHeadroom is what the applied runtime limit leaves above the needed
+// memory, or -1 without a limit. range() and the write queue of a search index build
+// reserve from it.
+func RuntimeLiveHeapHeadroom() int64 {
+	budget := RuntimeBudget()
+	if budget.Limit == math.MaxInt64 {
+		return -1
+	}
+	return max(0, budget.Available)
+}
+
+// retainedBudget is the application's limit for a look at the memory: what comes back when it
+// is wanted does not count as used.
 func (p *Policy) retainedBudget() Budget {
+	budget, reclaimable := p.requestBudget()
+	budget.Used -= reclaimable
+	budget.Available += reclaimable
+	return budget
+}
+
+// requestBudget is the application's limit as a request meets it (reserveLocked): all memory
+// in use counts. reclaimable is the part of it that comes back when it is wanted.
+func (p *Policy) requestBudget() (budget Budget, reclaimable int64) {
 	if p == nil || p.limit <= 0 {
-		return Budget{Fresh: true, Available: math.MaxInt64}
+		return Budget{Fresh: true, Available: math.MaxInt64}, 0
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	capacity, err := p.reservationCapacityLocked()
-	available := int64(0)
-	if err == nil {
-		// The canonical admission arithmetic already checked freshness,
-		// ancestor headroom, forecasts and overflow. Reconstruct its remaining
-		// unreserved margin for the common retention/hysteresis predicate.
-		available = capacity + p.headroom
-	}
+	_, err := p.reservationCapacityLocked()
 	return Budget{Source: "application", Used: max(p.sample.Used, p.baseline), Limit: p.limit,
-		Headroom: p.headroom, Available: available, Fresh: err != ErrStaleSample}
+		Headroom: p.headroom, Available: p.availableLocked() - p.reserved, Fresh: err != ErrStaleSample}, p.sample.Reclaimable
 }
 
-func (b Budget) permits(growth int64, refill bool) bool {
+func (b Budget) permits(growth int64, ahead bool) bool {
 	if !b.Fresh || b.Available <= b.Headroom || growth < 0 {
 		return false
 	}
 	available := b.Available - b.Headroom
-	if refill {
+	if ahead {
 		if available <= b.Headroom {
 			return false
 		}
@@ -86,13 +115,16 @@ func (b Budget) permits(growth int64, refill bool) bool {
 	return growth <= available
 }
 
-// RetainedCache is a lifecycle registration for optional, reconstructible data.
-// Its release callback detaches installed ownership; active request data may
-// finish its admitted work but cannot be republished by that generation.
+// RetainedCache is a lifecycle registration for the copies of one owner: reconstructible data.
+// release gives up those that nobody uses and that the owner does not spare for the next
+// question. If room is wanted for a copy that somebody needs now, or for a request, every one
+// goes that is not in use at this moment. One that is in use always stays: whoever needs it
+// would make it again, and more than once. gone is about how much memory went, and spared how
+// much of the rest nobody uses at this moment.
 type RetainedCache struct {
 	id      uint64
 	policy  *Policy
-	release func(Budget)
+	release func(budget Budget, wanted bool) (gone, spared int64)
 	closed  atomic.Bool
 }
 
@@ -108,7 +140,7 @@ var retainedCaches = struct {
 // RegisterRetainedCache binds an optional copy to the existing admission owner.
 // The process observer exists only while live registrations exist. Weak entries
 // cannot extend a database/service lifetime, including callers that omit Close.
-func RegisterRetainedCache(policy *Policy, release func(Budget)) *RetainedCache {
+func RegisterRetainedCache(policy *Policy, release func(budget Budget, wanted bool) (gone, spared int64)) *RetainedCache {
 	c := &RetainedCache{policy: policy, release: release}
 	retainedCaches.Lock()
 	retainedCaches.next++
@@ -147,46 +179,111 @@ func endIdleObserverLocked() {
 	}
 }
 
-// Admission returns the strictest existing budget for this cache. growth is a
-// forecast for the optional data only; it never reserves or denies query work.
-// The caller selects refill hysteresis when recovering from an earlier release.
-func (c *RetainedCache) Admission(growth int64, refill bool) (Budget, bool) {
+// Admission reports whether there is room for optional data that nobody has asked for yet,
+// and returns the strictest existing budget. It never reserves or denies the work of a
+// request. ahead asks for twice the margin.
+func (c *RetainedCache) Admission(growth int64, ahead bool) (Budget, bool) {
 	if c == nil || c.closed.Load() {
 		return Budget{}, false
 	}
 	runtimeBudget, application := RuntimeBudget(), c.policy.retainedBudget()
 	for _, b := range []Budget{runtimeBudget, application} {
-		if !b.permits(growth, refill) {
+		if !b.permits(growth, ahead) {
 			c.policy.refusedRetention()
 			ReleaseRetainedCaches(c.policy, growth)
 			return b, false
 		}
 	}
-	if application.Limit > 0 && application.Available-application.Headroom < runtimeBudget.Available-runtimeBudget.Headroom {
-		return application, true
-	}
-	return runtimeBudget, true
+	return c.strictest(runtimeBudget, application), true
 }
 
-// ReleaseRetainedCaches runs before the existing application admission decision
-// and from the runtime observer. It never collects, waits for a query lease, or
-// changes a policy's sample/reservation arithmetic.
-func ReleaseRetainedCaches(policy *Policy, forecast int64) {
-	if retainedCaches.count.Load() == 0 {
-		return
+// MakeRoom gives up every copy that no question uses at this moment, if there is no room for
+// growth bytes that a question takes now. It takes them in any case: nothing waits. What is
+// needed decides that, as everywhere here: garbage costs no copy.
+//
+// room answers another question: may a copy be kept that only one user can use again? That
+// takes memory that nobody has in use, so all memory in use counts, garbage too. Questions
+// that come together would each find the room that the garbage of the others takes. The shared
+// copy is kept in any case, as the one that was used last, so who makes that does not ask.
+func (c *RetainedCache) MakeRoom(growth int64) (room bool) {
+	application := c.policy.retainedBudget()
+	if !RuntimeBudget().permits(growth, false) || !application.permits(growth, false) {
+		releaseCopies(c.policy, application, growth, true)
 	}
-	runtimeBudget, application := RuntimeBudget(), policy.retainedBudget()
-	runtimePressure, applicationPressure := !runtimeBudget.permits(forecast, false), !application.permits(forecast, false)
-	if !runtimePressure && !applicationPressure {
+	_, used := readMemory()
+	application, _ = c.policy.requestBudget()
+	return runtimeBudget(used).permits(growth, false) && application.permits(growth, false)
+}
+
+// Look does now what the observer does at its next look, for an owner that has just ceased to
+// use a copy that it would not spare.
+func (c *RetainedCache) Look() { ReleaseRetainedCaches(c.policy, 0) }
+
+// Budget returns the strictest existing budget of this cache.
+func (c *RetainedCache) Budget() Budget {
+	return c.strictest(RuntimeBudget(), c.policy.retainedBudget())
+}
+
+func (c *RetainedCache) strictest(runtimeBudget, application Budget) Budget {
+	if application.Limit > 0 && application.Available-application.Headroom < runtimeBudget.Available-runtimeBudget.Headroom {
+		return application
+	}
+	return runtimeBudget
+}
+
+// ReleaseRetainedCaches gives up the copies that nobody has used for some time, if forecast
+// does not fit. It is the look of the observer, and of work that nobody waits for. How much
+// that gives back shows after the next whole collection that the runtime makes by itself, and
+// nobody reckons with it before: until then memory is short, and the same rule holds. It
+// neither waits for a request nor changes a policy's sample/reservation arithmetic.
+func ReleaseRetainedCaches(policy *Policy, forecast int64) {
+	releaseCopies(policy, policy.retainedBudget(), forecast, false)
+}
+
+// releaseForRequest does the same before the application admits or refuses a request, by the
+// measure of that decision. A refused request is an error for somebody, and a copy that is
+// read again is only slower. So the spared copies go too, as many as it takes, if the request
+// has its room by that. If it would be refused all the same, they stay.
+func (p *Policy) releaseForRequest(forecast int64) {
+	budget, _ := p.requestBudget()
+	gone, spared := releaseCopies(p, budget, forecast, false)
+	budget.Available += gone
+	without := budget
+	without.Available += spared
+	if budget.permits(forecast, false) || !without.permits(forecast, false) {
 		return
 	}
 	for _, c := range registeredRetainedCaches() {
-		if runtimePressure {
-			c.release(runtimeBudget)
-		} else if applicationPressure && c.policy == policy {
-			c.release(application)
+		if c.policy == p && !budget.permits(forecast, false) {
+			gone, _ := c.release(budget, true)
+			budget.Available += gone
 		}
 	}
+}
+
+// releaseCopies has the copies go that may, if forecast does not fit: about gone bytes. spared
+// is how much of the rest under the application's limit nobody uses at this moment.
+func releaseCopies(policy *Policy, application Budget, forecast int64, wanted bool) (gone, spared int64) {
+	if forecast < 0 || retainedCaches.count.Load() == 0 {
+		return 0, 0
+	}
+	release := func(budget Budget, concerns func(*RetainedCache) bool) (spared int64) {
+		if budget.permits(forecast, false) {
+			return 0
+		}
+		for _, c := range registeredRetainedCaches() {
+			if concerns(c) {
+				went, stays := c.release(budget, wanted)
+				gone, spared = gone+went, spared+stays
+			}
+		}
+		return spared
+	}
+	release(RuntimeBudget(), func(*RetainedCache) bool { return true })
+	if policy != nil {
+		spared = release(application, func(c *RetainedCache) bool { return c.policy == policy })
+	}
+	return gone, spared
 }
 
 func registeredRetainedCaches() []*RetainedCache {

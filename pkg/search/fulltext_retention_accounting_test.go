@@ -24,12 +24,9 @@ import (
 // against current usage and report its byte estimate in status only.
 //
 // The band is exercised through the public service API: a real pressure
-// observation releases the resident corpus, the read that repopulates it must
-// refill retention, and unchanged reads must reuse it. When admission charges
-// the corpus a second time, that refill is denied, so every read repopulates
-// the whole corpus and releases it again (release/refill/rescan churn). An
-// independent phase keeps the refill hysteresis: a released corpus is not
-// refilled while less than two headrooms remain.
+// observation releases the resident corpus once nobody has used it for long, the
+// read that repopulates it retains it, also while memory is short, and unchanged
+// reads reuse it.
 func TestFulltextRetentionAdmitsResidentCorpusAgainstCurrentUsage(t *testing.T) {
 	priorLimit := debug.SetMemoryLimit(math.MaxInt64)
 	t.Cleanup(func() { debug.SetMemoryLimit(priorLimit) })
@@ -115,28 +112,47 @@ func TestFulltextRetentionAdmitsResidentCorpusAgainstCurrentUsage(t *testing.T) 
 	require.Equal(t, liveUsed, published.MemoryUsed, "the resident corpus is already part of observed usage")
 	inBand(published)
 
-	// A genuine physical observation above the limit releases the corpus.
+	// Memory is short: the copy stays while it is in use, and goes when nobody has used it
+	// for long.
+	unusedForLong := func() {
+		owner := svc.documentOwner()
+		owner.changes.Lock()
+		defer owner.changes.Unlock()
+		for _, r := range owner.registrations {
+			r.usedAt = time.Time{}
+		}
+	}
 	used.Store(limit - headroom + 1)
 	require.NoError(t, policy.Refresh())
+	require.True(t, state().Retained, "a copy that was used just now would be read again")
+	unusedForLong()
+	require.NoError(t, policy.Refresh())
 	released := state()
-	require.True(t, released.StorageReads, "physical pressure must release the resident corpus")
+	require.True(t, released.StorageReads, "a shortage must release an unused corpus")
 	require.False(t, released.Retained)
 	require.Zero(t, released.Documents)
+
+	// While memory is short the next read makes it again, and those after it share it.
+	before := builds.Load()
+	read()
+	read()
+	require.Equal(t, int64(documents), builds.Load()-before, "a released corpus is repopulated from storage once")
+	require.True(t, state().Retained)
+
+	unusedForLong()
+	require.NoError(t, policy.Refresh())
+	require.True(t, state().StorageReads, "and it goes again when nobody uses it for long")
 
 	// Usage returns to the band; the released corpus stays released until a
 	// read repopulates it.
 	used.Store(liveUsed)
 	require.NoError(t, policy.Refresh())
 	require.True(t, state().StorageReads)
-
-	// The next read repopulates the corpus from storage once and must refill
-	// retention, because that corpus already fits the observed band.
-	before := builds.Load()
+	before = builds.Load()
 	read()
-	require.Equal(t, int64(documents), builds.Load()-before, "a released corpus is repopulated from storage once")
+	require.Equal(t, int64(documents), builds.Load()-before)
 	refilled := state()
-	require.True(t, refilled.Retained,
-		"a read that repopulated the resident corpus against current usage must retain it")
+	require.True(t, refilled.Retained)
 	require.False(t, refilled.StorageReads)
 	require.Equal(t, documents, refilled.Documents)
 	require.Equal(t, liveUsed, refilled.MemoryUsed)
@@ -163,26 +179,4 @@ func TestFulltextRetentionAdmitsResidentCorpusAgainstCurrentUsage(t *testing.T) 
 		}
 		require.Equal(t, reusedBytes, steady.Bytes, "an unchanged read must not change the reported estimate")
 	}
-
-	// The refill keeps its own hysteresis: a released corpus is not refilled
-	// while less than two headrooms remain, and the read still serves the
-	// complete corpus from storage.
-	used.Store(limit - headroom + 1)
-	require.NoError(t, policy.Refresh())
-	require.True(t, state().StorageReads, "physical pressure must release the resident corpus")
-	used.Store(limit - headroom - headroom/2) // capacity is one and a half headrooms
-	require.NoError(t, policy.Refresh())
-	read()
-	hysteresis := state()
-	require.True(t, hysteresis.StorageReads, "refill must wait for two headrooms")
-	require.False(t, hysteresis.Retained)
-
-	// With the band restored, the next read refills the released corpus.
-	used.Store(liveUsed)
-	require.NoError(t, policy.Refresh())
-	before = builds.Load()
-	read()
-	require.Equal(t, before+int64(documents), builds.Load(), "the released corpus is repopulated once")
-	inBand(state())
-	require.True(t, state().Retained)
 }

@@ -18,6 +18,7 @@ import (
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 
+	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -124,6 +125,13 @@ func liveHeapBytes() uint64 {
 	return sample[0].Value.Uint64()
 }
 
+// neededMemory is what the runtime's limit has to hold: a limit with nothing to spare.
+func neededMemory() int64 {
+	const limit = 1 << 40
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	return limit - memory.RuntimeLiveHeapHeadroom()
+}
+
 // TestBuildWriteBeyondMemoryLimitWaitsInOrder: the queue reserves what the
 // runtime's soft memory limit (memory.runtime_limit) leaves when it opens. A
 // copy past that reservation, a node write or a relationship-search update,
@@ -139,9 +147,9 @@ func TestBuildWriteBeyondMemoryLimitWaitsInOrder(t *testing.T) {
 	svc.EnableRelationshipSearch(nil)
 	t.Cleanup(func() { _ = svc.Close() })
 	t.Cleanup(engine.open)
-	// The reservation: 12 MiB above the live heap when the queue opens.
+	// The reservation: 12 MiB above the memory needed when the queue opens.
 	runtime.GC()
-	previous := debug.SetMemoryLimit(int64(liveHeapBytes()) + 12<<20)
+	previous := debug.SetMemoryLimit(neededMemory() + 12<<20)
 	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
 	built := startGatedBuild(t, engine, svc)
 	debug.SetMemoryLimit(previous) // the reservation is taken; nothing else is held back
