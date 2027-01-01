@@ -31,4 +31,6 @@ const (
 	// KindFulltextIndexWait names no read. It says that the statement waited for the
 	// search service to prepare a full-text index, and in its detail for how long.
 	KindFulltextIndexWait = "FulltextIndexWait"
+	// KindIndexedNodeCountDeclined names a shortcut refusal with zero database hits.
+	KindIndexedNodeCountDeclined = "IndexedNodeCountDeclined"
 )

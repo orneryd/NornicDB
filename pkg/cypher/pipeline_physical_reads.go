@@ -125,6 +125,10 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		}
 	}
 
+	if outcome := e.tryIndexedNodeGroupCounts(ctx, nodePattern, whereClause, clauses[1], items); outcome.terminal() {
+		return outcome
+	}
+
 	// A WHERE that is an OR of indexed IN lists is read here, as the shortcut
 	// for batched key lookups. Its shape admits the statement to this read;
 	// which index seeds it is the one node-pattern access decision's
@@ -243,6 +247,12 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 
+	if count, answered, err := e.tryIndexedNodeCount(ctx, nodePattern, whereClause, property); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	} else if answered {
+		return newCountReductionOutcome(count, column, countReductionObservedScan)
+	}
+
 	var reduction *profileRuntimeRecord
 	ctx, reduction = profileRuntimeInvocation(ctx, "FilteredNodeCount", whereClause, 0)
 	predicateRow := pipelineNodeRow(ctx, nodePattern.variable, nil)
@@ -294,24 +304,26 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		count++
 		return nil
 	}
-	// A lookup an index can narrow is counted from the same seed the row
-	// read uses (#820); only otherwise is the label streamed.
-	candidates, whereApplied, indexed, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
+	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
+	if safe && property != "" {
+		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
+	}
+	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	}
+	plan, indexed, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
 	if indexed {
-		for _, node := range candidates {
-			if err := countNode(node, whereApplied); err != nil {
-				return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
-			}
+		if safe && !hasViewport {
+			plan.projection = projectedProperties
+		}
+		if _, _, _, err := e.consumeNodeIndexCandidatePlan(ctx, plan, countNode); err != nil {
+			return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
 		}
 		reduction.invocationRows(1)
 		return newCountReductionOutcome(count, column, countReductionObservedScan)
-	}
-	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
-	if safe && property != "" {
-		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
 	}
 	if len(nodePattern.labels) == 1 && !hasViewport &&
 		e.canPushNodePredicate(ctx, store) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
