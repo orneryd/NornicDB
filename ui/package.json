@@ -12,25 +12,25 @@
     "inventory": "node tools/inventory-controls.mjs"
   },
   "dependencies": {
-    "@assistant-ui/react": "^0.15.38",
+    "@assistant-ui/react": "^0.16.1",
     "@ornery/ui-grid-core": "^5.0.3",
-    "@ornery/ui-grid-react": "^5.0.3",
-    "@ornery/ui-grid-vanilla": "^5.0.3",
-    "3d-force-graph": "^1.80.3",
-    "d3-force-3d": "^3.0.6",
-    "lucide-react": "^1.85.0",
+    "@ornery/ui-grid-react": "^5.0.6",
+    "@ornery/ui-grid-vanilla": "^5.0.6",
+    "3d-force-graph": "^1.82.0",
+    "d3-force-3d": "^3.0.9",
+    "lucide-react": "^1.96.0",
     "neo4j-driver": "^6.3.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^7.18.7",
+    "react-router-dom": "^7.18.8",
     "remark-gfm": "^4.0.1",
     "three": "^0.187.0",
-    "zustand": "^5.0.16"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.65.0",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -41,7 +41,7 @@
     "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.4.6"
   },
   "overrides": {
     "browserslist": "4.28.8"
