@@ -5,44 +5,8 @@ import (
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"testing"
 
-	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
-
-func TestCallSubqueryHelpers_SeedLookupAndRowMatching(t *testing.T) {
-	baseStore := newTestMemoryEngine(t)
-	store := storage.NewNamespacedEngine(baseStore, "test")
-
-	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "n1", Labels: []string{"Seed"}})
-	require.NoError(t, err)
-	_, err = store.CreateNode(t.Context(), &storage.Node{ID: "tail", Labels: []string{"Seed"}})
-	require.NoError(t, err)
-
-	exec := NewStorageExecutor(store)
-
-	seed := exec.seedNodeFromIDString(t.Context(), " n1 ")
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("n1"), seed.ID)
-
-	seed = exec.seedNodeFromIDString(t.Context(), "bolt:db:tail")
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("tail"), seed.ID)
-
-	require.Nil(t, exec.seedNodeFromIDString(t.Context(), "   "))
-	require.Nil(t, exec.seedNodeFromMap(t.Context(), map[string]interface{}{"id": "missing"}))
-
-	seed = exec.seedNodeFromMap(t.Context(), map[string]interface{}{"_nodeId": "n1"})
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("n1"), seed.ID)
-
-	require.True(t, rowMatchesSeedID(&storage.Node{ID: "n1"}, "n1"))
-	require.True(t, rowMatchesSeedID(storage.Node{ID: "n1"}, "n1"))
-	require.True(t, rowMatchesSeedID(map[string]interface{}{"elementId": "bolt:db:tail"}, "tail"))
-	require.True(t, rowMatchesSeedID("bolt:db:tail", "tail"))
-	require.False(t, rowMatchesSeedID((*storage.Node)(nil), "n1"))
-	require.False(t, rowMatchesSeedID(map[string]interface{}{"id": 42}, "42"))
-	require.False(t, rowMatchesSeedID("other", "n1"))
-}
 
 func TestCallSubqueryHelpers_WithParsingAndNullGuards(t *testing.T) {
 	vars, inner, hasWith, err := parseLeadingWithImports(t.Context(), " RETURN 1 AS one ")

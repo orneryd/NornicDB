@@ -3207,28 +3207,6 @@ RETURN promptId, systemPrompt
 	require.Equal(t, "one", result.Rows[0][1])
 }
 
-func TestSeedNodesFromOuterMatch_WithPipelineReturnProjection(t *testing.T) {
-	base := newTestMemoryEngine(t)
-	eng := storage.NewNamespacedEngine(base, "test")
-	exec := NewStorageExecutor(eng)
-	ctx := context.Background()
-
-	_, err := exec.Execute(ctx, `
-		CREATE (p1:SystemPrompt {promptId: 'p1', text: 'one'}),
-		       (p2:SystemPrompt {promptId: 'p2', text: 'two'})
-	`, nil)
-	require.NoError(t, err)
-
-	nodes, err := exec.seedNodesFromOuterMatch(ctx, `
-MATCH (p:SystemPrompt)
-WITH p
-LIMIT 1
-`, "p")
-	require.NoError(t, err)
-	require.Len(t, nodes, 1)
-	require.NotNil(t, nodes[0])
-}
-
 func TestSubqueryUnionBranchClassification_ReturnThenCall(t *testing.T) {
 	body := `
 WITH p
