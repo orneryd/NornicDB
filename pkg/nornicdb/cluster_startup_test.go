@@ -375,3 +375,31 @@ func TestOpenKeepsItsClusterConfigurationWhenTheEnvironmentChanges(t *testing.T)
 		})
 	}
 }
+
+func TestOpenRefusesFencedGraphAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	config := replication.DefaultConfig()
+	config.Mode = replication.ModeHAStandby
+	config.NodeID = "old-primary"
+	config.HAStandby.Role = "primary"
+	config.HAStandby.PeerAddr = "127.0.0.1:0"
+	config.DataDir = t.TempDir() // The fence is independent of the journal path.
+	config.ReplicationSecret = strings.Repeat("x", 32)
+
+	db, err := OpenWithReplication(dir, startupConfig(), *config)
+	require.NoError(t, err)
+	repl := db.GetReplicator().(*replication.HAStandbyReplicator)
+	_, err = db.CreateNode(t.Context(), []string{"BeforeFence"}, nil)
+	require.NoError(t, err)
+	response, err := repl.HandleFence(&replication.FenceRequest{Reason: "fixture"})
+	require.NoError(t, err)
+	require.True(t, response.Fenced)
+	require.False(t, repl.IsLeader())
+	require.NoError(t, db.Close())
+
+	_, err = OpenWithReplication(dir, startupConfig(), *config)
+	require.ErrorContains(t, err, "durably fenced")
+	config.Mode = replication.ModeStandalone
+	_, err = OpenWithReplication(dir, startupConfig(), *config)
+	require.ErrorContains(t, err, "durably fenced")
+}

@@ -197,13 +197,21 @@ func NewHAStandbyReplicator(config *Config, storage Storage) (*HAStandbyReplicat
 		return nil, err
 	}
 
+	role, err := ResolveLocalHARole(config.HAStandby.RoleStateDir, config)
+	if err != nil {
+		return nil, err
+	}
+	if role == "" {
+		role = config.HAStandby.Role
+	}
+
 	r := &HAStandbyReplicator{
 		config:  config,
 		storage: storage,
-		role:    config.HAStandby.Role,
+		role:    role,
 	}
 
-	r.isPrimary.Store(config.HAStandby.Role == "primary")
+	r.isPrimary.Store(role == "primary")
 
 	// Create WAL components
 	r.walStreamer = NewWALStreamer(storage, config.HAStandby.WALBatchSize)
@@ -304,7 +312,7 @@ func (r *HAStandbyReplicator) Start(ctx context.Context) (startErr error) {
 	r.mu.Unlock()
 
 	r.config.logPrintf(ctx, slog.LevelInfo, "[HA] Starting in role=%s peer=%s sync_mode=%s wal_batch_size=%d wal_batch_timeout=%s",
-		r.config.HAStandby.Role,
+		r.currentRole(),
 		r.config.HAStandby.PeerAddr,
 		r.config.HAStandby.SyncMode,
 		r.config.HAStandby.WALBatchSize,
@@ -640,8 +648,12 @@ func (r *HAStandbyReplicator) triggerAutoFailover(ctx context.Context) error {
 		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Standby] Auto-failover refused: %v", err)
 		return err
 	}
-	if err := r.fenceOldPrimary(ctx); err != nil {
-		return err
+	// Native HA requires the independent proof above. The old primary may
+	// have no reachable process or surviving volume.
+	if r.config.HAStandby.RoleStateDir == "" {
+		if err := r.fenceOldPrimary(ctx); err != nil {
+			return err
+		}
 	}
 	if err := r.Promote(ctx); err != nil {
 		r.config.logPrintf(ctx, slog.LevelError, "[HA Standby] Auto-failover failed")
@@ -684,12 +696,29 @@ type standbyPromotionVerifier interface {
 	verifyStandbyPromotion(context.Context) error
 }
 
+// standbyPromotionAuthority independently verifies that the former
+// primary cannot regain write authority. A graph checkpoint is insufficient
+// to establish this fact.
+type standbyPromotionAuthority interface {
+	verifyStandbyPromotionAuthority(context.Context) error
+}
+
 func (r *HAStandbyReplicator) verifyPromotion(ctx context.Context) error {
 	verifier, ok := r.storage.(standbyPromotionVerifier)
 	if !ok {
 		return fmt.Errorf("HA standby promotion refused: primary data and schema have not been verified")
 	}
-	return verifier.verifyStandbyPromotion(ctx)
+	if err := verifier.verifyStandbyPromotion(ctx); err != nil {
+		return err
+	}
+	if r.config.HAStandby.RoleStateDir != "" {
+		authority, ok := r.storage.(standbyPromotionAuthority)
+		if !ok {
+			return fmt.Errorf("HA standby promotion refused: former primary write authority has not been fenced independently")
+		}
+		return authority.verifyStandbyPromotionAuthority(ctx)
+	}
+	return nil
 }
 
 // Promote promotes this standby to primary.
@@ -712,6 +741,10 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 	}
 
 	r.promoteMu.Lock()
+	if r.currentRole() == "fenced" {
+		r.promoteMu.Unlock()
+		return fmt.Errorf("HA standby promotion refused: node is fenced")
+	}
 	if p := r.promoting; p != nil {
 		r.promoteMu.Unlock()
 		<-p.Done()
@@ -738,6 +771,10 @@ func (r *HAStandbyReplicator) promote(ctx context.Context) error {
 	// Flush any pending WAL
 	if err := r.walApplier.Flush(ctx); err != nil {
 		return localizedError(localization.ReplicationHAFlushWALFailed(err), err)
+	}
+
+	if err := persistLocalHARole(r.config, "primary"); err != nil {
+		return err
 	}
 
 	r.mu.Lock()
@@ -1023,6 +1060,9 @@ func (r *HAStandbyReplicator) NodeID() string {
 
 // HandleWALBatch handles incoming WAL batch (for standby).
 func (r *HAStandbyReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchResponse, error) {
+	if r.currentRole() == "fenced" {
+		return nil, ErrNotReady
+	}
 	if r.isPrimary.Load() {
 		return nil, localizedError(localization.ReplicationHAPrimaryCannotReceiveWAL(), nil)
 	}
@@ -1072,16 +1112,33 @@ func (r *HAStandbyReplicator) HandleHeartbeat(req *HeartbeatRequest) (*Heartbeat
 	}, nil
 }
 
-// HandleFence handles incoming fence request (for primary).
+// HandleFence records a local stop decision. Independent fencing is still
+// required to prove that the machine has lost its write authority.
 func (r *HAStandbyReplicator) HandleFence(req *FenceRequest) (*FenceResponse, error) {
+	release, ok := r.enter()
+	if !ok {
+		return nil, ErrClosed
+	}
+	defer release()
+
+	if r.config.HAStandby.RoleStateDir != "" &&
+		r.config.ReplicationSecret == "" && !(r.config.TLS.Enabled && r.config.TLS.VerifyClient) {
+		return nil, fmt.Errorf("HA primary fencing: persistent fencing requires authenticated peer transport")
+	}
+	r.promoteMu.Lock()
+	defer r.promoteMu.Unlock()
+	if r.promoting != nil {
+		return nil, fmt.Errorf("HA primary fencing: promotion in progress")
+	}
 	r.config.logPrintf(context.Background(), slog.LevelWarn, "[HA Primary] Received fence request: %s", req.Reason)
 
-	// Stop accepting writes
-	r.isPrimary.Store(false)
 	r.mu.Lock()
 	r.role = "fenced"
+	r.isPrimary.Store(false)
 	r.mu.Unlock()
-
+	if err := persistLocalHARole(r.config, "fenced"); err != nil {
+		return nil, err
+	}
 	return &FenceResponse{Fenced: true}, nil
 }
 

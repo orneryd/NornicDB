@@ -872,8 +872,8 @@
     },
     {
       "path": "operations/distribution-control-plane.md",
-      "sha256": "a99904a998098af1c8195349b29389beb4807011cc445da1fe551a27ed63e7c6",
-      "bytes": 9656
+      "sha256": "6e74ce6b6038aed96e2266e70c2688a84c03e971d8dd80ee584332b5d5a7d5df",
+      "bytes": 9978
     },
     {
       "path": "operations/durability.md",

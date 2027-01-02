@@ -645,6 +645,14 @@ func open(dataDir string, config *Config, clusterConfig *replication.Config) (op
 			return nil, err
 		}
 	}
+	// Resolve and check persisted write authority before touching the graph.
+	cluster := resolveClusterStartup(dataDir, clusterConfig)
+	if _, err := replication.ResolveLocalHARole(dataDir, cluster.replication); err != nil {
+		return nil, err
+	}
+	if cluster.replication != nil && cluster.mode == replication.ModeHAStandby {
+		cluster.replication.HAStandby.RoleStateDir = dataDir
+	}
 	// A replacement can be interrupted before the destination even exists.
 	// Never provision keys or open an empty database in that interval.
 	if err := checkRecoveryIntent(dataDir); err != nil {
@@ -741,10 +749,6 @@ func open(dataDir string, config *Config, clusterConfig *replication.Config) (op
 	if err := nornicConfig.ValidateMemoryRecoveryTimings(intervalMS, rearmMS); err != nil {
 		return nil, err
 	}
-	// Resolve the cluster configuration before any storage opens. This
-	// one result prepares the replication WAL, selects the journal record
-	// policy and starts replication; Open does not read it again.
-	cluster := resolveClusterStartup(dataDir, clusterConfig)
 	if cluster.replication != nil && config.Server.TLSPolicy.Active() {
 		cluster.replication.TLS.Policy = config.Server.TLSPolicy
 		if !cluster.replication.TLS.Enabled {

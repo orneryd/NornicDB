@@ -302,6 +302,10 @@ type TLSConfig struct {
 
 // HAStandbyConfig configures 2-node hot standby replication.
 type HAStandbyConfig struct {
+	// RoleStateDir is the node-local graph directory for durable role
+	// transitions. The embedding server supplies it at initialization.
+	RoleStateDir string
+
 	// Role is "primary" or "standby".
 	// Environment: NORNICDB_CLUSTER_HA_ROLE
 	Role string

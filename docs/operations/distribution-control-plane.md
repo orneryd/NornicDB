@@ -93,7 +93,11 @@ flowchart TB
 | `SHOW DATABASES` and `GET /db/{name}` | Existing access-checked catalog and composite details. Supplies routing, access and count provenance to Sharding. |
 
 The remaining native two-node promotion work requires a durable common
-checkpoint spanning graph data, schema and the replication cursor. The
+checkpoint spanning graph data, schema and the replication cursor. A peer fence
+request over authenticated transport now records the local fence in the graph
+directory before returning success. Startup refuses that directory even when
+cluster settings change. The local record does not establish independent power
+fencing. Reusing a fenced directory requires the verified rejoin workflow. The
 checkpoint must identify the pair and include all acknowledged records
 required by its policy. For async operation, any primary-only tail that cannot
 be recovered needs a separate explicit recovery decision. Before granting
