@@ -841,7 +841,8 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	paths, asked := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes))), askCondition(ctx, whereClause)
+	paths := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes)))
+	conditionCtx, asked := askCondition(ctx, whereClause)
 	for at, endNode := range seedNodes {
 		// orderedReadCompared start nodes have not filled the page: is the rest worth it?
 		if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
@@ -855,7 +856,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		}
 		for _, reversedPath := range reversedPaths {
 			path := reversePathResult(reversedPath)
-			if whereClause != "" && !asked.answered(e.evaluateWhereOnPath(asked.ctx, whereClause, e.buildPathContext(path, matches))) {
+			if whereClause != "" && !asked.answered(e.evaluateWhereOnPath(conditionCtx, whereClause, e.buildPathContext(path, matches))) {
 				continue
 			}
 			paths = append(paths, path)
@@ -2445,7 +2446,8 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 	}
 
 	var filtered []PathResult
-	where, asked := prepareRowPredicate(strings.TrimSpace(whereClause)), askCondition(ctx, whereClause)
+	where := prepareRowPredicate(strings.TrimSpace(whereClause))
+	conditionCtx, asked := askCondition(ctx, whereClause)
 	for _, path := range paths {
 		context := e.buildPathContext(path, matches)
 		for name, value := range extra {
@@ -2462,7 +2464,7 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 		}
 		values := e.pathContextValues(ctx, context)
 		bindParameterRow(ctx, values)
-		if asked.answered(where.holds(e, asked.ctx, values)) {
+		if asked.answered(where.holds(e, conditionCtx, values)) {
 			if filtered = append(filtered, path); len(filtered) == limit {
 				break
 			}

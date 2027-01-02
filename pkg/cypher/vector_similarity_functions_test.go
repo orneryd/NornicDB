@@ -129,7 +129,7 @@ func TestVectorSimilarityMakesNoCopyForEachRow(t *testing.T) {
 		}
 		for a, first := range holders {
 			for b, second := range holders {
-				statement := &statementContext{parent: t.Context()}
+				statement := withPipelineClausePlans(t.Context())
 				call := cypherfn.Context{Eval: func(expr string) (interface{}, error) {
 					if expr == a {
 						return first, nil
@@ -151,6 +151,7 @@ func TestVectorSimilarityMakesNoCopyForEachRow(t *testing.T) {
 				}
 				bytes(1)
 				require.Less(t, bytes(1000)/1000, uint64(512), "%s(%s, %s): bytes for each row", function, a, b)
+				endPipelineClausePlans(statement)
 			}
 		}
 	}

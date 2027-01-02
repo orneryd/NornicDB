@@ -39,6 +39,26 @@ const (
 	notAskedYet    = "Nobody asks a store for it by type. Whoever begins to has to decide about this wrapper first; a walk over nodes then needs the filter for hidden ones, which these walks have not got."
 )
 
+// generalIndexReads are also offered by wrappers that cannot answer a bounded
+// committed page or an indexed count at one native publication cut.
+var generalIndexReads = []string{
+	"storage.CountStoreReadEngine",
+	"storage.EdgeTypeStreamer",
+	"storage.EdgesBetweenMatcher",
+	"storage.LabelNodeIDLookupEngine",
+	"storage.LabelStatsEngine",
+	"storage.MVCCHeadEngine",
+	"storage.MVCCIndexedVisibilityEngine",
+	"storage.MVCCVisibilityEngine",
+	"storage.NamespaceEdgeTypeStatsProvider",
+	"storage.PrefixStreamingEngine",
+	"storage.PropertyKeyLookup",
+	"storage.ReadSnapshotter",
+	"storage.RelationshipPropertyEqualityLookup",
+	"storage.SearchNodeReader",
+	"storage.StreamingEngine",
+}
+
 // groups holds every interface of the module that a store, a transaction or a wrapper satisfies
 // beyond storage.Engine, once.
 var groups = map[string][]string{
@@ -60,23 +80,9 @@ var groups = map[string][]string{
 		"storage.TemporalCurrentNodeEngine",
 		"storage.TemporalLookupEngine",
 	},
-	indexReads: {
-		"storage.CountStoreReadEngine",
-		"storage.EdgeTypeStreamer",
-		"storage.EdgesBetweenMatcher",
-		"storage.LabelNodeIDLookupEngine",
-		"storage.LabelStatsEngine",
-		"storage.MVCCHeadEngine",
-		"storage.MVCCIndexedVisibilityEngine",
-		"storage.MVCCVisibilityEngine",
-		"storage.NamespaceEdgeTypeStatsProvider",
-		"storage.PrefixStreamingEngine",
-		"storage.PropertyKeyLookup",
-		"storage.ReadSnapshotter",
-		"storage.RelationshipPropertyEqualityLookup",
-		"storage.SearchNodeReader",
-		"storage.StreamingEngine",
-	},
+	indexReads: append(generalIndexReads[:len(generalIndexReads):len(generalIndexReads)],
+		"storage.CompositeOrderedPageReader", "storage.IndexedNodeCountReader",
+		"storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"),
 	changes: {
 		"ReadGraphMutationVersion",
 		"search.graphMutationVersionProvider",
@@ -423,6 +429,7 @@ var refused = map[string]map[string]refusal{
 		unasked:        {notAskedYet, nil},
 	},
 	"multidb.sizeTrackingEngine": {
+		indexReads:    {"The quota view passes general index reads. The database view uses its ordinary query path for committed page and count shortcuts.", generalIndexReads},
 		versions:      {judgedAtWrite, nil},
 		beneath:       {askedBeneath, nil},
 		owner:         {askedOfOwner, nil},
@@ -436,7 +443,7 @@ var refused = map[string]map[string]refusal{
 	},
 	"nornicdb.embeddingQueueStorage": {
 		versions:      {judgedAtWrite, []string{"storage.TemporalCurrentNodeEngine"}},
-		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine"}},
+		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"}},
 		identity:      {"It holds all databases.", []string{"RecordMaterializedAccess", "cypher.materializedAccessRecorder", "storage.EngineUnwrapper"}},
 		beneath:       {"The first store with a journal has the log and the index of its own.", []string{"GetSchemaForNamespace", "storage.EmbeddingCountProvider", "storage.NamespaceGraphMutationVersionProvider", "storage.NamespaceLabelStatsProvider", "storage.NamespaceLister", "storage.NamespaceSchemaProvider", "storage.PrefixStatsEngine", "storage.PropertyKeyRegistry", "storage.RelationshipEndpointChecker", "storage.ScopedEdgeTypeStreamer", "storage.ScopedLabelNodeIDReader", "storage.ScopedLabelNodeReader", "storage.StorageEventNotifier"}},
 		owner:         {askedOfOwner, []string{"Backup", "ClearAllEmbeddingsForPrefix", "IterateNodes", "Restore", "nornicdb.BackupableEngine", "nornicdb.RestorableEngine", "search.NodeIterator", "storage.MVCCMaintenanceEngine", "storage.NativeBackupStreamer", "storage.NodeIterator", "storage.StartupMaintenanceStateEngine", "storage.TemporalMaintenanceEngine", "storage.backupMomentStore"}},
@@ -450,7 +457,7 @@ var refused = map[string]map[string]refusal{
 	},
 	"nornicdb.isolatedWALEngine": {
 		versions:      {judgedAtWrite, []string{"storage.TemporalCurrentNodeEngine"}},
-		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine"}},
+		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"}},
 		identity:      {"It holds all databases.", []string{"RecordMaterializedAccess", "cypher.materializedAccessRecorder", "storage.EngineUnwrapper"}},
 		beneath:       {"The first store with a journal has the log and the index of its own.", []string{"GetSchemaForNamespace", "storage.EmbeddingCountProvider", "storage.NamespaceGraphMutationVersionProvider", "storage.NamespaceLabelStatsProvider", "storage.NamespaceLister", "storage.NamespaceSchemaProvider", "storage.PrefixStatsEngine", "storage.PropertyKeyRegistry", "storage.RelationshipEndpointChecker", "storage.ScopedEdgeTypeStreamer", "storage.ScopedLabelNodeIDReader", "storage.ScopedLabelNodeReader", "storage.StorageEventNotifier"}},
 		owner:         {askedOfOwner, []string{"Backup", "ClearAllEmbeddingsForPrefix", "IterateNodes", "Restore", "nornicdb.BackupableEngine", "nornicdb.RestorableEngine", "search.NodeIterator", "storage.MVCCMaintenanceEngine", "storage.NativeBackupStreamer", "storage.NodeIterator", "storage.StartupMaintenanceStateEngine", "storage.TemporalMaintenanceEngine", "storage.backupMomentStore"}},
@@ -478,6 +485,7 @@ var refused = map[string]map[string]refusal{
 		unasked:       {notAskedYet, nil},
 	},
 	"storage.NamespacedEngine": {
+		indexReads:    {"The database view supplies namespace and user-facing identities for the page. Its underlying store owns the physical page reader.", append(generalIndexReads[:len(generalIndexReads):len(generalIndexReads)], "storage.CompositeOrderedPageReader", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader")},
 		versions:      {judgedAtWrite, []string{"storage.TemporalCurrentNodeEngine", "storage.TemporalLookupEngine"}},
 		beneath:       {askedBeneath, []string{"GetSchemaForNamespace", "storage.EmbeddingCountProvider", "storage.NamespaceGraphMutationVersionProvider", "storage.NamespaceLabelStatsProvider", "storage.NamespaceLister", "storage.NamespaceSchemaProvider", "storage.PrefixStatsEngine", "storage.RelationshipEndpointChecker", "storage.StorageEventNotifier"}},
 		owner:         {askedOfOwner, []string{"Backup", "IterateNodes", "Restore", "nornicdb.BackupableEngine", "nornicdb.RestorableEngine", "search.NodeIterator", "storage.MVCCMaintenanceEngine", "storage.NodeIterator", "storage.StartupMaintenanceStateEngine", "storage.TemporalMaintenanceEngine"}},
@@ -492,7 +500,7 @@ var refused = map[string]map[string]refusal{
 	"storage.TracedEngine": {
 		nodeReads:     {"No server puts it around a store. Who does has to pass on first what its reads need.", nil},
 		versions:      {judgedAtWrite, nil},
-		indexReads:    {"No server puts it around a store. Who does has to pass on first what its reads need.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.LabelNodeIDLookupEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.ReadSnapshotter"}},
+		indexReads:    {"No server puts it around a store. Who does has to pass on first what its reads need.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.LabelNodeIDLookupEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.ReadSnapshotter", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"}},
 		lifecycle:     {"No server puts it around a store. Who does has to pass on first what its reads need.", []string{"PauseLifecycleChecked", "ReadLifecycleStatus", "RegisterSnapshotReaderChecked", "ResumeLifecycleChecked", "TriggerPruneNow"}},
 		identity:      {"No server puts it around a store. Who does has to pass on first what its reads need.", []string{"storage.EngineUnwrapper"}},
 		beneath:       {"No server puts it around a store. Who does has to pass on first what its reads need.", []string{"storage.NamespaceGraphMutationVersionProvider", "storage.ScopedEdgeTypeStreamer", "storage.ScopedLabelNodeIDReader", "storage.ScopedLabelNodeReader"}},
@@ -507,7 +515,7 @@ var refused = map[string]map[string]refusal{
 	},
 	"storage.WALEngine": {
 		versions:      {judgedAtWrite, []string{"storage.TemporalCurrentNodeEngine"}},
-		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine"}},
+		indexReads:    {"Property names and indexes belong to one database: its view answers.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.EdgesBetweenMatcher", "storage.LabelNodeIDLookupEngine", "storage.LabelStatsEngine", "storage.MVCCHeadEngine", "storage.MVCCIndexedVisibilityEngine", "storage.MVCCVisibilityEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.PrefixStreamingEngine", "storage.ReadSnapshotter", "storage.SearchNodeReader", "storage.StreamingEngine", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"}},
 		identity:      {"It holds all databases.", []string{"RecordMaterializedAccess", "cypher.materializedAccessRecorder", "storage.EngineUnwrapper"}},
 		beneath:       {"The first store with a journal has the log and the index of its own.", []string{"GetSchemaForNamespace", "storage.EmbeddingCountProvider", "storage.NamespaceGraphMutationVersionProvider", "storage.NamespaceLabelStatsProvider", "storage.NamespaceLister", "storage.NamespaceSchemaProvider", "storage.PrefixStatsEngine", "storage.PropertyKeyRegistry", "storage.RelationshipEndpointChecker", "storage.ScopedEdgeTypeStreamer", "storage.ScopedLabelNodeIDReader", "storage.ScopedLabelNodeReader", "storage.StorageEventNotifier"}},
 		owner:         {askedOfOwner, []string{"Backup", "ClearAllEmbeddingsForPrefix", "IterateNodes", "Restore", "nornicdb.BackupableEngine", "nornicdb.RestorableEngine", "search.NodeIterator", "storage.MVCCMaintenanceEngine", "storage.NativeBackupStreamer", "storage.NodeIterator", "storage.StartupMaintenanceStateEngine", "storage.TemporalMaintenanceEngine", "storage.backupMomentStore"}},
@@ -540,7 +548,7 @@ var refused = map[string]map[string]refusal{
 	"storage.tracedStreamingEngine": {
 		nodeReads:     {"As TracedEngine.", nil},
 		versions:      {judgedAtWrite, nil},
-		indexReads:    {"As TracedEngine.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.LabelNodeIDLookupEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.ReadSnapshotter", "storage.StreamingEngine"}},
+		indexReads:    {"As TracedEngine.", []string{"storage.CountStoreReadEngine", "storage.EdgeTypeStreamer", "storage.LabelNodeIDLookupEngine", "storage.NamespaceEdgeTypeStatsProvider", "storage.ReadSnapshotter", "storage.StreamingEngine", "storage.IndexedNodeCountReader", "storage.IndexedNodeGroupCountReader", "storage.compositeOrderedPageOwner"}},
 		lifecycle:     {"As TracedEngine.", []string{"PauseLifecycleChecked", "ReadLifecycleStatus", "RegisterSnapshotReaderChecked", "ResumeLifecycleChecked", "TriggerPruneNow"}},
 		identity:      {"As TracedEngine.", []string{"storage.EngineUnwrapper"}},
 		beneath:       {"As TracedEngine.", []string{"storage.NamespaceGraphMutationVersionProvider", "storage.ScopedEdgeTypeStreamer", "storage.ScopedLabelNodeIDReader", "storage.ScopedLabelNodeReader"}},

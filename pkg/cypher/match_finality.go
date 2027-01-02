@@ -134,7 +134,6 @@ func (a readAccount) giveBack() {
 // own where its failure has to be told from the store's. TestWhoseFailureItIs lists
 // the callers and the separate failure of a condition on a start node alone.
 type askedCondition struct {
-	ctx     context.Context    // to ask with
 	outer   *expressionFailure // the slot of the read
 	own     *operandContext    // nil: the failure is not set apart
 	attempt *readAttemptContext
@@ -143,17 +142,17 @@ type askedCondition struct {
 // askCondition sets the failure of where apart within an attempt. A condition that reads the
 // store itself, a pattern or a subquery, is not set apart: nobody could say whose failure it
 // is. It is only asked of whole rows (singleFreeVariable), so it may end the statement.
-func askCondition(ctx context.Context, where string) askedCondition {
+func askCondition(ctx context.Context, where string) (context.Context, askedCondition) {
 	slot := expressionErrorSlot(ctx)
 	attempt, _ := ctx.Value(readAttemptKey{}).(*readAttemptContext)
 	if attempt == nil || slot != &attempt.failure {
-		return askedCondition{ctx: ctx, outer: slot}
+		return ctx, askedCondition{outer: slot}
 	}
 	if hasPatternOrSubquery(where) {
-		return askedCondition{ctx: ctx, outer: slot, attempt: attempt}
+		return ctx, askedCondition{outer: slot, attempt: attempt}
 	}
 	own := &operandContext{Context: ctx}
-	return askedCondition{ctx: own, outer: slot, own: own, attempt: attempt}
+	return own, askedCondition{outer: slot, own: own, attempt: attempt}
 }
 
 // answered hands a failure of the last question on as the condition's, and gives the answer.

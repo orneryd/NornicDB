@@ -231,8 +231,8 @@ func TestConditionFailsOnlyForARow(t *testing.T) {
 
 // failCondition is a condition that fails with err where an attempt asks it.
 func failCondition(ctx context.Context, err error) {
-	asked := askCondition(ctx, "n.q > 0")
-	recordExpressionFailure(asked.ctx, err)
+	conditionCtx, asked := askCondition(ctx, "n.q > 0")
+	recordExpressionFailure(conditionCtx, err)
 	asked.answered(false)
 }
 
@@ -280,9 +280,11 @@ func TestAttemptedReadKeepsOnlyTheConditionsFailure(t *testing.T) {
 	// Outside of an attempt, and for a condition that reads the store itself, nothing is set apart.
 	for _, where := range []string{"n.q > 0", "EXISTS { (n)-->() }", "(n)-->()", "COUNT { MATCH (n)-->() } > 0"} {
 		statement := withExpressionFailureSlot(t.Context())
-		require.Equal(t, statement, askCondition(statement, where).ctx, where)
+		conditionCtx, _ := askCondition(statement, where)
+		require.Equal(t, statement, conditionCtx, where)
 		_, _, err := attemptedRead(statement, func(ctx context.Context) (int, bool, error) {
-			require.Equal(t, where != "n.q > 0", askCondition(ctx, where).own == nil, where)
+			_, asked := askCondition(ctx, where)
+			require.Equal(t, where != "n.q > 0", asked.own == nil, where)
 			return 0, true, nil
 		})
 		require.NoError(t, err)

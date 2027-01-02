@@ -86,9 +86,10 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	// query does show would be the wrong ones.
 	hideSystemNodes := shouldHideSystemNodes(e.getStorage(ctx))
 	var filter func(*storage.Node) bool
-	asked, stopped := askCondition(ctx, where), false
+	conditionCtx, asked := askCondition(ctx, where)
+	stopped := false
 	if strings.TrimSpace(where) != "" {
-		holds := e.compileNodeWhereFilter(asked.ctx, pattern.variable, where)
+		holds := e.compileNodeWhereFilter(conditionCtx, pattern.variable, where)
 		filter = func(node *storage.Node) bool { return asked.answered(holds(node)) }
 	}
 	nodes := make([]*storage.Node, 0, util.LimitCap(limit))

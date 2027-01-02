@@ -888,6 +888,15 @@
       "schema.Encode": 1
     }
   },
+  "pkg/storage/index_source_stamp.go:nodeIndexSchemaSource": {
+    "read_domain": "schema",
+    "write_domain": "schema",
+    "contract": "Search source stamps decode the durable schema and encode its temporal and vector definitions through the versioned schema codec.",
+    "calls": {
+      "schema.Decode": 1,
+      "schema.Encode": 1
+    }
+  },
   "pkg/storage/snapshot_schema.go:restoreSnapshotSchema": {
     "read_domain": "schema",
     "contract": "Snapshot schema restoration validates the exact versioned definition through the schema codec.",
