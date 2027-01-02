@@ -4,7 +4,6 @@ import (
 	runtimeFixtureOwner "github.com/orneryd/nornicdb/internal/testfixture"
 
 	"context"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -23,17 +22,16 @@ type bridgeFirstReranker struct {
 func (bridgeFirstReranker) Name() string                       { return "bridge-first" }
 func (bridgeFirstReranker) Enabled() bool                      { return true }
 func (r bridgeFirstReranker) IsAvailable(context.Context) bool { return r.available }
-func (r bridgeFirstReranker) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r bridgeFirstReranker) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	*r.calls++
-	ranked := make([]search.RerankResult, 0, len(candidates))
+	ranked := make([]search.RerankAnswer, 0, len(candidates))
 	for index, candidate := range candidates {
 		score := 0.1
 		if strings.Contains(candidate.Content, "bridge") {
 			score = 0.9
 		}
-		ranked = append(ranked, search.RerankResult{ID: candidate.ID, Content: candidate.Content, OriginalRank: index + 1, FinalScore: score})
+		ranked = append(ranked, search.RerankAnswer{ID: candidate.ID, OriginalRank: index + 1, Verdict: search.RerankScored(score)})
 	}
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].FinalScore > ranked[j].FinalScore })
 	return ranked, nil
 }
 
@@ -113,8 +111,8 @@ func (e oneChunkMatchingEmbedder) Embed(_ context.Context, text string) ([]float
 func (e oneChunkMatchingEmbedder) ChunkText(string, int, int) ([]string, error) { return e.chunks, nil }
 
 // A query split into chunks of which only one matches: the chunks that match
-// nothing don't report rerank_no_candidates, and one reranked hit reports
-// rerank_scores_flat, as db.rretrieve does.
+// nothing don't report rerank_no_candidates, and the one reranked hit has the
+// reranker's score, as in db.rretrieve.
 func TestCallDbRRetrieveGraphReranksChunkedQueryHits(t *testing.T) {
 	ctx := context.Background()
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
@@ -130,10 +128,12 @@ func TestCallDbRRetrieveGraphReranksChunkedQueryHits(t *testing.T) {
 	svc.SetReranker(bridgeFirstReranker{calls: &calls, available: true})
 
 	for _, procedure := range []string{"db.rretrieveGraph", "db.rretrieve"} {
-		result, err := exec.Execute(ctx, "CALL "+procedure+"({query: 'bravo zzzz yyyy', limit: 5}) YIELD fallback_reason RETURN fallback_reason", nil)
+		result, err := exec.Execute(ctx, "CALL "+procedure+"({query: 'bravo zzzz yyyy', limit: 5}) YIELD fallback_reason, rerank_score, search_method RETURN fallback_reason, rerank_score, search_method", nil)
 		require.NoError(t, err, procedure)
 		require.Len(t, result.Rows, 1, procedure)
-		require.Equal(t, string(search.SearchFallbackRerankScoresFlat), result.Rows[0][0], procedure)
+		require.NotContains(t, result.Rows[0][0], "rerank", procedure)
+		require.IsType(t, 0.0, result.Rows[0][1], procedure)
+		require.Contains(t, result.Rows[0][2], "+rerank", procedure)
 	}
 	require.Greater(t, calls, 0)
 }

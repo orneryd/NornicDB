@@ -40,8 +40,9 @@ func hitCancellation(ctx context.Context, index int) error {
 	return ctx.Err()
 }
 
-// enrichResults converts RRF results to SearchResult with full node data.
-func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
+// enrichResults converts RRF results to SearchResult with full node data. scores, if given,
+// sets what a later stage says about the scores of the hit at index.
+func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery, scores func(index int, result *SearchResult)) ([]SearchResult, error) {
 	resultLimit := boundedResultLimit(len(rrfResults), opts.Limit)
 	if resultLimit == 0 {
 		return nil, nil
@@ -57,6 +58,9 @@ func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opt
 		result.RRFScore = rrf.RRFScore
 		result.VectorRank = rrf.VectorRank
 		result.BM25Rank = rrf.BM25Rank
+		if scores != nil {
+			scores(index, result)
+		}
 	})
 }
 

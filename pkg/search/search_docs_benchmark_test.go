@@ -336,7 +336,7 @@ func BenchmarkSearchProfile_RRFHybrid_DocsCorpus_ModeComparison(b *testing.B) {
 				if _, err := sequentialHybridReference(svc, query.text, queryVector, opts); err != nil {
 					b.Fatal(err)
 				}
-				if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts); err != nil {
+				if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts, nil); err != nil {
 					b.Fatal(err)
 				}
 
@@ -353,7 +353,7 @@ func BenchmarkSearchProfile_RRFHybrid_DocsCorpus_ModeComparison(b *testing.B) {
 					b.ReportAllocs()
 					b.ResetTimer()
 					for i := 0; i < b.N; i++ {
-						if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts); err != nil {
+						if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts, nil); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -415,7 +415,7 @@ func BenchmarkSearchProfile_RRFHybrid_DocsCorpus_Concurrency(b *testing.B) {
 			if _, err := sequentialHybridReference(svc, query.text, queryVector, opts); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts); err != nil {
+			if _, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts, nil); err != nil {
 				b.Fatal(err)
 			}
 
@@ -431,7 +431,7 @@ func BenchmarkSearchProfile_RRFHybrid_DocsCorpus_Concurrency(b *testing.B) {
 				b.Run(fmt.Sprintf("concurrency_%02d/parallel", concurrency), func(b *testing.B) {
 					b.ReportAllocs()
 					runDocsConcurrentBenchmark(b, concurrency, func() error {
-						_, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts)
+						_, err := svc.rrfHybridSearch(context.Background(), query.text, queryVector, opts, nil)
 						return err
 					})
 				})

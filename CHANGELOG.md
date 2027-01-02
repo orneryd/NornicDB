@@ -304,6 +304,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the stored node are now checked before each request to the provider.
 - A node whose embedding had failed was given up when its database with a store of its own
   was stopped before the next attempt. It is now embedded after the start.
+- **The reranker's scores are shown as it gave them, and `rerankMinScore` is compared with them
+  (N152-1441).** When the reranker scored its candidates less than 0.05 apart, or had only one,
+  `db.rerank` returned the scores it was given as `cross_score` and `final_score`, and
+  `rerankMinScore` let pass what the reranker had rejected. Searches showed no score of the
+  reranker in that case. When a language model answered with an order but no scores, made-up
+  scores (1, 0.5, …) were shown and compared with the minimum. In a continued search a hit that
+  the minimum had rejected could come back. All kinds of reranker now follow the same rules.
+  **To know when upgrading:**
+  - `cross_score` of `db.rerank` can be **null**: when no reranker is configured, for a candidate
+    that the reranker left out of its answer or that has no `content`, and when a language model
+    answers with an order but no scores. Until now the given score, or the made-up one, stood there.
+  - `db.rerank` has a further column at its end, `final_score_source`: `reranker`, `candidate`
+    (`final_score` is the score you gave), or `reranker_order` (the same, but the row's place is
+    the reranker's). Go by `new_rank` for the order: `final_score` needn't fall.
+  - Hits of `db.retrieve`, `db.rretrieve`, their graph forms and pages, `POST /nornicdb/search` and
+    gRPC have a new field `rerank_score`, or null. `rrf_score` is now always the score of the
+    fusion; until now it held the reranker's score after a rerank.
+  - A search or `db.rerank` with `rerankMinScore` can return fewer rows than before, or none. More
+    rows can come back, too: with negative scores of a reranker over HTTP, and from a reranker that
+    gave only an order, whose made-up scores the minimum no longer rejects. A
+    search with `rerankMinScore` above 0 whose reranker gave only an order returns its hits in that order, not
+    compared with the minimum, with the new `fallback_reason` `rerank_min_score_not_applied`,
+    unless another reason says more. `failClosed` doesn't cover the reranker.
+    Method and reason are those of the whole search. A `rerank_score` says that the reranker
+    scored the hit; null doesn't say whether the hit was compared with the minimum.
+  - **Hosted rerankers over HTTP, such as Cohere, now rerank searches.** They are first asked at
+    their health address (`/health` in place of `/rerank`; Voyage is not asked). That request carried no key and
+    had to answer 200, so with a server that wants its key everywhere, or has no such address,
+    `db.rerank` worked but searches could stay without a rerank, without any reason. Now the key is
+    sent, and any answer below 500, after redirects, counts: with such a server the order, the scores and the
+    number of hits of your searches can change, and searches make paid calls: none for a kept
+    answer, several for a long question or for deeper pages.
+  - **A reranker that can't be reached is reported.** With no connection, no answer in five seconds
+    or a 5xx at that address the search is still answered without comparing its hits with the
+    minimum, but now gives `rerank_failed`, unless a failed embedding or search says more, and no
+    cache keeps it. Of a continued search that concerns the pages that were reranked during the
+    outage, while the reason stays for the later ones, too. Until now there was no reason. The reranker
+    is asked only when a rerank is about to be made: once for a search, for a long question once for
+    each query chunk until one can't reach it, and by a cursor again for each page that needs one. A
+    first page that the start of the cursor doesn't fill can ask twice. A reranked answer that a cache
+    has kept is given during the outage, too.
+  - In a continued search with a reranker the first step that finds a hit decides about it, for good: its order,
+    its scores, and whether the minimum rejects it. In the mode `ranked_then_id` with a reranker a
+    hit stays in the ranked part with its score also when a deeper step doesn't find it again;
+    until now it moved to the catalogue without one.
+  - Equal scores keep the given order with every reranker. Scores exactly 0.05 apart, such as 0.55
+    and 0.60, are no longer taken for close ones. A reranker over HTTP no longer loses its
+    candidates with negative scores when no minimum is configured. A configured `MinScore` below 0
+    now applies to the local, language model and Voyage rerankers, too; they ignored it.
+  - `fallback_reason` names the reason that says most, in every kind of search: a failed embedding
+    or search, a failed rerank, a missing embedding, a minimum that wasn't applied, and then the
+    others. So a graph search without an embedder says `no_embedder`, no longer
+    `rerank_scores_flat`.
+  - `POST /nornicdb/search` gives the search method in the header `X-NornicDB-Search-Method`.
+  - **An answer from an outage is no longer kept (N152-1515).** `db.rretrieve` and
+    `db.rretrieveGraph` when the call of the reranker failed answered without the minimum, with `rerank_failed`. The
+    Cypher result cache repeated that for five minutes to the same statement, also after the
+    reranker was back. Now no cache keeps an answer that rests on a failed rerank, a failed hybrid
+    search or a failed embedding of the question.
+  - The columns and fields are new: a client that reads `CALL` or `YIELD *` rows by a fixed width,
+    refuses unknown JSON fields, or knows only the earlier reasons has to be adapted.
+  - gRPC asks for each request whether the database has a reranker. It asked once, when the server
+    started, for the default database: a server started while the reranker was down never used it.
+  - **Go only: a reranker of your own doesn't compile until it is adapted.** `Reranker.Rerank`
+    returns `[]search.RerankAnswer`, what was said about each candidate, instead of
+    `[]search.RerankResult`:
+
+    ```go
+    // before
+    search.RerankResult{ID: c.ID, OriginalRank: i + 1, CrossScore: score, FinalScore: score}
+    // after
+    search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankScored(score)}
+    // after, for a reranker that gives an order and no scores; place starts at 1
+    search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankPlaced(place)}
+    ```
+
+    It needn't sort or filter any more: instead of marking candidates `Filtered`, give it a method
+    `MinimumScore() float64`. Code that calls `Rerank` of a built-in reranker itself gets the same
+    new answers, unsorted and unfiltered. The type `voyage.RankedCandidate` is gone, and
+    `voyage.PassThrough` returns no scores any more: read them from your candidates.
+    What `Service.RerankCandidates` returns keeps its fields, with two new ones at the end, so
+    literals have to name their fields: `Scored` says whether `CrossScore` is a score of the
+    reranker (it is 0 otherwise, until now the given or a made-up one), `Placed` whether it gave
+    the place. `nornicdb.SearchResult` has the new field `RerankScore` before `Relationship`; a
+    literal of it has to name its fields, too.
+    With `RerankEnabled` a search now asks your reranker's `IsAvailable` before its first rerank, as
+    often as said above. If it says no, the reranker isn't called, and the reason is `rerank_failed`,
+    unless another reason says more. `Enabled` can be asked for a search that then reranks nothing, too.
+    Without a reranker `RerankEnabled` changes nothing; a node search was cut to `RerankTopK` hits.
+    So a search function of your own that you give to `SearchTextContinuation` has to keep to its
+    `Limit` then, too, as it always had to without `RerankEnabled`.
 - **A search hit is read without its stored vectors on a server, too (N152-1418).** The layer
   that a server puts around every database did not pass on that the store can read a node
   without its vectors. So `db.retrieve`, `db.rretrieve`, their pages, POST /nornicdb/search,

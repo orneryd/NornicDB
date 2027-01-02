@@ -33,9 +33,10 @@ func TestCrossEncoderDisabled(t *testing.T) {
 	assert.Equal(t, "2", results[1].ID)
 	assert.Equal(t, "3", results[2].ID)
 
-	// Scores should be preserved
-	assert.Equal(t, 0.9, results[0].BiScore)
-	assert.Equal(t, 0.9, results[0].FinalScore)
+	// Nothing was judged.
+	for _, result := range results {
+		assert.Equal(t, RerankVerdict{}, result.Verdict)
+	}
 }
 
 func TestCrossEncoderRerank(t *testing.T) {
@@ -77,13 +78,12 @@ func TestCrossEncoderRerank(t *testing.T) {
 	assert.Equal(t, "2", results[2].ID, "Second doc should be third after rerank")
 
 	// Check scores
-	assert.Equal(t, 0.95, results[0].CrossScore)
-	assert.Equal(t, 0.80, results[1].CrossScore)
-	assert.Equal(t, 0.60, results[2].CrossScore)
+	assert.Equal(t, 0.95, results[0].Verdict.Score.Value)
+	assert.Equal(t, 0.80, results[1].Verdict.Score.Value)
+	assert.Equal(t, 0.60, results[2].Verdict.Score.Value)
 
 	// Check rank tracking
 	assert.Equal(t, 3, results[0].OriginalRank, "Third doc was originally rank 3")
-	assert.Equal(t, 1, results[0].NewRank, "Third doc is now rank 1")
 }
 
 func TestCrossEncoderMinScore(t *testing.T) {
@@ -119,8 +119,8 @@ func TestCrossEncoderMinScore(t *testing.T) {
 	assert.Len(t, results, 3)
 	assert.Equal(t, "1", results[0].ID)
 	assert.Equal(t, "2", results[1].ID)
-	assert.False(t, results[0].Filtered)
-	assert.True(t, results[2].Filtered)
+	assert.Equal(t, "3", results[2].ID, "the adapter leaves nothing out")
+	assert.Equal(t, 0.3, ce.MinimumScore())
 }
 
 func TestCrossEncoderHuggingFaceFormat(t *testing.T) {
@@ -148,10 +148,14 @@ func TestCrossEncoderHuggingFaceFormat(t *testing.T) {
 	results, err := ce.Rerank(context.Background(), "query", candidates)
 	require.NoError(t, err)
 
-	// Should rerank based on HF scores: 2 (0.9) > 3 (0.6) > 1 (0.3)
-	assert.Equal(t, "2", results[0].ID)
-	assert.Equal(t, "3", results[1].ID)
-	assert.Equal(t, "1", results[2].ID)
+	// The scores are those of the documents in their order; runRerank ranks 2 (0.9) > 3 (0.6) > 1 (0.3).
+	assert.Equal(t, []RerankAnswer{
+		{ID: "1", OriginalRank: 1, Verdict: RerankScored(0.3)},
+		{ID: "2", OriginalRank: 2, Verdict: RerankScored(0.9)},
+		{ID: "3", OriginalRank: 3, Verdict: RerankScored(0.6)},
+	}, results)
+	outcome := NewService(nil, DefaultVectorDimensions, nil).rerankWith(t.Context(), ce, "query", candidates, rerankRunOptions{})
+	assert.Equal(t, []string{"2", "3", "1"}, rerankResultIDs(outcome.results(candidates)))
 }
 
 func TestCrossEncoderTopK(t *testing.T) {
@@ -295,7 +299,7 @@ func TestCrossEncoderAdditionalAPIResponseBranches(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, out, 2)
 		assert.Equal(t, "b", out[0].ID)
-		assert.Equal(t, 0.95, out[0].CrossScore)
+		assert.Equal(t, 0.95, out[0].Verdict.Score.Value)
 	})
 
 	t.Run("malformed response is an error", func(t *testing.T) {
@@ -326,9 +330,9 @@ func TestCrossEncoderAdditionalAPIResponseBranches(t *testing.T) {
 		assert.Nil(t, out)
 		svc := NewService(nil, DefaultVectorDimensions, nil)
 		svc.SetReranker(ce)
-		out, err = svc.RerankCandidates(context.Background(), "query", candidates, nil)
+		rows, err := svc.RerankCandidates(context.Background(), "query", candidates, nil)
 		require.ErrorContains(t, err, "rerank failed")
-		require.Nil(t, out)
+		require.Nil(t, rows)
 
 		badURL := NewCrossEncoder(&CrossEncoderConfig{Enabled: true, APIURL: "://bad-url", Timeout: time.Second})
 		out, err = badURL.Rerank(context.Background(), "query", candidates)
@@ -368,10 +372,7 @@ func TestRerankCandidatesCompletesValidPartialProviderOrder(t *testing.T) {
 	svc := NewService(nil, DefaultVectorDimensions, nil)
 	svc.SetReranker(&testReranker{
 		enabled: true,
-		results: []RerankResult{{
-			ID: "c", Content: "gamma", OriginalRank: 3, NewRank: 1,
-			BiScore: 0.7, CrossScore: 0.9, FinalScore: 0.9,
-		}},
+		results: []RerankAnswer{{ID: "c", OriginalRank: 3, Verdict: RerankScored(0.9)}},
 	})
 	candidates := []RerankCandidate{
 		{ID: "a", Content: "alpha", Score: 0.9},
@@ -471,8 +472,7 @@ func TestLLMReranker_AllBelowMinScoreStaysVisibleForValidation(t *testing.T) {
 	out, err := r.Rerank(context.Background(), "q", []RerankCandidate{{ID: "a", Content: "alpha", Score: 0.8}, {ID: "b", Content: "beta", Score: 0.6}})
 	require.NoError(t, err)
 	require.Equal(t, []string{"b", "a"}, []string{out[0].ID, out[1].ID})
-	assert.True(t, out[0].Filtered)
-	assert.True(t, out[1].Filtered)
+	assert.Equal(t, 0.5, r.MinimumScore())
 }
 
 func TestLLMReranker_RerankScoredFilteredAndFallbacks(t *testing.T) {
@@ -500,9 +500,7 @@ func TestLLMReranker_RerankScoredFilteredAndFallbacks(t *testing.T) {
 	require.NotEmpty(t, gotPrompt)
 	require.Len(t, out, 2)
 	assert.Equal(t, "b", out[0].ID)
-	assert.Equal(t, 1, out[0].NewRank)
-	assert.False(t, out[0].Filtered)
-	assert.True(t, out[1].Filtered)
+	assert.Equal(t, "a", out[1].ID, "the adapter leaves nothing out")
 
 	// The explicit rerank API has an error channel, so malformed provider
 	// output returns the canonical owner failure instead of fallback rows.
@@ -514,9 +512,9 @@ func TestLLMReranker_RerankScoredFilteredAndFallbacks(t *testing.T) {
 	require.Nil(t, out)
 	svc := NewService(nil, DefaultVectorDimensions, nil)
 	svc.SetReranker(rBad)
-	out, err = svc.RerankCandidates(context.Background(), "q", cands[:2], nil)
+	rows, err := svc.RerankCandidates(context.Background(), "q", cands[:2], nil)
 	require.ErrorContains(t, err, "rerank failed")
-	require.Nil(t, out)
+	require.Nil(t, rows)
 
 	// So does an order that names no candidate.
 	rOutOfRange := NewLLMReranker(cfg, func(ctx context.Context, prompt string) (string, error) {
@@ -526,9 +524,9 @@ func TestLLMReranker_RerankScoredFilteredAndFallbacks(t *testing.T) {
 	require.ErrorContains(t, err, "rerank response contains invalid results")
 	require.Nil(t, out)
 	svc.SetReranker(rOutOfRange)
-	out, err = svc.RerankCandidates(context.Background(), "q", cands[:2], nil)
+	rows, err = svc.RerankCandidates(context.Background(), "q", cands[:2], nil)
 	require.ErrorContains(t, err, "rerank failed")
-	require.Nil(t, out)
+	require.Nil(t, rows)
 }
 
 func TestLLMReranker_RerankOrderPreservesRawSubsetAndErrorFallback(t *testing.T) {
@@ -552,7 +550,7 @@ func TestLLMReranker_RerankOrderPreservesRawSubsetAndErrorFallback(t *testing.T)
 	require.Len(t, out, 2)
 	assert.Equal(t, "c", out[0].ID)
 	assert.Equal(t, "a", out[1].ID)
-	assert.Greater(t, out[0].FinalScore, out[1].FinalScore)
+	assert.Equal(t, []RerankVerdict{RerankPlaced(1), RerankPlaced(2)}, []RerankVerdict{out[0].Verdict, out[1].Verdict})
 
 	out, err = r.Rerank(context.Background(), "query", nil)
 	require.NoError(t, err)

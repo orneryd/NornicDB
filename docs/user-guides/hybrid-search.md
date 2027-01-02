@@ -138,24 +138,32 @@ curl -X POST http://localhost:7474/nornicdb/search \
 Results include RRF metadata so you can see how each ranking strategy contributed:
 
 ```json
-{
-  "results": [
-    {
+[
+  {
+    "node": {
       "id": "node-42",
-      "score": 0.0312,
-      "rrf_score": 0.0312,
-      "vector_rank": 2,
-      "bm25_rank": 1,
       "labels": ["Document"],
-      "properties": { "title": "Introduction to ML Algorithms", "...": "..." },
-      "matches": [
-        { "kind": "chunk", "chunk": 0, "score": 0.83, "property": "title", "start": 0, "end": 29 },
-        { "kind": "term", "term": "algorithms", "property": "title", "start": 19, "end": 29 }
-      ]
-    }
-  ]
-}
+      "properties": { "title": "Introduction to ML Algorithms", "...": "..." }
+    },
+    "matches": [
+      { "kind": "chunk", "chunk": 0, "score": 0.83, "property": "title", "start": 0, "end": 29 },
+      { "kind": "term", "term": "algorithms", "property": "title", "start": 19, "end": 29 }
+    ],
+    "score": 0.0312,
+    "rrf_score": 0.0312,
+    "vector_rank": 2,
+    "bm25_rank": 1,
+    "rerank_score": null
+  }
+]
 ```
+
+`rerank_score` is the reranker's score, or null when no reranker scored the hit.
+`score` is `rerank_score` where the reranker's scores ordered the results: then the search
+method in the `X-NornicDB-Search-Method` header ends in `+rerank`. Else it is `rrf_score`, or
+the index's own score in a search that wasn't fused, which has no `rrf_score`. A query so long
+that it is searched in chunks is fused after the reranker, so without paging its `score` is
+always `rrf_score`; a continued search is fused before it. The hits are in their order already.
 
 ### HTTP Search Request Fields
 

@@ -78,7 +78,7 @@ func graphCursorScopedReader(t *testing.T, ctx context.Context) context.Context 
 func (*graphCursorWindowReranker) Name() string                     { return "graph-cursor-window" }
 func (*graphCursorWindowReranker) Enabled() bool                    { return true }
 func (*graphCursorWindowReranker) IsAvailable(context.Context) bool { return true }
-func (r *graphCursorWindowReranker) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *graphCursorWindowReranker) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	ids := make([]string, len(candidates))
 	texts := make([]string, len(candidates))
 	for i, candidate := range candidates {
@@ -93,12 +93,9 @@ func (r *graphCursorWindowReranker) Rerank(_ context.Context, _ string, candidat
 	if call == r.failAt {
 		return nil, errors.New("injected graph reranker failure")
 	}
-	results := make([]search.RerankResult, len(candidates))
+	results := make([]search.RerankAnswer, len(candidates))
 	for i, candidate := range candidates {
-		results[i] = search.RerankResult{
-			ID: candidate.ID, OriginalRank: i + 1, NewRank: i + 1,
-			FinalScore: 1 - float64(i)/float64(len(candidates)+1),
-		}
+		results[i] = search.RerankAnswer{ID: candidate.ID, OriginalRank: i + 1, Verdict: search.RerankScored(1 - float64(i)/float64(len(candidates)+1))}
 	}
 	return results, nil
 }

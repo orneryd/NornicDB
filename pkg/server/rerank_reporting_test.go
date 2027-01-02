@@ -17,7 +17,7 @@ import (
 )
 
 type malformedSearchReranker struct {
-	results []search.RerankResult
+	results []search.RerankAnswer
 	err     error
 }
 
@@ -36,8 +36,8 @@ func (fixedSearchEmbedder) Backend() string { return "cpu" }
 func (r malformedSearchReranker) Name() string                     { return "malformed" }
 func (r malformedSearchReranker) Enabled() bool                    { return true }
 func (r malformedSearchReranker) IsAvailable(context.Context) bool { return true }
-func (r malformedSearchReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankResult, error) {
-	return append([]search.RerankResult(nil), r.results...), r.err
+func (r malformedSearchReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankAnswer, error) {
+	return append([]search.RerankAnswer(nil), r.results...), r.err
 }
 
 func TestHTTPSearchMalformedRerankFallsBackTruthfully(t *testing.T) {
@@ -70,10 +70,10 @@ func TestHTTPSearchMalformedRerankFallsBackTruthfully(t *testing.T) {
 		wantIDs[index] = baseline.Results[index].ID
 	}
 	token := getAuthToken(t, authenticator, "admin")
-	for name, results := range map[string][]search.RerankResult{
-		"duplicate": {{ID: wantIDs[0], OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: wantIDs[0], OriginalRank: 1, CrossScore: 0.1, FinalScore: 0.1}},
-		"negative":  {{OriginalRank: -1, CrossScore: 0.9, FinalScore: 0.9}},
-		"nan":       {{ID: wantIDs[0], OriginalRank: 1, CrossScore: math.NaN(), FinalScore: math.NaN()}},
+	for name, results := range map[string][]search.RerankAnswer{
+		"duplicate": {{ID: wantIDs[0], OriginalRank: 1, Verdict: search.RerankScored(0.9)}, {ID: wantIDs[0], OriginalRank: 1, Verdict: search.RerankScored(0.1)}},
+		"negative":  {{OriginalRank: -1, Verdict: search.RerankScored(0.9)}},
+		"nan":       {{ID: wantIDs[0], OriginalRank: 1, Verdict: search.RerankScored(math.NaN())}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := &malformedSearchReranker{results: results}
@@ -109,8 +109,8 @@ func TestHTTPCypherDbRerankProviderFailuresReturnErrors(t *testing.T) {
 
 	for name, provider := range map[string]*malformedSearchReranker{
 		"timeout":   {err: context.DeadlineExceeded},
-		"duplicate": {results: []search.RerankResult{{ID: "a", OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: "a", OriginalRank: 1, CrossScore: 0.8, FinalScore: 0.8}}},
-		"nan":       {results: []search.RerankResult{{ID: "a", OriginalRank: 1, CrossScore: math.NaN(), FinalScore: math.NaN()}}},
+		"duplicate": {results: []search.RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.9)}, {ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.8)}}},
+		"nan":       {results: []search.RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(math.NaN())}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server.db.SetRerankerResolver(func(string) search.Reranker { return provider })

@@ -30,7 +30,7 @@ import (
 
 type testReranker struct {
 	enabled bool
-	results []RerankResult
+	results []RerankAnswer
 	err     error
 }
 
@@ -88,7 +88,7 @@ func (e *lastWriteEngine) LastWriteTime() time.Time {
 func (r *testReranker) Name() string                         { return "test_reranker" }
 func (r *testReranker) Enabled() bool                        { return r.enabled }
 func (r *testReranker) IsAvailable(ctx context.Context) bool { return r.enabled }
-func (r *testReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *testReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -96,18 +96,10 @@ func (r *testReranker) Rerank(ctx context.Context, query string, candidates []Re
 		return r.results, nil
 	}
 	// Keep the order, with scores spread enough to count as a rerank.
-	out := make([]RerankResult, len(candidates))
+	out := make([]RerankAnswer, len(candidates))
 	for i, c := range candidates {
 		score := 1 - 0.1*float64(i)
-		out[i] = RerankResult{
-			ID:           c.ID,
-			Content:      c.Content,
-			OriginalRank: i + 1,
-			NewRank:      i + 1,
-			BiScore:      c.Score,
-			CrossScore:   score,
-			FinalScore:   score,
-		}
+		out[i] = RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: RerankScored(score)}
 	}
 	return out, nil
 }
@@ -1187,7 +1179,7 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 		}
 
 		seenOrphans := map[string]bool{}
-		out, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 3}, seenOrphans, hitMatchQuery{})
+		out, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 3}, seenOrphans, hitMatchQuery{}, nil)
 		require.NoError(t, err)
 		require.Len(t, out, 2)
 
@@ -1203,7 +1195,7 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 		require.True(t, seenOrphans["missing"])
 
 		// limit branch: only the first input item should be considered.
-		limited, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 1}, map[string]bool{}, hitMatchQuery{})
+		limited, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 1}, map[string]bool{}, hitMatchQuery{}, nil)
 		require.NoError(t, err)
 		require.Len(t, limited, 1)
 		require.Equal(t, "e1", limited[0].ID)
@@ -2680,7 +2672,7 @@ func TestRRFHybridSearch_ClusteredMethodBranch(t *testing.T) {
 
 	opts := DefaultSearchOptions()
 	opts.Limit = 5
-	resp, err := svc.rrfHybridSearch(context.Background(), "graph", []float32{1, 0}, opts)
+	resp, err := svc.rrfHybridSearch(context.Background(), "graph", []float32{1, 0}, opts, nil)
 	require.NoError(t, err)
 	require.Equal(t, "rrf_hybrid_clustered", resp.SearchMethod)
 }
@@ -3605,30 +3597,30 @@ func TestService_RerankerPlumbingAndStage2(t *testing.T) {
 		{ID: "a", RRFScore: 0.9, VectorRank: 1, BM25Rank: 2, OriginalScore: 0.95},
 		{ID: "b", RRFScore: 0.8, VectorRank: 2, BM25Rank: 1, OriginalScore: 0.70},
 	}
-	out, outcome := mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, nil))
+	out, outcome := mustRank(svc.stage2With(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, nil))
 	require.Equal(t, base, out)
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.False(t, outcome.FallbackTriggered)
-	require.Len(t, outcome.Results, len(base), "unavailable provider must use the complete owner outcome")
+	require.Len(t, outcome.rows, len(base), "unavailable provider must use the complete owner outcome")
 
 	// applyStage2Rerank: disabled reranker -> pass through.
-	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: false}))
+	out, outcome = mustRank(svc.stage2With(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: false}))
 	require.Len(t, out, 2)
 	assert.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	assert.Equal(t, base[0].ID, out[0].ID)
 
 	// applyStage2Rerank: reranker error -> pass through.
-	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: true, err: fmt.Errorf("boom")}))
+	out, outcome = mustRank(svc.stage2With(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: true, err: fmt.Errorf("boom")}))
 	require.Len(t, out, 2)
 	assert.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
 	assert.Equal(t, base[0].ID, out[0].ID)
 
 	// applyStage2Rerank: near-identical scores -> keep original order.
-	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{
+	out, outcome = mustRank(svc.stage2With(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{
 		enabled: true,
-		results: []RerankResult{
-			{ID: "b", FinalScore: 0.51, BiScore: 0.2},
-			{ID: "a", FinalScore: 0.50, BiScore: 0.3},
+		results: []RerankAnswer{
+			{ID: "b", Verdict: RerankScored(0.51)},
+			{ID: "a", Verdict: RerankScored(0.50)},
 		},
 	}))
 	require.Len(t, out, 2)
@@ -3638,11 +3630,11 @@ func TestService_RerankerPlumbingAndStage2(t *testing.T) {
 	// applyStage2Rerank: reranked with score spread and min-score filter.
 	opts := DefaultSearchOptions()
 	opts.RerankMinScore = 0.6
-	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, opts, map[string]bool{}, &testReranker{
+	out, outcome = mustRank(svc.stage2With(ctx, "q", base, opts, map[string]bool{}, &testReranker{
 		enabled: true,
-		results: []RerankResult{
-			{ID: "b", FinalScore: 0.9, BiScore: 0.4},
-			{ID: "a", FinalScore: 0.55, BiScore: 0.3},
+		results: []RerankAnswer{
+			{ID: "b", Verdict: RerankScored(0.9)},
+			{ID: "a", Verdict: RerankScored(0.55)},
 		},
 	}))
 	require.Len(t, out, 1)
@@ -3694,7 +3686,7 @@ type countingReranker struct {
 	calls int
 }
 
-func (r *countingReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *countingReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	r.calls++
 	return r.testReranker.Rerank(ctx, query, candidates)
 }
@@ -3728,17 +3720,19 @@ func TestService_HybridSearchReportsRerankFallback(t *testing.T) {
 		require.Equal(t, "rrf_hybrid", response.SearchMethod)
 		require.True(t, response.FallbackTriggered)
 		require.Equal(t, SearchFallbackRerankFailed, response.FallbackReason)
-		require.Equal(t, map[string]string{"X-NornicDB-Search-Fallback-Reason": "rerank_failed"}, response.ResponseHeaders())
+		require.Equal(t, map[string]string{"X-NornicDB-Search-Method": "rrf_hybrid", "X-NornicDB-Search-Fallback-Reason": "rerank_failed"}, response.ResponseHeaders())
 		require.Equal(t, attempt, failing.calls, "a failed rerank isn't served from the cache")
 	}
 
-	flat := &countingReranker{testReranker: testReranker{enabled: true, results: []RerankResult{{ID: "b", FinalScore: 0.51}, {ID: "a", FinalScore: 0.5}}}}
+	flat := &countingReranker{testReranker: testReranker{enabled: true, results: []RerankAnswer{{ID: "b", Verdict: RerankScored(0.51)}, {ID: "a", Verdict: RerankScored(0.5)}}}}
 	svc.SetReranker(flat)
 	response, err := svc.Search(ctx, "library transcript", []float32{0.9, 0.1}, opts)
 	require.NoError(t, err)
 	require.Equal(t, "rrf_hybrid", response.SearchMethod)
 	require.Equal(t, SearchFallbackRerankScoresFlat, response.FallbackReason)
 	require.Equal(t, "a", string(response.Results[0].NodeID), "the fused order stands")
+	require.Equal(t, 0.5, response.Results[0].RerankScore.Value)
+	require.Equal(t, response.Results[0].RRFScore, response.Results[0].Score)
 
 	svc.SetReranker(&testReranker{enabled: true})
 	response, err = svc.Search(ctx, "library transcript", []float32{0.7, 0.3}, opts)
@@ -3814,8 +3808,8 @@ func TestService_RerankCandidatesBranches(t *testing.T) {
 	// to it. Candidates outside that existing public output cap never return.
 	svc.SetReranker(&testReranker{
 		enabled: true,
-		results: []RerankResult{
-			{ID: "b", OriginalRank: 2, CrossScore: 0.95, FinalScore: 0.95},
+		results: []RerankAnswer{
+			{ID: "b", OriginalRank: 2, Verdict: RerankScored(0.95)},
 		},
 	})
 	opts := DefaultSearchOptions()
@@ -3827,9 +3821,9 @@ func TestService_RerankCandidatesBranches(t *testing.T) {
 	// Enabled reranker with topK and min-score filtering.
 	svc.SetReranker(&testReranker{
 		enabled: true,
-		results: []RerankResult{
-			{ID: "b", FinalScore: 0.95},
-			{ID: "a", FinalScore: 0.40},
+		results: []RerankAnswer{
+			{ID: "b", Verdict: RerankScored(0.95)},
+			{ID: "a", Verdict: RerankScored(0.40)},
 		},
 	})
 	opts.RerankMinScore = 0.5
@@ -3847,8 +3841,8 @@ func TestService_RerankCandidatesBranches(t *testing.T) {
 
 	for name, provider := range map[string]*testReranker{
 		"timeout":   {enabled: true, err: context.DeadlineExceeded},
-		"duplicate": {enabled: true, results: []RerankResult{{ID: "a", OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: "a", OriginalRank: 1, CrossScore: 0.8, FinalScore: 0.8}}},
-		"nan":       {enabled: true, results: []RerankResult{{ID: "a", OriginalRank: 1, CrossScore: math.NaN(), FinalScore: math.NaN()}}},
+		"duplicate": {enabled: true, results: []RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: RerankScored(0.9)}, {ID: "a", OriginalRank: 1, Verdict: RerankScored(0.8)}}},
+		"nan":       {enabled: true, results: []RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: RerankScored(math.NaN())}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc.SetReranker(provider)
@@ -3975,7 +3969,7 @@ func TestHybridSearch_DoesNotHoldServiceLockWhileWaitingForPipeline(t *testing.T
 
 	searchDone := make(chan error, 1)
 	go func() {
-		_, err := svc.rrfHybridSearch(context.Background(), "query", embedding, opts)
+		_, err := svc.rrfHybridSearch(context.Background(), "query", embedding, opts, nil)
 		searchDone <- err
 	}()
 
@@ -4307,7 +4301,7 @@ func TestSearchDirectModes(t *testing.T) {
 			var err error
 			if tc.hybrid {
 				opts.RRFK, opts.VectorWeight, opts.BM25Weight = 60, 0.6, 0.4
-				response, err = service.rrfHybridSearch(context.Background(), "machine learning", queryEmb, opts)
+				response, err = service.rrfHybridSearch(context.Background(), "machine learning", queryEmb, opts, nil)
 			} else {
 				response, err = service.Search(context.Background(), "machine learning", queryEmb, opts)
 			}

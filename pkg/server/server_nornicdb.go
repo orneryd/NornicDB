@@ -829,7 +829,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Lazy-warm: synchronously trigger and wait for the build BEFORE any
 	// handler-side decisions that depend on search state (EmbeddingCount,
-	// RerankerAvailable, ChunkQueryForDB, etc). Without this, a lazy DB's
+	// ChunkQueryForDB, etc). Without this, a lazy DB's
 	// first request would observe EmbeddingCount=0, skip query embedding,
 	// and return BM25-only results — even though vector search is enabled
 	// and embeddings exist. EnsureWarm is a fast no-op for already-warm
@@ -904,7 +904,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	opts.IncludeProperties = append([]string(nil), req.IncludeProperties...)
 	opts.ExcludeProperties = append([]string(nil), req.ExcludeProperties...)
-	opts.RerankEnabled = searchSvc.RerankerAvailable(ctx)
+	opts.RerankEnabled = true // if the database has a reranker
 	opts.Relationships = req.Relationships
 
 	var embedQuery search.EmbedQueryFunc
@@ -1027,7 +1027,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := nornicdb.MapSearchResponse(searchResponse)
-	setSearchFallbackReasonHeader(w, searchResponse.FallbackReason)
+	setSearchHeaders(w, searchResponse)
 	if searchDiagEnabled {
 		s.logEvent(ctx, slog.LevelInfo, localization.ServerSearchTimingEvent(localization.ServerSearchTimingFields{
 			Status:        "ok",
@@ -1083,12 +1083,7 @@ func (s *Server) writeSearchContinuationError(w http.ResponseWriter, _ *http.Req
 
 func (s *Server) writeSearchContinuationPage(w http.ResponseWriter, r *http.Request, owner, database string, page *search.SearchContinuationPage) {
 	response := page.SearchResponse()
-	setSearchFallbackReasonHeader(w, page.FallbackReason)
-	if provider, ok := any(response).(interface{ ResponseHeaders() map[string]string }); ok {
-		for key, value := range provider.ResponseHeaders() {
-			w.Header().Set(key, value)
-		}
-	}
+	setSearchHeaders(w, response)
 	body := map[string]any{
 		"results":               nornicdb.MapSearchResponse(page.SearchResponse()),
 		"qid":                   page.QID,
@@ -1137,9 +1132,11 @@ func addQueryChunkCounts(body map[string]any, searched, total int) {
 	}
 }
 
-func setSearchFallbackReasonHeader(w http.ResponseWriter, reason search.SearchFallbackReason) {
-	if reason != search.SearchFallbackNone {
-		w.Header().Set("X-NornicDB-Search-Fallback-Reason", string(reason))
+// setSearchHeaders tells how a search was answered. The body of one without pages is the
+// plain list of its hits, which has no place for it.
+func setSearchHeaders(w http.ResponseWriter, response *search.SearchResponse) {
+	for key, value := range response.ResponseHeaders() {
+		w.Header().Set(key, value)
 	}
 }
 

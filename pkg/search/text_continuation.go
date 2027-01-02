@@ -103,17 +103,6 @@ type cachedEmbedding struct {
 	err    error
 }
 
-type searchContinuationState struct {
-	response          *SearchResponse
-	mu                sync.RWMutex
-	results           []SearchResult
-	seen              map[string]struct{}
-	searchMethod      string
-	fallbackTriggered bool
-	fallbackReason    SearchFallbackReason
-	execution         *continuationExecution
-}
-
 // SearchTextContinuation starts or resumes a progressively deepened canonical
 // text search. Chunking and embedding execute only while starting the stream.
 func (s *Service) SearchTextContinuation(
@@ -254,10 +243,12 @@ func (s *Service) startTextContinuation(
 	execution := newContinuationExecution(ownedOptions, request)
 	preparation := &cachedTextPreparation{embeds: make(map[string]cachedEmbedding)}
 	cachedChunks, cachedEmbeds := preparation.chunker(chunkQuery), preparation.embedder(embedQuery)
-	rerankMemo := newRerankMemo()
+	found := &searchDecisions{execution: execution}
+	reranker := s.bindReranker(ownedOptions.RerankEnabled)
+	latest := request.Mode == SearchContinuationRankedThenID && reranker == nil
 	// Every initial or expanded search reports its actual issued depth to the
 	// same owner. Public adapters only start/pull this service-owned stream.
-	searchStep := func(stepCtx context.Context, requested int) (*SearchResponse, continuationStep, error) {
+	searchStep := func(stepCtx context.Context, requested int, bound *rerankBinding) error {
 		// Graph depth covers both populations. A node-only ceiling can
 		// truncate a large set of edges between a handful of nodes.
 		population := func() (population int) {
@@ -276,61 +267,48 @@ func (s *Service) startTextContinuation(
 		}
 		step, err := execution.issue(stepCtx, requested, population())
 		if err != nil {
-			return nil, continuationStep{}, err
+			return err
 		}
 		stepOptions := cloneContinuationSearchOptions(&ownedOptions)
 		stepOptions.Limit = step.depth
-		// A graph cursor reranks the admitted fused rows in stable windows.
-		// Its retrieval step must keep the whole candidate window, including
-		// rows beyond RerankTopK, for the continuation to admit later pages.
+		// The cursor reranks what it admits of the fused rows, in stable windows: retrieval
+		// keeps the whole candidate window, also beyond RerankTopK, and reranks nothing.
 		retrievalOptions := stepOptions
-		if stepOptions.Graph {
-			retrievalOptions.RerankEnabled = false
-		}
+		retrievalOptions.RerankEnabled = false
 		if errorPolicy.Logger == nil {
 			errorPolicy.Logger = s.loggerOrDefault()
 		}
-		response, admitted, err := searchTextChunks(withRerankMemo(stepCtx, rerankMemo), query, &retrievalOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
+		response, admitted, err := searchTextChunks(stepCtx, query, &retrievalOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
 		if err != nil {
-			err = execution.observe(stepCtx, step, nil, 0, err)
-			return response, step, err
+			return err
 		}
 		// The search may have waited until its index was filled: whether there is more is
 		// decided by the index that has answered.
 		step.population = max(step.population, population())
-		// This producer owns Stage-2 reranking after the step's chunk fusion:
-		// the fused order is the candidate list, the original query is the memo
-		// key, and the accepted windows stay stable for every deeper pull.
-		if stepOptions.RerankEnabled {
-			s.mu.RLock()
-			reranker := s.reranker
-			s.mu.RUnlock()
-			if err := s.applyContinuationRerank(withRerankMemo(stepCtx, rerankMemo), query, admitted, response, &stepOptions, reranker); err != nil {
-				return nil, step, execution.observe(stepCtx, step, nil, 0, err)
+		// Stage-2 reranking comes after the step's chunk fusion: the fused order is the
+		// candidate list. A step admits at most its depth; deeper rows belong to a later one.
+		var rerank rerankStep
+		if bound != nil {
+			if stepOptions.Limit > 0 && len(response.Results) > stepOptions.Limit {
+				limited := *response
+				limited.Results, response = response.Results[:stepOptions.Limit], &limited
+			}
+			rerank = func(fresh []SearchResult, decide func([]SearchResult, rerankOutcome)) error {
+				return s.rerankWindows(stepCtx, query, admitted, fresh, &stepOptions, bound, decide)
 			}
 		}
-		return response, step, err
+		return found.take(step, response, latest, rerank)
 	}
-	initial, initialStep, err := searchStep(ctx, ownedOptions.Limit)
-	if err != nil {
-		return nil, err
-	}
-	if err := execution.observe(ctx, initialStep, initial, len(initial.Results), nil); err != nil {
+	if err := searchStep(ctx, ownedOptions.Limit, reranker); err != nil {
 		return nil, err
 	}
 	if request.Mode == SearchContinuationRankedThenID {
-		ranked := initial
 		for !execution.status.terminal {
-			var step continuationStep
-			ranked, step, err = searchStep(ctx, execution.completed.depth)
-			if err != nil {
-				return nil, err
-			}
-			if err = execution.observe(ctx, step, ranked, len(ranked.Results), nil); err != nil {
+			if err := searchStep(ctx, execution.completed.depth, reranker); err != nil {
 				return nil, err
 			}
 		}
-		stream, err := s.newCompleteContinuationStream(ctx, ownedOptions, request, execution.response(ranked), execution)
+		stream, err := s.newCompleteContinuationStream(ctx, ownedOptions, request, found, execution)
 		if err != nil {
 			return nil, err
 		}
@@ -340,60 +318,28 @@ func (s *Service) startTextContinuation(
 		}
 		return searchPageFromResultStream(page)
 	}
-	initialResults := initial.Results[:execution.resultCount]
-	compactResults := make([]SearchResult, len(initialResults))
-	for index := range initialResults {
-		compactResults[index] = compactContinuationResult(initialResults[index])
-	}
-	state := &searchContinuationState{
-		response: searchResponseMetadata(execution.response(initial)), results: compactResults,
-		seen: make(map[string]struct{}, len(initialResults)), execution: execution,
-		searchMethod: initial.SearchMethod, fallbackTriggered: initial.FallbackTriggered, fallbackReason: initial.FallbackReason,
-	}
-	for index := range state.results {
-		state.seen[searchResultID(state.results[index])] = struct{}{}
-	}
-	initialRows := continuationRows(state.results)
-	rows := initialRows
-	expand := func(expandCtx context.Context, requested int) ([][]any, bool, error) {
-		// Progressive serializes expansions. Keep retrieval outside the metadata
-		// lock so a concurrent pull can deliver rows already in its buffer.
-		response, step, err := searchStep(expandCtx, requested)
-		if err != nil {
-			return nil, false, err
-		}
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		work := newSearchBatch(expandCtx)
-		for index := range response.Results {
-			if work.boundary() {
-				if err := work.check(); err != nil {
-					return nil, false, err
-				}
+	rows := continuationRows(found.admitted())
+	// A pull takes its reranker when it needs new hits, and keeps it for all its steps.
+	begin := func() resultstream.ExpandFunc {
+		reranker := s.bindReranker(ownedOptions.RerankEnabled)
+		return func(expandCtx context.Context, requested int) ([][]any, bool, error) {
+			// Progressive serializes expansions. Keep retrieval outside the
+			// lock so a concurrent pull can deliver rows already in its buffer.
+			if err := searchStep(expandCtx, requested, reranker); err != nil {
+				return nil, false, err
 			}
-			result := response.Results[index]
-			id := searchResultID(result)
-			if _, exists := state.seen[id]; exists {
-				continue
-			}
-			state.seen[id] = struct{}{}
-			state.results = append(state.results, compactContinuationResult(result))
-			rows = append(rows, []any{state.results[len(state.results)-1]})
+			found.mu.Lock()
+			defer found.mu.Unlock()
+			rows = append(rows, continuationRows(found.admitted()[len(rows):])...)
+			return rows, execution.status.terminal, nil
 		}
-		if err := execution.observe(expandCtx, step, response, len(state.results), nil); err != nil {
-			return nil, false, err
-		}
-		state.results, rows = state.results[:execution.resultCount], rows[:execution.resultCount]
-		state.response = searchResponseMetadata(execution.response(response))
-		state.searchMethod, state.fallbackTriggered, state.fallbackReason = response.SearchMethod, response.FallbackTriggered, response.FallbackReason
-		return rows, execution.status.terminal, nil
 	}
-	stream, err := resultstream.NewProgressive(initialRows, execution.status.terminal, execution.completed.depth, expand)
+	stream, err := resultstream.NewProgressivePerPull(rows, execution.status.terminal, execution.completed.depth, begin)
 	if err != nil {
 		return nil, err
 	}
 	page, err := registry.Start(ctx, scope, ownStream(&searchMetadataStream{
-		Stream: stream, state: state, engine: s.searchReadEngine(ctx), authorizeNode: request.AuthorizeNode,
+		Stream: stream, found: found, engine: s.searchReadEngine(ctx), authorizeNode: request.AuthorizeNode,
 		projection: newResultPropertyProjection(ownedOptions.IncludeProperties, ownedOptions.ExcludeProperties),
 	}), request.N)
 	if err != nil {
@@ -480,7 +426,7 @@ func (p *cachedTextPreparation) embedder(embedQuery EmbedQueryFunc) EmbedQueryFu
 
 type searchMetadataStream struct {
 	resultstream.Stream
-	state         *searchContinuationState
+	found         *searchDecisions
 	engine        storage.Engine
 	authorizeNode NodeAuthorizationFunc
 	projection    resultPropertyProjection
@@ -507,34 +453,26 @@ func (s *searchMetadataStream) Pull(ctx context.Context, position uint64, n int)
 		return nil, err
 	}
 	page.Rows = continuationRows(results)
-	s.state.mu.RLock()
-	response := s.state.response
-	rankedPoolExhausted, collectionExhausted, completion := s.state.execution.status.page(page.HasMore)
+	s.found.mu.RLock()
+	response, execution := s.found.last, s.found.execution
+	rankedPoolExhausted, collectionExhausted, completion := execution.status.page(page.HasMore)
 	page.Metadata = map[string]any{
-		"search_method":         s.state.searchMethod,
-		"response":              response,
-		"fallback_triggered":    s.state.fallbackTriggered,
-		"fallback_reason":       s.state.fallbackReason,
-		"discovered":            len(s.state.results),
+		"search_method":         response.SearchMethod,
+		"response":              execution.response(response),
+		"fallback_triggered":    response.FallbackTriggered,
+		"fallback_reason":       response.FallbackReason,
+		"discovered":            execution.resultCount,
 		"mode":                  SearchContinuationRanked,
-		"ranked_count":          len(s.state.results),
+		"ranked_count":          execution.resultCount,
 		"ranked_pool_exhausted": rankedPoolExhausted,
 		"collection_exhausted":  collectionExhausted,
 		"completion":            completion,
 	}
-	s.state.mu.RUnlock()
+	s.found.mu.RUnlock()
 	return page, nil
 }
 
-func (s *searchMetadataStream) RetainedBytes() int64 {
-	s.state.mu.RLock()
-	defer s.state.mu.RUnlock()
-	var retainedBytes int64
-	for index := range s.state.results {
-		retainedBytes += compactContinuationResultBytes(s.state.results[index])
-	}
-	return retainedBytes
-}
+func (s *searchMetadataStream) RetainedBytes() int64 { return s.found.retainedBytes() }
 
 func (s *searchMetadataStream) SetRetainedBytesGrowthGuard(growthOK func() bool) {
 	resultstream.BindRetainedBytesGrowthGuard(s.Stream, growthOK)
@@ -548,6 +486,8 @@ func continuationRows(results []SearchResult) [][]any {
 	return rows
 }
 
+// searchPageFromResultStream is the way out for a page of a continued search. Its hits come from
+// searchDecisions, or from the catalogue, which leaves out what those rejected.
 func searchPageFromResultStream(page *resultstream.Page) (*SearchContinuationPage, error) {
 	results := make([]SearchResult, len(page.Rows))
 	for index := range page.Rows {

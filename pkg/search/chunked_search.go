@@ -42,7 +42,9 @@ type ChunkedSearchErrorPolicy struct {
 }
 
 // SearchTextChunks applies the canonical text-search semantics used by all transports.
-// Multi-chunk queries are searched independently and fused with an outer RRF pass.
+// Multi-chunk queries are searched independently and fused with an outer RRF pass. If the reranker
+// of one chunk can't be reached, that chunk gives at most RerankTopK hits, and the chunks after it
+// are searched without a rerank, whatever service they ask.
 func SearchTextChunks(
 	ctx context.Context,
 	query string,
@@ -131,9 +133,8 @@ func searchTextChunks(
 	annotated := *response
 	annotated.QueryChunksSearched = searched
 	annotated.QueryChunksTotal = total
-	if len(chunks) < total && annotated.FallbackReason == SearchFallbackNone {
-		annotated.FallbackTriggered = true
-		annotated.FallbackReason = SearchFallbackQueryChunksDropped
+	if len(chunks) < total {
+		annotated.because(SearchFallbackQueryChunksDropped)
 	}
 	return &annotated, chunks, err
 }
@@ -160,16 +161,11 @@ func searchQueryChunks(
 
 // chunkSearchOptions is the options one chunk of a query is searched with.
 // Limit is that chunk's candidate window, which a continuation sets to at least
-// the depth it requested. A ranked continuation reranks the fused order of its
-// chunks itself, once, after that fusion, so a chunk's own search must not
-// rerank: its list is the fusion's input and the producer's memo is keyed by
-// the original query, not by this chunk's text. This also applies to a graph
-// chunk: graph and relationship hits share the continuation's rerank windows.
+// the depth it requested.
 func chunkSearchOptions(opts *SearchOptions, candidates int) SearchOptions {
 	chunkOpts := *opts
 	if opts.continuation {
 		candidates = max(candidates, opts.Limit)
-		chunkOpts.RerankEnabled = false
 	}
 	chunkOpts.Limit = candidates
 	return chunkOpts
@@ -237,6 +233,8 @@ func searchSeveralQueryChunks(
 		bm25Rank   int
 
 		vectorSimilarity float64
+		rerankScore      RerankScore // the best one that is not below a minimum
+		below            bool        // some score is
 	}
 
 	// Continued queries deepen every chunk, rather than repeatedly searching
@@ -251,13 +249,14 @@ func searchSeveralQueryChunks(
 		embeddingErr     error
 		rerankApplied    bool
 		rerankOrderOwned bool
-		rerankExcluded   map[string]struct{}
+		judged           []judgedHit
+		unreachable      bool // the reranker, for some chunk: the others don't wait for it again
 	)
 	// Multi-chunk fusion creates a new candidate set, so it is a separate
 	// canonical outcome owner rather than a rerank consumer. Its explicit
 	// contract is: outer-RRF owns aggregate order, rerank is applied when any
 	// participating chunk applied it, and any participating fallback remains
-	// visible with the first reported reason. A ranked continuation's chunks
+	// visible with the reason that says most (strongerReason). A ranked continuation's chunks
 	// never rerank themselves; its producer reranks this fused order once, in
 	// TopK-sized windows keyed by the original query.
 	for _, chunk := range chunks {
@@ -269,42 +268,36 @@ func searchSeveralQueryChunks(
 			// Unavailable preparation does not participate in the selected search;
 			// the canonical fallback (or other successful chunks) owns its result.
 			if err != nil {
-				fallbackReason = SearchFallbackQueryEmbeddingFailed
+				fallbackReason = strongerReason(fallbackReason, SearchFallbackQueryEmbeddingFailed)
 				if embeddingErr == nil {
 					embeddingErr = err
 				}
-			} else if !isQueryEmbeddingFallback(fallbackReason) {
+			} else {
 				// Reported over an earlier, benign reason: the chunk wasn't
 				// searched by meaning.
-				fallbackReason = SearchFallbackQueryEmbeddingUnavailable
+				fallbackReason = strongerReason(fallbackReason, SearchFallbackQueryEmbeddingUnavailable)
 			}
 			continue
 		}
+		chunkOpts.RerankEnabled = opts.RerankEnabled && !unreachable
 		response, err := searchQuery(ctx, chunk, embedding, &chunkOpts)
 		if fatal := fatalChunkedSearchError(ctx, errorPolicy.FatalSearchError, err); fatal != nil {
 			return nil, 0, fatal
 		}
 		if err != nil || response == nil {
-			if fallbackReason == SearchFallbackNone {
-				fallbackReason = SearchFallbackNoHybridResults
-				if err != nil {
-					fallbackReason = SearchFallbackHybridSearchFailed
-				}
+			reason := SearchFallbackNoHybridResults
+			if err != nil {
+				reason = SearchFallbackHybridSearchFailed
 			}
+			fallbackReason = strongerReason(fallbackReason, reason)
 			continue
 		}
 		searched++
+		unreachable = unreachable || response.rerankUnreachable
 		rerankApplied = rerankApplied || response.rerankApplied
 		rerankOrderOwned = rerankOrderOwned || response.rerankOrderOwned
-		for id := range response.rerankExcluded {
-			if rerankExcluded == nil {
-				rerankExcluded = make(map[string]struct{})
-			}
-			rerankExcluded[id] = struct{}{}
-		}
-		if response.FallbackReason != SearchFallbackNone && fallbackReason == SearchFallbackNone {
-			fallbackReason = response.FallbackReason
-		}
+		fallbackReason = strongerReason(fallbackReason, response.FallbackReason)
+		judged = append(judged, response.judged...)
 		budgetReached = budgetReached || response.CandidateBudgetReached
 		exhausted = exhausted && response.RetrievalExhausted
 		if fusedIndexes == nil && len(response.Results) > 0 {
@@ -331,6 +324,7 @@ func searchSeveralQueryChunks(
 				fusedIndexes[id] = index
 			}
 			fusedResult := &fused[index-1]
+			fusedResult.rerankScore = fusedResult.rerankScore.Better(result.RerankScore)
 			if exists && result.Score > fusedResult.best.Score {
 				fusedResult.best = result
 			}
@@ -346,6 +340,20 @@ func searchSeveralQueryChunks(
 	if embeddingErr != nil {
 		logQueryEmbeddingFallback(ctx, errorPolicy.Logger, errorPolicy.Transport, embeddingErr)
 	}
+
+	// All chunks have been asked: now every score of a hit is known, also from a chunk that has
+	// it beyond its limit or left it out, and the best one decides. A hit that only ever scored
+	// below a minimum goes, also if another chunk has it without a score.
+	for _, hit := range judged {
+		if index, found := fusedIndexes[hit.id]; found && hit.score.Given {
+			if result := &fused[index-1]; hit.below {
+				result.below = true
+			} else {
+				result.rerankScore = result.rerankScore.Better(hit.score)
+			}
+		}
+	}
+	fused = slices.DeleteFunc(fused, func(result fusedResult) bool { return result.below && !result.rerankScore.Given })
 
 	slices.SortFunc(fused, func(left, right fusedResult) int {
 		if order := cmp.Compare(right.score, left.score); order != 0 {
@@ -370,30 +378,14 @@ func searchSeveralQueryChunks(
 		rerankApplied:          rerankApplied,
 		rerankOrderOwned:       rerankOrderOwned,
 		fusedOrder:             true,
-		FallbackTriggered:      false,
-		FallbackReason:         fallbackReason,
 	}
 	if rerankApplied {
-		response.SearchMethod += "+rerank"
+		response.SearchMethod = rerankedMethod(response.SearchMethod)
 	}
-	if fallbackReason != SearchFallbackNone {
-		response.FallbackTriggered = true
-	}
-	for id := range rerankExcluded {
-		if _, included := fusedIndexes[id]; included {
-			delete(rerankExcluded, id)
-		}
-	}
-	if len(rerankExcluded) > 0 {
-		response.rerankExcluded = rerankExcluded
-	}
+	response.because(fallbackReason)
+	response.judged = judged
 	if len(fused) == 0 {
-		if response.selectionIsAuthoritative() {
-			return response, searched, nil
-		}
-		if opts.FallbackEnabled != nil && !*opts.FallbackEnabled {
-			response.FallbackTriggered = false
-			response.FallbackReason = SearchFallbackNone
+		if response.selectionIsAuthoritative() || !opts.fallbackEnabled() {
 			return response, searched, nil
 		}
 		fallback, err := searchQuery(ctx, query, nil, opts)
@@ -410,6 +402,7 @@ func searchSeveralQueryChunks(
 		result := *fusedResult.best
 		result.Score = fusedResult.score
 		result.RRFScore = fusedResult.score
+		result.RerankScore = fusedResult.rerankScore
 		// A chunked result's ranks are its best per-chunk ranks, keeping
 		// SearchResult's meaning of 0 (not found by that method); the outer
 		// fusion score is not derivable from them alone.
@@ -438,8 +431,7 @@ func withSearchFallback(response *SearchResponse, reason SearchFallbackReason) *
 		return response
 	}
 	copy := *response
-	copy.FallbackTriggered = true
-	copy.FallbackReason = reason
+	copy.because(reason)
 	return &copy
 }
 
@@ -498,15 +490,4 @@ func fatalChunkedSearchError(ctx context.Context, predicate func(error) bool, er
 		return err
 	}
 	return nil
-}
-
-// isQueryEmbeddingFallback reports whether reason says the query wasn't
-// searched by meaning: its embedding failed or was unavailable, or there is
-// no embedder. Such a reason is kept over a later, benign one.
-func isQueryEmbeddingFallback(reason SearchFallbackReason) bool {
-	switch reason {
-	case SearchFallbackQueryEmbeddingFailed, SearchFallbackQueryEmbeddingUnavailable, SearchFallbackNoEmbedder:
-		return true
-	}
-	return false
 }

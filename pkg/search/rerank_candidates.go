@@ -84,18 +84,13 @@ func (s *Service) rerankCandidateContent(ctx context.Context, node *storage.Node
 	return boundedPrefix(header+"\n"+body, maxChars), nil
 }
 
-// rerankScoresFlat reports a rerank whose order isn't used: no score
-// returned, scores within 0.05 of each other, or the one score of a single
-// candidate. A single score left of several candidates is the reranker's
-// own filtering, not a flat ranking. spread is the scores' range.
-func rerankScoresFlat(scores, candidates int, spread func() float64) bool {
-	if scores == 0 {
-		return true
-	}
-	if scores == 1 && candidates > 1 {
-		return false
-	}
-	return spread() < 0.05
+// rerankScoresAlike reports whether a reranker's scores, from lowest to highest, are so close
+// to each other, less than 0.05 apart, that the order of the search is the better one. One
+// score is not alike: there is no order to choose. The tolerance is for the rounding of scores
+// between 0 and 1 in a float32, which a local model gives: 0.60 and 0.65 are 0.05 apart.
+func rerankScoresAlike(scores int, lowest, highest float64) bool {
+	const apart, tolerance = 0.05, 1e-7
+	return scores > 1 && highest-lowest < apart-tolerance
 }
 
 func rerankContextProperties() []string {

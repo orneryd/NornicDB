@@ -146,12 +146,11 @@ func (s *Server) startQdrantGRPC() error {
 	// callback (fine-grained access control not enabled) keeps the RBAC principal.
 	grpcServer.SetFineGrainedAdmission(s.FineGrainedAdmission())
 
-	rerankEnabled := searchSvc.RerankerAvailable(s.shutdown.work.Context())
 	nornicSearchSvc, err := nornicgrpc.NewService(
 		nornicgrpc.Config{
 			DefaultDatabase:  dbName,
 			MaxLimit:         cfg.MaxTopK,
-			RerankEnabled:    rerankEnabled,
+			RerankEnabled:    true, // if the database asked has a reranker
 			Localizer:        s.localizer,
 			Logger:           s.config.Logger,
 			OwnerFromContext: qdrantgrpc.AuthenticatedPrincipalID,

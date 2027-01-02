@@ -18,13 +18,13 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-type malformedGRPCReranker struct{ results []search.RerankResult }
+type malformedGRPCReranker struct{ results []search.RerankAnswer }
 
 func (r malformedGRPCReranker) Name() string                     { return "malformed" }
 func (r malformedGRPCReranker) Enabled() bool                    { return true }
 func (r malformedGRPCReranker) IsAvailable(context.Context) bool { return true }
-func (r malformedGRPCReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankResult, error) {
-	return append([]search.RerankResult(nil), r.results...), nil
+func (r malformedGRPCReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankAnswer, error) {
+	return append([]search.RerankAnswer(nil), r.results...), nil
 }
 
 func TestSearchTextMalformedRerankTrailerParity(t *testing.T) {
@@ -58,10 +58,10 @@ func TestSearchTextMalformedRerankTrailerParity(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, connection.Close()) })
 	client := gen.NewNornicSearchClient(connection)
 
-	for name, results := range map[string][]search.RerankResult{
-		"duplicate": {{ID: "a", OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: "a", OriginalRank: 1, CrossScore: 0.1, FinalScore: 0.1}},
-		"negative":  {{OriginalRank: -1, CrossScore: 0.9, FinalScore: 0.9}},
-		"nan":       {{ID: "a", OriginalRank: 1, CrossScore: math.NaN(), FinalScore: math.NaN()}},
+	for name, results := range map[string][]search.RerankAnswer{
+		"duplicate": {{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.9)}, {ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.1)}},
+		"negative":  {{OriginalRank: -1, Verdict: search.RerankScored(0.9)}},
+		"nan":       {{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(math.NaN())}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service.SetReranker(&malformedGRPCReranker{results: results})

@@ -723,11 +723,15 @@ paths:
         "200":
           description: Search results
           headers:
+            X-NornicDB-Search-Method:
+              description: How the search was answered, for example rrf_hybrid or rrf_hybrid+rerank
+              schema:
+                type: string
             X-NornicDB-Search-Fallback-Reason:
               description: Stable sanitized reason the selected search path differed from the requested hybrid path; omitted when no fallback occurred.
               schema:
                 type: string
-                enum: [query_embedding_failed, query_embedding_unavailable, no_embedder, no_hybrid_results, hybrid_search_failed, query_chunks_dropped]
+                enum: [query_embedding_failed, query_embedding_unavailable, no_embedder, no_hybrid_results, hybrid_search_failed, query_chunks_dropped, min_rrf_score, rerank_failed, rerank_no_candidates, rerank_scores_flat, rerank_min_score_not_applied]
           content:
             application/json:
               schema:
@@ -1707,7 +1711,7 @@ components:
               type: object
         score:
           type: number
-          description: Combined RRF score
+          description: rerank_score where the reranker's scores ordered the results, else rrf_score, or the index's score in a search that wasn't fused. The results are in their order already.
         rrf_score:
           type: number
           description: Reciprocal Rank Fusion score
@@ -1717,6 +1721,10 @@ components:
         bm25_rank:
           type: integer
           description: Rank in BM25 search results
+        rerank_score:
+          type: number
+          nullable: true
+          description: The reranker's score, also when the order of the fusion was kept; null when no reranker scored the hit, also when it gave only an order
         phase:
           type: string
           enum: [ranked, catalog]
@@ -1753,6 +1761,9 @@ components:
           type: integer
         bm25_rank:
           type: integer
+        rerank_score:
+          type: number
+          nullable: true
         phase:
           type: string
           enum: [ranked, catalog]
@@ -1809,8 +1820,8 @@ components:
           type: boolean
         fallback_reason:
           type: string
-          description: Stable sanitized reason the selected search path differed from the requested hybrid path.
-          enum: [query_embedding_failed, query_embedding_unavailable, no_embedder, no_hybrid_results, hybrid_search_failed, query_chunks_dropped]
+          description: Stable sanitized reason the selected search path differed from the requested hybrid path; empty when it didn't.
+          enum: [query_embedding_failed, query_embedding_unavailable, no_embedder, no_hybrid_results, hybrid_search_failed, query_chunks_dropped, min_rrf_score, rerank_failed, rerank_no_candidates, rerank_scores_flat, rerank_min_score_not_applied, ""]
         mode:
           type: string
           enum: [ranked, ranked_then_id, id]

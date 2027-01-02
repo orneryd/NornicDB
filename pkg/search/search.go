@@ -111,6 +111,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/envutil"
@@ -257,6 +258,10 @@ type SearchResult struct {
 	RRFScore   float64 `json:"rrf_score,omitempty"`
 	VectorRank int     `json:"vector_rank"`
 	BM25Rank   int     `json:"bm25_rank"`
+	// RerankScore is the reranker's score, also when the order of the fusion was kept;
+	// null when no reranker scored the result. (A chunked search reports its best score
+	// across its chunks.)
+	RerankScore RerankScore `json:"rerank_score"`
 
 	// Relationship is a relationship search's result: its ID (also in ID),
 	// type, endpoints and returned properties; NodeID and Labels are empty.
@@ -285,6 +290,9 @@ const (
 	SearchFallbackRerankFailed       SearchFallbackReason = "rerank_failed"
 	SearchFallbackRerankScoresFlat   SearchFallbackReason = "rerank_scores_flat"
 	SearchFallbackRerankNoCandidates SearchFallbackReason = "rerank_no_candidates"
+	// The reranker ordered the results without giving scores, so there was nothing to
+	// compare RerankMinScore with: the results are unfiltered.
+	SearchFallbackRerankMinScoreNotApplied SearchFallbackReason = "rerank_min_score_not_applied"
 	// A long query had more chunks than are searched
 	// (NORNICDB_SEARCH_QUERY_MAX_CHUNKS): the results are for its first
 	// QueryChunksSearched chunks.
@@ -315,9 +323,10 @@ type SearchResponse struct {
 	// chunks, how many were searched of how many. Zero for a one-chunk query.
 	QueryChunksSearched int `json:"query_chunks_searched,omitempty"`
 	QueryChunksTotal    int `json:"query_chunks_total,omitempty"`
-	rerankExcluded      map[string]struct{}
 	rerankApplied       bool
 	rerankOrderOwned    bool
+	rerankUnreachable   bool        // the reranker couldn't be reached: who searches on needn't ask again
+	judged              []judgedHit // what the rerank said, for who merges several searches
 	// fusedOrder marks Results as a fusion's order: a hybrid search's inner
 	// RRF, or the chunked owner's outer RRF of its chunks. A ranked
 	// continuation reranks a fused selection after that fusion; a retrieval
@@ -344,7 +353,7 @@ func (r *SearchResponse) updateResults(update func(index int, result SearchResul
 // deliberately select no eligible rows, by provider filtering or by the
 // request minimum on any outcome path; that empty outcome is still final.
 func (r *SearchResponse) selectionIsAuthoritative() bool {
-	return r != nil && (len(r.Results) > 0 || r.rerankApplied || len(r.rerankExcluded) > 0)
+	return r != nil && (len(r.Results) > 0 || r.rerankApplied || slices.ContainsFunc(r.judged, func(hit judgedHit) bool { return hit.below }))
 }
 
 // reorderResultsByScore is the single post-search score-ordering boundary.
@@ -380,13 +389,20 @@ func (r *SearchResponse) ResultMetadata() map[string]any {
 	return metadata
 }
 
-// ResponseHeaders exposes the sanitized fallback reason to HTTP callers whose
-// legacy response body is a bare result array.
+// ResponseHeaders exposes the search method and the sanitized fallback reason to HTTP
+// callers whose legacy response body is a bare result array.
 func (r *SearchResponse) ResponseHeaders() map[string]string {
-	if r == nil || r.FallbackReason == SearchFallbackNone {
+	if r == nil {
 		return nil
 	}
-	return map[string]string{"X-NornicDB-Search-Fallback-Reason": string(r.FallbackReason)}
+	headers := make(map[string]string, 2)
+	if r.SearchMethod != "" {
+		headers["X-NornicDB-Search-Method"] = r.SearchMethod
+	}
+	if r.FallbackReason != SearchFallbackNone {
+		headers["X-NornicDB-Search-Fallback-Reason"] = string(r.FallbackReason)
+	}
+	return headers
 }
 
 // ResponseTrailers exposes the sanitized fallback reason to gRPC callers.
@@ -510,9 +526,9 @@ type SearchOptions struct {
 	// Cross-encoder reranking (Stage 2)
 	// When enabled, top candidates are re-scored using a cross-encoder model
 	// for higher accuracy at the cost of latency
-	RerankEnabled  bool    // Enable cross-encoder reranking (default: false)
+	RerankEnabled  bool    // Rerank if the service has a reranker (default: false)
 	RerankTopK     int     // How many candidates to rerank (default: 100)
-	RerankMinScore float64 // Minimum rerank score to include; search fallbacks without rerank output are unfiltered (default: 0)
+	RerankMinScore float64 // Minimum rerank score to include; hits that no reranker scored are compared by their own score, or not at all where the reranker failed, gave only an order or wasn't there (default: 0)
 	// RerankMaxChars bounds the content sent for each candidate, in characters. Zero uses
 	// NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_CHARS or the 2048-character default.
 	RerankMaxChars int
@@ -746,12 +762,6 @@ func cloneSearchResponse(response *SearchResponse) *SearchResponse {
 	}
 	clone := *response
 	clone.Results = append([]SearchResult(nil), response.Results...)
-	if response.rerankExcluded != nil {
-		clone.rerankExcluded = make(map[string]struct{}, len(response.rerankExcluded))
-		for id := range response.rerankExcluded {
-			clone.rerankExcluded[id] = struct{}{}
-		}
-	}
 	return &clone
 }
 
@@ -850,7 +860,7 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 	bytes := int64(192 + len(response.Status) + len(response.Query) + len(response.SearchMethod) + len(response.Message))
 	var resultBytes func(*SearchResult) int64
 	resultBytes = func(result *SearchResult) int64 {
-		size := int64(256 + len(result.ID) + len(result.NodeID) + len(result.GroupKey) + len(result.Phase) + len(result.Type) + len(result.Title) + len(result.Description) + len(result.ContentPreview))
+		size := int64(unsafe.Sizeof(*result)) + int64(len(result.ID)+len(result.NodeID)+len(result.GroupKey)+len(result.Phase)+len(result.Type)+len(result.Title)+len(result.Description)+len(result.ContentPreview))
 		size += result.nodeMetadataBytes()
 		for _, label := range result.Labels {
 			size += int64(16 + len(label))
@@ -865,6 +875,9 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 	}
 	for index := range response.Results {
 		bytes += resultBytes(&response.Results[index])
+	}
+	for _, hit := range response.judged {
+		bytes += int64(unsafe.Sizeof(hit)) + int64(len(hit.id))
 	}
 	return bytes
 }
@@ -5543,7 +5556,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	// procedures) — none of them need to know about the lazy setting.
 	if opts != nil && opts.Graph {
 		mode = "graph"
-		return s.searchGraph(ctx, query, embedding, opts)
+		return s.searchGraph(ctx, query, embedding, opts, s.bindReranker(opts.RerankEnabled))
 	}
 	if opts != nil && opts.Relationships {
 		mode = "relationships"
@@ -5581,6 +5594,11 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	if scope != nil || opts.Where != nil || storage.NewQueryResultProjection(s.engine).Enabled() {
 		resultCache = nil
 	}
+	keep := func(ctx context.Context, response *SearchResponse) {
+		if response != nil && response.MayBeKept() {
+			resultCache.Put(ctx, cacheKey, response)
+		}
+	}
 	if resultCache != nil {
 		if cached := resultCache.Get(cacheKey); cached != nil {
 			s.maybeLogSearchTiming(query, cached, time.Since(start), true)
@@ -5603,7 +5621,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	if len(embedding) == 0 {
 		if !opts.fallbackEnabled() {
 			response := &SearchResponse{Status: "success", Query: query, SearchMethod: "rrf_hybrid", RetrievalExhausted: true}
-			resultCache.Put(ctx, cacheKey, response)
+			keep(ctx, response)
 			s.maybeLogSearchTiming(query, response, time.Since(start), false)
 			return response, nil
 		}
@@ -5611,7 +5629,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		resp, err := s.fullTextSearchOnly(ctx, query, opts)
 		resp = withSearchFallback(resp, SearchFallbackNoEmbedder)
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, resp)
+			keep(ctx, resp)
 		}
 		s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 		return resp, err
@@ -5624,34 +5642,31 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		mode = "vector" // Plan 04-05-05: closed AllowedSearchModes
 		resp, err := s.vectorSearchOnly(ctx, embedding, opts)
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, resp)
+			keep(ctx, resp)
 		}
 		s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 		return resp, err
 	}
 
 	// Try RRF hybrid search
-	response, err := s.rrfHybridSearch(ctx, query, embedding, opts)
+	response, err := s.rrfHybridSearch(ctx, query, embedding, opts, s.bindReranker(opts.RerankEnabled))
 	if err == nil && response.selectionIsAuthoritative() {
-		if response.FallbackReason != SearchFallbackRerankFailed {
-			resultCache.Put(ctx, cacheKey, response)
-		}
+		keep(ctx, response)
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, nil
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
 	}
 	if !opts.fallbackEnabled() {
 		if response == nil {
 			response = &SearchResponse{Status: "success", Query: query, SearchMethod: "rrf_hybrid"}
 		}
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, response)
+			keep(ctx, response)
 		}
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, err
-	}
-
-	if canceled := ctx.Err(); canceled != nil {
-		return nil, canceled
 	}
 
 	// Fallback to vector-only
@@ -5666,13 +5681,12 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	response, err = s.vectorSearchOnly(ctx, embedding, opts)
 	if err == nil && len(response.Results) > 0 {
 		response.RetrievalExhausted = response.RetrievalExhausted && !hybridIncomplete
-		response.FallbackTriggered = true
-		response.FallbackReason = SearchFallbackNoHybridResults
 		if hybridFailed {
-			response.FallbackReason = SearchFallbackHybridSearchFailed
+			response.because(SearchFallbackHybridSearchFailed)
 		}
+		response.because(SearchFallbackNoHybridResults)
 		response.Message = "RRF search returned no results, fell back to vector search"
-		resultCache.Put(ctx, cacheKey, response)
+		keep(ctx, response)
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, nil
 	}
@@ -5694,7 +5708,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		resp.RetrievalExhausted = resp.RetrievalExhausted && !hybridIncomplete && !vectorIncomplete
 	}
 	if err == nil {
-		resultCache.Put(ctx, cacheKey, resp)
+		keep(ctx, resp)
 	}
 	s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 	return resp, err
@@ -5705,13 +5719,12 @@ func (o *SearchOptions) fallbackEnabled() bool {
 }
 
 // rrfHybridSearch performs Reciprocal Rank Fusion combining vector and BM25 results.
-func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (*SearchResponse, error) {
+func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding []float32, opts *SearchOptions, bound *rerankBinding) (*SearchResponse, error) {
 	totalStart := time.Now()
 	// Avoid holding s.mu while interacting with the vector pipeline (pipelineMu),
 	// otherwise we can deadlock with writers that lock pipelineMu and then need s.mu.
 	// See: maybeAutoSetVectorDimensions(), ClearVectorIndex(), SetGPUManager().
 	s.mu.RLock()
-	reranker := s.reranker
 	fulltextIndex := s.fulltext()
 	s.mu.RUnlock()
 
@@ -5837,34 +5850,28 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 
 	// Step 6: Stage-2 reranking (optional). The method names the rerank only
 	// when it ordered the results; otherwise the fallback says why not.
-	rerankFallback := SearchFallbackNone
-	var rerankExcluded map[string]struct{}
-	if opts.RerankEnabled {
-		var outcome rerankOutcome
+	var outcome rerankOutcome
+	if bound != nil {
 		var err error
-		if fusedResults, outcome, err = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, reranker); err != nil {
+		if fusedResults, outcome, err = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, bound); err != nil {
 			return nil, err
-		}
-		rerankFallback = outcome.FallbackReason
-		if len(outcome.excludedIDs) > 0 {
-			rerankExcluded = make(map[string]struct{}, len(outcome.excludedIDs))
-			for _, id := range outcome.excludedIDs {
-				rerankExcluded[id] = struct{}{}
-			}
 		}
 		if outcome.Method == rerankMethodApplied {
 			if searchMethod == "rrf_hybrid" {
-				searchMethod = "rrf_hybrid+rerank"
-				message = fmt.Sprintf("RRF + Reranking (%s)", reranker.Name())
+				message = fmt.Sprintf("RRF + Reranking (%s)", bound.reranker.Name())
 			} else {
-				searchMethod += "+rerank"
-				message += fmt.Sprintf(" + Reranking (%s)", reranker.Name())
+				message += fmt.Sprintf(" + Reranking (%s)", bound.reranker.Name())
 			}
 		}
 	}
 
 	// Step 7: Convert to SearchResult and enrich with node data
-	results, err := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	results, err := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true}, func(index int, result *SearchResult) {
+		if bound != nil {
+			row := outcome.rows[index]
+			result.Score, result.RerankScore = outcome.orderScore(row), row.verdict.Score
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -5875,14 +5882,7 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 	// per AllowedSearchStages.
 	s.observeSearchStage(ctx, "hybrid", "fuse", time.Since(fusionStart))
 
-	// A short page that MinRRFScore cut says so, unless the rerank already
-	// reports a reason.
-	fallback := rerankFallback
-	if fallback == SearchFallbackNone && rrfDropped > 0 && len(results) < opts.Limit {
-		fallback = SearchFallbackMinRRFScore
-	}
-
-	return &SearchResponse{
+	response := &SearchResponse{
 		Status:                 "success",
 		Query:                  query,
 		Results:                results,
@@ -5891,13 +5891,8 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 		TotalCandidates:        len(fusedResults),
 		Returned:               len(results),
 		SearchMethod:           searchMethod,
-		rerankApplied:          strings.HasSuffix(searchMethod, "+rerank"),
-		rerankExcluded:         rerankExcluded,
-		rerankOrderOwned:       opts.RerankEnabled,
 		fusedOrder:             true,
 		ownsNodes:              opts.hitNodeRead() == HitNodeProperties,
-		FallbackTriggered:      fallback != SearchFallbackNone,
-		FallbackReason:         fallback,
 		Message:                message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -5912,7 +5907,15 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 			BM25OverfetchRetries:   bm25Result.stats.retries,
 			FusedCandidates:        len(fusedResults),
 		},
-	}, nil
+	}
+	if bound != nil {
+		response.decided(outcome)
+	}
+	if rrfDropped > 0 && len(results) < opts.Limit {
+		// A short page that MinRRFScore cut says so, unless the rerank has a reason.
+		response.because(SearchFallbackMinRRFScore)
+	}
+	return response, nil
 }
 
 // SearchCandidate is a lightweight vector-search result: just the ID and score.
@@ -7719,33 +7722,31 @@ func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedd
 // population.
 //
 // The returned outcome is the only authority for result order, whether rerank
-// applied, and any fallback. This consumer only maps the canonical result back
-// to the RRF representation; it does not filter, truncate or complete it.
-func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, reranker Reranker) ([]rrfResult, rerankOutcome, error) {
+// applied, and any fallback. This consumer only puts the fused hits into the order
+// of the outcome's rows, one for each; it does not filter, truncate or complete them.
+func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, bound *rerankBinding) ([]rrfResult, rerankOutcome, error) {
 	// Top-K bounds both provider work and this one-shot outcome's population.
 	topK := effectiveRerankTopK(opts)
 	if topK > len(results) {
 		topK = len(results)
 	}
-	candidates, newCandidates, _, err := s.stage2RerankCandidates(ctx, query, results, 0, topK, opts, seenOrphans)
+	candidates, err := s.stage2RerankCandidates(ctx, query, results, topK, opts, seenOrphans)
 	if err != nil {
 		return nil, rerankOutcome{}, err
 	}
-	if newCandidates > 0 && reranker != nil && reranker.Enabled() {
-		// Log before reranking
-		s.logPrintf("🔄 Reranking %d new candidates (query_len=%d reranker=%s)...", newCandidates, len(query), reranker.Name())
-	}
-	start := time.Now()
-	outcome := s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
+	outcome, err := s.runRerank(ctx, bound, query, candidates, rerankRunOptions{
 		providerLimit: topK,
 		resultLimit:   opts.Limit,
 		minScore:      opts.RerankMinScore,
-		memo:          rerankMemoFromContext(ctx),
 	})
-	if outcome.Method == rerankMethodApplied {
-		s.logPrintf("✅ Reranking complete: %d results in %v (%s)", len(outcome.Results), time.Since(start), reranker.Name())
+	if err != nil {
+		return nil, outcome, err
 	}
-	return stage2RerankResults(results, outcome), outcome, nil
+	ordered := make([]rrfResult, len(outcome.rows))
+	for position, row := range outcome.rows {
+		ordered[position] = results[row.index]
+	}
+	return ordered, outcome, nil
 }
 
 func effectiveRerankTopK(opts *SearchOptions) int {
@@ -7848,19 +7849,18 @@ func (s *Service) RerankCandidates(ctx context.Context, query string, candidates
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
-	s.mu.RLock()
-	reranker := s.reranker
-	s.mu.RUnlock()
-
-	outcome := s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
-		providerLimit:            effectiveRerankTopK(opts),
-		minScore:                 opts.RerankMinScore,
-		minimumGovernsCandidates: true,
+	outcome, err := s.runRerank(ctx, s.bindReranker(true), query, candidates, rerankRunOptions{
+		providerLimit:      effectiveRerankTopK(opts),
+		minScore:           opts.RerankMinScore,
+		explicitCandidates: true,
 	})
-	if outcome.failure != nil {
-		return nil, outcome.failure
+	if err == nil {
+		err = outcome.failure
 	}
-	return append([]RerankResult(nil), outcome.Results...), nil
+	if err != nil {
+		return nil, err
+	}
+	return outcome.results(candidates), nil
 }
 
 // vectorSearchOnly performs vector-only search.

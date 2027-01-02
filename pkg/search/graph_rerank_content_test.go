@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"testing"
 
@@ -17,24 +16,22 @@ type recordingGraphReranker struct{ contents *[]string }
 func (recordingGraphReranker) Name() string                     { return "recording" }
 func (recordingGraphReranker) Enabled() bool                    { return true }
 func (recordingGraphReranker) IsAvailable(context.Context) bool { return true }
-func (r recordingGraphReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
-	ranked := make([]RerankResult, 0, len(candidates))
+func (r recordingGraphReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
+	ranked := make([]RerankAnswer, 0, len(candidates))
 	for index, candidate := range candidates {
 		*r.contents = append(*r.contents, candidate.Content)
 		score := 0.1
 		if strings.Contains(candidate.Content, "bridge") {
 			score = 0.9
 		}
-		ranked = append(ranked, RerankResult{ID: candidate.ID, Content: candidate.Content, OriginalRank: index + 1, FinalScore: score})
+		ranked = append(ranked, RerankAnswer{ID: candidate.ID, OriginalRank: index + 1, Verdict: RerankScored(score)})
 	}
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].FinalScore > ranked[j].FinalScore })
 	return ranked, nil
 }
 
 // The graph rerank reads a candidate's text from storage, as the node rerank
 // does, so a hit without its properties (a query chunk's vector hit, or a
-// projection) is still reranked; one reranked candidate is rerank_scores_flat,
-// as in the node rerank.
+// projection) is still reranked; so is a single candidate, as in the node rerank.
 func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 	ctx := context.Background()
 	engine := relationshipTestEngine(t)
@@ -49,7 +46,7 @@ func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 			{result: SearchResult{ID: "r1", Relationship: &storage.Edge{ID: "r1", Type: "CITES", StartNode: "a", EndNode: "b"}}},
 		}
 	}
-	ordered, outcome := mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare(), opts))
+	ordered, outcome := mustRank(svc.graphPoolWith(ctx, "zephyrine", bare(), opts))
 	require.Equal(t, rerankMethodApplied, outcome.Method)
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	require.Len(t, contents, 2)
@@ -62,26 +59,27 @@ func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 	bounded := append(bare(), &graphCandidate{result: SearchResult{ID: "b", NodeID: "b"}})
 	boundedOpts := *opts
 	boundedOpts.RerankTopK = 2
-	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bounded, &boundedOpts))
+	ordered, outcome = mustRank(svc.graphPoolWith(ctx, "zephyrine", bounded, &boundedOpts))
 	require.Equal(t, rerankMethodApplied, outcome.Method)
 	require.Len(t, contents, 2)
 	require.Len(t, ordered, 2)
 	require.Equal(t, []string{"r1", "a"}, []string{ordered[0].result.ID, ordered[1].result.ID})
 
 	// An empty pool: nothing reranked, no reason.
-	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", nil, opts))
+	_, outcome = mustRank(svc.graphPoolWith(ctx, "zephyrine", nil, opts))
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 
-	// One candidate: flat scores, the fused order kept.
-	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare()[:1], opts))
-	require.Equal(t, rerankMethodOriginal, outcome.Method)
-	require.Equal(t, SearchFallbackRerankScoresFlat, outcome.FallbackReason)
+	// One candidate: its score is the reranker's.
+	ordered, outcome = mustRank(svc.graphPoolWith(ctx, "zephyrine", bare()[:1], opts))
+	require.Equal(t, rerankMethodApplied, outcome.Method)
+	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
+	require.True(t, ordered[0].result.RerankScore.Given)
 	require.Len(t, ordered, 1)
 
 	// An entity no longer readable falls back to the hit's own text, or has none.
 	contents = nil
-	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{
+	_, outcome = mustRank(svc.graphPoolWith(ctx, "zephyrine", []*graphCandidate{
 		{result: SearchResult{ID: "gone", Properties: map[string]any{"name": "gone node"}}},
 		{result: SearchResult{ID: "gone-rel", Relationship: &storage.Edge{ID: "gone-rel", Type: "CITES", Properties: map[string]any{"reason": "old bridge"}}}},
 	}, opts))
@@ -89,13 +87,13 @@ func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 	require.Len(t, contents, 2)
 	require.Contains(t, contents[0], "gone node")
 	require.Contains(t, contents[1], "old bridge")
-	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{{result: SearchResult{ID: "nothing"}}}, opts))
+	_, outcome = mustRank(svc.graphPoolWith(ctx, "zephyrine", []*graphCandidate{{result: SearchResult{ID: "nothing"}}}, opts))
 	require.Equal(t, SearchFallbackRerankNoCandidates, outcome.FallbackReason)
 
 	// A relationship's text is cut at the rerank's character limit.
 	contents = nil
 	opts.RerankMaxChars = 5
-	_, _ = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare()[1:], opts))
+	_, _ = mustRank(svc.graphPoolWith(ctx, "zephyrine", bare()[1:], opts))
 	require.Equal(t, []string{"CITES"}, contents)
 }
 
@@ -112,7 +110,7 @@ func TestGraphRerankRelationshipTextReadsItsPropertyList(t *testing.T) {
 	})
 	var contents []string
 	svc.SetReranker(recordingGraphReranker{contents: &contents})
-	_, _ = mustRank(svc.rerankGraphPool(ctx, "linked", []*graphCandidate{
+	_, _ = mustRank(svc.graphPoolWith(ctx, "linked", []*graphCandidate{
 		{result: SearchResult{ID: "opted", Relationship: &storage.Edge{ID: "opted", Type: "LINK"}}},
 		{result: SearchResult{ID: "gone", Relationship: &storage.Edge{ID: "gone", Type: "LINK", Properties: map[string]any{"search_text": "old why", "text": "unopted old"}}}},
 	}, DefaultSearchOptions()))

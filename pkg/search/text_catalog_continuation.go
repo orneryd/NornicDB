@@ -159,7 +159,7 @@ func (s *Service) completeContinuationProjectionProperties(ctx context.Context, 
 	return projected
 }
 
-func (s *Service) newCompleteContinuationStream(ctx context.Context, options SearchOptions, request SearchContinuationRequest, ranked *SearchResponse, execution *continuationExecution) (resultstream.Stream, error) {
+func (s *Service) newCompleteContinuationStream(ctx context.Context, options SearchOptions, request SearchContinuationRequest, ranked *searchDecisions, execution *continuationExecution) (resultstream.Stream, error) {
 	started := time.Now()
 	policy, policyID, admitted := s.acquireCompleteContinuationBuild()
 	if !admitted {
@@ -191,11 +191,13 @@ func (s *Service) newCompleteContinuationStream(ctx context.Context, options Sea
 	searchMethod := "id"
 	fallbackTriggered := false
 	fallbackReason := SearchFallbackNone
+	var answer *SearchResponse
 	if ranked != nil {
-		searchMethod = ranked.SearchMethod
-		fallbackTriggered = ranked.FallbackTriggered
-		fallbackReason = ranked.FallbackReason
-		for _, result := range ranked.Results {
+		answer = execution.response(ranked.last)
+		searchMethod = answer.SearchMethod
+		fallbackTriggered = answer.FallbackTriggered
+		fallbackReason = answer.FallbackReason
+		for _, result := range ranked.hits {
 			result.Phase = SearchContinuationRankedPhase
 			id := searchResultID(result)
 			rankedByID[id] = result
@@ -249,7 +251,7 @@ func (s *Service) newCompleteContinuationStream(ctx context.Context, options Sea
 		}
 		id := string(node.ID)
 		if ranked != nil {
-			if _, excluded := ranked.rerankExcluded[id]; excluded {
+			if _, rejected := ranked.rejected[id]; rejected {
 				return nil
 			}
 		}
@@ -394,9 +396,13 @@ func (s *Service) newCompleteContinuationStream(ctx context.Context, options Sea
 	}
 	eligibleCount := len(results)
 	execution.catalog(eligibleCount)
-	results = results[:execution.resultCount]
+	if count := execution.resultCount; cap(results) > count {
+		results = append(make([]SearchResult, 0, count), results[:count]...) // the cursor holds no others
+	}
 	rankedCount := 0
+	retainedBytes = 0
 	for index := range results {
+		retainedBytes += compactContinuationResultBytes(results[index])
 		if results[index].Phase == SearchContinuationRankedPhase {
 			rankedCount++
 		}
@@ -415,7 +421,7 @@ func (s *Service) newCompleteContinuationStream(ctx context.Context, options Sea
 		policyID:      policyID,
 		metadata: map[string]any{
 			"search_method":         searchMethod,
-			"response":              searchResponseMetadata(ranked),
+			"response":              searchResponseMetadata(answer),
 			"fallback_triggered":    fallbackTriggered,
 			"fallback_reason":       fallbackReason,
 			"discovered":            eligibleCount,
@@ -431,7 +437,15 @@ func (s *Service) newCompleteContinuationStream(ctx context.Context, options Sea
 }
 
 func compactContinuationResultBytes(result SearchResult) int64 {
-	return int64(unsafe.Sizeof(result)) + int64(len(result.ID)+len(result.NodeID)+len(result.GroupKey)+len(result.Phase)) + searchMatchesBytes(result.Matches)
+	size := int64(unsafe.Sizeof(result))
+	for index := range result.Passages {
+		if index == 0 { // it is the result itself once more, with the same strings and matches
+			size += size
+			continue
+		}
+		size += compactContinuationResultBytes(result.Passages[index])
+	}
+	return size + int64(len(result.ID)+len(result.NodeID)+len(result.GroupKey)+len(result.Phase)) + searchMatchesBytes(result.Matches)
 }
 
 func compactContinuationResult(result SearchResult) SearchResult {

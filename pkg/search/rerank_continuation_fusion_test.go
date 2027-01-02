@@ -14,17 +14,20 @@ import (
 // the test's script returns, so a test can control the provider's subset,
 // filtering, failure or order without a real cross-encoder.
 type scriptedWindowReranker struct {
-	script func(candidates []RerankCandidate) ([]RerankResult, error)
+	script func(candidates []RerankCandidate) ([]RerankAnswer, error)
+	// minimum is the reranker's configured one.
+	minimum float64
 
 	mu    sync.Mutex
 	calls [][]string
 }
 
+func (r *scriptedWindowReranker) MinimumScore() float64            { return r.minimum }
 func (r *scriptedWindowReranker) Name() string                     { return "scripted_window_reranker" }
 func (r *scriptedWindowReranker) Enabled() bool                    { return true }
 func (r *scriptedWindowReranker) IsAvailable(context.Context) bool { return true }
 
-func (r *scriptedWindowReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *scriptedWindowReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	submitted := make([]string, len(candidates))
 	for index := range candidates {
 		submitted[index] = candidates[index].ID
@@ -47,13 +50,8 @@ func (r *scriptedWindowReranker) recorded() [][]string {
 
 // firstOnlyRerankResult is the window's first candidate with a score, a valid
 // unique subset of its provider input.
-func firstOnlyRerankResult(candidates []RerankCandidate) ([]RerankResult, error) {
-	return []RerankResult{{
-		ID:           candidates[0].ID,
-		OriginalRank: 1,
-		CrossScore:   0.9,
-		FinalScore:   0.9,
-	}}, nil
+func firstOnlyRerankResult(candidates []RerankCandidate) ([]RerankAnswer, error) {
+	return []RerankAnswer{{ID: candidates[0].ID, OriginalRank: 1, Verdict: RerankScored(0.9)}}, nil
 }
 
 // multiChunkRerankService holds three documents: one the first query chunk
@@ -269,8 +267,9 @@ func TestSearchTextContinuationRerankKeepsFirstAdmittedWindows(t *testing.T) {
 // without submitting the same window again on a deeper pull.
 func TestSearchTextContinuationRerankRetainsWindowOutcomes(t *testing.T) {
 	testCases := []struct {
-		name   string
-		script func(candidates []RerankCandidate) ([]RerankResult, error)
+		name    string
+		minimum float64
+		script  func(candidates []RerankCandidate) ([]RerankAnswer, error)
 		// want is the delivery order; wantCalls is one provider input per
 		// window, in admission order.
 		want      func(fused []string) []string
@@ -294,15 +293,13 @@ func TestSearchTextContinuationRerankRetainsWindowOutcomes(t *testing.T) {
 			wantProviderHit: 2,
 		},
 		{
-			name: "provider filtered",
-			script: func(candidates []RerankCandidate) ([]RerankResult, error) {
-				results := make([]RerankResult, len(candidates))
+			name:    "provider filtered",
+			minimum: 0.5,
+			script: func(candidates []RerankCandidate) ([]RerankAnswer, error) {
+				results := make([]RerankAnswer, len(candidates))
 				for index, candidate := range candidates {
-					score := 1 - 0.1*float64(index)
-					results[index] = RerankResult{
-						ID: candidate.ID, OriginalRank: index + 1,
-						CrossScore: score, FinalScore: score, Filtered: index == 0,
-					}
+					score := 0.2 + 0.7*float64(index) // the first of each window is below the minimum
+					results[index] = RerankAnswer{ID: candidate.ID, OriginalRank: index + 1, Verdict: RerankScored(score)}
 				}
 				return results, nil
 			},
@@ -317,7 +314,7 @@ func TestSearchTextContinuationRerankRetainsWindowOutcomes(t *testing.T) {
 		},
 		{
 			name: "provider failed",
-			script: func([]RerankCandidate) ([]RerankResult, error) {
+			script: func([]RerankCandidate) ([]RerankAnswer, error) {
 				return nil, errors.New("reranker unavailable")
 			},
 			want: func(fused []string) []string {
@@ -336,7 +333,7 @@ func TestSearchTextContinuationRerankRetainsWindowOutcomes(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			service := newHybridRerankBudgetService(t, 4)
 			service.SetSearchResultCachePolicy(0, 0)
-			reranker := &scriptedWindowReranker{script: testCase.script}
+			reranker := &scriptedWindowReranker{script: testCase.script, minimum: testCase.minimum}
 			service.SetReranker(reranker)
 
 			embedding := []float32{1, 0}
@@ -363,71 +360,6 @@ func TestSearchTextContinuationRerankRetainsWindowOutcomes(t *testing.T) {
 			require.Equal(t, SearchContinuationCollectionComplete, page.Completion)
 		})
 	}
-}
-
-// A window whose every candidate already has a retained "no provider result"
-// decision is completed in its own order, not rejected as an empty provider
-// response; a window whose batch failed keeps reporting rerank_failed without
-// repeating the call.
-func TestRunRerankCompletesRetainedContinuationWindows(t *testing.T) {
-	service := NewService(newNamespacedEngine(t), 2, nil)
-	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	candidates := []RerankCandidate{
-		{ID: "alpha", Score: 0.9},
-		{ID: "beta", Score: 0.8},
-	}
-
-	t.Run("omitted subset", func(t *testing.T) {
-		memo := newRerankMemo()
-		for _, candidate := range candidates {
-			memo.putUnranked("query", candidate, false)
-		}
-		reranker := &scriptedWindowReranker{script: firstOnlyRerankResult}
-		outcome := service.runRerank(context.Background(), reranker, "query", candidates, rerankRunOptions{
-			providerLimit:      len(candidates),
-			memo:               memo,
-			continuationWindow: true,
-			memoizedCandidates: len(candidates),
-		})
-		require.Empty(t, reranker.recorded())
-		require.Equal(t, rerankMethodApplied, outcome.Method)
-		require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
-		require.Equal(t, []string{"alpha", "beta"}, rerankResultIDs(outcome.Results))
-	})
-
-	t.Run("failed batch", func(t *testing.T) {
-		memo := newRerankMemo()
-		for _, candidate := range candidates {
-			memo.putUnranked("query", candidate, true)
-		}
-		reranker := &scriptedWindowReranker{script: firstOnlyRerankResult}
-		outcome := service.runRerank(context.Background(), reranker, "query", candidates, rerankRunOptions{
-			providerLimit:      len(candidates),
-			memo:               memo,
-			continuationWindow: true,
-			memoizedCandidates: len(candidates),
-		})
-		require.Empty(t, reranker.recorded())
-		require.Equal(t, rerankMethodOriginal, outcome.Method)
-		require.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
-		require.Equal(t, []string{"alpha", "beta"}, rerankResultIDs(outcome.Results))
-	})
-
-	t.Run("mixed retained outcomes", func(t *testing.T) {
-		memo := newRerankMemo()
-		memo.putUnranked("query", candidates[0], false)
-		memo.putUnranked("query", candidates[1], true)
-		reranker := &scriptedWindowReranker{script: firstOnlyRerankResult}
-		outcome := service.runRerank(context.Background(), reranker, "query", candidates, rerankRunOptions{
-			providerLimit:      len(candidates),
-			memo:               memo,
-			continuationWindow: true,
-			memoizedCandidates: len(candidates),
-		})
-		require.Empty(t, reranker.recorded())
-		require.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
-		require.Equal(t, []string{"alpha", "beta"}, rerankResultIDs(outcome.Results))
-	})
 }
 
 // A single search and db.rerank keep their existing TopK cap: one bounded
@@ -498,7 +430,7 @@ func TestSearchTextContinuationCancellationStopsLaterRerankWindows(t *testing.T)
 	service := multiChunkRerankService(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankResult, error) {
+	provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankAnswer, error) {
 		cancel()
 		return firstOnlyRerankResult(candidates)
 	}}
@@ -524,19 +456,19 @@ func TestSearchTextContinuationMultiChunkBestScoreAndStableTies(t *testing.T) {
 	fused := multiChunkFusedIDs(t, service, options)
 	require.Len(t, fused, 3)
 	calls := 0
-	provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankResult, error) {
+	provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankAnswer, error) {
 		calls++
 		if calls == 1 {
-			return []RerankResult{
-				rerankResultForIndex(candidates, 0, 1, 0.6),
-				{ID: candidates[2].ID, CrossScore: 0.2, FinalScore: 0.2, Filtered: true},
+			return []RerankAnswer{
+				rerankAnswerForIndex(candidates, 0, RerankScored(0.6)),
+				{ID: candidates[2].ID, Verdict: RerankScored(0.2)},
 			}, nil
 		}
 		// A legacy provider can omit OriginalRank. The later chunk supplies
 		// the winning hit and ties the first chunk's best using a subset.
-		return []RerankResult{
-			{ID: candidates[2].ID, CrossScore: 0.95, FinalScore: 0.95},
-			rerankResultForIndex(candidates, 1, 2, 0.6),
+		return []RerankAnswer{
+			{ID: candidates[2].ID, Verdict: RerankScored(0.95)},
+			rerankAnswerForIndex(candidates, 1, RerankScored(0.6)),
 		}, nil
 	}}
 	service.SetReranker(provider)
@@ -565,15 +497,15 @@ func TestSearchTextContinuationMultiChunkFailureRetainsWholeWindow(t *testing.T)
 			require.Len(t, fused, 3)
 			options.Limit = 2
 			calls := 0
-			provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankResult, error) {
+			provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankAnswer, error) {
 				calls++
 				if calls == 2 {
 					if reason == "error" {
 						return nil, errors.New("second chunk failed")
 					}
-					return []RerankResult{{ID: "unknown"}}, nil
+					return []RerankAnswer{{ID: "unknown"}}, nil
 				}
-				return []RerankResult{rerankResultForIndex(candidates, len(candidates)-1, 1, 0.95)}, nil
+				return []RerankAnswer{rerankAnswerForIndex(candidates, len(candidates)-1, RerankScored(0.95))}, nil
 			}}
 			service.SetReranker(provider)
 			ids, page := collectContinuationIDs(t, service, options,

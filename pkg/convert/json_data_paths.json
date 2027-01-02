@@ -521,6 +521,11 @@
       "property.NewEncoder": 1
     }
   },
+  "pkg/voyage/rerank_verdict.go:RerankScore.MarshalJSON": {
+    "write_domain": "property",
+    "contract": "The reranker's score in a search answer, a FLOAT or null, spelled as the other scores beside it.",
+    "calls": {"property.Marshal": 1}
+  },
   "scripts/migrate_neo4j_to_nornic.go:clearNornicDB": {
     "write_domain": "input",
     "contract": "Existing source graph properties and external destination/query parameters, classified by direction.",
