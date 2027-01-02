@@ -194,7 +194,7 @@
       "Reason": "remainder of an admitted prefix/namespace drop; cancelling mid-drop would leave partial key families.",
       "Approver": "orneryd (2 November 2026)",
       "Occurrences": [
-        "call context.Background (+126 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).deleteByPrefixHeld)"
+        "call context.Background (+129 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).deleteByPrefixHeld)"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).deleteNamespaceKeyFamilies": {

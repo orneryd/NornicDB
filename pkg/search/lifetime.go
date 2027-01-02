@@ -47,7 +47,9 @@ func (s *Service) saveForNextStart() {
 	s.persistRunMu.Lock()
 	s.population.closing = true
 	s.persistRunMu.Unlock()
-	s.PersistIndexesToDisk()
+	// Admission and in-flight work have ended. Complete the final save
+	// before disposing the service even though its work context is canceled.
+	s.persistIndexesToDisk(context.WithoutCancel(s.lifecycleCtx))
 	s.persistRunMu.Lock()
 	s.population.closing = false
 	s.persistRunMu.Unlock()

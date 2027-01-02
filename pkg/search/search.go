@@ -2837,6 +2837,10 @@ func (s *Service) persistIVFHNSWBackground(ctx context.Context, hnswPath string)
 // A service that has begun to stop saves nothing by this call: see BeginShutdownSaving.
 // Cancels any pending debounced persist so no write runs after shutdown.
 func (s *Service) PersistIndexesToDisk() {
+	s.persistIndexesToDisk(s.lifecycleCtx)
+}
+
+func (s *Service) persistIndexesToDisk(ctx context.Context) {
 	if !s.persistEnabled.Load() {
 		return
 	}
@@ -2856,7 +2860,7 @@ func (s *Service) PersistIndexesToDisk() {
 		s.persistTimer = nil
 	}
 	s.persistMu.Unlock()
-	s.runPersistWithContext(context.Background())
+	s.runPersistWithContext(ctx)
 }
 
 // resolveMinSimilarity returns the MinSimilarity to use for a search.
