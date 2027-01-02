@@ -122,6 +122,29 @@ export interface CypherResponse {
   }>;
 }
 
+export interface ReplicationStatus {
+  mode: "standalone" | "ha_standby" | "raft" | "multi_region";
+  ack_mode?: "async" | "quorum";
+  node_id?: string;
+  role: string;
+  state: string;
+  healthy: boolean;
+  leader_id?: string;
+  voter_count?: number;
+  votes_needed?: number;
+  region?: string;
+  peers?: { id: string; address?: string; healthy: boolean }[];
+  sampled_at: string;
+  can_record_fence: boolean;
+}
+
+export interface FenceObservation {
+  peer: string;
+  resource: string;
+  reference: string;
+  powered_off: boolean;
+}
+
 export interface ConstituentInfo {
   alias: string;
   databaseName: string;
@@ -149,6 +172,13 @@ export interface DatabaseInfo {
   default: boolean;
   type?: string; // "standard", "composite", "system"
   constituents?: ConstituentInfo[]; // only for composite databases
+  statsPartial?: boolean;
+  statsProvenance?: {
+    alias: string;
+    reachable: boolean;
+    nodeCount: number;
+    edgeCount: number;
+  }[];
   nodeCount: number;
   edgeCount: number;
   nodeStorageBytes?: number;
@@ -1186,6 +1216,31 @@ class NornicDBClient {
     return await res.json();
   }
 
+  async getReplicationStatus(signal?: AbortSignal): Promise<ReplicationStatus> {
+    const res = await fetch(joinBasePath(BASE_PATH, "/admin/replication"), {
+      cache: "no-store", credentials: "include", signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("Sign in as a server administrator to view replication.");
+    }
+    if (!res.ok) throw new Error("Replication status is unavailable. Refresh to try again.");
+    return await res.json();
+  }
+
+  async recordFenceObservation(input: FenceObservation): Promise<{ recorded_at: string }> {
+    const res = await fetch(joinBasePath(BASE_PATH, "/admin/replication/fence-observations"), {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (res.status === 409) throw new Error("The standby or its peer changed. Refresh and check the target.");
+    if (res.status === 503) throw new Error("A file-backed audit log is required. Enable audit logging and refresh.");
+    if (res.status === 401 || res.status === 403) throw new Error("Sign in as a server administrator to record the observation.");
+    if (!res.ok) throw new Error("The audit log did not confirm the record. Check the log before submitting again.");
+    return await res.json();
+  }
+
   async getMonitoringMetrics(signal?:AbortSignal):Promise<MetricsSnapshot> {
     const res=await fetch(joinBasePath(BASE_PATH,'/metrics'),{cache:'no-store',credentials:'include',signal});
     if(!res.ok)throw Object.assign(new Error(`Metrics unavailable (HTTP ${res.status})`),{status:res.status});
@@ -1403,13 +1458,14 @@ class NornicDBClient {
     return this.executeCypherOnDatabase("system", statement, parameters);
   }
 
-  async getDatabaseInfo(name: string): Promise<DatabaseInfo> {
+  async getDatabaseInfo(name: string, signal?: AbortSignal): Promise<DatabaseInfo> {
     const res = await fetch(
       joinBasePath(BASE_PATH, `/db/${encodeURIComponent(name)}`),
       {
         method: "GET",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
+        signal,
       },
     );
 
@@ -1454,6 +1510,11 @@ class NornicDBClient {
       throw new Error(resp.errors.map((e) => e.message).join("; "));
     }
     return this.parseCypherRows<DatabaseRow>(resp);
+  }
+
+  async listCompositeDatabases(): Promise<string[]> {
+    const rows = await this.showDatabaseRows();
+    return rows.filter((row) => row.type === "composite" && row.name).map((row) => row.name).sort();
   }
 
   async listDatabases(): Promise<DatabaseInfo[]> {

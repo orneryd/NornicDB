@@ -1,6 +1,7 @@
 package replication
 
 import (
+	"context"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -51,4 +52,32 @@ func TestHAStandbyRefusesUnverifiedPromotionBeforeFencing(t *testing.T) {
 	response, err := r.HandlePromote(&PromoteRequest{Reason: "test readiness"})
 	require.NoError(t, err)
 	require.False(t, response.Ready)
+}
+
+type fenceReplyConn struct {
+	*MockPeerConn
+	response *FenceResponse
+}
+
+func (c fenceReplyConn) SendFence(context.Context, *FenceRequest) (*FenceResponse, error) {
+	return c.response, nil
+}
+
+func TestHAStandbyRequiresPositivePeerFenceResponse(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Mode = ModeHAStandby
+	cfg.NodeID = "fence-standby"
+	cfg.HAStandby.Role = "standby"
+	cfg.HAStandby.PeerAddr = "primary:7000"
+	standby, err := NewHAStandbyReplicator(cfg, NewMockStorage())
+	require.NoError(t, err)
+	require.ErrorContains(t, standby.fenceOldPrimary(t.Context()), "no confirmation")
+
+	peer := &MockPeerConn{connected: true}
+	for _, response := range []*FenceResponse{nil, {Fenced: false}} {
+		standby.primaryConn = fenceReplyConn{MockPeerConn: peer, response: response}
+		require.ErrorContains(t, standby.fenceOldPrimary(t.Context()), "no confirmation")
+	}
+	standby.primaryConn = fenceReplyConn{MockPeerConn: peer, response: &FenceResponse{Fenced: true}}
+	require.NoError(t, standby.fenceOldPrimary(t.Context()))
 }

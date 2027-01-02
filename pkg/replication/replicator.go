@@ -176,6 +176,9 @@ type HealthStatus struct {
 	// Mode is the replication mode.
 	Mode ReplicationMode `json:"mode"`
 
+	// AckMode is the configured two-node HA acknowledgement policy.
+	AckMode SyncMode `json:"ack_mode,omitempty"`
+
 	// NodeID is this node's identifier.
 	NodeID string `json:"node_id"`
 
@@ -214,6 +217,10 @@ type HealthStatus struct {
 
 	// AppliedIndex is the last applied log index.
 	AppliedIndex uint64 `json:"applied_index,omitempty"`
+
+	// VoterCount and VotesNeeded describe the configured local Raft majority.
+	VoterCount  int `json:"voter_count,omitempty"`
+	VotesNeeded int `json:"votes_needed,omitempty"`
 
 	// Term is the current Raft term.
 	Term uint64 `json:"term,omitempty"`

@@ -658,7 +658,7 @@ func (r *HAStandbyReplicator) fenceOldPrimary(ctx context.Context) error {
 	r.mu.RUnlock()
 
 	if conn == nil {
-		return nil
+		return fmt.Errorf("HA primary fencing: no confirmation from the old primary")
 	}
 
 	req := &FenceRequest{
@@ -666,9 +666,13 @@ func (r *HAStandbyReplicator) fenceOldPrimary(ctx context.Context) error {
 		RequestID: fmt.Sprintf("fence-%d", time.Now().UnixNano()),
 	}
 
-	if _, err := conn.SendFence(ctx, req); err != nil {
+	response, err := conn.SendFence(ctx, req)
+	if err != nil {
 		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Standby] Failed to fence old primary: %v", err)
 		return fmt.Errorf("HA primary fencing: %w", err)
+	}
+	if response == nil || !response.Fenced {
+		return fmt.Errorf("HA primary fencing: no confirmation from the old primary")
 	}
 	return nil
 }
@@ -913,6 +917,7 @@ func (r *HAStandbyReplicator) Health() *HealthStatus {
 
 	return &HealthStatus{
 		Mode:        ModeHAStandby,
+		AckMode:     r.config.HAStandby.SyncMode,
 		NodeID:      r.config.NodeID,
 		Role:        role,
 		IsLeader:    r.isPrimary.Load(),

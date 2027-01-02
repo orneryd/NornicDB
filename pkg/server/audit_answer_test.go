@@ -171,7 +171,7 @@ var routeKinds = map[audit.Change][]string{
 		"/auth/roles/", "/auth/access/databases", "/auth/access/privileges", "/auth/role-entitlements",
 		"/auth/fgac/catalog", "/mcp", "/mcp/tools/call", "/mcp/{database}", "/mcp/{database}/tools/call",
 		"/api/bifrost/chat/completions", "/v1/chat/completions", "/graphql", "/admin/databases/imports/publish",
-		"/admin/backup", "/admin/restore", "/admin/gpu/enable", "/admin/gpu/disable", "/admin/databases/config/keys",
+		"/admin/backup", "/admin/restore", "/admin/replication/fence-observations", "/admin/gpu/enable", "/admin/gpu/disable", "/admin/databases/config/keys",
 		"/admin/databases/", "/admin/retention/policies", "/admin/retention/policies/{id}",
 		"/admin/retention/policies/defaults", "/admin/retention/holds", "/admin/retention/holds/{id}",
 		"/admin/retention/erasures", "/admin/retention/erasures/{id}/process", "/admin/retention/sweep",
@@ -195,7 +195,7 @@ var routeKinds = map[audit.Change][]string{
 		"/nornicdb/graph/{database}/expand", "/nornicdb/graph/{database}/path", "/nornicdb/graph/{database}/temporal",
 		"/nornicdb/graph/{database}/diff", "/nornicdb/decay", "/nornicdb/embed/stats", "/nornicdb/embed/failures",
 		"/nornicdb/embed/status",
-		"/admin/stats", "/admin/config", "/admin/gpu/status", "/admin/gpu/test", "/admin/retention/status",
+		"/admin/stats", "/admin/config", "/admin/replication", "/admin/gpu/status", "/admin/gpu/test", "/admin/retention/status",
 	},
 }
 

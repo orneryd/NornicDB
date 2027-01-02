@@ -17,6 +17,8 @@ const groups = [
     "Operations",
     [
       ["Health & monitoring", "/operations/health"],
+      ["Replication", "/operations/replication"],
+      ["Sharding", "/operations/sharding"],
       ["Embeddings", "/embeddings"],
       ["Backup & restore", "/backups"],
       ["Lifecycle", "/security/lifecycle"],

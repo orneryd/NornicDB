@@ -1660,6 +1660,7 @@ func (r *RaftReplicator) Health() *HealthStatus {
 	if applyFailed && !r.work.Closing() {
 		stateStr = "apply_failed"
 	}
+	voters := len(configured) + 1
 	return &HealthStatus{
 		Mode:         ModeRaft,
 		NodeID:       r.config.NodeID,
@@ -1670,6 +1671,8 @@ func (r *RaftReplicator) Health() *HealthStatus {
 		State:        stateStr,
 		Healthy:      r.started.Load() && !r.work.Closing() && !applyFailed,
 		Term:         term,
+		VoterCount:   voters,
+		VotesNeeded:  voters/2 + 1,
 		CommitIndex:  commitIdx,
 		AppliedIndex: appliedIdx,
 		Peers:        peers,

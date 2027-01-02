@@ -2,6 +2,8 @@
 
 Configure and operate a NornicDB cluster for high availability.
 
+For the UI workflows, see [Replication and sharding control plane](../operations/distribution-control-plane.md).
+
 ## Table of Contents
 
 1. [Overview](#overview)

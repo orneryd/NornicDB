@@ -233,6 +233,8 @@ func (r *MultiRegionReplicator) Health() *HealthStatus {
 		CommitIndex:  localHealth.CommitIndex,
 		AppliedIndex: localHealth.AppliedIndex,
 		Term:         localHealth.Term,
+		VoterCount:   localHealth.VoterCount,
+		VotesNeeded:  localHealth.VotesNeeded,
 		Peers:        peers,
 	}
 }

@@ -13,6 +13,8 @@ import { Browser } from "./pages/Browser";
 import {Schema} from "./pages/Schema";
 import {Backups} from "./pages/Backups";
 import {Health} from './pages/Health';
+import {Replication} from './pages/Replication';
+import {Sharding} from './pages/Sharding';
 import { Security } from "./pages/Security";
 import { AdminUsers } from "./pages/AdminUsers";
 import { DatabaseAccess } from "./pages/DatabaseAccess";
@@ -95,6 +97,8 @@ function AppContent() {
         <Route path="/schema/:database" element={<ProtectedRoute><Schema/></ProtectedRoute>}/>
         <Route path="/schema/:database/:schemaKind/:definition" element={<ProtectedRoute><Schema/></ProtectedRoute>}/>
         <Route path="/backups" element={<ProtectedRoute><Backups/></ProtectedRoute>}/>
+        <Route path="/operations/replication" element={<ProtectedRoute><Replication /></ProtectedRoute>} />
+        <Route path="/operations/sharding" element={<ProtectedRoute><Sharding /></ProtectedRoute>} />
         <Route path="/operations/health" element={<ProtectedRoute><Health/></ProtectedRoute>}/>
         <Route path="/operations/health/metrics/:metricName" element={<ProtectedRoute><Health/></ProtectedRoute>}/>
         <Route path="/workspace/:database" element={<ProtectedRoute><Browser /></ProtectedRoute>} />

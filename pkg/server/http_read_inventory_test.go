@@ -31,6 +31,7 @@ func TestHTTPReadInventoryCoversRegisteredRoutes(t *testing.T) {
 /auth/fgac/catalog /auth/fgac/effective
 /admin/config /admin/gpu/status /admin/gpu/enable /admin/gpu/disable /admin/gpu/test
 /admin/databases/config/keys
+/admin/replication /admin/replication/fence-observations
 `)
 	protocols := strings.Fields(`
 /mcp /mcp/initialize /mcp/tools/list /mcp/tools/call
