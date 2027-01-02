@@ -87,6 +87,15 @@ type nonNilUnorderedIndexKey struct{}
 // this key, but ordered reads and candidate reads find the nodes.
 type nanIndexKey struct{}
 
+// equalToNothing reports whether an index lists nodes under key whose values equal none.
+func equalToNothing(key any) bool {
+	switch key.(type) {
+	case nanIndexKey, nonNilUnorderedIndexKey:
+		return true
+	}
+	return false
+}
+
 func indexNonNilMembershipKey(ctx context.Context, value interface{}) (interface{}, bool, error) {
 	key, keyed, err := indexValueKey(ctx, value)
 	if err != nil || value == nil {

@@ -469,7 +469,7 @@ type SearchOptions struct {
 	// empty and changes neither the hits nor their order or scores. It needs
 	// SkipMatches, because matches are looked for in the whole node.
 	HitNodes HitNodeRead
-	// HitProperties are the properties HitNodeProperties reads.
+	// HitProperties are the properties HitNodeProperties and HitNodeValues read.
 	HitProperties []string
 
 	// HitImage returns each hit of an exact node vector query with its stored node
@@ -5892,7 +5892,7 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 		Returned:               len(results),
 		SearchMethod:           searchMethod,
 		fusedOrder:             true,
-		ownsNodes:              opts.hitNodeRead() == HitNodeProperties,
+		ownsNodes:              opts.hitNodeRead().inPart(),
 		Message:                message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -7939,7 +7939,7 @@ func (s *Service) vectorSearchOnly(ctx context.Context, embedding []float32, opt
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       searchMethod,
-		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
+		ownsNodes:          opts.hitNodeRead().inPart(),
 		Message:            message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -8005,7 +8005,7 @@ func (s *Service) fullTextSearchOnly(ctx context.Context, query string, opts *Se
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       "fulltext",
-		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
+		ownsNodes:          opts.hitNodeRead().inPart(),
 		FallbackTriggered:  true,
 		Message:            "Full-text BM25 search (vector search unavailable or returned no results)",
 		Metrics: &SearchMetrics{
@@ -8503,7 +8503,7 @@ func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts
 			properties = append(properties, "type")
 		}
 		nodes := make(map[storage.NodeID]*storage.Node, len(ids))
-		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties, ValuesOnly: len(opts.Types) == 0 || typesResolved}, func(position int, node *storage.Node) {
 			nodes[ids[position]] = node
 		})
 		if err != nil || answered {

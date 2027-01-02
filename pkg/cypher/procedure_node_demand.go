@@ -10,7 +10,8 @@ import (
 // reads of the rows it yields. The zero value is every column with whole nodes.
 type procedureNodeDemand struct {
 	// read is how much of the yielded node is used, and properties the
-	// properties it names (search.HitNodeProperties).
+	// properties it names (search.HitNodeProperties, or search.HitNodeValues when
+	// its labels are not used).
 	read       search.HitNodeRead
 	properties []string
 	// anonymous is whether not even the node's identity is read, only that it is
@@ -55,7 +56,7 @@ func (e *StorageExecutor) withProcedureDemand(ctx context.Context, call string, 
 	if _, enclosing := ctx.Value(procedureNodeDemandKey{}).(procedureNodeDemand); !enclosing && !nodeDemandProcedures[name] && demand.page == 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, procedureNodeDemandKey{}, demand)
+	return context.WithValue(withReadMemory(ctx), procedureNodeDemandKey{}, demand)
 }
 
 func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []pipelineClause) procedureNodeDemand {
@@ -106,6 +107,9 @@ func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []
 	}
 	demand.properties = properties
 	demand.read = search.HitNodeProperties
+	if !header.labels {
+		demand.read = search.HitNodeValues
+	}
 	if len(demand.properties) == 0 && !header.labels {
 		demand.read = search.HitNodeIdentity
 		// Without a grouping key the next clause drops the node, so nothing

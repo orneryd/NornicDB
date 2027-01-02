@@ -401,7 +401,11 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, target fulltextTarge
 			if identities {
 				nodes, err = search.RowIdentities(readCtx, storage.DatabaseOf(e.storage), rows)
 			} else if properties := opts.demand.projection(); properties != nil {
-				nodes, err = corpus.RowNodes(readCtx, rows, properties)
+				read := corpus.RowNodes
+				if opts.demand.read == search.HitNodeValues {
+					read = corpus.RowValues
+				}
+				nodes, err = read(readCtx, rows, properties)
 			} else {
 				metadata, readOnly := statementReadsMetadata(ctx)
 				nodes, err = corpus.RowWholeNodes(readCtx, rows, metadata && readOnly)

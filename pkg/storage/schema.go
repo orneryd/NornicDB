@@ -693,6 +693,10 @@ type CompositeIndex struct {
 	// property value to node IDs; the sorted key list is built by the first
 	// ordered read and follows the changed keys from then on.
 	values map[interface{}][]NodeID
+	// fractions is set once a number that is no integer type was filed (storedValueLocked).
+	fractions bool
+	// besideCommits is set once entries were put in by hand (putInByHandLocked).
+	besideCommits bool
 	// Only large single-property postings need a membership table.
 	sharedValues     map[any]*postingPositions
 	sortedNonNilKeys []interface{}
@@ -1130,7 +1134,7 @@ func (sm *SchemaManager) backfillCompositeIndex(ctx context.Context, name string
 		if !view.keep(nodeID) {
 			return nil
 		}
-		return idx.IndexNode(ctx, nodeID, props)
+		return idx.indexNode(ctx, nodeID, props, sm)
 	}); err != nil {
 		return err
 	}
@@ -2114,7 +2118,7 @@ func (sm *SchemaManager) PropertyIndexInsert(label, property string, nodeID Node
 
 	// An insert files the value of a write the engine already accepted, so the
 	// key has that write's lifetime: it cannot cancel.
-	valueKey, ok, err := indexNonNilMembershipKey(context.Background(), value)
+	valueKey, ok, err := keyToFile(context.Background(), value)
 	if err != nil {
 		return err
 	}
@@ -2123,6 +2127,7 @@ func (sm *SchemaManager) PropertyIndexInsert(label, property string, nodeID Node
 		return nil
 	}
 	idx.mu.Lock()
+	sm.putInByHandLocked(idx)
 	idx.fileValueLocked(nodeID, valueKey)
 	idx.mu.Unlock()
 	return nil

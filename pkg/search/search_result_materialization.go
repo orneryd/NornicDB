@@ -20,7 +20,13 @@ const (
 	// HitNodeIdentity leaves a result its IDs, scores and ranks. Storage still
 	// decides whether each hit exists and is visible.
 	HitNodeIdentity
+	// HitNodeValues is HitNodeProperties for a caller that uses neither labels nor
+	// timestamps: they can be missing then.
+	HitNodeValues
 )
+
+// inPart reports whether read is of named properties.
+func (read HitNodeRead) inPart() bool { return read == HitNodeProperties || read == HitNodeValues }
 
 // hitNodeRead is what the search reads of each hit's node. Matches are places
 // in the hit's text, so finding them needs the whole node.
@@ -217,12 +223,12 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 // an orphan; a failed read invalidates the entire ranking.
 func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, seenOrphans map[string]bool) ([]*storage.Node, error) {
 	nodes := make([]*storage.Node, len(ids))
-	if opts.hitNodeRead() == HitNodeProperties {
+	if read := opts.hitNodeRead(); read.inPart() {
 		properties := opts.HitProperties
 		if properties == nil {
 			properties = []string{}
 		}
-		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties, ValuesOnly: read == HitNodeValues}, func(position int, node *storage.Node) {
 			nodes[position] = node
 		})
 		if err != nil {

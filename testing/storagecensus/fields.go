@@ -673,6 +673,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.labelScanTail":              "an ordered label scan cursor",
 	"pkg/storage.nodeIndexReader":            "a scan cursor",
 	"pkg/storage.nodeSelectionRead":          "one node selection read's scratch state",
+	"pkg/storage.indexedValues":              "what one node selection read has taken from indexes",
 	"pkg/storage.nodeSelectionWorker":        "one goroutine's cursor and buffers of a node selection read",
 	"pkg/storage.helperPool":                 "how many goroutines help the process's selection reads now",
 	"pkg/storage.selectedNodeRecord":         "one node selection read's scratch state",

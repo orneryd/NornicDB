@@ -136,7 +136,7 @@ func ReadHitNodes(ctx context.Context, engine storage.Engine, ids []storage.Node
 	if read == HitNodeWhole {
 		return nil, false, nil
 	}
-	selection := storage.NodeSelection{IDs: ids, Properties: append([]string{}, properties...)}
+	selection := storage.NodeSelection{IDs: ids, Properties: append([]string{}, properties...), ValuesOnly: read == HitNodeValues}
 	if read == HitNodeIdentity {
 		selection = storage.NodeSelection{IDs: ids, Presence: true}
 	}

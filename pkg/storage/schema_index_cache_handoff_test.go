@@ -86,7 +86,7 @@ func TestPropertyIndexCacheRebuildHandsOffReadHold(t *testing.T) {
 		n := 0
 		for ; !stop.Load(); n++ {
 			idx.mu.Lock()
-			idx.fileValueLocked(NodeID(fmt.Sprintf("test:w%d", n)), probe.key(1000000+n))
+			idx.fileValueLocked(NodeID(fmt.Sprintf("test:w%d", n)), filingKey{key: probe.key(1000000 + n)})
 			idx.mu.Unlock()
 		}
 		written <- n

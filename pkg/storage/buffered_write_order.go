@@ -596,6 +596,9 @@ type prefixDrops struct {
 	seq          atomic.Uint64
 	identityCut  atomic.Uint64
 	start        map[string]uint64
+	// partial is set once a part of a database was deleted: its property indexes list the nodes
+	// that are gone until the next start fills them anew.
+	partial atomic.Bool
 }
 
 // startPrefixDrop starts a delete of prefix; the caller holds the write

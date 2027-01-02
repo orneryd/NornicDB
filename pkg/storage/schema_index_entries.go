@@ -68,8 +68,8 @@ func (idx *CompositeIndex) replaceNode(ctx context.Context, nodeID NodeID, oldPr
 // keys are prepared. The caller holds idx.mu.
 func (idx *CompositeIndex) moveNodeKeysLocked(nodeID NodeID, oldKeys, newKeys *preparedCompositeNodeKeys) {
 	if len(idx.Properties) == 1 {
-		if oldKeys.hasValue && (!newKeys.hasValue || oldKeys.value != newKeys.value) {
-			idx.unfileValueLocked(nodeID, oldKeys.value)
+		if oldKeys.hasValue && (!newKeys.hasValue || oldKeys.value.key != newKeys.value.key) {
+			idx.unfileValueLocked(nodeID, oldKeys.value.key)
 		}
 		if newKeys.hasValue {
 			idx.fileValueLocked(nodeID, newKeys.value)
@@ -102,16 +102,17 @@ func preparedPrefixHash(keys *preparedCompositeNodeKeys, i int) string {
 const sharedPostingThreshold = 64
 
 // fileValueLocked files nodeID under an arity-1 key. The caller holds idx.mu.
-func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) {
+func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, value filingKey) {
 	if idx.values == nil {
 		idx.values = make(map[interface{}][]NodeID)
 	}
-	before, filed := filePosting(idx.values, &idx.sharedValues, valueKey, nodeID)
+	before, filed := filePosting(idx.values, &idx.sharedValues, value.key, nodeID)
+	idx.fractions = idx.fractions || value.fraction
 	if filed {
 		idx.orderedRevision++
 	}
 	if before == 0 {
-		idx.noteKeyChangeLocked(valueKey, true)
+		idx.noteKeyChangeLocked(value.key, true)
 	}
 }
 

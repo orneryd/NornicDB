@@ -439,7 +439,7 @@ func (c nodeIndexChanges) note(index *CompositeIndex, node NodeID, old, written 
 // levelKey is the key a node is listed under at level, if it is listed there.
 func (keys *preparedCompositeNodeKeys) levelKey(level int) (interface{}, bool) {
 	if keys.hasValue {
-		return keys.value, level == 0
+		return keys.value.key, level == 0
 	}
 	if level >= keys.prefixCount {
 		return nil, false
@@ -451,7 +451,7 @@ func (keys *preparedCompositeNodeKeys) levelKey(level int) (interface{}, bool) {
 // caller holds idx.mu.
 func (idx *CompositeIndex) listedLocked(keys *preparedCompositeNodeKeys) int {
 	if keys.hasValue {
-		return len(idx.values[keys.value])
+		return len(idx.values[keys.value.key])
 	}
 	if keys.prefixCount == 0 {
 		return 0
@@ -579,6 +579,15 @@ func (idx *CompositeIndex) markFilled() {
 	idx.filledAt.Store(nodeIndexFills.Add(1))
 	idx.uniqueValuesComplete.Store(true)
 	idx.unfilled.Store(false)
+}
+
+// putInByHandLocked is called by whoever puts entries into an index other than as a commit does. Their
+// values were read before, beside the writes, and can be older than what a commit has filed. In the
+// live schema of a store, the only one that is read, such an index no longer tells values
+// (storedValues). A schema that is being prepared, for a statement or a definition, is completed
+// before it goes live. The caller holds idx.mu.
+func (sm *SchemaManager) putInByHandLocked(idx *CompositeIndex) {
+	idx.besideCommits = idx.besideCommits || sm.nativeSchemaOwner != nil
 }
 
 // equalityIndexFilledBefore returns an index whose first properties are these,

@@ -1023,23 +1023,21 @@ func (sm *SchemaManager) ApplyUniqueValue(ctx context.Context, label, property s
 	if !exists {
 		return nil
 	}
-	return constraint.applyValue(ctx, value, nodeID, action)
+	return constraint.applyValue(ctx, sm, value, nodeID, action)
 }
 
 // applyValue owns key preparation and atomic mutation of one selected claim.
-// The caller has validated action or supplies a known canonical action.
-func (constraint *UniqueConstraint) applyValue(ctx context.Context, value any, nodeID NodeID, action UniqueValueAction) error {
+// The caller has validated action or supplies a known canonical action. What it files is put in by
+// hand: commits go through replaceNode.
+func (constraint *UniqueConstraint) applyValue(ctx context.Context, sm *SchemaManager, value any, nodeID NodeID, action UniqueValueAction) error {
 	// Prepare the complete key and acquire admission before changing a claim.
 	// Accepted publication callers explicitly supply their completion lifetime.
-	valueKey, ok, err := indexValueKey(ctx, value)
+	filing, ok, err := keyToFile(ctx, value)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return ctx.Err()
-	}
-
-	if !reflexiveIndexKey(valueKey) {
+	valueKey := filing.key
+	if !ok || equalToNothing(valueKey) || !reflexiveIndexKey(valueKey) {
 		return ctx.Err()
 	}
 	idx := constraint.index
@@ -1052,14 +1050,16 @@ func (constraint *UniqueConstraint) applyValue(ctx context.Context, value any, n
 		for ids := idx.values[valueKey]; len(ids) != 0 && (len(ids) != 1 || ids[0] != nodeID); ids = idx.values[valueKey] {
 			idx.unfileValueLocked(ids[0], valueKey)
 		}
-		idx.fileValueLocked(nodeID, valueKey)
 	case RecoveredUniqueClaim:
-		if ids := idx.values[valueKey]; len(ids) == 0 || len(ids) == 1 && ids[0] == nodeID {
-			idx.fileValueLocked(nodeID, valueKey)
+		if ids := idx.values[valueKey]; len(ids) != 0 && (len(ids) != 1 || ids[0] != nodeID) {
+			return nil
 		}
 	case RetiredUniqueClaim:
 		idx.unfileValueLocked(nodeID, valueKey)
+		return nil
 	}
+	sm.putInByHandLocked(idx)
+	idx.fileValueLocked(nodeID, filing)
 	return nil
 }
 

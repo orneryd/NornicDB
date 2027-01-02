@@ -30,6 +30,9 @@ type NodeSelection struct {
 	// EstimatedPopulation is the expected scope of a read split into selections.
 	// It only guides cache admission. A zero estimate uses the selection's size.
 	EstimatedPopulation int
+	// ValuesOnly says that the visitor uses no more of a node than its ID and the
+	// named Properties. Its labels and timestamps can then be left out.
+	ValuesOnly bool
 	// Seen remembers, for reads of Presence, the nodes found under Numbers, one
 	// number for each of IDs. Storage is asked only about the nodes it does not
 	// know, or that were written since they were seen or since the read's view.
@@ -509,6 +512,9 @@ func (r *nodeSelectionRead) run(ctx context.Context, txn *badger.Txn) error {
 	records, scope := r.recordOrder()
 	records, err := r.visitKept(ctx, txn, records)
 	if err != nil {
+		return err
+	}
+	if records, err = r.valuesFromIndex(ctx, txn, records); err != nil {
 		return err
 	}
 	if err := r.readStored(ctx, txn, records, scope); err != nil {
