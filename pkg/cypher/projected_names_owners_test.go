@@ -50,6 +50,8 @@ var nameOverlays = []string{
 	"withPatternComprehensionBindings", "StorageExecutor.evaluatePatternComprehensionFromRow", "staticOperatorChecker.checkPatternComprehension",
 	// The function apoc.map.merge.
 	"mergeMaps",
+	// Properties over properties: what decay hides of the entity that is written stays.
+	"StorageExecutor.setSourceMap",
 }
 
 // foldedNames are the functions that compare without regard to case what is no variable and
