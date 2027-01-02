@@ -806,7 +806,7 @@ func newRelationshipUniqueIndex(key relationshipUniqueIndexKey, properties []str
 func (idx *relationshipUniqueIndex) orderByNumber(ctx context.Context, ids *idDictionary) error {
 	var cancellation bulkReadCancellation
 	var numbered []numberedEdge
-	order := func(posting []NodeID) error {
+	return idx.index.orderPostings(func(posting []NodeID) error {
 		if len(posting) < 2 {
 			return cancellation.check(ctx)
 		}
@@ -823,20 +823,7 @@ func (idx *relationshipUniqueIndex) orderByNumber(ctx context.Context, ids *idDi
 			posting[i] = numbered[i].id
 		}
 		return nil
-	}
-	for _, posting := range idx.index.values {
-		if err := order(posting); err != nil {
-			return err
-		}
-	}
-	for _, postings := range []map[string][]NodeID{idx.index.fullIndex, idx.index.prefixIndex} {
-		for _, posting := range postings {
-			if err := order(posting); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	})
 }
 
 type numberedEdge struct {

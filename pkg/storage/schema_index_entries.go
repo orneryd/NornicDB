@@ -261,6 +261,32 @@ func filePosting[Key comparable](postings map[Key][]NodeID, shared *map[Key]*pos
 	return len(ids), true
 }
 
+// orderPostings puts every posting into the order that order gives it. It is the only way to
+// change the order of a posting: the positions in its table are those of the old order, so they
+// are set anew. order moves the IDs within the list and keeps each of them. The caller holds
+// idx.mu, or nobody else has the index yet.
+func (idx *CompositeIndex) orderPostings(order func(ids []NodeID) error) error {
+	if err := orderEachPosting(idx.values, idx.sharedValues, order); err != nil {
+		return err
+	}
+	if err := orderEachPosting(idx.fullIndex, idx.sharedFull, order); err != nil {
+		return err
+	}
+	return orderEachPosting(idx.prefixIndex, idx.sharedPrefixes, order)
+}
+
+func orderEachPosting[Key comparable](postings map[Key][]NodeID, shared map[Key]*postingPositions, order func(ids []NodeID) error) error {
+	for key, ids := range postings {
+		if err := order(ids); err != nil {
+			return err
+		}
+		if members := shared[key]; members != nil {
+			members.rebuild(ids)
+		}
+	}
+	return nil
+}
+
 // unfileValueLocked removes nodeID from an arity-1 key. The caller holds idx.mu.
 func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}) {
 	unfiled, emptied := unfilePosting(idx.values, idx.sharedValues, valueKey, nodeID)
