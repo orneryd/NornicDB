@@ -402,8 +402,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.9 to 2.3 s. So do indexed searches while there is no graph. An indexed search by a
   property, for the vectors at that property, still reads all of them. Hits and scores are
   unchanged, and the order but for equal scores (N152-1280).
-  On Linux the server makes the codes in the background when they are needed; they use
-  disk space while it runs and are in no saved file.
+  The server makes the codes in the background and keeps them beside the vectors (N152-1468).
 - **Vector queries return hits with equal scores in one order, that of their IDs
   (N152-1280).** For indexed searches for nodes, for `MATCH ... ORDER BY` over a vector
   similarity and for `db.index.vector.queryRelationships` the order was left to chance,
@@ -589,6 +588,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A stemmer plugin that exports `Stem` and `StemTokens` is asked through `Stem` now. If
   the two give different stems, package it again under a new version: see
   [BM25 Stemmer Plugins](docs/user-guides/bm25-stemmers.md#runtime-contract).
+- **A search that compares all vectors no longer starts slowly after a restart, or when
+  memory is short (N152-1468).** The int8 codes of vectors in files are kept in
+  `vectors.vec.codes` and go where the vector file goes; every start made them anew, and
+  the first search read the whole vector file and kept it in memory. Vectors and codes that
+  are not in memory are now read in pieces into small buffers, by several readers at
+  once. Hits and scores are unchanged. On a server with enough memory for
+  all vectors, later searches after a restart take about two and a half times as long as
+  before, and 16 at once about three times, as long as the vector file is not in the cache
+  of the system: it is read in pieces and not kept, so memory comes before speed here. Where
+  its pages are in memory, a search reads the vectors there. On macOS and the BSDs nothing
+  changes. The codes take about a quarter of the size of the vector file on the disk (more
+  with fewer than about 16 numbers), for databases whose searches go over the vector file;
+  the search status shows it in `vector_storage`, and the log says at a start whether they
+  were taken over, if there are any. After the update the codes are made in the background once a first search
+  has gone over the vector file, and that search is still slow. Equal vectors of one
+  node now come in one order, that of the vector file.
 - `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
   every path.
 - `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the

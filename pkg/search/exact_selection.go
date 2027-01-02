@@ -190,7 +190,12 @@ func HitBefore(score float64, id string, otherScore float64, otherID string) boo
 	return score > otherScore || score == otherScore && id < otherID
 }
 
+// before is HitBefore, and among rows of one node with one score the order of the file: the
+// order in which they were read depends on what is in memory.
 func (h exactHit) before(other exactHit) bool {
+	if h.score == other.score && h.id == other.id {
+		return h.row < other.row
+	}
 	return HitBefore(h.score, h.id, other.score, other.id)
 }
 

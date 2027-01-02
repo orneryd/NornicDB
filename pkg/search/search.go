@@ -5006,7 +5006,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 
 	// Start from 0 only when we cannot resume (missing/corrupt .vec/.meta). Otherwise keep existing .vec/.meta.
 	if vectorPath != "" && !resumeVectors && !compareSaved {
-		removeVectorFiles(vectorPath)
+		_ = removeVectorCheckpoint(vectorPath)
 		s.mu.Lock()
 		s.closeVectorFileStoreLocked()
 		s.mu.Unlock()

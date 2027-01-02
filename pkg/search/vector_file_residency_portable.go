@@ -2,6 +2,9 @@
 
 package search
 
-// vectorPageInMemory is nil where the system is not asked what is in memory: exact
-// searches read the vectors themselves.
-var vectorPageInMemory func(data []byte, at int) bool
+// passesReadCodes: where the system maps files and cannot tell what of them is in memory, a
+// pass takes all vectors from the mapping, and codes would be made for nothing.
+const passesReadCodes = !vectorFileMappingSupported
+
+// pagesInMemory cannot tell here, which counts as in memory.
+var pagesInMemory = func(pages []byte, _ uintptr) { tellInMemory(pages) }

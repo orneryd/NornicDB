@@ -27,7 +27,7 @@ the search indexes are kept in files next to the database, under
 `data/search/<database>/`. In an encrypted database, all of these files are
 encrypted with a key derived from the database's own key, with the cipher the
 database uses (AES-256-GCM or XChaCha20-Poly1305): the full-text index, the
-vectors and their IDs, the vector index graphs, the compressed index, the
+vectors, their IDs and their codes, the vector index graphs, the compressed index, the
 relationship vectors, the build settings and the temporary files of a save.
 Vectors stay on disk; a search decrypts only the ones it reads.
 

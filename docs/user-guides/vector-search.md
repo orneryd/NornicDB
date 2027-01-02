@@ -569,33 +569,54 @@ when nodes have vectors under several names. It can miss nodes with a better sco
 lower ID, and return its hits out of the order of scores and IDs. An exact search does
 neither.
 
-- **While the file fits in memory** a search reads the vectors themselves.
-- **When it does not fit** (Linux), the server makes an int8 code of each vector in the
-  background, beside the searches. A search then goes over the codes and reads
-  only the vectors that can be hits. Hits, order and scores are the same. This is decided
-  for each part of the file: for the parts that are in memory the search reads the vectors
-  themselves. It also reads some of the other parts now and then, and more of them as long
-  as they stay, so that a shortage that is over leaves nothing behind. As long as they do
-  not stay, memory is short, and it goes over the codes of all parts.
-  Searches do not wait until codes are made: until they are ready, and for vectors written
-  since, the vectors themselves are read, which takes as long as without codes. Codes are
-  made for 1,024 vectors at a time, so the last ones of the file may have none.
+The server keeps an int8 code of each vector for these searches, in `vectors.vec.codes`
+beside `vectors.vec`. For vectors that are not in memory a search goes over the codes and
+reads the vectors that can be hits; vectors that are in memory it compares themselves. It
+decides that for 1,024 vectors at a time, by the first and the last page of them. Hits, order
+and scores are the same as without codes. On macOS and the BSDs the server cannot ask what is
+in memory: it makes no codes there, and searches read the vectors, as before.
 
-A code takes one byte for each number, filled up to a multiple of four, and eight more, so
-with 2,048 numbers a quarter of the vector. The codes use that space on the same disk while
-the server runs. They lie in a file without a name, so a directory listing does not show
-them, and they are made again after a restart when they are needed. If they cannot be made,
-for example because the disk is full, the server gives their space back, logs a warning
-once and goes on without them until it is restarted or the vector file is compacted. In an
-encrypted store they are encrypted like the vectors, which adds a few bytes to each. A
-damaged vector there, or in any store one that is cut off at the end of the file, ends a
-search with an error when the vector is read. Over codes a search reads the vectors that
-can be hits, and some more beside them; damage in the others is not noticed by it.
+- **When they are made:** in the background, after a search that went over the vector file. So
+  a database that searches through its vector graph and gets no exact searches has none,
+  except for searches that go over the file while the graph is still being built. They
+  outlive a restart, and the log says whether they were taken over, or why the file is not
+  used; if there is no file, it says nothing. For vectors written later they are made after
+  the next such search, for 1,024 at a time, so the last ones of the file may have none.
+  They are made anew after the vector file was compacted, and after the indexes were rebuilt
+  through the HTTP API. Until a vector has its code, the vector itself is read,
+  which takes as long as without codes.
+- **How they are read:** in pieces of 1,024 codes, by up to eight readers at once. There are
+  no more than half as many readers as processors, or two with two or three processors, and
+  fewer while other searches have them. Each has a buffer for one piece: 2 MB
+  with 2,048 numbers, twice that in an encrypted store. The readers that work at one time
+  have 16 MiB for all searches together, and each search has one reader beside that limit.
+  Buffers are kept for the next search of their database until Go collects them.
+
+A code takes one byte for each number, filled up to a multiple of four, and eight more: with
+2,048 numbers a quarter of the vector, 2 GB for a million of them. With fewer than about 16
+numbers it is a larger part, and with one or two more than the vector itself. If the codes cannot
+be made, for example because the disk is full, the server removes their file, logs that
+once and goes on without them until it is restarted or the vector file is compacted. The file
+can be deleted while the server is stopped; the server makes it again. An earlier version
+does not read it and may delete it, and then the codes are made again after the next update.
+
+`coded_vectors` and `code_bytes` in the `vector_storage` part of the search status show how
+many vectors have a code, and the size of the file. Each piece has a checksum, which is
+compared at every use. One that does not fit it is not used: the search reads its vectors
+themselves, the server makes the piece again, logs that the first time and counts it in
+`damaged_code_blocks`, which begins anew when the codes do. After a start a piece is checked
+when it is read for the first time; until then it counts as made. If that number grows, look at the
+disk. As with the vector file before, nothing else may shorten the files of
+the search index or replace them in place while the server runs.
+
+In an encrypted store the codes are encrypted like the vectors. A damaged vector there, or
+in any store one that is cut off at the end of the file, ends a search with an error when
+the vector is read. Over codes a search reads the vectors that can be hits, and some more
+beside them; damage in the others is not noticed by it.
 
 Every hit needs its own vector for the exact score, so the codes help most when few
 vectors are hits. The more there are, the more is read; when half of the vectors are
-hits, a search can take as long as without codes. On other systems than Linux exact
-searches always read the vectors themselves.
+hits, a search can take as long as without codes.
 
 ### Dimensions
 

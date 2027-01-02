@@ -26,6 +26,36 @@ before the remaining population files publish, the previous certificate cannot
 authorize that new tuple. Restart rebuilds the population from the database; it
 does not promise to retain the previous derived vector file in this case.
 
+## Codes of the vectors
+
+`vectors.vec.codes` holds an int8 code of each vector for searches that compare all vectors.
+It is no part of the checkpoint: neither `.vec` nor `.meta` mentions it, and an earlier version
+does not read it, but deletes it when it makes codes of its own. It names the checkpoint that it belongs to instead, by the digest
+of the vector payload and its number of rows. A save makes the codes durable and names the
+checkpoint before it and its own, so that an interruption leaves codes that belong to
+whichever of the two is found. A start uses the codes of the rows in that checkpoint and cuts
+off the rest. Before the first block for other rows is written, the file no longer names the
+checkpoint that had those rows. Codes that name another checkpoint are ignored and made again, and a compaction,
+which gives the rows other places, drops them. The log says at a start whether the codes were
+taken over, and why not if there is a file that is not used; without a file it says nothing.
+
+A build works on a copy of the vector file in a private directory. The rows of the copy have
+the same places, so the codes stay valid: they are moved there with it, and back when the
+build publishes its vector file, where they replace those of the file before it. A build that
+is interrupted is made again from the database, and so are the codes. A rebuild through the
+HTTP API begins with new files, and the codes are made for these.
+
+The file has an identity by chance. A block has the codes of 1,024 rows and a checksum that
+holds its place and this identity, so a block of another file does not pass. A block that
+does not fit its checksum, or was never written, counts as not made: a search reads the rows
+themselves, and the block is made again. No answer depends on the codes, only its time.
+
+Two stores can have the file open at once, for example a serving one and one that is loaded
+beside it. Both read it. The one that has only opened it does not write to it: when it wants
+to, it begins a file of its own, and its codes are made for that. The one that wrote it goes on
+adding blocks behind those that the other took over. A store moves or removes only a file that is still the
+one it has open.
+
 ## Source validation
 
 Admission checks both payload/association integrity and the source certificate

@@ -103,7 +103,7 @@ func (p *savedPopulation) giveUpVectorsLocked() {
 	clear(s.nodeChunkVectors)
 	s.rebuildNodeMembersLocked()
 	s.mu.Unlock()
-	removeVectorFiles(path)
+	_ = removeVectorCheckpoint(path)
 	p.giveUpDerived(true, true)
 	s.logPrintf("📇 BuildIndexes: the saved vectors are not used: no stored vector confirms their dimensions")
 }
