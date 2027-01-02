@@ -207,6 +207,7 @@ func TestStoreReadingFindsWhatThePassesFound(t *testing.T) {
 					want, err := s.referenceRelationshipIndex(t, idx.key, idx.properties)
 					require.NoError(t, err)
 					require.Equal(t, readingTestIndexOf(want.index), readingTestIndexOf(idx.index), "%v with %d readers", idx.key, readers)
+					requireTablesFit(t, idx.index)
 				}
 				for _, namespace := range []string{"a", "a-b", "b", "none"} {
 					sequence, nanos, err := s.referenceVersions(namespace)

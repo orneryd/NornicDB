@@ -95,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An index on a relationship property stays right after a restart (N152-1508).** Since the
+  changes of this version for values that many entries share, such an index gave a relationship
+  twice when it was written after a start or a restore, and went on listing one that was
+  deleted. It happened when more than 64 relationships had the same value: `count(r)` and
+  `sum(...)` were too high, without an error. The stored data was right all the time. Nothing has
+  to be rebuilt; each start makes these indexes from the stored relationships.
 - **Other saves go on while a large one is written (N152-1104).** A transaction too large for
   one write batch of the store (more than about 50,000 stored entries or 4.8 MiB), such as the
   vectors of a long text or the deletion of many nodes, held up every other save until it was
