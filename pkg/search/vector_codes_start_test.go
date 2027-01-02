@@ -359,8 +359,14 @@ func TestRowCodesFollowWhatAStartDecides(t *testing.T) {
 					require.NoError(t, w.svc.RefreshNode(t.Context(), id))
 				}
 			}
-			before := codesFile(t, w.dir)
 			test.between(t, w)
+			var previousCodes string
+			if test.new {
+				// Keep the old inode alive after restart unlinks its name.
+				// The filesystem may otherwise reuse that inode for the rebuild.
+				previousCodes = filepath.Join(t.TempDir(), "previous.codes")
+				require.NoError(t, os.Link(filepath.Join(w.dir, "vectors.vec"+rowcodes.Suffix), previousCodes))
+			}
 			svc, logged := startWithCodes(t, engine, w.dir)
 			if test.decides != "" {
 				require.Equal(t, 1, logged.count(test.decides), logged.lines)
@@ -369,7 +375,9 @@ func TestRowCodesFollowWhatAStartDecides(t *testing.T) {
 				require.Zero(t, logged.count(taken)+logged.count(compared))
 				waitForCodes(t, svc, savedCodes)
 				require.Equal(t, 1, logged.count("begins codes"))
-				require.False(t, os.SameFile(before, codesFile(t, w.dir)))
+				previous, err := os.Stat(previousCodes)
+				require.NoError(t, err)
+				require.False(t, os.SameFile(previous, codesFile(t, w.dir)))
 			} else {
 				require.Equal(t, 1, logged.count(codesLine("the codes for %d of ", savedCodes)))
 				require.Zero(t, logged.count("begins codes"))
