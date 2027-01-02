@@ -56,6 +56,7 @@ func TestEntityWriteLockFieldsRetainExactPublicationOwners(t *testing.T) {
 		"pkg/storage.BadgerTransaction.ReadBufferedNodeProjection",
 		"pkg/storage.BadgerTransaction.mutationReadCutAdvancedLocked",
 		"pkg/storage.BadgerTransaction.populationEqualityCandidates",
+		"pkg/storage.BadgerTransaction.StreamNodesWithOptions",
 	}
 	require.ElementsMatch(t, readers, row.readers)
 	for _, misuse := range []struct{ kind, caller string }{{"change", "rogueWrite"}, {"read", "rogueRead"}} {
