@@ -144,29 +144,33 @@ func NewSnapshotDecryptingReader(reader io.Reader, key []byte) (io.Reader, error
 // silently recovers an older plaintext snapshot. Either envelope version is
 // read; the version in the file selects the cipher.
 func ReadSnapshotWithKey(ctx context.Context, reader io.Reader, visitor SnapshotVisitor, key []byte) (SnapshotMetadata, error) {
+	decoded, err := openSnapshotStream(reader, key)
+	if err != nil {
+		return SnapshotMetadata{}, err
+	}
+	return readSnapshot(ctx, decoded, visitor, nil, materializedSnapshotRecordSize)
+}
+
+func openSnapshotStream(reader io.Reader, key []byte) (io.Reader, error) {
 	buffered := bufio.NewReader(reader)
 	magic, peekErr := buffered.Peek(len(encryptedSnapshotMagic))
 	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
-		return SnapshotMetadata{}, peekErr
+		return nil, peekErr
 	}
 	encrypted := peekErr == nil && string(magic) == encryptedSnapshotMagic
 	if len(key) == 0 {
 		if encrypted {
-			return SnapshotMetadata{}, ErrSnapshotEncryptionRequired
+			return nil, ErrSnapshotEncryptionRequired
 		}
-		return readSnapshot(ctx, buffered, visitor, nil, materializedSnapshotRecordSize)
+		return buffered, nil
 	}
 	if len(key) != SnapshotEncryptionKeySize {
-		return SnapshotMetadata{}, ErrSnapshotEncryptionKeyInvalid
+		return nil, ErrSnapshotEncryptionKeyInvalid
 	}
 	if !encrypted {
-		return SnapshotMetadata{}, fmt.Errorf("%w: refusing to read a plaintext snapshot with an encryption key", ErrSnapshotEncryptionNotEncrypted)
+		return nil, fmt.Errorf("%w: refusing to read a plaintext snapshot with an encryption key", ErrSnapshotEncryptionNotEncrypted)
 	}
-	decrypted, err := newSnapshotEnvelopeReader(buffered, key)
-	if err != nil {
-		return SnapshotMetadata{}, err
-	}
-	return readSnapshot(ctx, decrypted, visitor, nil, materializedSnapshotRecordSize)
+	return newSnapshotEnvelopeReader(buffered, key)
 }
 
 // snapshotEnvelopeSuite names one authenticated cipher an envelope version can
