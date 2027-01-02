@@ -16,11 +16,15 @@ func (e *StorageExecutor) pipelineOptionalGroupSource(ctx context.Context, rows 
 	}
 	optional := optionalMatchShapeFor(ctx, clause.text)
 	texts := matchTextsFor(ctx, clause.text, "OPTIONAL MATCH")
-	if optional.shortest || optional.edgeEndpoints || optional.repeatable || texts.where != "" || len(texts.parts) != 1 {
+	if optional.shortest || optional.edgeEndpoints || optional.repeatable || texts.where != "" || len(texts.parts) != 1 ||
+		extractPathAssignmentVariable(texts.pattern) != "" {
 		return nil, false
 	}
-	match := e.parseTraversalPattern(ctx, texts.pattern)
-	if match == nil || match.IsChained || match.PathVariable != "" {
+	// The form alone, without values: no row is bound here, so a value of the row in the
+	// brackets would fail, and the statement with it, although the ordinary way answers
+	// (N152-1514). None is needed: chainFrontierReader takes no pattern with a value.
+	match := e.parseTraversalPatternStructure(ctx, texts.pattern)
+	if match == nil || match.IsChained {
 		return nil, false
 	}
 	if match.StartNode.variable == "" || match.EndNode.variable == "" || match.StartNode.variable == match.EndNode.variable {
