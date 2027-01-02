@@ -672,6 +672,14 @@ func cosineFixture(t *testing.T, count int, indexed bool) *demandFixture {
 // streamedAnswer is the answer of a statement that hands its rows on while it runs.
 func streamedAnswer(t *testing.T, exec *StorageExecutor, statement string, parameters map[string]any) *ExecuteResult {
 	t.Helper()
+	streamed, err := streamedOutcome(t, exec, statement, parameters)
+	require.NoError(t, err, statement)
+	return streamed
+}
+
+// streamedOutcome is streamedAnswer, or the error that the statement ends with.
+func streamedOutcome(t *testing.T, exec *StorageExecutor, statement string, parameters map[string]any) (*ExecuteResult, error) {
+	t.Helper()
 	stream := NewResultStream(1, nil)
 	var result *ExecuteResult
 	var err error
@@ -686,14 +694,16 @@ func streamedAnswer(t *testing.T, exec *StorageExecutor, statement string, param
 		streamed.Rows = append(streamed.Rows, rows...)
 	}
 	<-stream.Done()
-	require.NoError(t, err, statement)
+	if err != nil {
+		return nil, err
+	}
 	select {
 	case <-stream.Started():
 		streamed.Columns = stream.Columns()
 	default: // it has returned its rows at once
 		streamed = result
 	}
-	return streamed
+	return streamed, nil
 }
 
 // Every cosine search returns over an index what it returns without one, as a stream and
@@ -708,7 +718,8 @@ func TestCosineSearchAnswersAsWithoutAnIndex(t *testing.T) {
 		require.NoError(t, err)
 		for form, enough := range cosineStatements {
 			for _, known := range []bool{false, true} { // whether only what has a vector is asked for
-				byIndex := enough && (known || strings.Contains(form, " WHERE s > "))
+				// Nodes without a vector are read beside the hits, relationships are not.
+				byIndex := enough && (known || strings.Contains(form, " WHERE s > ") || strings.Contains(form, "(n:Article)"))
 				t.Run(fmt.Sprint(form, indexed, known), func(t *testing.T) {
 					statement := form
 					if known {
@@ -994,7 +1005,7 @@ func TestCosineSearchFindsEnoughBehindACondition(t *testing.T) {
 }
 
 // Without a condition the index answers as long as everything that the MATCH finds has a
-// vector. One node without comes ahead of all, as null does, and then it cannot.
+// vector, and beside it while few have none: those come ahead of all, as null does.
 func TestCosineSearchWithoutAConditionCountsTheVectors(t *testing.T) {
 	fixture := newDemandFixture(t)
 	const statement = "MATCH (n:Article) RETURN n.title AS t, vector.similarity.cosine(n.embedding, [1.0, 3.0]) AS s ORDER BY s DESC LIMIT 1"
@@ -1012,7 +1023,7 @@ func TestCosineSearchWithoutAConditionCountsTheVectors(t *testing.T) {
 	}
 	first(true, "title 04")
 	run("CREATE (:Article {title: 'without'})")
-	first(false, "without")
+	first(true, "without")
 	run("MATCH (n:Article {title: 'without'}) SET n.embedding = [1.0, 9.0]")
 	first(true, "title 04")
 	run("MATCH (n:Article {title: 'without'}) REMOVE n:Article SET n:Other") // neither side counts it
@@ -1029,7 +1040,7 @@ func TestCosineSearchWithoutAConditionCountsTheVectors(t *testing.T) {
 	_, err := fixture.store.CreateNode(t.Context(), &storage.Node{ID: "beside", Labels: []string{"Article"}, Properties: map[string]any{"title": "beside"}, ChunkEmbeddings: [][]float32{{1, 3}}})
 	require.NoError(t, err)
 	require.NoError(t, fixture.exec.search().RefreshNode(t.Context(), "beside"))
-	first(false, "beside")
+	first(true, "beside")
 }
 
 // While the index has an older vector of a hit than the store, its score is not that of the

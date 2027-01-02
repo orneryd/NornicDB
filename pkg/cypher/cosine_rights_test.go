@@ -53,7 +53,7 @@ func cosineRights(t *testing.T, role string) *auth.FineGrainedRequest {
 // user can read.
 //
 // Without a condition on the score the index never answers such a user, as the view of their
-// rights has no counters (cosineIndexKnowsAll). One that got some and did not think of the
+// rights has no counters (cosineLacks). One that got some and did not think of the
 // vectors that the user may not read would let the first form here go wrong.
 func TestCosineSearchGivesNoScoreOfAHiddenVector(t *testing.T) {
 	withRights := func(indexed bool) *demandFixture {
@@ -113,6 +113,39 @@ func TestCosineSearchGivesNoScoreOfAHiddenVector(t *testing.T) {
 				}
 				require.Equal(t, demandRows(want), demandRows(got))
 			})
+		}
+	}
+}
+
+// For a user with limited rights the index is not asked when nodes have no vector, whether
+// they are hidden or not: neither which nodes those are nor how many there are decides then,
+// and the answer is that of a store without an index.
+func TestCosineSearchNamesNoNodeWithoutAVectorToLimitedRights(t *testing.T) {
+	indexed, plain := cosineFixture(t, 72, true), cosineFixture(t, 72, false) // two have none
+	for _, hidden := range []string{"none", "id04", "id10"} {                 // one without a vector, one with
+		for _, fixture := range []*demandFixture{indexed, plain} {
+			_, err := fixture.exec.Execute(t.Context(), "MATCH (n:Article {id: $id}) SET n:Hidden", map[string]any{"id": hidden})
+			require.NoError(t, err)
+		}
+		for _, form := range []string{
+			"MATCH (n:Article) RETURN n.id AS i, $N AS s ORDER BY s DESC LIMIT 1",
+			"MATCH (n:Article) RETURN n.id AS i, $N AS s ORDER BY s DESC LIMIT 5",
+			"MATCH (n:Article) WITH n, $N AS s RETURN n.id AS i, s ORDER BY s DESC, i LIMIT 5",
+			"MATCH (n:Article) WITH n, $N AS s WHERE n.part = 1 RETURN n.id AS i, s ORDER BY s DESC LIMIT 5",
+		} {
+			statement := strings.ReplaceAll(form, "$N", "vector.similarity.cosine(n.embedding, [1.0, 3.0])")
+			_, err := indexed.exec.Execute(t.Context(), statement, nil)
+			require.NoError(t, err)
+			require.True(t, indexed.exec.LastHotPathTrace().CosineVectorIndexFastPath, "without limits: %s", statement)
+			for _, role := range []string{"all", "some-nodes-hidden", "the-vectors-of-some-hidden", "every-vector-hidden", "the-condition-side-hidden"} {
+				ctx := auth.WithFineGrainedRequest(t.Context(), cosineRights(t, role))
+				want, err := plain.exec.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+				got, err := indexed.exec.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+				require.False(t, indexed.exec.LastHotPathTrace().CosineVectorIndexFastPath, "%s: %s", role, statement)
+				require.Equal(t, demandRows(want), demandRows(got), "%s: %s", role, statement)
+			}
 		}
 	}
 }

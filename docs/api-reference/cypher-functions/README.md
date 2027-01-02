@@ -700,9 +700,15 @@ With a vector index on `:Document(embedding)`, a statement of this form can take
 documents from the index. It reads the label instead, with the same rows but more slowly, when
 the index is not ready, in a transaction that has written, for a view of another time, and when
 many scores are nearly equal where the `LIMIT` cuts, as with many copies of one vector. The
-score is always the function's own, over the property that the statement can read. Embeddings that NornicDB makes itself are kept beside the properties of a
-node, so the function gives `null` for them: search them with `db.index.vector.queryNodes` or
-`db.retrieve`.
+score is always the function's own, over the property that the statement can read. Embeddings
+that NornicDB makes itself are kept beside the properties of a node, so the function gives
+`null` for them: search them with `db.index.vector.queryNodes` or `db.retrieve`.
+
+Without the two conditions a document without a vector has the score `null` and comes first, as
+in Neo4j. The index is used then, too, and only the documents without a vector are read beside
+it, up to half of the label. As many of them as the `LIMIT` needs are enough when nothing but
+the score orders, no condition takes documents away, and the other values are plain properties
+or the score. Where more than half would have to be read, the label is read.
 
 ---
 

@@ -1,6 +1,11 @@
 package search
 
-import "maps"
+import (
+	"maps"
+	"slices"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
 
 // countVectorsLocked adds by to how many nodes have a vector for a property and a label,
 // for each label and property of node id, and countEdgeVectorsLocked the same for a
@@ -44,4 +49,16 @@ func (s *Service) CountVectors(of VectorIndexTarget) (int, bool) {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
 	return s.vectorCounts[of], true
+}
+
+// WithoutVector returns those of ids, nodes with the label, that CountVectors does not count.
+func (s *Service) WithoutVector(of VectorIndexTarget, ids []storage.NodeID) (without []storage.NodeID) {
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	for _, id := range ids {
+		if _, held := s.nodePropVector[string(id)][of.Property]; !held || !slices.Contains(s.nodeLabels[string(id)], of.Label) {
+			without = append(without, id)
+		}
+	}
+	return without
 }

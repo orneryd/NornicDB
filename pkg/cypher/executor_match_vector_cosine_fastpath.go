@@ -37,6 +37,10 @@ type cosineSearch struct {
 	filtered      bool     // not every hit has to become a row
 	scored        bool     // the statement leaves out what has no score
 	plain         bool     // nothing that is worked out for a row up to there can fail
+	// spare: a row behind those that the window takes changes nothing, so it can stay unread.
+	// Only the score orders, no condition takes a row away, and nothing that is worked out
+	// for a row, in the clause that orders either, can fail.
+	spare bool
 }
 
 // bestByCosine is a source of rows for a statement: when a vector index knows the best of
@@ -59,11 +63,6 @@ func (e *StorageExecutor) bestByCosine(ctx context.Context, clauses []pipelineCl
 	if viewport, _ := TemporalViewportFromContext(ctx); viewport.Enabled() {
 		return ctx, nil, nil, nil, false, nil
 	}
-	// What has no vector has no score, and null comes ahead of all scores. The index does
-	// not know it: the statement has to leave it out, or there has to be none.
-	if !plan.scored && !e.cosineIndexKnowsAll(ctx, plan) {
-		return ctx, nil, nil, nil, false, nil
-	}
 	window, known := e.clauseWindow(ctx, plan.after[0].text, nil)
 	needed := window.prefix()
 	if !known || !needed.known || needed.none() {
@@ -80,21 +79,58 @@ func (e *StorageExecutor) bestByCosine(ctx context.Context, clauses []pipelineCl
 	if !indexed || !valid {
 		return ctx, nil, nil, nil, false, nil
 	}
+	// What has no vector has no score, and null comes ahead of all scores. The index does
+	// not know it, so it is read beside the hits, unless the statement leaves it out.
+	var unscored []storage.NodeID
+	all := true
+	if !plan.scored {
+		if unscored, all, ok, err = e.cosineLacks(ctx, plan, needed.rows); err != nil || !ok {
+			return ctx, nil, nil, nil, false, err
+		}
+	}
+	// More without a score than are needed leave no place for a hit, so none is asked for.
+	// If one of them falls out, the next one is not known, and the label is read.
+	if !all {
+		asked = 0
+	}
 	// What runs ahead of the window and what is left are one statement, over this name.
 	scope = map[string]struct{}{plan.variable: {}}
 	if run, err = e.bindPipelineProgram(ctx, append(slices.Clone(plan.before), plan.after...), scope); err != nil {
 		return ctx, nil, nil, nil, false, err
 	}
 	indexScores, found, lowest := map[storage.EntityIdentity]float64{}, 0, 0.0
-	hit := func(entity interface{}, identity storage.EntityIdentity, score float64) {
+	// The service and the index say what to read, and both can name the same, which is one
+	// row. named are those that the service has without a vector. What the two said, the store
+	// confirms below.
+	named := map[storage.EntityIdentity]bool{}
+	candidate := func(entity interface{}) {
 		row := pipelineRow{plan.variable: entity}
 		bindParameterRow(run, row)
-		rows, indexScores[identity], lowest = append(rows, row), score, score
+		rows = append(rows, row)
+	}
+	hit := func(entity interface{}, identity storage.EntityIdentity, score float64) {
+		if !named[identity] {
+			candidate(entity)
+		}
+		indexScores[identity], lowest = score, score
 	}
 	if !plan.relationship {
-		hits, total, served, err := e.fetchCosineNodeScores(ctx, indexName, asked, singles, e.cosineNodeProperties(ctx, plan))
+		properties := e.cosineNodeProperties(ctx, plan)
+		hits, total, served, err := e.fetchCosineNodeScores(ctx, indexName, asked, singles, properties)
 		if err != nil || !served {
 			return ctx, nil, nil, nil, false, err
+		}
+		if len(unscored) > 0 {
+			nodes, err := e.readScoredHitNodes(ctx, unscored, properties, true)
+			if err != nil {
+				return ctx, nil, nil, nil, false, err
+			}
+			for _, node := range nodes {
+				if node != nil { // not gone since
+					named[node.Identity()] = true
+					candidate(node)
+				}
+			}
 		}
 		found = total
 		for _, node := range hits {
@@ -124,12 +160,14 @@ func (e *StorageExecutor) bestByCosine(ctx context.Context, clauses []pipelineCl
 	if done, err := over(plan.before[:1]); !done {
 		return ctx, nil, nil, nil, false, err
 	}
-	// The score of each hit by the value that it has. If that is not the one of the index,
-	// which can be off by slack in single precision, or none, the index does not have what is
-	// there now. Where decay hides the value, the clauses get no score and leave the hit out.
+	// What the service and the index said, the store confirms, or the label is read. A value
+	// has to have the score of the index, which can be off by slack in single precision. None
+	// has to be one that the service named: that can be a hit, too, by a vector beside the
+	// properties, as NornicDB's own embeddings are. A hit that has lost its value shows that the
+	// index is behind, and others can have lost theirs, unless the statement leaves those out.
 	slack := search.ScoreSlack(len(singles))
-	scores := make([]float64, len(rows))
-	for index, row := range rows {
+	scores := make([]float64, 0, len(rows))
+	for _, row := range rows {
 		var identity storage.EntityIdentity
 		var properties map[string]interface{}
 		switch entity := row[plan.variable].(type) {
@@ -138,15 +176,22 @@ func (e *StorageExecutor) bestByCosine(ctx context.Context, clauses []pipelineCl
 		case *storage.Edge:
 			identity, properties = entity.Identity(), entity.Properties
 		}
+		if properties[plan.property] == nil {
+			if named[identity] || plan.scored {
+				continue
+			}
+			return ctx, nil, nil, nil, false, nil
+		}
 		held, err := similarityVectorArgument(ctx, "cosine", "a", "", properties[plan.property])
 		if err != nil {
 			return ctx, nil, nil, nil, false, nil
 		}
 		score, is := held.similarity("cosine", question)
-		if !is || math.Abs(score-indexScores[identity]) > slack {
+		indexed, hit := indexScores[identity]
+		if !hit || !is || math.Abs(score-indexed) > slack {
 			return ctx, nil, nil, nil, false, nil
 		}
-		scores[index] = score
+		scores = append(scores, score)
 	}
 	if done, err := over(plan.before[1:]); !done {
 		return ctx, nil, nil, nil, false, err
@@ -159,7 +204,10 @@ func (e *StorageExecutor) bestByCosine(ctx context.Context, clauses []pipelineCl
 			}
 		}
 	}
-	if found >= asked && !plan.enough(scores, needed.rows, lowest+slack) || len(rows) == 0 {
+	// The rows still missing behind those without a score. Where no hit was asked for, the
+	// MATCH has refused one of these, as a node of the server's own, and nothing is enough.
+	missing := needed.rows - (len(rows) - len(scores))
+	if missing > 0 && found >= asked && !plan.enough(scores, missing, lowest+slack) || len(rows) == 0 {
 		return ctx, nil, nil, nil, false, nil
 	}
 	e.markCosineVectorIndexFastPathUsed()
@@ -246,9 +294,12 @@ func (e *StorageExecutor) cosineSearchOf(ctx context.Context, clauses []pipeline
 	if call < 0 {
 		return plan, false
 	}
-	plan.plain = !slices.ContainsFunc(first.projections, func(item returnProjection) bool {
+	canFail := func(item returnProjection, node string) bool {
 		operand, plain := parseRowOperand(item.expr, rowOperandSimple)
-		return item.alias != first.projections[call].alias && !(plain && operand.cannotFail(plan.variable))
+		return !plain || !operand.cannotFail(node)
+	}
+	plan.plain = !slices.ContainsFunc(first.projections, func(item returnProjection) bool {
+		return item.alias != first.projections[call].alias && canFail(item, plan.variable)
 	})
 	cannotFail := func(condition, node string) bool {
 		planned := planRowPredicate(condition)
@@ -289,6 +340,10 @@ func (e *StorageExecutor) cosineSearchOf(ctx context.Context, clauses []pipeline
 			return item.alias == plan.variable && projectedVariable(item.expr) == plan.variable
 		})
 	}
+	node := "" // the name may be that of a value behind the first clause
+	if handsOn(first) {
+		node = plan.variable
+	}
 	// The window: it orders by the score first, the best ahead.
 	cuts, ordered := 1, first
 	before, projected := map[string]bool{}, map[string]bool{}
@@ -315,16 +370,12 @@ func (e *StorageExecutor) cosineSearchOf(ctx context.Context, clauses []pipeline
 						continue
 					}
 				}
-				node := "" // the name may be that of a value here
-				if handsOn(first) {
-					node = plan.variable
-				}
 				plan.filtered, plan.plain = true, plan.plain && cannotFail(conjunct, node)
 			}
 		}
 	}
 	// DISTINCT leaves every row as long as what was found is among its values.
-	if (first.distinct || ordered.distinct) && !handsOn(first) || ordered.distinct && !handsOn(ordered) {
+	if (first.distinct || ordered.distinct) && node == "" || ordered.distinct && !handsOn(ordered) {
 		return plan, false
 	}
 	for index, item := range ordered.projections {
@@ -335,6 +386,9 @@ func (e *StorageExecutor) cosineSearchOf(ctx context.Context, clauses []pipeline
 		pipelinePaginationExpression(ctx, ordered.modifiers, "LIMIT") == "" || !stableWindow(ctx, clauses[cuts].text) {
 		return plan, false
 	}
+	plan.spare = len(terms) == 1 && !plan.filtered && plan.plain && (cuts == 1 || !slices.ContainsFunc(ordered.projections, func(item returnProjection) bool {
+		return canFail(item, node)
+	}))
 	// What follows only reads.
 	for index, clause := range clauses[2:] {
 		switch clause.kind {
@@ -351,24 +405,30 @@ func (e *StorageExecutor) cosineSearchOf(ctx context.Context, clauses []pipeline
 	return plan, true
 }
 
-// cosineIndexKnowsAll reports whether everything that the MATCH can find has a vector in the
-// index: both are counted, the store by its counters (countStoreRead), so nothing is read
-// for the question. A wrapper without counters is asked for the store under it: what it
-// hides has to have a vector too, and is left out when the hits are read through it. The
-// view of a user with limited rights has neither counters nor a store that it shows, so the
-// answer is no. A deletion and a creation between which the index has not caught up could
-// cancel each other for a moment.
-func (e *StorageExecutor) cosineIndexKnowsAll(ctx context.Context, plan cosineSearch) bool {
+// cosineLacks is what the MATCH can find of which the index has no vector, in the order in
+// which the label is read. How many there are is counted, the store by its counters
+// (countStoreRead). Which they are, the store's list of the label says, which reads no node,
+// and the service. Where others can stay unread (cosineSearch.spare), needed of them are
+// enough; all reports whether none was left out.
+//
+// ok is false when that is not known, when the numbers do not add up, or when reading the
+// label costs no more than reading them. A wrapper without counters is asked for the store
+// under it: what it hides is left out when the nodes are read through it. The view of a user
+// with limited rights has neither counters nor a store that it shows. A deletion and a
+// creation between which the index has not caught up could cancel each other for a moment.
+// Relationships have no such list, so there has to be none without a vector.
+func (e *StorageExecutor) cosineLacks(ctx context.Context, plan cosineSearch, needed int) (lacking []storage.NodeID, all, ok bool, err error) {
 	service, store := e.search(), e.getStorage(ctx)
 	// What is stored is not what can be seen where decay hides properties.
 	if _, counts := countStoreVisibilityPrefix(ctx, store); service == nil || !counts {
-		return false
+		return nil, false, false, nil
 	}
 	target := search.VectorIndexTarget{Label: plan.label, Property: plan.property, Relationship: plan.relationship}
 	held, known := service.CountVectors(target)
 	if !known || held == 0 {
-		return false
+		return nil, false, false, nil
 	}
+	lookup, lists := store.(storage.LabelNodeIDLookupEngine)
 	for {
 		_, counts := store.(storage.CountStoreReadEngine)
 		wrapper, wraps := store.(storage.EngineUnwrapper)
@@ -382,8 +442,47 @@ func (e *StorageExecutor) cosineIndexKnowsAll(ctx context.Context, plan cosineSe
 		request = storage.CountStoreReadRequest{Kind: storage.CountStoreRelationshipsByType, Types: []string{plan.label}}
 	}
 	stored, answered, err := countStoreRead(ctx, store, request)
-	return err == nil && answered.available() && stored == int64(held)
+	if err != nil || !answered.available() {
+		return nil, false, false, nil
+	}
+	count := int(stored) - held
+	if count == 0 {
+		return nil, true, true, nil
+	}
+	most := count
+	if plan.spare {
+		most = min(needed, count)
+	}
+	if count < 0 || plan.relationship || !lists || most > int(stored)/cosineLackingShare {
+		return nil, false, false, nil
+	}
+	// One more than there should be shows that the numbers do not add up: a node that got the
+	// label just now can stand ahead of the one that they count, which must not be lost.
+	all = most == count
+	ids := make([]storage.NodeID, 0, 1024)
+	ask := func() (more bool) {
+		lacking = append(lacking, service.WithoutVector(target, ids)...)
+		ids = ids[:0]
+		return len(lacking) < most || all && len(lacking) == most
+	}
+	if err := lookup.ForEachNodeIDByLabel(ctx, plan.label, func(id storage.NodeID) bool {
+		ids = append(ids, id)
+		return len(ids) < cap(ids) || ask()
+	}); err != nil {
+		return nil, false, false, err
+	}
+	ask()
+	if len(lacking) < most || all && len(lacking) > most {
+		return nil, false, false, nil
+	}
+	return lacking[:most], all, true, nil
 }
+
+// cosineLackingShare: reading nodes one by one pays up to one in so many of the label. With
+// 25,000 of 50,000 read so it took 0.57 s against 3.0 s for the label, with vectors of 1,024
+// numbers (i20270102032813-106044-010e), and 0.41 s against 1.0 s with 128
+// (i20270102034042-40576-9215). More than half was not measured.
+const cosineLackingShare = 2
 
 type vectorNodeScore struct {
 	node  *storage.Node
@@ -411,7 +510,8 @@ type vectorEdgeScore struct {
 // fetchCosineNodeScores is the best nodes of a vector index, at most limit of them, with
 // how many the index found: one that is gone since or hidden is not among the nodes. It
 // returns false when the index cannot answer, and an error when a node that it found
-// cannot be read. Of each node it reads properties, or all when that is nil.
+// cannot be read. Of each node it reads properties, or all when that is nil. With a limit
+// of 0 it only says whether the index can answer, as for a vector of its width.
 func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName string, limit int, queryVector []float32, properties []string) ([]vectorNodeScore, int, bool, error) {
 	var targetLabel, targetProperty string
 	similarityFunc := "cosine"
@@ -425,6 +525,9 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 	svc := e.search()
 	if served, _ := e.vectorIndexServiceAnswers(ctx, svc, indexName, search.VectorIndexTarget{Label: targetLabel, Property: targetProperty}, len(queryVector), vectorReadPassive); !served || !svc.VectorEnabled() {
 		return nil, 0, false, nil
+	}
+	if limit == 0 {
+		return nil, 0, true, nil
 	}
 	hits, err := svc.VectorQueryNodes(ctx, queryVector, search.VectorQuerySpec{
 		IndexName:  indexName,
@@ -440,9 +543,7 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		return nil, 0, false, nil
 	}
 
-	_, canProject := e.storage.(storage.ProjectedNodeReader)
-	project := properties != nil && canProject
-	nodes, err := e.readScoredHitNodes(ctx, vectorHitIDs(hits), properties, project, targetProperty != "")
+	nodes, err := e.readScoredHitNodes(ctx, vectorHitIDs(hits), properties, targetProperty != "")
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -457,11 +558,11 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 	return out, len(hits), true, nil
 }
 
-// readScoredHitNodes reads the nodes of the hits ids, in their order: only properties when
-// project is set, else whole and with their vectors. One that is gone or hidden is
-// nil. selectable is whether the vector scored is among what a selection returns.
-func (e *StorageExecutor) readScoredHitNodes(ctx context.Context, ids []storage.NodeID, properties []string, project, selectable bool) ([]*storage.Node, error) {
-	if !project {
+// readScoredHitNodes reads the nodes of the hits ids, in their order: only properties, or
+// whole and with their vectors when that is nil. One that is gone or hidden is nil. selectable is whether the vector scored is among what a selection returns.
+func (e *StorageExecutor) readScoredHitNodes(ctx context.Context, ids []storage.NodeID, properties []string, selectable bool) ([]*storage.Node, error) {
+	reader, projects := e.storage.(storage.ProjectedNodeReader)
+	if properties == nil || !projects {
 		return e.readHitImages(ctx, ids)
 	}
 	if selectable {
@@ -471,7 +572,6 @@ func (e *StorageExecutor) readScoredHitNodes(ctx context.Context, ids []storage.
 	}
 	// The vector may be a managed one that is stored inside the node: only a read of
 	// one node by itself keeps it.
-	reader := e.storage.(storage.ProjectedNodeReader)
 	return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
 		return reader.GetNodeProjected(ctx, id, properties)
 	})

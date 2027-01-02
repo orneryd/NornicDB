@@ -21,6 +21,15 @@ func TestVectorCountsAreThoseOfTheEntries(t *testing.T) {
 	require.NoError(t, service.BuildIndexes(ctx))
 	check := func(when string) {
 		t.Helper()
+		ids := make([]storage.NodeID, 30)
+		for index := range ids {
+			ids[index] = storage.NodeID(fmt.Sprint("n", index))
+		}
+		for _, of := range []VectorIndexTarget{{Label: "A", Property: "v"}, {Label: "B", Property: "v"}, {Label: "A", Property: "w"}, {Label: "C", Property: "w"}} {
+			if held, known := service.CountVectors(of); known {
+				require.Len(t, service.WithoutVector(of, ids), len(ids)-held, when)
+			}
+		}
 		want := map[VectorIndexTarget]int{}
 		service.indexMu.RLock()
 		defer service.indexMu.RUnlock() // also when it fails: closing the service waits for it

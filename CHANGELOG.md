@@ -288,12 +288,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only the first word behind `LIMIT` counted, `RETURN n.title AS s ORDER BY s DESC` still
   sorted by the score, and `round(s, 2)` was refused. **What changes for you:** a node without
   a vector has the score `null`, and as in Neo4j `null` comes first with `DESC`. Such nodes
-  were left out. The index can answer when every node with the label has a vector in it, or
-  when the search leaves the others out; if some have none, add `WHERE s IS NOT NULL` behind
-  the `WITH`. The label is read instead, with the same rows, when the index is not ready, in a
-  transaction that has written, for a view of another time, and when many scores are nearly
-  equal where the `LIMIT` cuts. Nodes whose property is no vector, or one of another width, are
-  not in the index, so a search that uses it goes on without them instead of being refused.
+  were left out. Add `WHERE s IS NOT NULL` behind the `WITH` to leave them out. The label is
+  read instead of the index, with the same rows, when the index is not ready, in a transaction
+  that has written, for a view of another time, when many scores are nearly equal where the
+  `LIMIT` cuts, and when many nodes have no vector and the search does not leave them out. For
+  relationships one without a vector is enough for that. Nodes whose property is no vector, or
+  one of another width, are not in the index, so a search that uses it can go on without them
+  instead of being refused.
   Every score is the one that the function gives, to the last digit. A text in place of the
   vector asked for, or a list that is no vector, gives the function's own error with an index
   too; until now the index sometimes took it. Embeddings that NornicDB makes itself are kept
@@ -301,6 +302,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `s > 0.5` found such nodes all the same, and one without a condition did or did not,
   depending on the index. Now it gives `null` for them in every statement, as for any property
   that is not there. Search them with `db.index.vector.queryNodes` or `db.retrieve`.
+- **A similarity search uses the vector index when some nodes have no vector (N152-1533).**
+  Without `WHERE s IS NOT NULL` one such node was enough to read the whole label: 3 seconds
+  instead of a tenth over 50,000 nodes. Now only those nodes are read beside the hits of the
+  index. The rows are the same.
 - **A condition that few nodes meet no longer keeps the whole label in memory (N152-1467,
   part of N152-1452).**
   `MATCH (n:Article) WHERE n.part < 3 RETURN n.title` collected every `Article` before it
