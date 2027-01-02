@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // HAStandbyReplicator implements hot standby replication between 2 nodes.
@@ -22,6 +24,7 @@ import (
 type HAStandbyReplicator struct {
 	config  *Config
 	storage Storage
+	native  *haNativeReplica
 
 	mu       sync.RWMutex
 	starting *lifecycle.OnceCompletion // the current start attempt; a retry is a new attempt
@@ -33,8 +36,14 @@ type HAStandbyReplicator struct {
 	isPromoted atomic.Bool
 
 	// promoting is the in-flight Promote, if any (protected by promoteMu).
-	promoteMu sync.Mutex
-	promoting *lifecycle.OnceCompletion // the current promotion; a retry is a new attempt
+	promoteMu           sync.Mutex
+	promoting           *lifecycle.OnceCompletion // the current promotion; a retry is a new attempt
+	reseeding           bool
+	reseededProjection  *haReseedState
+	reseedNeedsRecovery bool
+	nativeCutMu         sync.Mutex
+	nativeApplies       int
+	nativeApplyEpoch    uint64
 
 	// Primary-side state
 	walStreamer *WALStreamer
@@ -43,6 +52,13 @@ type HAStandbyReplicator struct {
 	// keeps the contact timestamp but refreshes lag against the current WAL.
 	lastStandbyPos     uint64
 	lastStandbyContact time.Time
+	nativePeerID       string
+	nativePeerKnown    bool
+	nativeReady        bool
+	nativeReceived     uint64
+	nativeIdentity     string
+	peerReseed         string
+	standbyReseed      string
 
 	// Standby-side state
 	walApplier     *WALApplier
@@ -164,10 +180,12 @@ type HeartbeatRequest struct {
 
 // HeartbeatResponse is the response to a heartbeat.
 type HeartbeatResponse struct {
-	NodeID      string
-	Role        string
-	WALPosition uint64
-	Lag         int64
+	NativeStaging bool   `msgpack:"NativeStaging,omitempty"`
+	NativeReseed  string `msgpack:"NativeReseed,omitempty"`
+	NodeID        string
+	Role          string
+	WALPosition   uint64
+	Lag           int64
 }
 
 // FenceRequest requests the peer to stop accepting writes.
@@ -357,6 +375,9 @@ func (r *HAStandbyReplicator) startPrimary(ctx context.Context) error {
 
 	// Start WAL streaming
 	r.goWork(func() { r.streamWALLoop(ctx) })
+	if r.native != nil {
+		r.goWork(func() { r.streamHANativeLoop(ctx) })
+	}
 
 	// Start heartbeat
 	r.goWork(func() { r.primaryHeartbeatLoop(ctx) })
@@ -412,6 +433,9 @@ func (r *HAStandbyReplicator) connectToStandbyLoop(ctx context.Context) {
 
 		r.mu.Lock()
 		r.standbyConn = conn
+		// The native transfer runs on a different TCP connection. A
+		// projected-WAL reconnect must not discard its durable receipt.
+		r.nativePeerKnown = false
 		r.mu.Unlock()
 
 		backoff = r.config.HAStandby.ReconnectInterval
@@ -441,6 +465,7 @@ func (r *HAStandbyReplicator) streamWALLoop(ctx context.Context) {
 func (r *HAStandbyReplicator) streamPendingWAL(ctx context.Context) {
 	r.mu.RLock()
 	conn := r.standbyConn
+	nativePeer := r.native != nil && r.nativePeerID != ""
 	r.mu.RUnlock()
 
 	if conn == nil || !conn.IsConnected() {
@@ -453,13 +478,16 @@ func (r *HAStandbyReplicator) streamPendingWAL(ctx context.Context) {
 	}
 
 	requireDurable := r.config.HAStandby.SyncMode == SyncQuorum
-	if requireDurable {
+	if requireDurable || nativePeer {
 		// The journal window owns shared, immutable entry pointers.
 		marked := make([]WALEntry, len(entries))
 		entries = append([]*WALEntry(nil), entries...)
 		for i, entry := range entries {
 			marked[i] = *entry
-			marked[i].RequireDurable = true
+			marked[i].RequireDurable = requireDurable
+			if nativePeer {
+				marked[i].ProjectionEpoch = r.native.projectionEpoch
+			}
 			entries[i] = &marked[i]
 		}
 	}
@@ -538,6 +566,16 @@ func (r *HAStandbyReplicator) sendHeartbeat(ctx context.Context) {
 	r.mu.Lock()
 	r.lastStandbyPos = resp.WALPosition
 	r.lastStandbyContact = contact
+	peer := ""
+	if resp.NativeStaging && (resp.Role == "standby" || resp.Role == "fenced") {
+		peer = resp.NodeID
+	}
+	if r.nativePeerID != peer {
+		r.nativeReady = false
+	}
+	r.nativePeerKnown = resp.Role == "standby" || peer != ""
+	r.nativePeerID = peer
+	r.peerReseed = resp.NativeReseed
 	r.mu.Unlock()
 	r.observePrimaryPeerLag(walPos, resp.WALPosition, contact)
 	r.metrics.get().observePeerRTT(r.config.HAStandby.PeerAddr, contact.Sub(started))
@@ -628,7 +666,7 @@ func (r *HAStandbyReplicator) checkPrimaryHealth(ctx context.Context) {
 			r.config.logPrintf(ctx, slog.LevelWarn, "[HA Standby] Primary appears down, last heartbeat: %v ago", timeSinceHB)
 			r.primaryHealthy.Store(false)
 
-			if r.config.HAStandby.AutoFailover && !r.isPromoted.Load() {
+			if r.native == nil && r.config.HAStandby.AutoFailover && !r.isPromoted.Load() {
 				// monitorPrimaryHealth's admitted work enrolls this child before launch.
 				r.goWork(func() {
 					r.work.RecordError("", r.triggerAutoFailover(ctx))
@@ -740,6 +778,10 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 		return err
 	}
 
+	return r.promoteTransition(ctx, nil)
+}
+
+func (r *HAStandbyReplicator) promoteTransition(ctx context.Context, activate func(context.Context) (*nativePromotionProof, error)) error {
 	r.promoteMu.Lock()
 	if r.currentRole() == "fenced" {
 		r.promoteMu.Unlock()
@@ -750,6 +792,10 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 		<-p.Done()
 		return p.Err()
 	}
+	if r.reseeding {
+		r.promoteMu.Unlock()
+		return ErrNotReady
+	}
 	if r.isPromoted.Load() {
 		r.promoteMu.Unlock()
 		return nil
@@ -758,7 +804,7 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 	r.promoting = p
 	r.promoteMu.Unlock()
 
-	err := r.promote(ctx)
+	err := r.promote(ctx, activate)
 
 	r.promoteMu.Lock()
 	r.promoting = nil
@@ -767,13 +813,21 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 }
 
 // promote runs one promotion; Promote ensures only one runs at a time.
-func (r *HAStandbyReplicator) promote(ctx context.Context) error {
+func (r *HAStandbyReplicator) promote(ctx context.Context, activate func(context.Context) (*nativePromotionProof, error)) error {
 	// Flush any pending WAL
 	if err := r.walApplier.Flush(ctx); err != nil {
 		return localizedError(localization.ReplicationHAFlushWALFailed(err), err)
 	}
 
-	if err := persistLocalHARole(r.config, "primary"); err != nil {
+	var proof *nativePromotionProof
+	if activate != nil {
+		var err error
+		proof, err = activate(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if err := persistLocalHARoleWithProof(r.config, "primary", proof); err != nil {
 		return err
 	}
 
@@ -839,14 +893,14 @@ func (r *HAStandbyReplicator) applyCommand(ctx context.Context, cmd *Command) er
 	// publication receipt. Every other mode keeps the nonwaiting asynchronous
 	// native result and acquires no publication wait or timer.
 	if r.config.HAStandby.SyncMode != SyncQuorum {
-		_, err := r.storage.ApplyCommand(r.work.Context(), cmd, WALQueued)
+		_, err := r.applyLocalCommand(r.work.Context(), cmd, WALQueued)
 		return err
 	}
 
 	if r.walStreamer == nil {
 		return ErrNotReady
 	}
-	publication, err := r.storage.ApplyCommand(ctx, cmd, WALPublished)
+	publication, err := r.applyLocalCommand(ctx, cmd, WALPublished)
 	applyDur := time.Since(start)
 	if err != nil {
 		return err
@@ -854,14 +908,39 @@ func (r *HAStandbyReplicator) applyCommand(ctx context.Context, cmd *Command) er
 	if publication.Position == 0 {
 		return fmt.Errorf("replication: WALPublished requires a positive WAL position")
 	}
+	var target uint64
+	if r.native != nil {
+		target = r.native.engine.ReplicationJournalTarget()
+	}
 	ackStart := time.Now()
 	ackErr := r.waitForReplicationAck(ctx, publication.Position)
+	if ackErr == nil && r.native != nil {
+		if err := r.waitForNativeAck(ctx, target); err != nil {
+			r.config.logPrintf(ctx, slog.LevelWarn, "[HA] Native quorum acknowledgement: %v", err)
+			ackErr = storage.AcceptedOutcome(storage.CommitApplied, "", err)
+		}
+	}
 	ackDur := time.Since(ackStart)
 	if traceWrites {
 		r.config.logPrintf(context.Background(), slog.LevelInfo, "[HA Primary] Apply type=%d apply=%s ack=%s total=%s mode=%s wal=%d err=%v",
 			cmd.Type, applyDur, ackDur, time.Since(start), r.config.HAStandby.SyncMode, publication.Position, ackErr)
 	}
 	return ackErr
+}
+
+func (r *HAStandbyReplicator) applyLocalCommand(ctx context.Context, cmd *Command, mode WALPublicationMode) (CommandPublication, error) {
+	if r.native != nil {
+		r.nativeCutMu.Lock()
+		r.nativeApplies++
+		r.nativeApplyEpoch++
+		r.nativeCutMu.Unlock()
+		defer func() {
+			r.nativeCutMu.Lock()
+			r.nativeApplies--
+			r.nativeCutMu.Unlock()
+		}()
+	}
+	return r.storage.ApplyCommand(ctx, cmd, mode)
 }
 
 // ApplyBatch applies multiple commands.
@@ -1025,6 +1104,10 @@ func (r *HAStandbyReplicator) retire() error {
 			closeErr = compose.Outcomes(closeErr, fmt.Errorf("HA transport close: %w", err))
 		}
 	}
+	if r.native != nil {
+		r.native.engine.SetSchemaReplication(nil)
+		closeErr = errors.Join(closeErr, r.native.close())
+	}
 	return closeErr
 }
 
@@ -1061,8 +1144,16 @@ func (r *HAStandbyReplicator) NodeID() string {
 
 // HandleWALBatch handles incoming WAL batch (for standby).
 func (r *HAStandbyReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchResponse, error) {
+	if r.native != nil {
+		r.promoteMu.Lock()
+		defer r.promoteMu.Unlock()
+		if r.promoting != nil {
+			return nil, ErrNotReady
+		}
+	}
+
 	if r.currentRole() == "fenced" {
-		return nil, ErrNotReady
+		return &WALBatchResponse{}, nil
 	}
 	if r.isPrimary.Load() {
 		return nil, localizedError(localization.ReplicationHAPrimaryCannotReceiveWAL(), nil)
@@ -1092,6 +1183,7 @@ func (r *HAStandbyReplicator) HandleHeartbeat(req *HeartbeatRequest) (*Heartbeat
 	r.mu.Lock()
 	r.lastPrimaryHB = contact
 	r.primaryHealthy.Store(true)
+	reseed := r.standbyReseed
 	r.mu.Unlock()
 
 	walPos, err := r.storage.GetWALPosition()
@@ -1106,10 +1198,12 @@ func (r *HAStandbyReplicator) HandleHeartbeat(req *HeartbeatRequest) (*Heartbeat
 	}
 
 	return &HeartbeatResponse{
-		NodeID:      r.config.NodeID,
-		Role:        r.currentRole(),
-		WALPosition: walPos,
-		Lag:         lag,
+		NativeStaging: r.native != nil,
+		NativeReseed:  reseed,
+		NodeID:        r.config.NodeID,
+		Role:          r.currentRole(),
+		WALPosition:   walPos,
+		Lag:           lag,
 	}, nil
 }
 
@@ -1245,6 +1339,7 @@ type WALApplier struct {
 	storage      Storage
 	lastApplied  uint64
 	lastDurable  uint64
+	seeded       bool
 	pendingBatch []*WALEntry
 	mu           sync.Mutex
 }
@@ -1291,6 +1386,11 @@ func (a *WALApplier) applyBatch(ctx context.Context, entries []*WALEntry, durabl
 		applied = entry.Position
 	}
 	if !durable {
+		if applied == 0 && a.seeded && position <= a.lastApplied {
+			// An authenticated sender can start by resending the prefix
+			// already materialized by this standby's certified seed.
+			return position, nil
+		}
 		return applied, nil
 	}
 	if position > a.lastDurable {

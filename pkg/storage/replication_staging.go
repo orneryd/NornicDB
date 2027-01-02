@@ -57,7 +57,64 @@ const stagingCheckpointFile = "checkpoint.nds"
 // staging history. dir must be an existing empty directory. input is the original checkpoint stream
 // and key is its encryption key. The same key protects retained journal batches.
 func CreateReplicationStaging(ctx context.Context, dir string, source ReplicationSource, input io.Reader, key []byte, checkpoint ReplicationCheckpoint) (*ReplicationStaging, error) {
-	if dir == "" || !source.valid() || input == nil {
+	if input == nil {
+		return nil, ErrInvalidData
+	}
+	return createReplicationStaging(dir, source, key, func(dst io.Writer) (ReplicationCheckpoint, error) {
+		_, err := readReplicationCheckpoint(ctx, io.TeeReader(input, dst), key, checkpoint, checkpointValidationVisitor{})
+		return checkpoint, err
+	})
+}
+
+// ReceiveReplicationStaging verifies an encrypted peer checkpoint and stores it
+// with the destination's installation key. transferKey is a per-transfer key.
+// The authenticated manifest describes the exact incoming envelope.
+func ReceiveReplicationStaging(ctx context.Context, dir string, source ReplicationSource, input io.Reader, transferKey, localKey []byte, expected ReplicationCheckpoint) (*ReplicationStaging, error) {
+	if input == nil || len(transferKey) != SnapshotEncryptionKeySize {
+		return nil, ErrInvalidData
+	}
+	return createReplicationStaging(dir, source, localKey, func(dst io.Writer) (ReplicationCheckpoint, error) {
+		incoming := sha256.New()
+		decoded, err := openSnapshotStream(io.TeeReader(input, incoming), transferKey)
+		if err != nil {
+			return ReplicationCheckpoint{}, err
+		}
+		retained := sha256.New()
+		output := io.MultiWriter(dst, retained)
+		var envelope *snapshotEnvelopeWriter
+		if len(localKey) != 0 {
+			envelope, err = newSnapshotEnvelopeWriterForSuite(output, localKey, snapshotEnvelopeSuiteXChaCha20Poly1305)
+			if err != nil {
+				return ReplicationCheckpoint{}, err
+			}
+			output = envelope
+		}
+		stream, err := openReplicationCheckpoint(io.TeeReader(decoded, output), nil)
+		if err != nil {
+			return ReplicationCheckpoint{}, err
+		}
+		metadata, err := readSnapshot(ctx, stream, checkpointValidationVisitor{}, nil, materializedSnapshotRecordSize)
+		if err != nil {
+			return ReplicationCheckpoint{}, err
+		}
+		var digest [sha256.Size]byte
+		incoming.Sum(digest[:0])
+		if digest != expected.SHA256 || metadata.Sequence != expected.Sequence {
+			return ReplicationCheckpoint{}, fmt.Errorf("replication checkpoint does not match the source sequence or digest")
+		}
+		if envelope != nil {
+			if err := envelope.Finish(); err != nil {
+				return ReplicationCheckpoint{}, err
+			}
+		}
+		result := ReplicationCheckpoint{Sequence: metadata.Sequence}
+		retained.Sum(result.SHA256[:0])
+		return result, nil
+	})
+}
+
+func createReplicationStaging(dir string, source ReplicationSource, key []byte, receive func(io.Writer) (ReplicationCheckpoint, error)) (*ReplicationStaging, error) {
+	if dir == "" || !source.valid() {
 		return nil, ErrInvalidData
 	}
 	contents, err := os.ReadDir(dir)
@@ -71,8 +128,10 @@ func CreateReplicationStaging(ctx context.Context, dir string, source Replicatio
 		return nil, err
 	}
 	path := filepath.Join(dir, stagingCheckpointFile)
+	var checkpoint ReplicationCheckpoint
 	if err := saveSnapshotFile(path, func(dst io.Writer) error {
-		_, err := readReplicationCheckpoint(ctx, io.TeeReader(input, dst), key, checkpoint, checkpointValidationVisitor{})
+		var err error
+		checkpoint, err = receive(dst)
 		return err
 	}); err != nil {
 		return nil, err
@@ -149,6 +208,9 @@ func (s *ReplicationStaging) Append(source ReplicationSource, batch ReplicationJ
 	if len(batch.Entries) == 0 {
 		return nil
 	}
+	if _, err := os.Stat(filepath.Join(s.dir, stagingCheckpointFile)); err != nil {
+		return fmt.Errorf("replication staging checkpoint unavailable: %w", err)
+	}
 	digest := sha256.New()
 	record := stagedJournalBatch{Previous: s.state.Digest, Batch: batch}
 	err := saveSnapshotFile(s.batchPath(batch.After), func(dst io.Writer) error {
@@ -182,15 +244,11 @@ func (s *ReplicationStaging) Recover(ctx context.Context, destination *BadgerEng
 	if s.publicationErr != nil {
 		return 0, s.publicationErr
 	}
-	snapshot, err := os.Open(filepath.Join(s.dir, stagingCheckpointFile))
+	checkpoint, err := s.RecoverCheckpoint(ctx, destination)
 	if err != nil {
 		return 0, err
 	}
-	defer snapshot.Close()
-	if _, err := InstallReplicationCheckpoint(ctx, destination, snapshot, s.key, s.state.Checkpoint); err != nil {
-		return 0, err
-	}
-	cursor, digest := s.state.Checkpoint.Sequence, s.state.Checkpoint.SHA256
+	cursor, digest := checkpoint, s.state.Checkpoint.SHA256
 	for cursor < s.state.Received {
 		previous := digest
 		record, err := s.readBatch(cursor, &digest)
@@ -214,6 +272,24 @@ func (s *ReplicationStaging) Recover(ctx context.Context, destination *BadgerEng
 		}
 	}
 	return cursor, nil
+}
+
+// RecoverCheckpoint installs just the verified baseline. A caller that
+// has another journal paired to the baseline can resume that journal after
+// its matched cursor.
+func (s *ReplicationStaging) RecoverCheckpoint(ctx context.Context, destination *BadgerEngine) (uint64, error) {
+	if s.publicationErr != nil {
+		return 0, s.publicationErr
+	}
+	snapshot, err := os.Open(filepath.Join(s.dir, stagingCheckpointFile))
+	if err != nil {
+		return 0, err
+	}
+	defer snapshot.Close()
+	if _, err := InstallReplicationCheckpoint(ctx, destination, snapshot, s.key, s.state.Checkpoint); err != nil {
+		return 0, err
+	}
+	return s.state.Checkpoint.Sequence, nil
 }
 
 func (s *ReplicationStaging) batchPath(after uint64) string {

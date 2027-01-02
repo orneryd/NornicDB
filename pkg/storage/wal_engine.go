@@ -50,8 +50,9 @@ type WALEngine struct {
 	pendingEntityCommits sync.Map
 	engine               Engine
 	// keyRegistry is engine's PropertyKeyRegistry, nil when it keeps none.
-	keyRegistry PropertyKeyRegistry
-	wal         *WAL
+	keyRegistry       PropertyKeyRegistry
+	wal               *WAL
+	schemaReplication atomic.Pointer[SchemaReplication] // configured by the HA runtime
 	// mutationMu joins the snapshot cut and pinned read view to settled
 	// mutations. Native snapshot serialization runs outside this barrier.
 	mutationMu   trackedRWMutex

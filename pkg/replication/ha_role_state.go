@@ -13,10 +13,11 @@ import (
 const haRoleFile = "ha-role.json"
 
 type localHARole struct {
-	Version int    `json:"version"`
-	Node    string `json:"node"`
-	Peer    string `json:"peer"`
-	Role    string `json:"role"`
+	Version   int                   `json:"version"`
+	Node      string                `json:"node"`
+	Peer      string                `json:"peer"`
+	Role      string                `json:"role"`
+	Promotion *nativePromotionProof `json:"native_promotion,omitempty"`
 }
 
 // ResolveLocalHARole checks the deployment identity against the persisted HA
@@ -44,11 +45,11 @@ func ResolveLocalHARole(dir string, config *Config) (string, error) {
 	if state.Version != 1 || state.Node == "" || state.Peer == "" {
 		return "", fmt.Errorf("HA role state: invalid recorded identity")
 	}
-	if state.Role == "fenced" {
+	matches := config != nil && config.Mode == ModeHAStandby && config.HAStandby.PeerAddr == state.Peer
+	if state.Role == "fenced" && (!matches || config.HAStandby.Role != "standby") {
 		return "", fmt.Errorf("HA role state: node %q is durably fenced and requires verified rejoin", state.Node)
 	}
-	if state.Role != "primary" || config == nil || config.Mode != ModeHAStandby ||
-		config.HAStandby.PeerAddr != state.Peer {
+	if !matches || (state.Role != "primary" && state.Role != "standby" && state.Role != "fenced") {
 		return "", fmt.Errorf("HA role state: startup does not match the recorded primary and peer")
 	}
 	if config.NodeID != state.Node {
@@ -64,26 +65,37 @@ func ResolveLocalHARole(dir string, config *Config) (string, error) {
 // role change. The marker belongs to the graph store even if the replication
 // journal is mounted elsewhere.
 func persistLocalHARole(config *Config, role string) error {
+	return persistLocalHARoleWithProof(config, role, nil)
+}
+
+func persistLocalHARoleWithProof(config *Config, role string, proof *nativePromotionProof) error {
 	dir := config.HAStandby.RoleStateDir
 	if dir == "" {
 		return nil
 	}
-	file, err := os.CreateTemp(dir, ".ha-role-*")
+	state := localHARole{Version: 1, Node: config.NodeID, Peer: config.HAStandby.PeerAddr, Role: role, Promotion: proof}
+	if err := persistHAFile(dir, haRoleFile, state); err != nil {
+		return fmt.Errorf("HA role state: %w", err)
+	}
+	return nil
+}
+
+func persistHAFile(dir, name string, state any) error {
+	file, err := os.CreateTemp(dir, ".ha-state-*")
 	if err != nil {
-		return fmt.Errorf("HA role state: create: %w", err)
+		return fmt.Errorf("create: %w", err)
 	}
 	defer os.Remove(file.Name())
-	state := localHARole{Version: 1, Node: config.NodeID, Peer: config.HAStandby.PeerAddr, Role: role}
 	writeErr := json.NewEncoder(file).Encode(state)
 	err = errors.Join(writeErr, file.Sync(), file.Close())
 	if err != nil {
-		return fmt.Errorf("HA role state: write: %w", err)
+		return fmt.Errorf("write: %w", err)
 	}
-	if err := os.Rename(file.Name(), filepath.Join(dir, haRoleFile)); err != nil {
-		return fmt.Errorf("HA role state: publish: %w", err)
+	if err := os.Rename(file.Name(), filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("publish: %w", err)
 	}
 	if err := storage.SyncDir(dir); err != nil {
-		return fmt.Errorf("HA role state: sync directory: %w", err)
+		return fmt.Errorf("sync directory: %w", err)
 	}
 	return nil
 }

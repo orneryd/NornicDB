@@ -24,6 +24,57 @@ type ReplicationJournalBatch struct {
 	Entries []WALEntry
 }
 
+// ReplicationJournalSequence is a cheap hint for scheduling journal reads.
+// It may include a reserved number. Only ReadReplicationJournal certifies a
+// prefix after accepted writes have settled.
+func (w *WALEngine) ReplicationJournalSequence() uint64 {
+	if w.wal == nil {
+		return 0
+	}
+	return w.wal.Sequence()
+}
+
+// ReplicationJournalIdentity names the local store incarnation underlying
+// the journal. A native restore rotates this identity even when journal
+// numbers remain monotonic.
+func (w *WALEngine) ReplicationJournalIdentity() string {
+	native, ok := UnwrapEngine(w.engine).(*BadgerEngine)
+	if !ok || native.propKeyDict == nil {
+		return ""
+	}
+	identity := native.propKeyDict.walIdentity.Load()
+	if identity == nil {
+		return ""
+	}
+	return *identity
+}
+
+// ReplicationJournalTarget returns the last admitted native record after a
+// successful local mutation. Unlike the sequence allocator it excludes
+// numbers reserved by a failed append. A subsequent durable remote prefix
+// through this cut includes the successful mutation.
+func (w *WALEngine) ReplicationJournalTarget() uint64 {
+	if w.wal == nil {
+		return 0
+	}
+	w.wal.mu.RLock()
+	defer w.wal.mu.RUnlock()
+	return max(w.wal.active.end, w.wal.lastRecordLocked())
+}
+
+// SchemaReplication supplies the admission and receipt policy for transactional
+// schema writes. After runs only after releasing native write admission.
+type SchemaReplication struct {
+	Before func() error
+	After  func(context.Context, uint64) error
+}
+
+// SetSchemaReplication attaches the embedding runtime's schema replication
+// policy. A nil policy restores the local transactional commit path.
+func (w *WALEngine) SetSchemaReplication(policy *SchemaReplication) {
+	w.schemaReplication.Store(policy)
+}
+
 // ReadReplicationJournal returns the next retained native records after a
 // checkpoint or batch. maxEntries and maxPayloadBytes bound the returned
 // record count and sum of Data sizes. A record that exceeds the configured
@@ -128,7 +179,7 @@ func (w *WALEngine) pinReplicationJournal(ctx context.Context, after uint64) (ui
 		return 0, nil, nil, err
 	}
 	defer w.wal.mu.Unlock()
-	if err := w.wal.settleWriterForRecoveryReadLocked(); err != nil {
+	if err := w.wal.flushWriterForReplicationReadLocked(); err != nil {
 		return 0, nil, nil, err
 	}
 	cut := w.wal.lastRecordLocked()

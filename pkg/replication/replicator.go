@@ -310,7 +310,8 @@ type WALEntry struct {
 	Command *Command
 
 	// RequireDurable is set on the HA wire copy for quorum acknowledgements.
-	RequireDurable bool `json:"require_durable,omitempty"`
+	RequireDurable  bool   `json:"require_durable,omitempty"`
+	ProjectionEpoch string `msgpack:"ProjectionEpoch,omitempty"`
 }
 
 // SnapshotWriter is used to write snapshot data.

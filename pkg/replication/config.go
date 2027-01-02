@@ -104,6 +104,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // ReplicationMode defines how the node participates in replication.
@@ -307,6 +308,11 @@ type HAStandbyConfig struct {
 	// RoleStateDir is the node-local graph directory for durable role
 	// transitions. The embedding server supplies it at initialization.
 	RoleStateDir string
+
+	// ActivateCheckpoint restores a verified native standby stage through
+	// the embedding database's existing replacement boundary. A true final
+	// argument installs only the baseline at a paired projection cursor.
+	ActivateCheckpoint func(context.Context, *storage.ReplicationStaging, bool) (uint64, error)
 
 	// Role is "primary" or "standby".
 	// Environment: NORNICDB_CLUSTER_HA_ROLE

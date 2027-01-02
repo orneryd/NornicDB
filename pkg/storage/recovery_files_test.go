@@ -60,6 +60,7 @@ var knownFileChanges = map[string]string{
 	"nornicdb.returnAuditLog":                     "the audit log",
 	"nornicdb.writeRecoveryManifest":              "the report of the rebuild",
 	"nornicdb.persistProviderDEK":                 "the wrapped key of the store",
+	"nornicdb.DB.activateHAStage":                 "its private reconstructed HA store",
 	"nornicdb.open":                               "writes an ordinary data-retention archive",
 	"nornicdb.DB.IsolatedStoreConfig":             "a whole isolated store: DROP DATABASE, or one whose creation failed",
 

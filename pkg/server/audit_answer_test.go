@@ -171,7 +171,7 @@ var routeKinds = map[audit.Change][]string{
 		"/auth/roles/", "/auth/access/databases", "/auth/access/privileges", "/auth/role-entitlements",
 		"/auth/fgac/catalog", "/mcp", "/mcp/tools/call", "/mcp/{database}", "/mcp/{database}/tools/call",
 		"/api/bifrost/chat/completions", "/v1/chat/completions", "/graphql", "/admin/databases/imports/publish",
-		"/admin/backup", "/admin/restore", "/admin/replication/fence-observations", "/admin/gpu/enable", "/admin/gpu/disable", "/admin/databases/config/keys",
+		"/admin/backup", "/admin/restore", "/admin/replication/fence-observations", "/admin/replication/promote", "/admin/replication/reseed", "/admin/gpu/enable", "/admin/gpu/disable", "/admin/databases/config/keys",
 		"/admin/databases/", "/admin/retention/policies", "/admin/retention/policies/{id}",
 		"/admin/retention/policies/defaults", "/admin/retention/holds", "/admin/retention/holds/{id}",
 		"/admin/retention/erasures", "/admin/retention/erasures/{id}/process", "/admin/retention/sweep",

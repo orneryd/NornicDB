@@ -28,8 +28,49 @@ Staging binds the source node, standby node, and source epoch to the
 checkpoint. A receipt can survive process loss once the checkpoint, batch
 and cursor have been synced. Recovery verifies the chain and rebuilds an
 unpublished store from local input. Only the rebuilt, synced store can
-report a verified materialization cursor. The live peer transport and
-promotion path still need to consume those cursors.
+report a verified materialization cursor. The authenticated peer transport transfers the checkpoint in chunks and
+appends the later journal batches over a separate connection. Quorum writes
+wait for a durable native receipt in addition to the graph acknowledgement
+when the peer supports native staging. Transactional schema mutations
+wait for their native receipt too. Mixed-version and unauthenticated pairs
+keep their existing graph transport and lack native promotion authority.
+
+## Operator procedure
+
+1. Verify the primary is powered off using the infrastructure console.
+   Keep it fenced until it can be started with the standby role.
+2. On the standby, use authenticated `POST /admin/replication/promote`.
+   Provide the configured peer address, infrastructure resource, evidence
+   reference and `powered_off: true`. A current primary heartbeat refuses
+   the request. The standby rebuilds graph and schema from its local
+   authenticated archive, installs the verified store and records the new
+   role, source epoch and durable cut before admitting writes.
+3. Start the returning node in HA standby mode with its peer pointed at the
+   new primary. Use authenticated `POST /admin/replication/reseed` on the
+   returning node. The primary takes a fresh native checkpoint paired
+   with its graph projection cursor. The standby installs that baseline
+   and catches up from the paired position. Its previous writes cannot
+   enter the new primary's history.
+4. Check the role and acknowledgement policy on
+   `GET /admin/replication` and verify representative graph data and schema.
+   In quorum mode, client writes can wait or time out until the standby
+   resumes durable replication.
+
+The native path covers a pair whose databases share one persistent physical
+store. A store with separately mounted database participants requires a
+checkpoint from each participant before this procedure can grant authority.
+
+```mermaid
+flowchart TD
+    A[Primary native graph and schema journal] --> B[Authenticated checkpoint and ordered batches]
+    B --> C[Standby durable archive]
+    C --> D[Operator confirms primary power-off]
+    D --> E[Install verified graph and schema]
+    E --> F[Persist the primary role]
+    F --> G[Returning node requests a fresh checkpoint]
+    G --> H[Install and resume at the paired graph cursor]
+```
+
 
 ## Required boundaries
 

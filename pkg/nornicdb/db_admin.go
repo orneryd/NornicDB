@@ -1471,99 +1471,11 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 			return localizedError(localization.NornicDBCoreBackupReadFailed(err), err)
 		}
 		if !isJSON {
-			replaced := false
-			err = db.withRestoreWriteLock(func() error {
-				// A pause or resume waits meanwhile, or it could reach the replaced store only.
-				db.embeddingPause.change.Lock()
-				defer db.embeddingPause.change.Unlock()
-				// Rebuilds need physical reads, but queries cannot safely use
-				// incomplete temporal indexes or MVCC heads.
-				engine, _ := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine)
-				if engine != nil {
-					resume, err := engine.GuardNativeRestore(func() error {
-						status := inspectRecoveryStatus(db.config.Database.DataDir)
-						status.Phase = RecoveryPhaseNativeRestore
-						return writeRecoveryManifest(status.SourceDataDir, status)
-					})
-					if err != nil {
-						return err
-					}
-					defer resume()
-				}
-				// Capture the old store's boundary before replacing it. Commands
-				// accepted after this point must remain eligible for crash replay.
-				var restoreWALFloor uint64
-				if db.wal != nil {
-					var err error
-					if restoreWALFloor, err = db.wal.NativeRestoreBoundary(); err != nil {
-						return fmt.Errorf("find the end of the journal before a native restore: %w", err)
-					}
-				}
-				if err := restorable.Restore(path); err != nil {
-					if errors.Is(err, storage.ErrNotImplemented) {
-						return err
-					}
-					return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
-				}
-				replaced = true
-				// The replacement has committed. A disconnected request must not
-				// interrupt the derived state needed to serve the restored store.
-				settleCtx := db.LifetimeContext()
-				if db.config != nil && db.config.Database.DataDir != "" {
-					marker := filepath.Join(db.config.Database.DataDir, nativeRestoreMarker)
-					boundary := nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: restoreWALFloor}
-					data, err := valueconvert.PropertyJSON.Marshal(boundary)
-					if err != nil {
-						return fmt.Errorf("encode native restore recovery boundary: %w", err)
-					}
-					file, err := security.CreateRootedFile(marker, 0o600)
-					if err == nil {
-						_, writeErr := file.Write(data)
-						err = errors.Join(writeErr, file.Sync(), file.Close(), storage.SyncDir(db.config.Database.DataDir))
-					}
-					if err != nil {
-						return fmt.Errorf("record native restore recovery boundary: %w", err)
-					}
-					if db.wal != nil {
-						db.wal.RecordNativeRestore(storage.NativeRestore{Through: restoreWALFloor})
-					}
-				}
-				if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
-					return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
-				}
-				if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
-					if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
-						return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
-					}
-				}
-				if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
-					return err
-				}
-				// The backup holds the system database too, with the pause of its time. The
-				// live one is stored before the restore counts as finished, so no start in
-				// between takes over that of the backup.
-				if err := db.keepEmbeddingPauseLocked(settleCtx); err != nil {
-					return err
-				}
-				if engine != nil && db.config.Database.DataDir != "" {
-					if err := errors.Join(engine.FlushWriteBehind(settleCtx), engine.Sync()); err != nil {
-						return fmt.Errorf("sync native restore: %w", err)
-					}
-					return clearRecoveryIntent(db.config.Database.DataDir)
-				}
-				return nil
-			})
-			if replaced && embedQueue != nil {
-				embedQueue.storeReplaced(db.nodesIn(db.storage)) // the one that restorable is
-			}
+			err := db.restoreNativeStore(embedQueue, func() error { return restorable.Restore(path) })
 			if errors.Is(err, storage.ErrNotImplemented) {
 				goto legacyJSONRestore
 			}
-			if err != nil {
-				return err
-			}
-			db.restartSearchAfterRestore()
-			return nil
+			return err
 		}
 	}
 
@@ -1623,6 +1535,101 @@ legacyJSONRestore:
 		return err
 	}
 
+	db.restartSearchAfterRestore()
+	return nil
+}
+
+// restoreNativeStore publishes validated native data and rebuilds the same
+// database state for file restores and verified HA activation.
+func (db *DB) restoreNativeStore(embedQueue *EmbedQueue, replace func() error) error {
+	replaced := false
+	err := db.withRestoreWriteLock(func() error {
+		// A pause or resume waits meanwhile, or it could reach the replaced store only.
+		db.embeddingPause.change.Lock()
+		defer db.embeddingPause.change.Unlock()
+		// Rebuilds need physical reads, but queries cannot safely use
+		// incomplete temporal indexes or MVCC heads.
+		engine, _ := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine)
+		if engine != nil {
+			resume, err := engine.GuardNativeRestore(func() error {
+				status := inspectRecoveryStatus(db.config.Database.DataDir)
+				status.Phase = RecoveryPhaseNativeRestore
+				return writeRecoveryManifest(status.SourceDataDir, status)
+			})
+			if err != nil {
+				return err
+			}
+			defer resume()
+		}
+		// Capture the old store's boundary before replacing it. Commands
+		// accepted after this point must remain eligible for crash replay.
+		var restoreWALFloor uint64
+		if db.wal != nil {
+			var err error
+			if restoreWALFloor, err = db.wal.NativeRestoreBoundary(); err != nil {
+				return fmt.Errorf("find the end of the journal before a native restore: %w", err)
+			}
+		}
+		if err := replace(); err != nil {
+			if errors.Is(err, storage.ErrNotImplemented) {
+				return err
+			}
+			return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
+		}
+		replaced = true
+		// The replacement has committed. A disconnected request must not
+		// interrupt the derived state needed to serve the restored store.
+		settleCtx := db.LifetimeContext()
+		if db.config != nil && db.config.Database.DataDir != "" {
+			marker := filepath.Join(db.config.Database.DataDir, nativeRestoreMarker)
+			boundary := nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: restoreWALFloor}
+			data, err := valueconvert.PropertyJSON.Marshal(boundary)
+			if err != nil {
+				return fmt.Errorf("encode native restore recovery boundary: %w", err)
+			}
+			file, err := security.CreateRootedFile(marker, 0o600)
+			if err == nil {
+				_, writeErr := file.Write(data)
+				err = errors.Join(writeErr, file.Sync(), file.Close(), storage.SyncDir(db.config.Database.DataDir))
+			}
+			if err != nil {
+				return fmt.Errorf("record native restore recovery boundary: %w", err)
+			}
+			if db.wal != nil {
+				db.wal.RecordNativeRestore(storage.NativeRestore{Through: restoreWALFloor})
+			}
+		}
+		if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
+			return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
+		}
+		if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
+			if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
+				return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
+			}
+		}
+		if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
+			return err
+		}
+		// The backup holds the system database too, with the pause of its time. The
+		// live one is stored before the restore counts as finished, so no start in
+		// between takes over that of the backup.
+		if err := db.keepEmbeddingPauseLocked(settleCtx); err != nil {
+			return err
+		}
+		if engine != nil && db.config.Database.DataDir != "" {
+			if err := errors.Join(engine.FlushWriteBehind(settleCtx), engine.Sync()); err != nil {
+				return fmt.Errorf("sync native restore: %w", err)
+			}
+			return clearRecoveryIntent(db.config.Database.DataDir)
+		}
+		return nil
+	})
+	if replaced && embedQueue != nil {
+		embedQueue.storeReplaced(db.nodesIn(db.storage)) // the one that restorable is
+	}
+	if err != nil {
+		return err
+	}
 	db.restartSearchAfterRestore()
 	return nil
 }

@@ -45,6 +45,13 @@ func StartRuntimeWithWALKey(ctx context.Context, base storage.Engine, config *Co
 		return StartedRuntime{}, compose.Outcomes(localizedError(localization.NornicDBCoreReplicationReplicatorCreateFailed(err), err), adapter.Close())
 	}
 
+	if ha, ok := replicator.(*HAStandbyReplicator); ok {
+		ha.native = newHANativeReplica(base, config, key)
+		if err := ha.loadReseedFloor(); err != nil {
+			return StartedRuntime{}, compose.Outcomes(err, ha.Shutdown(), adapter.Close())
+		}
+	}
+
 	// The transport is built from the whole loaded config, so the
 	// replication secret and TLS settings apply. If they can't be applied
 	// (an unreadable certificate, say), replication doesn't start rather
@@ -65,6 +72,16 @@ func StartRuntimeWithWALKey(ctx context.Context, base storage.Engine, config *Co
 
 	if err := replicator.Start(ctx); err != nil {
 		return StartedRuntime{}, compose.Outcomes(localizedError(localization.NornicDBCoreReplicationStartFailed(err), err), transport.Close(), replicator.Shutdown(), adapter.Close())
+	}
+
+	if ha, ok := replicator.(*HAStandbyReplicator); ok {
+		if ha.native != nil {
+			policy := &storage.SchemaReplication{Before: ha.checkNativeSchemaLeader}
+			if config.HAStandby.SyncMode == SyncQuorum {
+				policy.After = ha.waitForNativeSchemaAck
+			}
+			ha.native.engine.SetSchemaReplication(policy)
+		}
 	}
 
 	return StartedRuntime{Engine: NewReplicatedEngine(base, replicator, 30*time.Second), Replicator: replicator, Adapter: adapter, Transport: transport}, nil

@@ -25,6 +25,13 @@ type ReplicationCheckpoint struct {
 // and any later journal entries to the receiver. The sequence in options is
 // assigned by the writer.
 func (w *WALEngine) WriteReplicationCheckpoint(ctx context.Context, dst io.Writer, options SnapshotOptions) (ReplicationCheckpoint, error) {
+	return w.WriteReplicationCheckpointAtPin(ctx, dst, options, nil)
+}
+
+// WriteReplicationCheckpointAtPin calls pinned once the native cut and read
+// view are fixed, before writing any bytes. A caller coordinating a second
+// journal can verify its paired cut at that point.
+func (w *WALEngine) WriteReplicationCheckpointAtPin(ctx context.Context, dst io.Writer, options SnapshotOptions, pinned func() error) (ReplicationCheckpoint, error) {
 	if dst == nil {
 		return ReplicationCheckpoint{}, ErrInvalidData
 	}
@@ -38,6 +45,11 @@ func (w *WALEngine) WriteReplicationCheckpoint(ctx context.Context, dst io.Write
 		return ReplicationCheckpoint{}, err
 	}
 	defer source.view.Close()
+	if pinned != nil {
+		if err := pinned(); err != nil {
+			return ReplicationCheckpoint{}, err
+		}
+	}
 
 	digest := sha256.New()
 	options.Sequence = cut

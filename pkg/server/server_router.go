@@ -414,6 +414,8 @@ func (s *Server) registerProductRoutes(mux *http.ServeMux) {
 		{"/admin/config", auth.PermAdmin, s.handleAdminConfig, audit.NoChange},
 		{"/admin/replication", auth.PermAdmin, s.handleReplicationStatus, audit.NoChange},
 		{"/admin/replication/fence-observations", auth.PermAdmin, s.handleFenceObservation, audit.AdministrationChange},
+		{"/admin/replication/promote", auth.PermAdmin, s.handleStandbyPromotion, audit.AdministrationChange},
+		{"/admin/replication/reseed", auth.PermAdmin, s.handleStandbyReseed, audit.AdministrationChange},
 		{"/admin/databases/imports/publish", auth.PermAdmin, s.handlePublishPreparedDatabase, audit.AdministrationChange},
 		{"/admin/backup", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupCreate) }, audit.AdministrationChange},
 		{"/admin/restore", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupRestore) }, audit.AdministrationChange},

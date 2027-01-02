@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"mime"
@@ -56,6 +57,16 @@ func (s *Server) handleReplicationStatus(w http.ResponseWriter, r *http.Request)
 // handleFenceObservation records what an authenticated operator observed in
 // their infrastructure. An audit entry does not confer write authority.
 func (s *Server) handleFenceObservation(w http.ResponseWriter, r *http.Request) {
+	s.handleFenceAction(w, r, false)
+}
+
+// handleStandbyPromotion uses an explicit authenticated operator confirmation
+// and the standby's verified local graph and schema to publish the primary role.
+func (s *Server) handleStandbyPromotion(w http.ResponseWriter, r *http.Request) {
+	s.handleFenceAction(w, r, true)
+}
+
+func (s *Server) handleFenceAction(w http.ResponseWriter, r *http.Request, requestPromotion bool) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		s.writeMethodNotAllowed(w, r)
@@ -129,5 +140,47 @@ func (s *Server) handleFenceObservation(w http.ResponseWriter, r *http.Request) 
 		s.writeInternalServerError(w, r)
 		return
 	}
+	if requestPromotion {
+		ha, ok := replicator.(*replication.HAStandbyReplicator)
+		if !ok {
+			httpresponse.WriteJSON(w, http.StatusConflict, map[string]string{"reason": "native_standby_required"})
+			return
+		}
+		err := ha.PromoteFenced(r.Context(), replication.HAFenceConfirmation{
+			Peer: input.Peer, Resource: input.Resource, Reference: input.Reference, Operator: auth.PrincipalID(claims),
+		})
+		if err != nil {
+			httpresponse.WriteJSON(w, http.StatusConflict, map[string]string{"reason": "promotion_refused", "message": err.Error()})
+			return
+		}
+		httpresponse.WriteJSON(w, http.StatusOK, map[string]string{"role": "primary"})
+		return
+	}
 	httpresponse.WriteJSON(w, http.StatusCreated, map[string]time.Time{"recorded_at": recordedAt})
+}
+
+// handleStandbyReseed is an explicit administrative request to replace the
+// returning standby's data with the live primary's verified checkpoint.
+func (s *Server) handleStandbyReseed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		s.writeMethodNotAllowed(w, r)
+		return
+	}
+	if getClaims(r) == nil {
+		s.writeNeo4jNoAuthenticationProvided(w, r)
+		return
+	}
+	ha, ok := s.db.GetReplicator().(*replication.HAStandbyReplicator)
+	if !ok {
+		httpresponse.WriteJSON(w, http.StatusConflict, map[string]string{"reason": "native_standby_required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	if err := ha.ReseedStandby(ctx); err != nil {
+		httpresponse.WriteJSON(w, http.StatusConflict, map[string]string{"reason": "reseed_failed", "message": err.Error()})
+		return
+	}
+	httpresponse.WriteJSON(w, http.StatusOK, map[string]string{"role": "standby"})
 }

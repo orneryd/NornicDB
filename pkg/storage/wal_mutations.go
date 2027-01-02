@@ -197,12 +197,34 @@ func (w *WALEngine) CommitTransaction(ctx context.Context, tx *BadgerTransaction
 	if tx == nil || tx.engine != UnwrapEngine(w.engine) {
 		return ErrInvalidData
 	}
+	policy := w.schemaReplication.Load()
+	if policy != nil {
+		tx.mu.Lock()
+		schemaWrite := tx.knowledgeSchemaDirty
+		tx.mu.Unlock()
+		if !schemaWrite {
+			policy = nil
+		}
+	}
+	if policy != nil && policy.Before != nil {
+		if err := policy.Before(); err != nil {
+			return err
+		}
+	}
 	selected, admission, err := w.beginCommittedMutation(ctx, tx)
 	if err != nil {
 		return err
 	}
-	defer w.finishNativeMutation(admission)
-	return tx.CommitContext(selected)
+	err = func() error {
+		defer w.finishNativeMutation(admission)
+		return tx.CommitContext(selected)
+	}()
+	if err == nil && policy != nil && policy.After != nil {
+		if err := policy.After(ctx, w.ReplicationJournalTarget()); err != nil {
+			return AcceptedOutcome(CommitApplied, "", err)
+		}
+	}
+	return err
 }
 
 // beginCommittedMutation admits the journaling of tx's commit. An autocommit

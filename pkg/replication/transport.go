@@ -84,6 +84,9 @@ const (
 	// Write forwarding: follower sends write to leader for application
 	ClusterMsgForwardApply
 	ClusterMsgForwardApplyResponse
+
+	clusterMsgHANative
+	clusterMsgHANativeResponse
 )
 
 // forwardApplyResponse is the payload of ClusterMsgForwardApplyResponse.
@@ -226,6 +229,12 @@ func (t *ClusterTransport) RegisterHandler(msgType ClusterMessageType, handler M
 
 // Connect establishes a connection to a peer node.
 func (t *ClusterTransport) Connect(ctx context.Context, addr string) (PeerConnection, error) {
+	return t.connect(ctx, addr, addr)
+}
+
+// connect allows bulk catch-up and client acknowledgement traffic to use
+// independently scheduled connections to the same peer.
+func (t *ClusterTransport) connect(ctx context.Context, addr, key string) (*ClusterConnection, error) {
 	if t.work.Closing() {
 		return nil, localizedError(localization.ReplicationTransportClosed(), nil)
 	}
@@ -236,7 +245,7 @@ func (t *ClusterTransport) Connect(ctx context.Context, addr string) (PeerConnec
 		t.resources.mu.RUnlock()
 		return nil, localizedError(localization.ReplicationTransportClosed(), nil)
 	}
-	if conn, ok := t.resources.connections[addr]; ok && conn.IsConnected() {
+	if conn, ok := t.resources.connections[key]; ok && conn.IsConnected() {
 		t.resources.mu.RUnlock()
 		return conn, nil
 	}
@@ -284,7 +293,7 @@ func (t *ClusterTransport) Connect(ctx context.Context, addr string) (PeerConnec
 		return nil, compose.Outcomes(localizedError(localization.ReplicationTransportClosed(), nil), closeErr)
 	}
 	// A concurrent dial may already have installed the reusable peer.
-	if existing := t.resources.connections[addr]; existing != nil && existing.IsConnected() {
+	if existing := t.resources.connections[key]; existing != nil && existing.IsConnected() {
 		t.resources.mu.Unlock()
 		closeErr := netConn.Close()
 		if util.ErrorIsOnly(closeErr, net.ErrClosed) {
@@ -294,7 +303,7 @@ func (t *ClusterTransport) Connect(ctx context.Context, addr string) (PeerConnec
 		return existing, nil
 	}
 	readRelease := conn.admitReader()
-	t.resources.connections[addr] = conn
+	t.resources.connections[key] = conn
 	t.resources.mu.Unlock()
 	go conn.readLoop(readRelease)
 

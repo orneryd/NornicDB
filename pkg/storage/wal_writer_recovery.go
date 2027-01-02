@@ -45,6 +45,22 @@ func (w *WALEngine) writerRecoveryNeeded(ctx context.Context) (bool, error) {
 // boundary. Bytes that never reached the file are unacknowledged and are
 // discarded with the failed writer rather than guessed into the journal.
 func (w *WAL) settleWriterForRecoveryReadLocked() error {
+	if err := w.flushWriterForReplicationReadLocked(); err != nil {
+		return err
+	}
+	// The journal oracle cannot settle a parked durable acknowledgement
+	// from bytes that still fail the configured sync barrier. Reuse the
+	// ordinary WAL durability owner while admission remains excluded.
+	if err := w.syncLocked(); err != nil {
+		w.physical.MarkPoisoned()
+		return fmt.Errorf("wal: sync journal before accepted command recovery: %w", err)
+	}
+	return nil
+}
+
+// flushWriterForReplicationReadLocked makes complete records readable without
+// paying for a second local sync before the receiver performs its sync.
+func (w *WAL) flushWriterForReplicationReadLocked() error {
 	if err := w.readyActiveLocked(); err != nil {
 		return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", err)
 	}
@@ -60,13 +76,6 @@ func (w *WAL) settleWriterForRecoveryReadLocked() error {
 		if retryErr := w.flushWriterLocked(); retryErr != nil {
 			return fmt.Errorf("wal: settle the journal before recovering accepted commands: %w", retryErr)
 		}
-	}
-	// The journal oracle cannot settle a parked durable acknowledgement
-	// from bytes that still fail the configured sync barrier. Reuse the
-	// ordinary WAL durability owner while admission remains excluded.
-	if err := w.syncLocked(); err != nil {
-		w.physical.MarkPoisoned()
-		return fmt.Errorf("wal: sync journal before accepted command recovery: %w", err)
 	}
 	return nil
 }

@@ -16,6 +16,10 @@ func RegisterClusterHandlers(t *ClusterTransport, r Replicator) {
 		return
 	}
 
+	if ha, ok := r.(*HAStandbyReplicator); ok && ha.native != nil {
+		t.RegisterHandler(clusterMsgHANative, ha.handleHANativeMessage)
+	}
+
 	type walBatchHandler interface {
 		HandleWALBatch(entries []*WALEntry) (*WALBatchResponse, error)
 	}

@@ -1854,7 +1854,11 @@ func (db *DB) maybeEnableReplication(base storage.Engine) (storage.Engine, error
 	if cluster.replication == nil {
 		return base, nil
 	}
-	runtime, err := replication.StartRuntimeWithWALKey(context.Background(), base, cluster.replication, db.isolatedStoreEncryptionKey)
+	replicationConfig := *cluster.replication
+	if replicationConfig.Mode == replication.ModeHAStandby {
+		replicationConfig.HAStandby.ActivateCheckpoint = db.activateHAStage
+	}
+	runtime, err := replication.StartRuntimeWithWALKey(context.Background(), base, &replicationConfig, db.isolatedStoreEncryptionKey)
 	if err != nil {
 		return nil, err
 	}
