@@ -109,6 +109,10 @@ func TestHANativeWireTransfersCheckpointAndPostCheckpointSchema(t *testing.T) {
 			_, err := standbyBadger.GetNode(ctx, "test:later")
 			return err == nil
 		}, 5*time.Second, 5*time.Millisecond)
+		progress := primaryRuntime.Replicator.Health().NativeRecovery
+		require.NotNil(t, progress)
+		require.True(t, progress.Ready)
+		require.Greater(t, progress.LocalTarget, progress.StandbyDurable)
 		select {
 		case err := <-waiting:
 			t.Fatalf("quorum returned before the native receipt: %v", err)
@@ -121,6 +125,11 @@ func TestHANativeWireTransfersCheckpointAndPostCheckpointSchema(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("quorum graph write never acknowledged")
 	}
+
+	progress := primaryRuntime.Replicator.Health().NativeRecovery
+	require.NotNil(t, progress)
+	require.True(t, progress.Ready)
+	require.GreaterOrEqual(t, progress.StandbyDurable, progress.LocalTarget)
 
 	liveSchema := primaryBadger.GetSchemaForNamespace("test")
 	tx, err := liveSchema.BeginSchemaTransaction(ctx, primary.BeginTransaction)

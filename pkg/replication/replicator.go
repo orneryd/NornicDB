@@ -171,6 +171,15 @@ const (
 	CmdUpdateEdgeRequest
 )
 
+// HANativeProgress reports the primary's journal target and the latest
+// durable standby receipt for that history. Ready indicates that a receipt
+// has been confirmed for the current native store.
+type HANativeProgress struct {
+	LocalTarget    uint64 `json:"local_target"`
+	StandbyDurable uint64 `json:"standby_durable"`
+	Ready          bool   `json:"ready"`
+}
+
 // HealthStatus represents the health state of the replicator.
 type HealthStatus struct {
 	// Mode is the replication mode.
@@ -178,6 +187,9 @@ type HealthStatus struct {
 
 	// AckMode is the configured two-node HA acknowledgement policy.
 	AckMode SyncMode `json:"ack_mode,omitempty"`
+
+	// NativeRecovery is available on a primary that supplies native HA cuts.
+	NativeRecovery *HANativeProgress `json:"native_recovery,omitempty"`
 
 	// NodeID is this node's identifier.
 	NodeID string `json:"node_id"`

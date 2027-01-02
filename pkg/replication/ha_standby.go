@@ -1018,6 +1018,7 @@ func (r *HAStandbyReplicator) LeaderID() string {
 func (r *HAStandbyReplicator) Health() *HealthStatus {
 	r.mu.RLock()
 	role, lastContact, standby := r.role, r.lastPrimaryHB, r.standbyConn
+	received, receivedIdentity, ready := r.nativeReceived, r.nativeIdentity, r.nativeReady
 	r.mu.RUnlock()
 
 	state := "initializing"
@@ -1032,15 +1033,25 @@ func (r *HAStandbyReplicator) Health() *HealthStatus {
 		role = "primary (promoted)"
 	}
 
+	var nativeProgress *HANativeProgress
+	if r.native != nil && role == "primary" && state == "ready" {
+		engine := r.native.engine
+		nativeProgress = &HANativeProgress{LocalTarget: engine.ReplicationJournalTarget()}
+		if ready && receivedIdentity == engine.ReplicationJournalIdentity() {
+			nativeProgress.StandbyDurable = received
+			nativeProgress.Ready = true
+		}
+	}
 	return &HealthStatus{
-		Mode:        ModeHAStandby,
-		AckMode:     r.config.HAStandby.SyncMode,
-		NodeID:      r.config.NodeID,
-		Role:        role,
-		IsLeader:    r.isPrimary.Load(),
-		State:       state,
-		Healthy:     r.started.Load() && !r.work.Closing(),
-		LastContact: lastContact,
+		NativeRecovery: nativeProgress,
+		Mode:           ModeHAStandby,
+		AckMode:        r.config.HAStandby.SyncMode,
+		NodeID:         r.config.NodeID,
+		Role:           role,
+		IsLeader:       r.isPrimary.Load(),
+		State:          state,
+		Healthy:        r.started.Load() && !r.work.Closing(),
+		LastContact:    lastContact,
 		Peers: []PeerStatus{
 			{
 				ID:          "peer",
