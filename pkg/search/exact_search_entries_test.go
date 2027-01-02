@@ -206,6 +206,43 @@ func TestSearchOffset(t *testing.T) {
 	}
 }
 
+// The hits hold their vectors only for an answer that shows them. Everything else of a hit is
+// the same.
+func TestExactHitsHoldTheirVectorsOnlyWhenAsked(t *testing.T) {
+	const points = 20
+	var nodes []*storage.Node
+	for i := range points {
+		nodes = append(nodes, pointNode(fmt.Sprintf("p%02d", i), towards(0.95-0.04*float64(i), 1+i), map[string]any{"even": i%2 == 0}))
+	}
+	bothSettings(t, nodes, func(t *testing.T, svc *Service, _ *indexedVectorReadSpy) {
+		for _, filtered := range []bool{false, true} {
+			ask := func(opts *SearchOptions) (hits []VectorQueryHit, held int) {
+				if filtered {
+					opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return node.Properties["even"] == true, nil }
+				}
+				hits, err := svc.VectorQueryNodesWithOptions(t.Context(), towards(1, 0),
+					VectorQuerySpec{Exact: true, Label: "Point", Property: "default", ScoreScale: VectorScoreSimilarity, Limit: points}, opts)
+				require.NoError(t, err)
+				require.Len(t, hits, map[bool]int{false: points, true: points / 2}[filtered])
+				for _, hit := range hits {
+					held += len(hit.Node.NamedEmbeddings) + len(hit.Node.ChunkEmbeddings)
+				}
+				return hits, held
+			}
+			whole, held := ask(&SearchOptions{HitImage: true})
+			require.Equal(t, len(whole), held)
+			_, held = ask(&SearchOptions{HitImage: true, HitPayload: true})
+			require.Equal(t, len(whole), held)
+			payload, held := ask(&SearchOptions{HitPayload: true})
+			require.Zero(t, held)
+			for index := range whole {
+				whole[index].Node = withoutVectors(whole[index].Node)
+			}
+			require.Equal(t, whole, payload)
+		}
+	})
+}
+
 // A hit is written while the page is made. One that was given a place keeps it, and
 // one that is read for the page and has another score by now takes the place that this
 // score has, as at the limit: no hit twice, none without its node, and score and node

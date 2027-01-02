@@ -49,7 +49,7 @@ func TestBM25ReplacementRemainsVisibleDuringVectorInstallation(t *testing.T) {
 					return nil
 				}
 				observedCount = s.FulltextDocCount()
-				observedText, observed = s.fulltext().GetDocument("entry")
+				observedText, observed = indexedWords(s.fulltext(), "entry")
 				if refuse {
 					return sentinel
 				}
@@ -64,16 +64,16 @@ func TestBM25ReplacementRemainsVisibleDuringVectorInstallation(t *testing.T) {
 			require.True(t, checked.Load())
 			require.Equal(t, 1, observedCount)
 			require.True(t, observed)
-			require.Equal(t, "previous body", observedText)
+			require.Equal(t, "body previous", observedText)
 			if refuse {
 				require.ErrorIs(t, err, sentinel)
 				require.Zero(t, s.FulltextDocCount())
 				return
 			}
 			require.NoError(t, err)
-			got, ok := s.fulltext().GetDocument("entry")
+			got, ok := indexedWords(s.fulltext(), "entry")
 			require.True(t, ok)
-			require.Equal(t, "next body", got)
+			require.Equal(t, "body next", got)
 			require.Equal(t, 1, s.FulltextDocCount())
 		})
 	}

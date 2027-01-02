@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -104,7 +105,7 @@ func NewCompositeKey(ctx context.Context, values ...interface{}) (CompositeKey, 
 		if err := ctx.Err(); err != nil {
 			return CompositeKey{}, err
 		}
-		parts[i] = fmt.Sprintf("%T:%v", v, v)
+		parts[i] = string(compositeKeyPartOf(v))
 	}
 	hash, err := security.KeyedDigestHex(ctx, "storage.composite_key", parts...)
 	if err != nil {
@@ -115,6 +116,28 @@ func NewCompositeKey(ctx context.Context, values ...interface{}) (CompositeKey, 
 		Hash:   hash,
 		Values: values,
 	}, nil
+}
+
+// compositeKeyPart is the text of one value in the digest of a composite entry.
+type compositeKeyPart string
+
+func compositeKeyPartOf(key interface{}) compositeKeyPart {
+	return compositeKeyPart(fmt.Sprintf("%T:%v", key, key))
+}
+
+// compositeEntryKey is what a value not filed in a composite index yet is compared
+// by with the entries of that index. key is an indexValueKey, and nearly every key
+// follows its value: equal values have equal keys, and it stands for itself. Clock-time
+// keys can hold the day a sum has moved them to, and other typed pointer keys
+// can carry allocation identity. The digest prints these as their value text,
+// so comparison uses that same printed part. Durations have canonical component
+// keys and require no pointer special case.
+func compositeEntryKey(key interface{}) interface{} {
+	temporal, isTemporal := key.(temporalIndexKey)
+	if isTemporal && (temporal.rank == indexRankZonedTime || temporal.rank == indexRankLocalTime) || reflect.TypeOf(key).Kind() == reflect.Pointer {
+		return compositeKeyPartOf(key)
+	}
+	return key
 }
 
 // String returns a human-readable representation of the composite key.

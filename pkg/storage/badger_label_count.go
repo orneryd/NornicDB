@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -134,7 +134,7 @@ func decodeDerivedCount(val []byte) (int64, error) {
 // batch's owning phase: a lifecycle drop passes its lease, an accepted replay
 // or publication its already-detached completion lifetime.
 func applyCountDeltas[K comparable](ctx context.Context, b *BadgerEngine, deltas map[K]int64, adjust func(txn *badger.Txn, key K, delta int64) error) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		for key, delta := range deltas {
 			if err := adjust(txn, key, delta); err != nil {
 				return err
@@ -251,11 +251,14 @@ func (b *BadgerEngine) applyLabelCountDeltasLocked(ctx context.Context, deltas m
 }
 
 func (b *BadgerEngine) rebuildAuthoritativeLabelCountsLocked(ctx context.Context) error {
-	counts, err := b.collectAuthoritativeLabelCounts(nil)
+	read, err := b.checkStore(ctx, storeChecks{labels: true})
 	if err != nil {
 		return err
 	}
-	return b.rebuildLabelCounts(ctx, counts)
+	if fault := read.labels.fault; fault != nil {
+		return fault.err
+	}
+	return b.rebuildLabelCounts(ctx, read.labels.counts)
 }
 
 // NodeCountByLabelInNamespace reads the stored namespace count and pending
@@ -268,7 +271,7 @@ func (b *BadgerEngine) NodeCountByLabelInNamespace(ctx context.Context, namespac
 // deletes its unfolded deltas atomically. The caller holds namedCountMutex(kind).
 // Author: storage-format-owners lane (Codex), 1 November 2026.
 func (b *BadgerEngine) repairNamedCountLocked(ctx context.Context, kind byte, namespace, name string, baseKey func(string, string) []byte) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		prefix := countDeltaPrefixFor(kind, namespace, name)
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		var cancel bulkReadCancellation
@@ -424,58 +427,6 @@ func (e *labelRecountDecodeError) Error() string {
 
 func (e *labelRecountDecodeError) Unwrap() error { return e.cause }
 
-// A missing label can be rebuilt. A missing number cannot be guessed from
-// a node body because relationships refer to the original number.
-type startupNodeIndexCheck struct{ missingLabel bool }
-
-func (b *BadgerEngine) collectAuthoritativeLabelCounts(check *startupNodeIndexCheck) (map[string]int64, error) {
-	counts := make(map[string]int64)
-	err := b.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixNode}))
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
-			key := it.Item().KeyCopy(nil)
-			if len(key) <= 1 {
-				continue
-			}
-			nodeID := NodeID(key[1:])
-			namespace, _, ok := ParseDatabasePrefix(string(nodeID))
-			if !ok {
-				continue
-			}
-			if err := it.Item().Value(func(val []byte) error {
-				labels, decodeErr := decodeStoredNodeLabels(val)
-				if decodeErr != nil {
-					return &labelRecountDecodeError{nodeID: nodeID, cause: decodeErr}
-				}
-				var number uint64
-				if check != nil {
-					var found bool
-					number, found = b.idDict.lookupNodeNumID(nodeID)
-					if reverse, ok := b.idDict.lookupNodeIDByNum(number); !found || !ok || reverse != nodeID {
-						return fmt.Errorf("corrupt node ID dictionary for %q: restore a verified snapshot and journal", nodeID)
-					}
-				}
-				for _, label := range uniqueLabels(labels) {
-					if check != nil && !check.missingLabel {
-						if _, err := txn.Get(labelIndexKey(label, number)); errors.Is(err, badger.ErrKeyNotFound) {
-							check.missingLabel = true
-						} else if err != nil {
-							return err
-						}
-					}
-					counts[namespace+"\x00"+label]++
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return counts, err
-}
-
 func sameLabelCounts(actual, persisted map[string]int64) bool {
 	if len(actual) != len(persisted) {
 		return false
@@ -489,7 +440,7 @@ func sameLabelCounts(actual, persisted map[string]int64) bool {
 }
 
 func (b *BadgerEngine) rebuildLabelCounts(ctx context.Context, counts map[string]int64) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
+	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true, counts: true}, func(txn *badger.Txn) error {
 		prefix := labelCountPrefix()
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		for it.Rewind(); it.ValidForPrefix(prefix); it.Next() {
@@ -518,10 +469,13 @@ func (b *BadgerEngine) ensureLabelCounts(ctx context.Context) error {
 }
 
 func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) error {
-	return b.ensureStartupLabelCounts(ctx, clean, false)
+	return b.ensureStartupLabelCounts(ctx, clean, false, nil)
 }
 
-func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, verifyIndexes bool) error {
+// ensureStartupLabelCounts compares the stored label counts with those that a reading of
+// the store has found, and after a stop that did not vouch for the label index and the
+// numbers of the nodes, those as well. Without a reading it reads the store itself.
+func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, verifyIndexes bool, read *storeReading) error {
 	if err := b.ensureOpen(false); err != nil {
 		return err
 	}
@@ -547,12 +501,13 @@ func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, veri
 	if err != nil {
 		return err
 	}
-	var check *startupNodeIndexCheck
-	if verifyIndexes {
-		check = &startupNodeIndexCheck{}
+	if read == nil || !read.checks.labels || verifyIndexes && !read.checks.labelIndex {
+		if read, err = b.checkStore(ctx, storeChecks{labels: true, labelIndex: verifyIndexes}); err != nil {
+			return err
+		}
 	}
-	actual, err := b.collectAuthoritativeLabelCounts(check)
-	if err != nil {
+	if fault := read.labels.fault; fault != nil {
+		err := fault.err
 		var decodeErr *labelRecountDecodeError
 		if ready && errors.As(err, &decodeErr) {
 			if _, ledgerErr := b.loadPersistedLabelCounts(); ledgerErr != nil {
@@ -567,8 +522,10 @@ func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, veri
 		}
 		return err
 	}
-	if check != nil {
-		if check.missingLabel {
+	if verifyIndexes {
+		// A missing label can be rebuilt. A missing number cannot be guessed from a node
+		// body, because relationships refer to the original number: that is a fault.
+		if read.labels.entries < read.labels.labels {
 			if _, err := b.rebuildLabelIndex(ctx); err != nil {
 				return err
 			}
@@ -579,10 +536,10 @@ func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, veri
 	if err != nil {
 		return err
 	}
-	if ready && sameLabelCounts(actual, persisted) {
+	if ready && sameLabelCounts(read.labels.counts, persisted) {
 		return nil
 	}
-	return b.rebuildLabelCounts(ctx, actual)
+	return b.rebuildLabelCounts(ctx, read.labels.counts)
 }
 
 func (tx *BadgerTransaction) bufferAdjustLabelCount(namespace, label string, delta int64) {

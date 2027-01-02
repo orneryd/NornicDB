@@ -4,7 +4,6 @@ import (
 	"context"
 	"unsafe"
 
-	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -21,7 +20,13 @@ const (
 	// HitNodeIdentity leaves a result its IDs, scores and ranks. Storage still
 	// decides whether each hit exists and is visible.
 	HitNodeIdentity
+	// HitNodeValues is HitNodeProperties for a caller that uses neither labels nor
+	// timestamps: they can be missing then.
+	HitNodeValues
 )
+
+// inPart reports whether read is of named properties.
+func (read HitNodeRead) inPart() bool { return read == HitNodeProperties || read == HitNodeValues }
 
 // hitNodeRead is what the search reads of each hit's node. Matches are places
 // in the hit's text, so finding them needs the whole node.
@@ -41,8 +46,9 @@ func hitCancellation(ctx context.Context, index int) error {
 	return ctx.Err()
 }
 
-// enrichResults converts RRF results to SearchResult with full node data.
-func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
+// enrichResults converts RRF results to SearchResult with full node data. scores, if given,
+// sets what a later stage says about the scores of the hit at index.
+func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery, scores func(index int, result *SearchResult)) ([]SearchResult, error) {
 	resultLimit := boundedResultLimit(len(rrfResults), opts.Limit)
 	if resultLimit == 0 {
 		return nil, nil
@@ -58,6 +64,9 @@ func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opt
 		result.RRFScore = rrf.RRFScore
 		result.VectorRank = rrf.VectorRank
 		result.BM25Rank = rrf.BM25Rank
+		if scores != nil {
+			scores(index, result)
+		}
 	})
 }
 
@@ -183,36 +192,6 @@ func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexRe
 	})
 }
 
-// readHitSelection is selectHits for the nodes of the search's hits, or of the
-// candidates of a filter. The profile counts the nodes storage returned, as for a
-// batch of whole nodes: not those only remembered from an earlier read, and none
-// of a read that failed.
-func (s *Service) readHitSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node)) (answered bool, err error) {
-	var remembered []bool
-	if recheck := selection.Recheck; recheck != nil {
-		selection.Recheck = func(known []bool) {
-			recheck(known)
-			remembered = known
-		}
-	}
-	read := int64(0)
-	answered, err = selectHits(ctx, selection, func(ctx context.Context, selection storage.NodeSelection, visit func(int, *storage.Node) error) error {
-		return storage.ReadNodeSelectionThrough(ctx, s.searchReadEngine(ctx), selection, visit)
-	}, func(position int, node *storage.Node) {
-		if remembered == nil || !remembered[position] {
-			read++
-		}
-		visit(position, node)
-	})
-	if err != nil {
-		read = 0
-	}
-	if answered && len(selection.IDs) > 0 {
-		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(read, 1)
-	}
-	return answered, err
-}
-
 // presentHits reports which of the hits ids still exist and are visible. A hit
 // that is not is handled as an orphaned embedding, as hitNodes does. It returns
 // nil when the engine cannot select, and the caller then reads whole nodes.
@@ -222,7 +201,7 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 	if s.indexedScope(ctx) == nil {
 		selection = s.presenceSelection(ids, slots)
 	}
-	answered, err := s.readHitSelection(ctx, selection, func(position int, _ *storage.Node) {
+	answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), selection, func(position int, _ *storage.Node) {
 		present[position] = true
 	})
 	if !answered || err != nil {
@@ -244,12 +223,12 @@ func (s *Service) presentHits(ctx context.Context, ids []storage.NodeID, slots [
 // an orphan; a failed read invalidates the entire ranking.
 func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, seenOrphans map[string]bool) ([]*storage.Node, error) {
 	nodes := make([]*storage.Node, len(ids))
-	if opts.hitNodeRead() == HitNodeProperties {
+	if read := opts.hitNodeRead(); read.inPart() {
 		properties := opts.HitProperties
 		if properties == nil {
 			properties = []string{}
 		}
-		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties, ValuesOnly: read == HitNodeValues}, func(position int, node *storage.Node) {
 			nodes[position] = node
 		})
 		if err != nil {
@@ -310,8 +289,7 @@ func searchResultFromNode(id string, node *storage.Node, projection resultProper
 		// large excluded properties behind. Retain metadata without either payload.
 		metadata := *node
 		metadata.Properties = nil
-		metadata.ChunkEmbeddings = nil
-		metadata.NamedEmbeddings = nil
+		metadata.DropVectors()
 		result.sourceNode = &metadata
 	}
 	if t, ok := node.Properties["type"].(string); ok {
@@ -337,6 +315,9 @@ func searchResultFromNode(id string, node *storage.Node, projection resultProper
 // Managed vectors stay in storage; a user vector property remains a property.
 // A database context supplies provenance only when the result has no source
 // database, as with compact continuation results. Existing provenance wins.
+//
+// A hit is what the search has indexed and shows, and no state of the caller's
+// transaction, so it is never a whole image that could be stored.
 func (result SearchResult) MaterializedNode(database ...string) *storage.Node {
 	var node storage.Node
 	if result.sourceNode != nil {
@@ -355,8 +336,8 @@ func (result SearchResult) MaterializedNode(database ...string) *storage.Node {
 	}
 	node.Labels = result.Labels
 	node.Properties = result.Properties
-	node.ChunkEmbeddings = nil
-	node.NamedEmbeddings = nil
+	node.DropVectors()
+	node.DeclareCut()
 	return storage.CopyNode(&node)
 }
 
@@ -380,7 +361,8 @@ func (r *SearchResponse) MaterializedNodes(ctx context.Context, database string)
 		case r.ownsNodes && result.sourceNode != nil:
 			node := result.sourceNode
 			node.ID, node.Labels, node.Properties = result.NodeID, result.Labels, result.Properties
-			node.ChunkEmbeddings, node.NamedEmbeddings = nil, nil
+			node.DropVectors()
+			node.DeclareCut()
 			nodes[index] = node
 		default:
 			nodes[index] = result.MaterializedNode(database)

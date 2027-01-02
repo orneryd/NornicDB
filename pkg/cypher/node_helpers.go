@@ -63,25 +63,29 @@ const profileKindNodeByIdSeek = queryprofile.KindNodeByIDSeek
 // endpoint and the MERGE that reads its own pattern each report those reads
 // here, and never under the operator that named the node.
 func (e *StorageExecutor) getQueryNode(ctx context.Context, store storage.Engine, id storage.NodeID, projection ...[]string) (*storage.Node, error) {
+	return e.readQueryNode(ctx, store, id, false, projection...)
+}
+
+// A scalar reduction can prove that it never consumes a complete node even
+// when the general statement image policy selected full reads.
+func (e *StorageExecutor) readQueryNode(ctx context.Context, store storage.Engine, id storage.NodeID, reductionProjection bool, projection ...[]string) (*storage.Node, error) {
 	reader := e.queryNodeReader(ctx, store)
 	counter := queryprofile.Access(ctx, profileKindNodeByIdSeek, "")
-	var (
-		node *storage.Node
-		err  error
-	)
-	if reader != nil {
-		if len(projection) > 0 && projection[0] != nil {
-			if projected, ok := store.(storage.ProjectedNodeReader); ok {
-				node, err = projected.GetNodeProjected(ctx, id, projection[0])
-			} else {
-				node, err = reader.GetQueryNode(ctx, id)
-			}
-		} else {
-			node, err = reader.GetQueryNode(ctx, id)
-		}
-	} else {
+	var node *storage.Node
+	var err error
+	var projected storage.ProjectedNodeReader
+	if len(projection) > 0 && projection[0] != nil && (reductionProjection || reader != nil) {
+		projected, _ = store.(storage.ProjectedNodeReader)
+	}
+	switch {
+	case projected != nil:
+		node, err = projected.GetNodeProjected(ctx, id, projection[0])
+	case reader != nil:
+		node, err = reader.GetQueryNode(ctx, id)
+	default:
 		node, err = store.GetNode(ctx, id)
 	}
+
 	queryprofile.EntityReadResult(counter, node, err)
 	return node, err
 }
@@ -94,13 +98,81 @@ func (e *StorageExecutor) readHitNode(ctx context.Context, id storage.NodeID, pr
 	})
 }
 
+// readHitNodes reads the nodes of the hits of a search procedure, in their order,
+// and only as far as demand asks: nil for one that is gone or hidden. A statement
+// that needs whole images with their vectors gets those. What is read of them is
+// read together, but whole nodes without their vectors.
+//
+// gone is told of the hits that are gone or hidden when all could be read. When one
+// cannot be read, the search ends with that error, and the next one reports them; only
+// hits read one by one are reported as they are read.
+func (e *StorageExecutor) readHitNodes(ctx context.Context, ids []storage.NodeID, demand procedureNodeDemand, gone func(storage.NodeID)) (nodes []*storage.Node, err error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	answered := false
+	reader := e.queryNodeReader(ctx, e.storage)
+	if metadata, readOnly := statementReadsMetadata(ctx); metadata && readOnly || reader != nil {
+		nodes, answered, err = search.ReadHitNodes(ctx, e.storage, ids, demand.read, demand.properties)
+	}
+	if !answered && err == nil {
+		if reader != nil || e.readsComposite() {
+			return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+				node, err := e.readHitNode(ctx, id, demand.projection())
+				if err == nil && node == nil {
+					gone(id)
+				}
+				return node, err
+			})
+		}
+		nodes, err = e.readHitImages(ctx, ids)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for index, node := range nodes {
+		if node == nil {
+			gone(ids[index])
+		}
+	}
+	return nodes, nil
+}
+
+// readsComposite reports whether the statement reads a composite database, also behind rights.
+func (e *StorageExecutor) readsComposite() bool {
+	return compositeEngineOf(e.storage) != nil || compositeEngineOf(e.fineGrainedSource) != nil
+}
+
+// readHitImages is readHitNodes for whole nodes with their vectors.
+func (e *StorageExecutor) readHitImages(ctx context.Context, ids []storage.NodeID) ([]*storage.Node, error) {
+	if e.readsComposite() {
+		// Its read of many opens every one of its databases and fails when one of them does
+		// not open. The read of one needs only the database that holds the node.
+		return search.ReadHitsSingly(ctx, ids, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+			return e.getQueryNode(ctx, e.storage, id)
+		})
+	}
+	images, err := search.ReadHits(ctx, ids, e.storage.BatchGetNodes)
+	if len(ids) > 0 {
+		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(int64(len(images)), 1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*storage.Node, len(ids))
+	for index, id := range ids {
+		nodes[index] = images[id]
+	}
+	return nodes, nil
+}
+
 // queryNodeReader is the shared read decision for point reads and MATCH scans.
 func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Engine) storage.QueryNodeReader {
-	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
-	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+	metadata, readOnly := statementReadsMetadata(ctx)
+	if !metadata {
 		return nil
 	}
-	if !statement.nodeImages.readOnly {
+	if !readOnly {
 		// Only native staging reconciles a metadata image against stored vectors.
 		if _, transactional := store.(*transactionStorageWrapper); !transactional {
 			return nil
@@ -108,6 +180,16 @@ func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Eng
 	}
 	reader, _ := store.(storage.QueryNodeReader)
 	return reader
+}
+
+// statementReadsMetadata reports whether the statement's nodes are read without
+// their vectors, and whether it only reads.
+func statementReadsMetadata(ctx context.Context) (metadata, readOnly bool) {
+	statement, _ := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
+	if statement == nil || !statement.nodeImages.resolved || statement.nodeImages.images != MetadataNodeImages {
+		return false, false
+	}
+	return true, statement.nodeImages.readOnly
 }
 
 // streamQueryNodes carries the query-node read contract to storage. Each
@@ -426,13 +508,50 @@ func nodeVersionAtNanos(node *storage.Node, createdAt int64) int64 {
 //	result := exec.edgeToMap(edge)
 //	// result = {"_edgeId": "e1", "type": "KNOWS", "startNode": "n1", ...}
 func (e *StorageExecutor) edgeToMap(edge *storage.Edge) map[string]interface{} {
-	return map[string]interface{}{
-		"_edgeId":    string(edge.ID),
-		"type":       edge.Type,
-		"startNode":  string(edge.StartNode),
-		"endNode":    string(edge.EndNode),
-		"properties": e.decayVisibleEdgeProperties(edge),
+	props := e.decayVisibleEdgeProperties(edge)
+	if fields, ok := LinkRelationshipFields(edge, props, e.databaseName); ok {
+		return fields
 	}
+	return map[string]any{
+		"_edgeId": string(edge.ID), "type": edge.Type, "properties": props,
+		"startNode": string(edge.StartNode), "endNode": string(edge.EndNode),
+	}
+}
+
+// LinkRelationshipFields projects a relationship with at least one relationship
+// endpoint, for example [a]-[link:BACKS]->[b]. Native Bolt relationships require
+// two nodes. Use references to the endpoints, never their internal adjacency
+// keys or a recursive expansion of the graph. Pass only caller-visible properties.
+// The database is needed only for links without stored provenance.
+func LinkRelationshipFields(edge *storage.Edge, properties map[string]any, database func() string) (map[string]any, bool) {
+	start, fromEdge := storage.ParseEdgeEndpointID(edge.StartNode)
+	end, toEdge := storage.ParseEdgeEndpointID(edge.EndNode)
+	if !fromEdge && !toEdge {
+		return nil, false
+	}
+	db := edge.Database
+	if db == "" && database != nil {
+		db = database()
+	}
+	fields := map[string]any{
+		"_edgeId": string(edge.ID), "type": edge.Type, "properties": properties,
+		"elementId": edge.ElementID(db),
+	}
+	if fromEdge {
+		fields["startRelationship"] = string(start)
+		fields["startElementId"] = (&storage.Edge{ID: start, Database: edge.Database}).ElementID(db)
+	} else {
+		fields["startNode"] = string(edge.StartNode)
+		fields["startElementId"] = edge.StartElementID(db)
+	}
+	if toEdge {
+		fields["endRelationship"] = string(end)
+		fields["endElementId"] = (&storage.Edge{ID: end, Database: edge.Database}).ElementID(db)
+	} else {
+		fields["endNode"] = string(edge.EndNode)
+		fields["endElementId"] = edge.EndElementID(db)
+	}
+	return fields, true
 }
 
 // decayVisibleEdgeProperties returns edge's properties without the ones decay
@@ -450,7 +569,7 @@ func (e *StorageExecutor) decayVisibleEdgeProperties(edge *storage.Edge) map[str
 // relationship, not a map), with the properties decay hides removed.
 func (e *StorageExecutor) procedureRelationship(edge *storage.Edge) *storage.Edge {
 	visible := *edge
-	visible.Properties = e.decayVisibleEdgeProperties(edge)
+	visible.ShowProperties(e.decayVisibleEdgeProperties(edge))
 	return &visible
 }
 

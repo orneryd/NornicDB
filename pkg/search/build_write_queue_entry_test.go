@@ -18,6 +18,7 @@ import (
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 
+	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -107,7 +108,7 @@ func TestBuildQueuedIndexFlagsDecideInOrder(t *testing.T) {
 			engine.open()
 			require.NoError(t, <-built)
 		}
-		_, indexed = svc.fulltext().GetDocument("nornic:f")
+		_, indexed = indexedWords(svc.fulltext(), "nornic:f")
 		return changed, indexed
 	}
 	serialChanged, serialIndexed := run(false)
@@ -122,6 +123,13 @@ func liveHeapBytes() uint64 {
 	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(sample)
 	return sample[0].Value.Uint64()
+}
+
+// neededMemory is what the runtime's limit has to hold: a limit with nothing to spare.
+func neededMemory() int64 {
+	const limit = 1 << 40
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	return limit - memory.RuntimeLiveHeapHeadroom()
 }
 
 // TestBuildWriteBeyondMemoryLimitWaitsInOrder: the queue reserves what the
@@ -139,9 +147,9 @@ func TestBuildWriteBeyondMemoryLimitWaitsInOrder(t *testing.T) {
 	svc.EnableRelationshipSearch(nil)
 	t.Cleanup(func() { _ = svc.Close() })
 	t.Cleanup(engine.open)
-	// The reservation: 12 MiB above the live heap when the queue opens.
+	// The reservation: 12 MiB above the memory needed when the queue opens.
 	runtime.GC()
-	previous := debug.SetMemoryLimit(int64(liveHeapBytes()) + 12<<20)
+	previous := debug.SetMemoryLimit(neededMemory() + 12<<20)
 	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
 	built := startGatedBuild(t, engine, svc)
 	debug.SetMemoryLimit(previous) // the reservation is taken; nothing else is held back
@@ -177,7 +185,7 @@ func TestBuildWriteBeyondMemoryLimitWaitsInOrder(t *testing.T) {
 	require.Empty(t, buildWriteSearchIDs(t, svc, "firstterm"), "the waiting write was overtaken by the one queued before it")
 	rs := svc.relationshipSearch()
 	rs.mu.Lock()
-	text, _ := rs.fulltext.GetDocument("nornic:big-rel")
+	text, _ := indexedWords(rs.fulltext, "nornic:big-rel")
 	rs.mu.Unlock()
 	require.Contains(t, text, "updatedrelterm")
 	svc.buildWrites.mu.Lock()
@@ -272,11 +280,10 @@ func (e *nodeReadParkEngine) IterateNodes(fn func(*storage.Node) bool) error {
 }
 
 func (e *nodeReadParkEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.MemoryEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeNodes: func() error { e.park(); return nil }}, nil
+	return openHookedReadSnapshot(ctx, e.MemoryEngine, func() error {
+		e.park()
+		return nil
+	}, nil)
 }
 
 // TestBuildBaselineIsOneStoragePoint: the build reads its nodes and its
@@ -315,7 +322,7 @@ func TestBuildBaselineIsOneStoragePoint(t *testing.T) {
 	require.NoError(t, svc.IndexEdge(edge))
 	engine.open()
 	require.NoError(t, <-built)
-	text, _ := svc.fulltext().GetDocument("nornic:doc")
+	text, _ := indexedWords(svc.fulltext(), "nornic:doc")
 	svc.mu.RLock()
 	vec := svc.edgePropVector["nornic:rel"]["v"]
 	svc.mu.RUnlock()

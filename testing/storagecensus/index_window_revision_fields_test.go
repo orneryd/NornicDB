@@ -17,10 +17,17 @@ func TestIndexWindowRevisionClassificationsAreExact(t *testing.T) {
 			owners: []string{
 				"pkg/storage.CompositeIndex.fileValueLocked",
 				"pkg/storage.CompositeIndex.unfileValueLocked",
-				"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues",
+				"pkg/storage.CompositeIndex.resetForReading",
 				"pkg/storage.BadgerTransaction.StageSchemaChanges",
+				"pkg/storage.CompositeIndex.indexNode",
+				"pkg/storage.CompositeIndex.compositeOrderMutationLocked",
 			},
-			readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"},
+			readers: []string{
+				"pkg/storage.SchemaManager.capturePropertyIndex",
+				"pkg/storage.CompositeIndex.compositeOrderChunk",
+				"pkg/storage.CompositeIndex.findCompositeOrder",
+				"pkg/storage.BadgerEngine.readCompositeOrderedPage",
+			},
 		},
 		{
 			field: "pkg/storage.pendingNodeIndex.pairRevision",

@@ -23,7 +23,7 @@ func (r *windowRecordingReranker) Name() string                     { return "wi
 func (r *windowRecordingReranker) Enabled() bool                    { return true }
 func (r *windowRecordingReranker) IsAvailable(context.Context) bool { return true }
 
-func (r *windowRecordingReranker) Rerank(_ context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *windowRecordingReranker) Rerank(_ context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	submitted := make([]string, len(candidates))
 	for index := range candidates {
 		submitted[index] = candidates[index].ID
@@ -33,21 +33,14 @@ func (r *windowRecordingReranker) Rerank(_ context.Context, query string, candid
 	r.queries = append(r.queries, query)
 	r.mu.Unlock()
 
-	results := make([]RerankResult, len(candidates))
+	results := make([]RerankAnswer, len(candidates))
 	for rank := range candidates {
 		at := rank
 		if r.reverse {
 			at = len(candidates) - 1 - rank
 		}
 		score := 1 - 0.1*float64(rank)
-		results[rank] = RerankResult{
-			ID:           candidates[at].ID,
-			Content:      candidates[at].Content,
-			OriginalRank: at + 1,
-			NewRank:      rank + 1,
-			CrossScore:   score,
-			FinalScore:   score,
-		}
+		results[rank] = RerankAnswer{ID: candidates[at].ID, OriginalRank: at + 1, Verdict: RerankScored(score)}
 	}
 	return results, nil
 }

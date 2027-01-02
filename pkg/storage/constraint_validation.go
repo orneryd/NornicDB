@@ -128,7 +128,10 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		staged[nodePropertyKey{label: uc.Label, property: uc.Property}] = &UniqueConstraint{Name: uc.Name, Label: uc.Label, Property: uc.Property, values: make(map[interface{}]NodeID)}
+		staged[nodePropertyKey{label: uc.Label, property: uc.Property}] = &UniqueConstraint{
+			Name: uc.Name, Label: uc.Label, Property: uc.Property,
+			index: &CompositeIndex{Label: uc.Label, Properties: []string{uc.Property}},
+		}
 	}
 
 	// Only the labels that carry a UNIQUE constraint are read, each through
@@ -171,11 +174,13 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 					continue
 				}
 				constraint := staged[nodePropertyKey{label: label, property: propName}]
-				if err := constraint.checkValue(ctx, propValue, storageNodeID); err != nil {
+				// Nodes that share a value under an accepted definition are all filed as its
+				// holders, as at any other start.
+				if _, err := constraint.checkValue(ctx, propValue, storageNodeID, pendingWriteView{}); err != nil && ctx.Value(acceptedDefinitionKey{}) == nil {
 					violation = localizedError(localization.StorageValidationRefreshUniqueFailed(err), err)
 					return violation
 				}
-				if err := constraint.applyValue(ctx, propValue, storageNodeID, ValidatedUniqueClaim); err != nil {
+				if err := constraint.index.IndexNode(ctx, storageNodeID, node.Properties); err != nil {
 					return err
 				}
 			}
@@ -208,11 +213,11 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 	locked := 0
 	defer func() {
 		for _, uc := range uniqueConstraints[:locked] {
-			uc.mu.Unlock()
+			uc.index.mu.Unlock()
 		}
 	}()
 	for _, uc := range uniqueConstraints {
-		if err := uc.mu.LockContext(ctx); err != nil {
+		if err := uc.index.mu.LockContext(ctx); err != nil {
 			return err
 		}
 		locked++
@@ -221,8 +226,17 @@ func refreshUniqueConstraintValues(ctx context.Context, engine Engine, schema *S
 		return err
 	}
 	for _, uc := range uniqueConstraints {
-		uc.values = staged[nodePropertyKey{label: uc.Label, property: uc.Property}].values
-		uc.valuesCacheComplete = true
+		idx := uc.index
+		stagedIndex := staged[nodePropertyKey{label: uc.Label, property: uc.Property}].index
+		idx.values, idx.sharedValues = stagedIndex.values, stagedIndex.sharedValues
+		idx.fractions = stagedIndex.fractions
+		schema.putInByHandLocked(idx)
+		idx.incompleteValues = nil
+		idx.sortedNonNilKeys = nil
+		idx.keysDirty = true
+		idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil
+		idx.orderedRevision++
+		idx.markFilled()
 	}
 	return nil
 }
@@ -313,7 +327,7 @@ func validateUniqueConstraintOnCreationWithEngine(ctx context.Context, engine En
 			return err
 		} else if found {
 			message := localization.StorageValidationNodeUniqueDuplicate(string(existingNodeID), string(node.ID), property, value)
-			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, nil)
+			return newLocalizedConstraintViolation(ConstraintUnique, c.Label, []string{property}, message, &sharedValueError{string(existingNodeID), string(node.ID)})
 		}
 
 	}
@@ -328,6 +342,7 @@ func validateNodeKeyConstraintOnCreationWithEngine(ctx context.Context, engine E
 	}
 
 	seen := make(constraintCreationValues)
+	var duplicate error // of an accepted definition, whose other nodes may still miss a property
 
 	nodes, err := constraintCreationNodes(ctx, engine, c.Label)
 	if err != nil {
@@ -367,12 +382,18 @@ func validateNodeKeyConstraintOnCreationWithEngine(ctx context.Context, engine E
 			if c.Type == ConstraintUnique {
 				message = localization.StorageValidationNodeCompositeKeyExisting(c.Properties, values, existingID)
 			}
-			return newLocalizedConstraintViolation(c.Type, c.Label, c.Properties, message, nil)
+			violation := newLocalizedConstraintViolation(c.Type, c.Label, c.Properties, message, &sharedValueError{existingID, string(node.ID)})
+			if ctx.Value(acceptedDefinitionKey{}) == nil {
+				return violation
+			}
+			if duplicate == nil {
+				duplicate = violation
+			}
 		}
 
 	}
 
-	return nil
+	return duplicate
 }
 
 // validateExistenceConstraintOnCreation checks all existing nodes have the required property.

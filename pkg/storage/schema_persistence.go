@@ -362,16 +362,6 @@ func (sm *SchemaManager) replaceFromDefinitionLocked(ctx context.Context, def *S
 	for _, c := range def.Constraints {
 		cc := cloneConstraint(c)
 		sm.constraints[cc.Name] = cc
-
-		if cc.Type == ConstraintUnique && cc.EffectiveEntityType() == ConstraintEntityNode && len(cc.Properties) == 1 {
-			key := nodePropertyKey{label: cc.Label, property: cc.Properties[0]}
-			sm.uniqueConstraints[key] = &UniqueConstraint{
-				Name:     cc.Name,
-				Label:    cc.Label,
-				Property: cc.Properties[0],
-				values:   make(map[interface{}]NodeID),
-			}
-		}
 	}
 
 	for _, contract := range def.ConstraintContracts {
@@ -413,6 +403,9 @@ func (sm *SchemaManager) replaceFromDefinitionLocked(ctx context.Context, def *S
 	// already covers the property.
 	for _, c := range sm.constraints {
 		if err := sm.addConstraintPropertyIndexLocked(ctx, c); err != nil {
+			return err
+		}
+		if err := sm.bindSingleUniqueIndexLocked(ctx, c); err != nil {
 			return err
 		}
 	}

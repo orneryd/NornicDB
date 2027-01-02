@@ -30,13 +30,36 @@ import (
 	"strings"
 )
 
-// traversalAggFnNames are the aggregate functions the traversal pipeline
-// accumulates, matching the executor-wide aggregateFnNames set. stdevp is
-// listed before stdev so prefix scanning matches the longer name first.
-var traversalAggFnNames = []struct{ lower, upper string }{
-	{"percentilecont", "PERCENTILECONT"}, {"percentiledisc", "PERCENTILEDISC"},
-	{"collect", "COLLECT"}, {"count", "COUNT"}, {"sum", "SUM"}, {"avg", "AVG"},
-	{"min", "MIN"}, {"max", "MAX"}, {"stdevp", "STDEVP"}, {"stdev", "STDEV"},
+// traversalAggFnNames are the aggregating functions in lower case: every check
+// of whether a call aggregates reads this one list (aggregateCallName). The
+// function catalog flags the same functions and their aliases for SHOW
+// FUNCTIONS (TestAggregatingFunctionsAreOneSet).
+var traversalAggFnNames = []string{"percentilecont", "percentiledisc", "collect", "count", "sum", "avg", "min", "max", "stdevp", "stdev", gdsProjectAggregate}
+
+// aggregateCallEnd is the index of the parenthesis that closes the aggregate
+// call whose name begins with first, or -1. The canonical readers decode the
+// name, so `count`(x) and gds.`graph`.project(x) are the calls that their plain
+// spellings are.
+func aggregateCallEnd(expr string, first cyphertext.Identifier) int {
+	end := first.End
+	if !aggregateCallName(first.Value) {
+		// gds.graph.project is the one aggregate with a qualified name.
+		length := len(first.Value)
+		if length >= len(gdsProjectAggregate) || gdsProjectAggregate[length] != '.' || !strings.EqualFold(first.Value, gdsProjectAggregate[:length]) {
+			return -1
+		}
+		var rest string
+		if rest, end = dottedNameParts(expr, end, true, dottedNameIdentity); !strings.EqualFold(rest, gdsProjectAggregate[length:]) {
+			return -1
+		}
+	}
+	for end < len(expr) && cyphertext.IsWhitespaceAt(expr, end) {
+		end++
+	}
+	if end == len(expr) || expr[end] != '(' {
+		return -1
+	}
+	return findMatchingParen(expr, end)
 }
 
 // aggregateSpan is one aggregate call located inside a larger expression.
@@ -52,76 +75,37 @@ type aggregateSpan struct {
 // is skipped: its aggregates are the subquery's own (#907).
 func findAggregateSpans(expr string) []aggregateSpan {
 	// The first letters of the aggregates, and E (EXISTS { … }).
-	const prefixMask uint32 = 1<<('A'-'A') | 1<<('C'-'A') | 1<<('E'-'A') | 1<<('M'-'A') | 1<<('P'-'A') | 1<<('S'-'A')
+	const prefixMask uint32 = 1<<('A'-'A') | 1<<('C'-'A') | 1<<('E'-'A') | 1<<('G'-'A') | 1<<('M'-'A') | 1<<('P'-'A') | 1<<('S'-'A')
 	var spans []aggregateSpan
 	i := 0
 	for i < len(expr) {
-		if end, quoted := skipCypherLexicalToken(expr, i); quoted {
-			// An escaped aggregate name is the same call as its unquoted
-			// spelling (`count`(x)): the canonical identifier reader decodes
-			// it, and the call is then read exactly as an unquoted one. A
-			// quoted name that qualifies another name (`a`.`count`(x)) is a
-			// property access, not a call, and a string is never a name.
-			if name, isName := cyphertext.ScanIdentifier(expr, i); isName && name.Quoted &&
-				aggregateCallName(name.Value) && functionNameStartsAt(expr, i) {
-				open := name.End
-				for open < len(expr) && cyphertext.IsWhitespaceAt(expr, open) {
-					open++
-				}
-				if open < len(expr) && expr[open] == '(' {
-					if close := findMatchingParen(expr, open); close >= 0 {
-						spans = append(spans, aggregateSpan{start: i, end: close + 1})
-						i = close + 1
-						continue
-					}
-				}
-			}
-			i = end
-			continue
-		}
-		c := expr[i]
+		// An escaped aggregate name is the same call as its unquoted spelling
+		// (`count`(x)). A quoted name that qualifies another name
+		// (`a`.`count`(x)) is a property access, not a call, and a string is
+		// never a name.
+		tokenEnd, quoted := skipCypherLexicalToken(expr, i)
 		// Only a letter at a word start can begin an aggregate or a subquery
 		// expression. A qualified function whose terminal component happens to
 		// have an aggregate name (for example apoc.coll.sum()) is not a Cypher
 		// aggregate. It is evaluated once per row by the same expression path.
-		folded := asciiUpper(c)
-		if folded < 'A' || folded > 'Z' || prefixMask&(uint32(1)<<(folded-'A')) == 0 ||
-			!functionNameStartsAt(expr, i) {
-			i++
-			continue
+		folded := asciiUpper(expr[i])
+		if quoted || folded >= 'A' && folded <= 'Z' && prefixMask&(uint32(1)<<(folded-'A')) != 0 {
+			if name, isName := cyphertext.ScanIdentifier(expr, i); isName && functionNameStartsAt(expr, i) {
+				if close := aggregateCallEnd(expr, name); close >= 0 {
+					spans = append(spans, aggregateSpan{start: i, end: close + 1})
+					i = close + 1
+					continue
+				}
+			}
 		}
-		matched := false
-		for _, fn := range traversalAggFnNames {
-			if fn.upper[0] != folded {
-				continue
-			}
-			if !strings.HasPrefix(expr[i:], fn.lower) && !startsWithKeywordFold(expr[i:], fn.upper) {
-				continue
-			}
-			j := i + len(fn.lower)
-			for j < len(expr) && cyphertext.IsWhitespaceAt(expr, j) {
-				j++
-			}
-			if j >= len(expr) || expr[j] != '(' {
-				continue
-			}
-			close := findMatchingParen(expr, j)
-			if close < 0 {
-				continue
-			}
-			end := close + 1
-			spans = append(spans, aggregateSpan{start: i, end: end})
-			i = end
-			matched = true
-			break
-		}
-		if matched {
+		if quoted {
+			i = tokenEnd
 			continue
 		}
 		// EXISTS / COUNT / COLLECT { … } is skipped whole: its aggregates
 		// are the subquery's own. An aggregate call is read first: count(…)
 		// is not a subquery, and is then read once.
-		if folded == 'E' || folded == 'C' {
+		if (folded == 'E' || folded == 'C') && functionNameStartsAt(expr, i) {
 			if end := subqueryExpressionEnd(expr, i); end > i {
 				i = end
 				continue

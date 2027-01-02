@@ -224,26 +224,13 @@ func TestRerankerSplitsProviderRequestsWithinBudget(t *testing.T) {
 	}
 
 	require.Len(t, results, count)
-	order := make([]int, count)
-	for index := range order {
-		order[index] = index
-	}
-	sort.SliceStable(order, func(i, j int) bool {
-		return rerankStubScore(candidates[order[i]].Content) > rerankStubScore(candidates[order[j]].Content)
-	})
 	seen := make(map[string]bool, count)
-	for position, result := range results {
-		candidate := candidates[order[position]]
-		require.Equal(t, candidate.ID, result.ID)
-		require.Equal(t, candidate.Content, result.Content)
-		require.Equal(t, order[position]+1, result.OriginalRank, "the local provider index is remapped to the candidate's position")
-		require.Equal(t, position+1, result.NewRank)
-		require.Equal(t, candidate.Score, result.BiScore)
-		require.Equal(t, rerankStubScore(candidate.Content), result.CrossScore)
-		require.Equal(t, rerankStubScore(candidate.Content), result.FinalScore)
-		require.False(t, result.Filtered)
-		require.False(t, seen[result.ID], "each candidate appears once in the merged ranking")
+	for _, result := range results {
+		require.False(t, seen[result.ID], "each candidate appears once in the window's answer")
 		seen[result.ID] = true
+		candidate := candidates[result.OriginalRank-1]
+		require.Equal(t, candidate.ID, result.ID, "the local provider index is remapped to the candidate's position")
+		require.Equal(t, Scored(rerankStubScore(candidate.Content)), result.Verdict)
 	}
 }
 
@@ -369,18 +356,14 @@ func TestRerankerUndocumentedModelKeepsAPIRequestCap(t *testing.T) {
 	require.Equal(t, []int{1000, 200}, stub.documentCounts())
 	require.Len(t, results, 1_200)
 
-	expected := make([]int, len(candidates))
-	for index := range expected {
-		expected[index] = index
-	}
-	sort.SliceStable(expected, func(i, j int) bool {
-		return rerankStubScore(candidates[expected[i]].Content) > rerankStubScore(candidates[expected[j]].Content)
-	})
-	for position, result := range results {
-		// Merged requests retain global candidate identities and score order.
-		require.Equal(t, candidates[expected[position]].ID, result.ID)
-		require.Equal(t, expected[position]+1, result.OriginalRank)
-		require.Equal(t, position+1, result.NewRank)
+	seen := make(map[int]bool, len(results))
+	for _, result := range results {
+		// The requests' answers retain global candidate identities.
+		require.False(t, seen[result.OriginalRank])
+		seen[result.OriginalRank] = true
+		candidate := candidates[result.OriginalRank-1]
+		require.Equal(t, candidate.ID, result.ID)
+		require.Equal(t, Scored(rerankStubScore(candidate.Content)), result.Verdict)
 	}
 }
 

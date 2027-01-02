@@ -13,7 +13,6 @@ func TestEditedDocumentFieldVisibilityAfterOwnershipMoves(t *testing.T) {
 	corpus := newFineGrainedKeywordNodeCorpus(t, true)
 	s := corpus.service
 	s.SetFulltextProperties([]string{"content", "draft"})
-	f := s.fulltext().(*FulltextIndexV2)
 	n, err := s.engine.GetNode(t.Context(), "one")
 	require.NoError(t, err)
 	left := strings.Repeat("harbor ", 400)
@@ -25,10 +24,6 @@ func TestEditedDocumentFieldVisibilityAfterOwnershipMoves(t *testing.T) {
 	}
 	set(left, "before"+right)
 	set(left+"meadow", strings.TrimPrefix(right, " "))
-	f.mu.RLock()
-	hasEdit := f.edits["one"] != nil
-	f.mu.RUnlock()
-	require.True(t, hasEdit)
 	check := func(want []string) {
 		t.Helper()
 		response, err := s.Search(auth.WithFineGrainedRequest(t.Context(), &corpus.reader), "meadow", nil, &SearchOptions{Limit: 10})

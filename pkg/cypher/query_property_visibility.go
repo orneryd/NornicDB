@@ -55,7 +55,7 @@ func (e *StorageExecutor) projectVisibleQueryValue(value interface{}) interface{
 			return e.statementPropertyViews.node(v)
 		}
 		out := *v
-		out.Properties = e.decayVisibleNodeProperties(v)
+		out.ShowProperties(e.decayVisibleNodeProperties(v))
 		return &out
 	case *storage.Edge:
 		if v == nil {
@@ -65,7 +65,7 @@ func (e *StorageExecutor) projectVisibleQueryValue(value interface{}) interface{
 			return e.statementPropertyViews.edge(v)
 		}
 		out := *v
-		out.Properties = e.decayVisibleEdgeProperties(v)
+		out.ShowProperties(e.decayVisibleEdgeProperties(v))
 		return &out
 	case PathResult:
 		return *e.projectVisibleQueryValue(&v).(*PathResult)

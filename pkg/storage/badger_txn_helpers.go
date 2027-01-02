@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // ensureOpen rejects a closed engine; write admission also rejects Close in progress.
@@ -117,6 +117,16 @@ func (b *BadgerEngine) beginHelperTxn() (*managedBadgerDB, error) {
 type updateRequest struct {
 	scope    cacheWriteScope
 	metadata bool
+	// counts: it writes derived counts only, under their lock. A large commit
+	// takes that lock at its end and writes no key such an update reads or
+	// writes: its own changes are new delta keys. So the update must not wait for
+	// the large commit, and need not.
+	counts bool
+	// written publishes committed metadata before the write becomes visible.
+	written func()
+	// deferNotifications lets a caller release its outer locks before
+	// delivering commits drained by the write order.
+	deferNotifications bool
 }
 
 // withUpdate runs fn as one atomic engine write, committed through the same
@@ -133,12 +143,15 @@ func (b *BadgerEngine) withUpdate(ctx context.Context, request updateRequest, fn
 		if _, err := b.orderAfterBufferedCommits(ctx, &order, entities[0]); err != nil {
 			return err
 		}
-		defer b.drainCommitNotifications()
+		if !request.deferNotifications {
+			defer b.drainCommitNotifications()
+		}
 		defer order.release()
 	}
 	scope, metadata := request.scope, request.metadata
 	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
-		cw.declaredCache, cw.metadata = &scope, metadata
+		cw.declaredCache, cw.metadata, cw.written = &scope, metadata, request.written
+		cw.besideLarge = request.counts
 		return fn(cw.txn)
 	})
 }
@@ -247,7 +260,7 @@ func (b *BadgerEngine) commitEngineWrite(ctx context.Context, write func(cw *com
 	})
 	if err == nil {
 		runCommitTailHook()
-		b.idDict.persistCounters(db, nodeMax, edgeMax)
+		b.idDict.persistCounters(ctx, db, nodeMax, edgeMax)
 	}
 	return err
 }

@@ -71,6 +71,11 @@ func collectDeleteTargetValue(store storage.Engine, value interface{}, seenNodes
 	switch typed := value.(type) {
 	case PathResult:
 		for _, node := range typed.Nodes {
+			if isRelationshipDescriptor(node) {
+				id, _ := storage.ParseEdgeEndpointID(node.ID)
+				collectDeleteTargetValue(store, &storage.Edge{ID: id, Database: node.RuntimeMetadata().Database}, seenNodes, seenEdges, nodeIDs, edgeIDs)
+				continue
+			}
 			collectDeleteTargetValue(store, node, seenNodes, seenEdges, nodeIDs, edgeIDs)
 		}
 		for _, edge := range typed.Relationships {
@@ -149,18 +154,17 @@ func hasTopLevelDeleteLabelQualifier(expression string) bool {
 }
 
 func addPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {
-	// A correlated CALL replays the same OPTIONAL MATCH text for every outer
-	// row. Its bindings depend only on that text, not on the row's values.
-	// Keep the ordinary and canceled paths on the existing reader, and never
-	// publish a partial analysis from a canceled context into the plan.
-	if keyword == "OPTIONAL MATCH" && ctx.Err() == nil {
+	// A correlated body replays the same clause for every outer row. Its
+	// bindings depend only on the text, not on the row's values. Keep the
+	// ordinary and canceled paths on the existing reader, and never publish a
+	// partial analysis from a canceled context into the plan.
+	if ctx.Err() == nil {
 		if plan := pipelineClausePlanFor(ctx, clause); plan != nil {
-			bindings := plannedAnalysis(plan, clauseAnalysisPatternBindingsOptionalMatch, clause, func(text string) map[string]struct{} {
+			for variable := range plannedAnalysis(ctx, plan, patternBindingsAnalysis(keyword), clause, func(text string) map[string]struct{} {
 				parsed := make(map[string]struct{})
-				readPipelinePatternBindings(context.WithoutCancel(ctx), executor, parsed, text, keyword)
+				readPipelinePatternBindings(ctx, executor, parsed, text, keyword)
 				return parsed
-			})
-			for variable := range bindings {
+			}) {
 				scope[variable] = struct{}{}
 			}
 			return
@@ -169,10 +173,24 @@ func addPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, 
 	readPipelinePatternBindings(ctx, executor, scope, clause, keyword)
 }
 
+func patternBindingsAnalysis(keyword string) pipelineClauseAnalysis {
+	switch keyword {
+	case "OPTIONAL MATCH":
+		return clauseAnalysisPatternBindingsOptionalMatch
+	case "CREATE":
+		return clauseAnalysisPatternBindingsCreate
+	case "MERGE":
+		return clauseAnalysisPatternBindingsMerge
+	}
+	return clauseAnalysisPatternBindingsMatch
+}
+
 func readPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {
-	pattern := pipelineClauseBody(clause, keyword)
+	var pattern string
 	if keyword == "MERGE" {
-		pattern = splitMergeClauseActions(ctx, pattern, nil).pattern
+		pattern = mergeActionsFor(ctx, clause).pattern
+	} else {
+		pattern = pipelineClauseBody(clause, keyword)
 	}
 	if where := findKeywordIndexInContext(ctx, pattern, "WHERE"); where >= 0 {
 		pattern = strings.TrimSpace(pattern[:where])
@@ -196,7 +214,7 @@ func extractPathAssignmentVariable(pattern string) string {
 	if equals := strings.Index(pattern, "="); equals > 0 {
 		candidate := strings.TrimSpace(pattern[:equals])
 		right := strings.TrimSpace(pattern[equals+1:])
-		if isPatternVariableName(candidate) && (strings.HasPrefix(right, "(") ||
+		if isPatternVariableName(candidate) && (strings.HasPrefix(right, "(") || strings.HasPrefix(right, "[") ||
 			matchFuncStartAndSuffix(right, "shortestpath") ||
 			matchFuncStartAndSuffix(right, "allshortestpaths")) {
 			return normalizeProjectionColumnName(candidate)
@@ -364,4 +382,67 @@ func staticDeleteTargetTypeError(ctx context.Context, clause string, scope stati
 		}
 	}
 	return nil
+}
+
+// orderedRelationshipDeletes visits links before the relationships they
+// reference. DETACH also follows links on incident relationships of a node.
+// A plain DELETE may only visit another explicitly requested target.
+func orderedRelationshipDeletes(ctx context.Context, store storage.Engine, nodes []storage.NodeID, roots []storage.EdgeID, detach bool) ([]storage.EdgeID, error) {
+	// In a node-only database, the native cascade already covers every
+	// incident edge. Publication still checks for links added by a peer.
+	if w, ok := nativeTransactionView(store); ok && w.tx != nil && !w.tx.MayHaveRelationshipEndpoints(w.namespace) {
+		return roots, nil
+	}
+	var requested map[storage.EdgeID]struct{}
+	if !detach {
+		requested = deletingEdgeSet(roots)
+	}
+	// Map membership records traversal. Its value records scheduling. An
+	// edge encountered first on a node needs no explicit delete until a
+	// second route finds it as a dependency of another relationship.
+	visited := make(map[storage.EdgeID]bool, len(roots))
+	ordered := make([]storage.EdgeID, 0, len(roots))
+	var visit func(storage.EdgeID, bool) error
+	visit = func(id storage.EdgeID, explicit bool) error {
+		if _, seen := visited[id]; !seen {
+			visited[id] = false
+			links, err := connectingRelationships(ctx, store, storage.EdgeEndpointID(id))
+			if err != nil {
+				return err
+			}
+			for _, link := range links {
+				ref := deleteEdgeLookupID(store, link)
+				if _, selected := requested[ref]; ref == id || !detach && !selected {
+					continue
+				}
+				if err := visit(ref, true); err != nil {
+					return err
+				}
+			}
+		}
+		if explicit && !visited[id] {
+			ordered = append(ordered, id)
+			visited[id] = true
+		}
+		return nil
+	}
+	for _, id := range roots {
+		if err := visit(id, true); err != nil {
+			return nil, err
+		}
+	}
+	if detach {
+		for _, node := range nodes {
+			incident, err := connectingRelationships(ctx, store, node)
+			if err != nil {
+				return nil, err
+			}
+			for _, edge := range incident {
+				if err := visit(deleteEdgeLookupID(store, edge), false); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return ordered, nil
 }

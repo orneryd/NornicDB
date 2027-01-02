@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -271,6 +272,62 @@ func TestNamespacedEngine_ProjectedStreamingIsolation(t *testing.T) {
 			require.Equal(t, test.id, nodes[0].ID)
 			require.Equal(t, "wanted", nodes[0].Properties["asset_id"])
 			require.NotContains(t, nodes[0].Properties, "embedding")
+		})
+	}
+}
+
+func TestProjectedNodeReadKeepsDetachedEndpointLabels(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		buffered bool
+	}{
+		{name: "direct"},
+		{name: "write-behind", buffered: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			var engine *BadgerEngine
+			if mode.buffered {
+				engine = newWriteBehindTestEngine(t, time.Hour)
+			} else {
+				engine, _ = createTestBadgerEngineOnDisk(t)
+			}
+			ctx := t.Context()
+			id := NodeID("test:label-projection")
+			_, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Original"}, Properties: map[string]any{"x": 1}})
+			require.NoError(t, err)
+			require.NoError(t, engine.FlushWriteBehind(ctx))
+
+			reader, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+			require.NoError(t, err)
+			defer reader.Rollback()
+			require.NoError(t, reader.SetNamespace("test"))
+			node, err := reader.GetNodeProjected(ctx, id, []string{"x"})
+			require.NoError(t, err)
+			require.Equal(t, []string{"Original"}, node.Labels)
+			if mode.buffered {
+				require.NotContains(t, reader.snapshotNodeLabels, id)
+			} else {
+				require.Equal(t, []string{"Original"}, reader.snapshotNodeLabels[id])
+			}
+
+			node.Labels[0] = "CallerMutation"
+			require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{
+				After: &Node{ID: id, Labels: []string{"Current"}}, Policy: ClientNodeEdits,
+			}))
+			require.NoError(t, engine.FlushWriteBehind(ctx))
+			reader.mu.Lock()
+			labels, err := reader.committedNodeLabelsLocked(ctx, id)
+			reader.mu.Unlock()
+			require.NoError(t, err)
+			if mode.buffered {
+				// Ordinary write-behind transactions read the live buffer view.
+				require.Equal(t, []string{"Current"}, labels)
+			} else {
+				require.Equal(t, []string{"Original"}, labels)
+			}
+			current, err := engine.GetNodeProjected(ctx, id, []string{})
+			require.NoError(t, err)
+			require.Equal(t, []string{"Current"}, current.Labels)
 		})
 	}
 }

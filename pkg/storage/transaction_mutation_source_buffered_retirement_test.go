@@ -18,7 +18,7 @@ func TestMutationSourceBufferedBeginDeleteDrainAndPrune(t *testing.T) {
 	require.NoError(t, engine.FlushWriteBehind(ctx))
 	bufferedCreate(t, engine, &Node{ID: "test:source", Properties: map[string]any{"x": int64(0)}})
 	tx := beginAdjacencyTransaction(t, engine, false)
-	existed, err := tx.mutationSourceExistedAtBeginLocked(mutationSourceKey{kind: bufferedNodeEntity, id: "test:source"})
+	existed, err := tx.mutationSourceExistedAtBeginLocked(t.Context(), mutationSourceKey{kind: bufferedNodeEntity, id: "test:source"})
 	require.NoError(t, err)
 	require.True(t, existed, "the source must be present in the captured buffered BEGIN prefix")
 	source, err := tx.GetNode(ctx, "test:source")

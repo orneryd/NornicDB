@@ -2,7 +2,6 @@ package cypher
 
 import (
 	"context"
-	"strings"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -18,40 +17,52 @@ type removeItem struct {
 	property string
 	// key is the expression of n[expr]; its value names the property at run
 	// time (dynamicPropertyKeyOf).
-	key string
+	key expressionFragment
+}
+
+// removeClausePlan is the reading of a REMOVE clause.
+type removeClausePlan struct {
+	items []removeItem
+	err   error
 }
 
 // parseRemoveItems splits a REMOVE body at its top-level commas into items.
 // Labels are read by the one label-chain reader (setLabelChainItems), so a
 // malformed chain is an error, as is text that is none of the item forms
-// (REMOVE n): Neo4j's SyntaxError.
-func parseRemoveItems(body string) ([]removeItem, error) {
-	parts := splitTopLevelComma(body)
+// (REMOVE n): Neo4j's SyntaxError. Expressions keep where they start in the
+// clause that body is a part of.
+func parseRemoveItems(body expressionFragment) ([]removeItem, error) {
+	parts := appendExpressionParts(nil, body.text, false)
 	items := make([]removeItem, 0, len(parts))
 	for _, part := range parts {
-		item := strings.TrimSpace(part)
+		item := part.text
 		if item == "" {
 			continue
 		}
+		part.start = body.startOf(part.start)
 		if variable, chain, hasLabels := splitNodeHead(item); hasLabels && cyphertext.IsIdentifier(variable) {
-			labels, err := setLabelChainItems(chain)
+			labels, err := setLabelChainItems(part.window(len(item)-len(chain), len(item)))
 			if err != nil {
 				return nil, err
 			}
 			items = append(items, removeItem{variable: variable, labels: labels})
 			continue
 		}
-		receiver, inner, subscript, ok := staticPostfixSplit(item)
+		if receiver, key, ok := subscriptKey(part); ok {
+			variable, _, _ := parseSetAssignmentTarget(receiver)
+			if !cyphertext.IsIdentifier(variable) || key.text == "" {
+				return nil, localizedStatusError("Neo.ClientError.Statement.SyntaxError", "InvalidSyntax", localization.CypherMutationsRemoveItemInvalid(item))
+			}
+			items = append(items, removeItem{variable: variable, key: key})
+			continue
+		}
+		receiver, inner, _, ok := staticPostfixSplit(item)
 		variable := ""
 		if ok {
 			variable, _, _ = parseSetAssignmentTarget(receiver)
 		}
-		if !cyphertext.IsIdentifier(variable) || (subscript && strings.TrimSpace(inner) == "") {
+		if !cyphertext.IsIdentifier(variable) {
 			return nil, localizedStatusError("Neo.ClientError.Statement.SyntaxError", "InvalidSyntax", localization.CypherMutationsRemoveItemInvalid(item))
-		}
-		if subscript {
-			items = append(items, removeItem{variable: variable, key: strings.TrimSpace(inner)})
-			continue
 		}
 		items = append(items, removeItem{variable: variable, property: normalizePropertyKey(inner)})
 	}
@@ -98,15 +109,19 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 // that SET and DELETE use. A stale committed image the admission no longer
 // admits drops that row before anything is removed for it.
 func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult, admitted []pipelineClause) ([]pipelineRow, error) {
-	items, err := parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
-	if err != nil {
-		return rows, err
+	plan := clauseAnalysisFor(ctx, clauseAnalysisRemove, clause, func(clause string) (plan removeClausePlan) {
+		plan.items, plan.err = parseRemoveItems(expressionPart(clause).window(len("REMOVE"), len(clause)).trimmed())
+		return plan
+	})
+	if plan.err != nil {
+		return rows, plan.err
 	}
+	items := plan.items
 	store := e.getStorage(ctx)
 	// Only a dynamic label or key reads the row's other values.
 	dynamic := false
 	for _, item := range items {
-		dynamic = dynamic || item.key != ""
+		dynamic = dynamic || item.key.text != ""
 		for _, label := range item.labels {
 			dynamic = dynamic || label.expression != ""
 		}
@@ -122,7 +137,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 			return rows, err
 		}
 		// Each written entity is locked before its items are evaluated.
-		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
+		stored, admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
 		if err != nil {
 			return rows, err
 		}
@@ -144,8 +159,8 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if entity == nil {
 					continue
 				}
-				node, state := removals.mutableNode(row, item.variable, entity)
-				key, err := e.removeFromNode(rowCtx, store, node, item, nodes, rels, result.Stats)
+				node, state := removals.mutableNode(row, item.variable, stored.node(item.variable, entity))
+				key, err := e.removeFromNode(rowCtx, store, node, entity, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
 					return rows, err
@@ -157,6 +172,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, node)
 				}
+				if entity != node && key != "" { // an older version shows it, too
+					delete(entity.Properties, key)
+				}
 				images.changedNode(node)
 			case *storage.Edge:
 				if entity == nil {
@@ -165,7 +183,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if len(item.labels) > 0 {
 					return rows, labelTargetTypeError("Relationship")
 				}
-				relationship, state := removals.mutableEdge(row, item.variable, entity)
+				relationship, state := removals.mutableEdge(row, item.variable, stored.edge(item.variable, entity))
 				key, err := e.removeProperty(rowCtx, relationship.Properties, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
@@ -177,6 +195,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if fineGrained && key != "" || result.Stats.PropertiesSet != propertiesBefore {
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, relationship)
+				}
+				if entity != relationship && key != "" {
+					delete(entity.Properties, key)
 				}
 				images.changedEdge(relationship)
 			}
@@ -272,14 +293,18 @@ func appendTouchedEntity(touched []interface{}, entity interface{}) []interface{
 }
 
 // removeFromNode applies one REMOVE item to node: its labels (checked
-// against the label policies) or one property.
-func (e *StorageExecutor) removeFromNode(ctx context.Context, store storage.Engine, node *storage.Node, item removeItem, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stats *QueryStats) (string, error) {
+// against the label policies) or one property. shown is what the name of node holds: node
+// itself, or an older version of it.
+func (e *StorageExecutor) removeFromNode(ctx context.Context, store storage.Engine, node, shown *storage.Node, item removeItem, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stats *QueryStats) (string, error) {
 	if len(item.labels) == 0 {
 		return e.removeProperty(ctx, node.Properties, item, nodes, rels, stats)
 	}
 	labels, err := e.chainLabelNames(ctx, item.labels, nodes, rels)
 	if err != nil {
 		return "", err
+	}
+	if shown != node {
+		shown.Labels, _ = removeNodeLabels(shown.Labels, labels)
 	}
 	before := node.Labels
 	next, removed := removeNodeLabels(node.Labels, labels)
@@ -299,7 +324,7 @@ func (e *StorageExecutor) removeFromNode(ctx context.Context, store storage.Engi
 // value of n[expr]) from properties.
 func (e *StorageExecutor) removeProperty(ctx context.Context, properties map[string]interface{}, item removeItem, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stats *QueryStats) (string, error) {
 	name := item.property
-	if item.key != "" {
+	if item.key.text != "" {
 		key, err := e.dynamicPropertyKeyOf(ctx, item.key, nodes, rels, true)
 		if err != nil {
 			return "", err

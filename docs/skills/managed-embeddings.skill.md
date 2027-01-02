@@ -52,9 +52,9 @@ For a named database, use canonical keys in the YAML `databases:` map or
 alternate input names; canonical keys win collisions.
 
 Provider, model, API URL/key, dimensions, and GPU-layer updates hot reload by
-rebuilding that database's search service. `db.nornic.embedding.enabled`, cache
-size, property selection, label inclusion, and warmup interval are persisted
-but require a process restart. Check `restartLevel` from
+rebuilding that database's search service. `db.nornic.embedding.enabled` takes
+effect at once. Cache size, property selection, label inclusion, and warmup
+interval are persisted but require a process restart. Check `restartLevel` from
 `GET /admin/databases/config/keys` instead of assuming every embedding setting
 is dynamic.
 
@@ -141,6 +141,12 @@ YIELD embedding
 CALL db.index.vector.queryNodes('docEmbeddings', 10, embedding)
 YIELD node, score
 RETURN node.title, score
+```
+
+The vector is made for a question; `{inputType: 'document'}` as the second argument makes it for a document. With a multimodal model the first argument can also be a list of text and image parts, and so can the third argument of `db.index.vector.queryNodes` / `queryRelationships`. Pass pictures as parameters. See [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+
+```cypher
+CALL db.index.vector.embed($parts, {inputType: 'document'}) YIELD embedding
 ```
 
 ## Setting client-managed vectors

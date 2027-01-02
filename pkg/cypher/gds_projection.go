@@ -8,6 +8,7 @@ import (
 	"fmt"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,11 @@ type GraphProjection struct {
 	schema                   map[string]interface{} // GDS's schema, with each relationship type's direction
 	nodeIndex                map[string]int
 	authorizationScope       string
+	// relationshipTypeOrder is the order in which GDS keeps the types' graphs,
+	// and so in which its algorithms read a node's relationships.
+	relationshipTypeOrder []string
+	// integerNodeIDs are the nodes that an aggregation's rows gave as INTEGER ids.
+	integerNodeIDs map[string]bool
 }
 
 // ProjectedRelationship is one relationship of a projection, from Source
@@ -158,6 +164,8 @@ type gdsElementSpec struct {
 	// and reported as given; NornicDB reads relationships both ways without
 	// one.
 	indexInverse bool
+	// transient relationships come from an aggregation's rows, not from storage.
+	transient bool
 }
 
 // merges reports whether the projection merges parallel relationships: an
@@ -191,6 +199,9 @@ func (e *StorageExecutor) callGdsGraphProject(ctx context.Context, args []interf
 	if err != nil {
 		return nil, err
 	}
+	if err := requireNewGraphName(graphName); err != nil {
+		return nil, err
+	}
 	nodeSpecs, err := gdsProjectionSpecs(procedureArgument(args, 1), "node")
 	if err != nil {
 		return nil, err
@@ -199,7 +210,7 @@ func (e *StorageExecutor) callGdsGraphProject(ctx context.Context, args []interf
 	if err != nil {
 		return nil, err
 	}
-	configuration, err := gdsProjectConfiguration(procedure, args, nodeSpecs, relSpecs)
+	configuration, relationshipMappings, err := gdsProjectConfiguration(procedure, args, nodeSpecs, relSpecs)
 	if err != nil {
 		return nil, err
 	}
@@ -210,22 +221,10 @@ func (e *StorageExecutor) callGdsGraphProject(ctx context.Context, args []interf
 	configuration["nodeProjection"] = projection.NodeProjection
 	configuration["relationshipProjection"] = projection.RelationshipProjection
 	projection.Configuration = configuration
-	projection.Database = e.databaseName()
-	projection.authorizationScope = gdsAuthorizationScope(ctx, projection.Database)
-
-	// Observe cancellation after projection construction as well as during the
-	// streams, before making the completed projection visible in the catalog.
-	if err := ctx.Err(); err != nil {
+	projection.relationshipTypeOrder = gdsNativeRelationshipTypeOrder(ctx, procedureArgument(args, 2), relSpecs, relationshipMappings)
+	if err := projection.publish(ctx, localization.CypherGraphProceduresGraphAlreadyExists); err != nil {
 		return nil, err
 	}
-	key := gdsRequestCatalogKey(ctx, projection.Database, graphName)
-	projectionsMu.Lock()
-	if _, exists := readGraphProjectionLocked(ctx, key, graphName); exists {
-		projectionsMu.Unlock()
-		return nil, localizedError(localization.CypherGraphProceduresGraphAlreadyExists(graphName), nil)
-	}
-	graphProjections[key] = projection
-	projectionsMu.Unlock()
 
 	return &ExecuteResult{
 		Columns: columnNames(gdsGraphProjectColumns),
@@ -240,25 +239,25 @@ func (e *StorageExecutor) callGdsGraphProject(ctx context.Context, args []interf
 // (#1161): readConcurrency, jobId, logProgress, sudo, validateRelationships,
 // and nodeProperties / relationshipProperties, which every node or
 // relationship projection then projects. It is the configuration as
-// gds.graph.list reports it.
-func gdsProjectConfiguration(procedure string, args []interface{}, nodeSpecs, relSpecs []gdsElementSpec) (map[string]interface{}, error) {
+// gds.graph.list reports it, and whether relationshipProperties gave any.
+func gdsProjectConfiguration(procedure string, args []interface{}, nodeSpecs, relSpecs []gdsElementSpec) (configuration map[string]interface{}, relationshipMappings bool, err error) {
 	options, err := optionalProcedureMap(procedure, args, 3, "configuration")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	c, err := newGDSConfig(options, "readConcurrency", "jobId", "logProgress", "sudo", "validateRelationships", "nodeProperties", "relationshipProperties")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	readConcurrency, err := c.integer("readConcurrency", "Integer", 1, 1<<31-1, 4, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	flags := map[string]bool{"logProgress": true, "sudo": false, "validateRelationships": false}
 	for _, key := range []string{"logProgress", "sudo", "validateRelationships"} {
 		value, given, err := c.boolean(key)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if given {
 			flags[key] = value
@@ -271,19 +270,20 @@ func gdsProjectConfiguration(procedure string, args []interface{}, nodeSpecs, re
 		for i := range kind.specs {
 			properties, err := gdsPropertySpecs(c.value(kind.key), kind.specs[i].aggregation, strings.TrimSuffix(kind.key, "Properties"))
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			kind.specs[i].properties = append(kind.specs[i].properties, properties...)
+			relationshipMappings = relationshipMappings || kind.key == "relationshipProperties" && len(properties) > 0
 		}
 	}
 	jobID, err := c.jobID()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return map[string]interface{}{
 		"jobId": jobID, "readConcurrency": readConcurrency, "logProgress": flags["logProgress"], "sudo": flags["sudo"],
 		"validateRelationships": flags["validateRelationships"], "nodeProperties": map[string]interface{}{}, "relationshipProperties": map[string]interface{}{},
-	}, nil
+	}, relationshipMappings, nil
 }
 
 // gdsProjectionSpecs reads a node or relationship projection argument.
@@ -499,18 +499,7 @@ func readGDSPropertySpecs(value interface{}, aggregation string, elementKinds ..
 // storage, streaming both on the statement's context, so a caller that
 // cancels ends the read where it stands.
 func (e *StorageExecutor) buildGraphProjection(ctx context.Context, name string, nodeSpecs, relSpecs []gdsElementSpec, validateRelationships bool) (*GraphProjection, error) {
-	projection := &GraphProjection{
-		Name:                     name,
-		Database:                 e.databaseName(),
-		NodeLabels:               make(map[string][]string),
-		NodeProperties:           make(map[string]map[string]interface{}),
-		NodePropertyTypes:        make(map[string]string),
-		NodePropertyKeys:         make(map[string][]string),
-		RelationshipPropertyKeys: make(map[string][]string),
-		NodeProjection:           make(map[string]interface{}),
-		RelationshipProjection:   make(map[string]interface{}),
-		CreatedAt:                time.Now(),
-	}
+	projection := newGraphProjection(name, e.databaseName())
 
 	labelsSeen := make(map[string]bool)
 	nodePropertySeen := make(map[string]bool)
@@ -539,11 +528,7 @@ func (e *StorageExecutor) buildGraphProjection(ctx context.Context, name string,
 				if !ok {
 					continue
 				}
-				id := projection.nodeIdentity(node.RuntimeMetadata().Database, node.ID)
-				if projection.NodeProperties[id] == nil {
-					projection.NodeProperties[id] = make(map[string]interface{})
-				}
-				projection.NodeProperties[id][property.key] = exact
+				projection.storeNodeProperty(projection.nodeIdentity(node.RuntimeMetadata().Database, node.ID), property.key, exact)
 			}
 		}
 		if labels != nil {
@@ -577,10 +562,7 @@ func (e *StorageExecutor) buildGraphProjection(ctx context.Context, name string,
 	}
 	// Node IDs in order, so the same graph gives the same rows (#1183).
 	sort.Strings(projection.NodeIDs)
-	projection.nodeIndex = make(map[string]int, len(projection.NodeIDs))
-	for i, id := range projection.NodeIDs {
-		projection.nodeIndex[id] = i
-	}
+	projection.nodeIndex = gdsPositions(projection.NodeIDs)
 
 	typesSeen := make(map[string]bool)
 	relPropertySeen := make(map[string]bool)
@@ -749,8 +731,7 @@ func (e *StorageExecutor) buildGraphProjection(ctx context.Context, name string,
 			"type": spec.element, "orientation": spec.orientation, "aggregation": spec.aggregation, "properties": properties, "indexInverse": spec.indexInverse,
 		}
 	}
-	projection.NodeCount = len(projection.NodeIDs)
-	projection.RelationshipCount = len(projection.Relationships)
+	projection.setCounts()
 	// Native scalar properties can widen after their first node or through
 	// a default. Finalize each key before converting its earlier values.
 	for _, spec := range nodeSpecs {
@@ -856,7 +837,11 @@ func gdsGraphSchema(nodeSpecs, relSpecs []gdsElementSpec, nodePropertyTypes map[
 			if aggregation == "DEFAULT" {
 				aggregation = "NONE"
 			}
-			properties[property.key] = "Float (DefaultValue(" + gdsDefaultText(property.defaultValue, "NaN") + "), PERSISTENT, Aggregation." + aggregation + ")"
+			persistence := "PERSISTENT"
+			if spec.transient {
+				persistence = "TRANSIENT"
+			}
+			properties[property.key] = "Float (DefaultValue(" + gdsDefaultText(property.defaultValue, "NaN") + "), " + persistence + ", Aggregation." + aggregation + ")"
 		}
 		relationships[spec.name] = properties
 		direction := "DIRECTED"
@@ -873,10 +858,8 @@ func gdsDefaultText(value interface{}, none string) string {
 	if value == nil {
 		return none
 	}
-	if gdsDefaultNumber(value) == math.Trunc(gdsDefaultNumber(value)) {
-		return strconv.FormatFloat(gdsDefaultNumber(value), 'f', 1, 64)
-	}
-	return strconv.FormatFloat(gdsDefaultNumber(value), 'g', -1, 64)
+	number, _ := toFloat64(value)
+	return gdsDoubleText(number)
 }
 
 // gdsGraphInfo is a projection's row in gds.graph.list and gds.graph.drop:
@@ -1084,40 +1067,51 @@ func (e *StorageExecutor) callGdsGraphExists(ctx context.Context, args []interfa
 // whatever their case, and a key the procedure doesn't take, a value of the
 // wrong type and a missing mandatory value fail with GDS's messages.
 type gdsConfig struct {
-	values map[string]interface{} // by lower-case key
+	entries map[string]interface{} // as given; GDS reads keys in any case
 }
 
 // newGDSConfig reads entries, refusing a key not in allowed.
 func newGDSConfig(entries map[string]interface{}, allowed ...string) (*gdsConfig, error) {
-	known := make(map[string]bool, len(allowed))
-	for _, key := range allowed {
-		known[strings.ToLower(key)] = true
-	}
-	keys := make([]string, 0, len(entries))
+	unexpected, found := "", false
 	for key := range entries {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	config := &gdsConfig{values: make(map[string]interface{}, len(entries))}
-	for _, key := range keys {
-		lower := strings.ToLower(key)
-		if !known[lower] {
-			return nil, localizedError(localization.CypherGraphProceduresConfigUnexpectedKey(key), nil)
+		if known := slices.ContainsFunc(allowed, func(name string) bool { return strings.EqualFold(name, key) }); !known && (!found || key < unexpected) {
+			unexpected, found = key, true
 		}
-		config.values[lower] = entries[key]
 	}
-	return config, nil
+	if found {
+		return nil, localizedError(localization.CypherGraphProceduresConfigUnexpectedKey(unexpected), nil)
+	}
+	return &gdsConfig{entries: entries}, nil
+}
+
+// entry is key's value and whether the map has the key, null or not. The key as
+// GDS writes it goes before another spelling.
+func (c *gdsConfig) entry(key string) (interface{}, bool) {
+	if value, present := c.entries[key]; present {
+		return value, true
+	}
+	spelling, present := "", false
+	for given := range c.entries {
+		if strings.EqualFold(given, key) && given >= spelling {
+			spelling, present = given, true
+		}
+	}
+	if !present {
+		return nil, false
+	}
+	return c.entries[spelling], true
 }
 
 // has reports whether the map has key, null or not.
 func (c *gdsConfig) has(key string) bool {
-	_, present := c.values[strings.ToLower(key)]
+	_, present := c.entry(key)
 	return present
 }
 
 // value is key's value, nil when absent or null.
 func (c *gdsConfig) value(key string) interface{} {
-	return c.values[strings.ToLower(key)]
+	value, _ := c.entry(key)
+	return value
 }
 
 func (c *gdsConfig) typeError(key, expected string) error {
@@ -1199,11 +1193,17 @@ func (c *gdsConfig) jobID() (string, error) {
 // names is key's label or type names: a STRING or a list of them; nil
 // when absent or '*'.
 func (c *gdsConfig) names(key string) ([]string, error) {
+	return c.stringNames(key, true, true)
+}
+
+// stringNames is key's list of STRINGs, nil when absent. single also takes one
+// STRING; with wildcard, '*' names everything and gives nil.
+func (c *gdsConfig) stringNames(key string, single, wildcard bool) ([]string, error) {
 	value := c.value(key)
 	if value == nil {
 		return nil, nil
 	}
-	if text, ok := value.(string); ok {
+	if text, ok := value.(string); ok && single {
 		value = []interface{}{text}
 	}
 	items, ok := cypherListValue(value)
@@ -1216,7 +1216,7 @@ func (c *gdsConfig) names(key string) ([]string, error) {
 		if !ok {
 			return nil, c.typeError(key, "List")
 		}
-		if name == "*" {
+		if wildcard && name == "*" {
 			return nil, nil
 		}
 		names = append(names, name)
@@ -1275,14 +1275,11 @@ func gdsNameList(names []string) string {
 // gdsJavaValueText is a projected value as GDS's conversion messages print
 // it: 1, 1.0, LongArray[1, 2], DoubleArray[1.0, 2.0].
 func gdsJavaValueText(value interface{}) string {
-	double := func(number float64) string {
-		return gdsDefaultText(number, "")
-	}
 	switch typed := value.(type) {
 	case int64:
 		return strconv.FormatInt(typed, 10)
 	case float64:
-		return double(typed)
+		return gdsDoubleText(typed)
 	case []int64:
 		parts := make([]string, len(typed))
 		for i, number := range typed {
@@ -1293,7 +1290,7 @@ func gdsJavaValueText(value interface{}) string {
 	floats, _ := value.([]float64)
 	parts := make([]string, len(floats))
 	for i, number := range floats {
-		parts[i] = double(number)
+		parts[i] = gdsDoubleText(number)
 	}
 	return "DoubleArray[" + strings.Join(parts, ", ") + "]"
 }
@@ -1326,5 +1323,3 @@ func gdsTypeProjected(relSpecs []gdsElementSpec, relType string) bool {
 	}
 	return false
 }
-
-func gdsDefaultNumber(value interface{}) float64 { number, _ := toFloat64(value); return number }

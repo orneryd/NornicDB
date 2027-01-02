@@ -148,7 +148,7 @@ func (c cover) has(space string) bool {
 // acquisition, each with the reason. Their own writes are not checked, so
 // the list stays short and every row names a function that exists.
 var exemptOwners = map[string]string{
-	"pkg/storage.managedBadgerDB.rollbackSince":                         "undoes a large commit's own batches (every key written after its intent): when the commit fails, under the exclusive commit gate it holds; when the store is opened after a crash interrupted one (recoverInterruptedLargeCommit), before any engine, write-behind buffer or writer exists",
+	"pkg/storage.managedBadgerDB.rollbackSince":                         "undoes a large commit's own batches (every key written after its intent): when the commit fails, in its own block of timestamps and while it still holds its entities and the turn of large commits; when the store is opened after a crash interrupted one (recoverInterruptedLargeCommit), before any engine, write-behind buffer or writer exists",
 	"pkg/storage.BadgerEngine.compactDeletedEntries":                    "writes and drops only its own throw-away marker key (deleteCleanupMarkerKey, store metadata) so Badger compacts deleted entries; the drop holds the commit gate",
 	"pkg/storage.migratePrefixToMsgpack":                                "converts the bodies of a raw Badger database (MigrateBadgerToMsgpack*: no BadgerEngine has it open, so there is no write-behind buffer or writer to order behind)",
 	"pkg/storage.BadgerEngine.rebuildLabelIndex":                        "the background label-index backfill, run beside writes: the drop holds the commit gate, then each chunk reads its stored bodies and writes their entries in one conflict-checked Badger transaction, read again when a write committed over a record it read (forEachStoredRecordInChunks); every write keeps its own entries (TestIndexBackfillKeepsWritesLandingMidChunk)",
@@ -647,7 +647,7 @@ func (a *analysis) syncParam(site ssa.CallInstruction, c *ssa.CallCommon, i int)
 		if asyncCallees[callee.String()] {
 			return false
 		}
-		if reviewedCallbackBoundary(a.p.funcName(callee), i, callee.Syntax(), a.p.fset) {
+		if reviewedCallbackBoundary(a.p.funcName(site.Parent()), a.p.funcName(callee), i, callee.Syntax(), a.p.fset) {
 			continue
 		}
 		if callee.Blocks == nil {

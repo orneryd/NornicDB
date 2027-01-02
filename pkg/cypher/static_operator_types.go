@@ -8,6 +8,7 @@ import (
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -1400,7 +1401,18 @@ func staticParameterOperand(value interface{}) staticOperand {
 		return knownOperand("String")
 	case bool:
 		return knownOperand("Boolean")
+	case []byte:
+		// Byte arrays have no static Cypher type; the consumer reports its
+		// runtime type error without interpreting bytes as a numeric list.
+		return staticOperand{}
+	case time.Time:
+		return knownOperand("DateTime")
 	}
+	switch kind := cypherValueKindOf(value); kind {
+	case valueKindDate, valueKindTime, valueKindLocalTime, valueKindDateTime, valueKindLocalDateTime, valueKindDuration:
+		return knownOperand(valueTypeNames[kind].cypher)
+	}
+
 	if isAllStringList(value) {
 		return knownOperand("List<String>")
 	}
@@ -1593,7 +1605,16 @@ func forEachProjectedTailExpression(ctx context.Context, projection, rest string
 		itemSource := readProjectionItemSource(ctx, strings.TrimSpace(items[index]), projectionAdmitted)
 		return itemSource.expression, itemSource.alias
 	}
-	for _, term := range parseOrderByClause(ctx, clauseTextUntil(ctx, rest, order+len("ORDER BY"), "SKIP", "LIMIT", "WHERE")) {
+	terms := parseOrderByClause(ctx, clauseTextUntil(ctx, rest, order+len("ORDER BY"), "SKIP", "LIMIT", "WHERE"))
+	if slices.ContainsFunc(items, containsAggregateFunc) {
+		// The rows of an aggregating projection are ordered by terms aligned with it.
+		expressions := make([]string, len(items))
+		for index := range items {
+			expressions[index], _ = item(index)
+		}
+		terms = alignOrderTerms(terms, expressions)
+	}
+	for _, term := range terms {
 		if orderedProjectionExpressions([]orderByTerm{term}, len(items), item) != nil {
 			continue
 		}

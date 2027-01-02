@@ -190,11 +190,11 @@ func TestNilFlowCapabilityActual(t *testing.T) {
 		}
 	}
 	want := map[string]int{
-		"runServing": 1, "applyInlineEmbeddingMutations": 1, "callDbIndexVectorEmbed": 1, "embedVectorQueryText": 1, "runSearchRequest": 1,
+		"runServing": 1, "applyInlineEmbeddingMutations": 1, "callDbIndexVectorEmbed": 1, "embedVectorQueryText": 1, "embedVectorQueryContent": 1, "runSearchRequest": 1,
 		"handleDiscover": 1, "BeginProviderUse": 1, "FindSimilarInDatabase": 1, "HybridSearchWithOptions": 1, "SearchDatabase": 1,
 		"beginProviderUse$bound": 2, "chunkQueryWithEmbedder": 1, "embedQueryChunksWithEmbedder": 1,
 	}
-	five := map[string]bool{"runServing": true, "applyInlineEmbeddingMutations": true, "callDbIndexVectorEmbed": true, "embedVectorQueryText": true, "runSearchRequest": true}
+	five := map[string]bool{"runServing": true, "applyInlineEmbeddingMutations": true, "callDbIndexVectorEmbed": true, "embedVectorQueryText": true, "embedVectorQueryContent": true, "runSearchRequest": true}
 	counts := map[string]int{}
 	var records []capabilityActualSite
 	for _, fn := range p.Functions {

@@ -156,7 +156,7 @@ func (prefix pathPatternPrefix) finish(q string, at, end int) (pathPatternPrefix
 		return pathPatternPrefix{}, false, labelExpressionSyntaxError(localization.CypherMatchingPathSelectorWithShortestPathFunction())
 	}
 	prefix.end = skipASCIISpaces(q, at, end)
-	if prefix.end >= end || q[prefix.end] != '(' {
+	if prefix.end >= end || !startsPattern(q[prefix.end:end]) {
 		return pathPatternPrefix{}, false, nil
 	}
 	if prefix.count != "" && strings.Trim(prefix.count, "0") == "" {
@@ -351,7 +351,7 @@ func (r *labelExpressionRewriter) pathPrefixes(start, end int) (pathPrefixRewrit
 // its inside, and its WHERE becomes part of the selector's predicate.
 func (r *labelExpressionRewriter) parenthesisedPathWhere(start, end int, rewrite *pathPrefixRewrite) (bool, error) {
 	q := r.query
-	if inner := skipASCIISpaces(q, start+1, end); inner >= end || q[inner] != '(' || cyphertext.FindMatchingDelimiter(q[:end], start, '(', ')', cyphertext.OpeningDelimiter) != end-1 {
+	if inner := skipASCIISpaces(q, start+1, end); q[start] != '(' || inner >= end || !startsPattern(q[inner:end]) || cyphertext.FindMatchingDelimiter(q[:end], start, '(', ')', cyphertext.OpeningDelimiter) != end-1 {
 		return false, nil
 	}
 	rewrite.patternStart, rewrite.patternEnd = start+1, end-1
@@ -396,7 +396,7 @@ func (r *labelExpressionRewriter) rewrittenExpression(start, end int) (string, e
 // (parenthesisedPathAt). It never answers false for one.
 func mayUseParenthesisedPath(query string) bool {
 	for i := strings.IndexByte(query, '('); i >= 0; {
-		if next := skipASCIISpaces(query, i+1, len(query)); next < len(query) && query[next] == '(' {
+		if next := skipASCIISpaces(query, i+1, len(query)); next < len(query) && (query[next] == '(' || query[next] == '[') {
 			if close := findMatchingParen(query, i); close > i && parenthesisedPathAt(query, i, close) {
 				return true
 			}
@@ -434,7 +434,7 @@ func (r *labelExpressionRewriter) plainParenthesisedPath(start, end int, rewrite
 			// A function call's parentheses (shortestPath(…)) and a quantified
 			// path are not plain parenthesised paths.
 			before := trimRightIndex(q, start, i)
-			if inner := skipASCIISpaces(q, i+1, close); inner >= close || q[inner] != '(' || quantifiedGroupAt(q, close, len(q)) ||
+			if inner := skipASCIISpaces(q, i+1, close); inner >= close || !startsPattern(q[inner:close]) || quantifiedGroupAt(q, close, len(q)) ||
 				before > start && cyphertext.NamePartAt(q, before-1) {
 				i = close
 				continue

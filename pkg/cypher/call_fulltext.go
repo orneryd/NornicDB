@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -50,13 +49,10 @@ var builtInFulltextIndexes = map[string]bool{
 	"node_search": true,
 }
 
-// fulltextResultLimitKey is a physical read bound admitted by the pipeline
-// only when its trailing page preserves the procedure's score order.
-type fulltextResultLimitKey struct{}
-
-func fulltextOptionsForResultPage(ctx context.Context, opts fulltextQueryOptions) fulltextQueryOptions {
-	if limit, ok := ctx.Value(fulltextResultLimitKey{}).(int); ok && limit >= 0 && (opts.limit < 0 || limit < opts.limit) {
-		opts.limit = limit
+// paged limits opts to the page the statement leaves of the rows.
+func (opts fulltextQueryOptions) paged(page int) fulltextQueryOptions {
+	if page > 0 && (opts.limit < 0 || page < opts.limit) {
+		opts.limit = page
 	}
 	return opts
 }
@@ -109,44 +105,14 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
 	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	opts.demand = demand
 	if query == "" {
 		return result, nil
 	}
 
-	// Get index configuration if it exists
-	var targetLabels []string
-	var targetProperties []string
-
-	if ftIdx, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), indexName); exists {
-		targetLabels = ftIdx.Labels
-		targetProperties = ftIdx.Properties
-	}
-
-	if err := requireFulltextIndex(indexName, len(targetProperties) > 0); err != nil {
-		return nil, err
-	}
-
-	// Default searchable properties if no index config or using built-in index
-	// Includes additional searchable properties: path, workerRole, requirements
-	if len(targetProperties) == 0 {
-		targetProperties = []string{"content", "text", "title", "name", "description", "body", "summary", "path", "workerRole", "requirements"}
-	}
-
-	wildcard := isFulltextWildcard(query)
-	presence, isPresence := fulltextFieldPresenceQuery(query)
-	if wildcard || isPresence {
-		if fulltextPresenceOutsideIndex(isPresence, presence, targetProperties) {
-			return result, nil
-		}
-		if err := e.fulltextUnrankedRows(ctx, indexName, targetLabels, targetProperties, false, wildcard, presence, opts, result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-	hits, err := e.fulltextHits(ctx, indexName, query, targetLabels, targetProperties, false, opts)
+	hits, err := e.askFulltextIndex(ctx, indexName, query, false, opts, result)
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +122,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 				return nil, err
 			}
 		}
-		node := hit.node
-		if demand.read == search.HitNodeWhole {
-			node = storage.CopyNode(node)
-		}
-		result.Rows = append(result.Rows, []interface{}{node, hit.score})
+		result.Rows = append(result.Rows, []interface{}{hit.node, hit.score})
 	}
 
 	return result, nil
@@ -187,7 +149,7 @@ func buildFulltextDoc(node *storage.Node, edge *storage.Edge, properties []strin
 // string supplies the searchable body. The node and edge builders differ only
 // in how they extract that content.
 func buildFulltextDocFromProperties(properties map[string]interface{}, indexed []string, content string) *ftDoc {
-	contentLower := lowerASCII(content)
+	contentLower := lowerFulltext(content)
 	// Forecast one field map; actual pressure still comes from the common
 	// runtime/application memory owner.
 	retainedSize := int64(256 + len(contentLower) + len(properties)*64)
@@ -209,7 +171,10 @@ func buildFulltextDocFromProperties(properties map[string]interface{}, indexed [
 			continue
 		}
 		key := k
-		lower := lowerASCII(raw)
+		lower := contentLower
+		if raw != content { // the only property of a text is its content
+			lower = lowerFulltext(raw)
+		}
 		if offset := strings.Index(contentLower, lower); offset >= 0 {
 			lower = contentLower[offset : offset+len(lower)]
 		} else {

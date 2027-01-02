@@ -18,6 +18,8 @@ type NodeRuntimeMetadata struct {
 	VisibilitySuppressed       bool
 	// Virtual marks a factory-produced value that does not identify a stored node.
 	Virtual bool
+	// historic says that the image is from another point in time (cut_image.go).
+	historic bool
 }
 
 // nodeRuntime is immutable after attachment. Copies of a node share this record;
@@ -28,15 +30,16 @@ type nodeRuntime struct {
 	metadata             NodeRuntimeMetadata
 	currentReadOrigin    bool
 	writeOwnedReadOrigin bool
-	// partial marks an image that a statement that writes was handed without all
-	// properties, and handed is that hand-out (noteDeliveredLocked).
-	partial                  bool
+	// whole says that the image has all of the entity (cut_image.go), and handed is the
+	// hand-out of an image to a statement that writes (noteDeliveredLocked).
+	whole                    bool
 	handed                   *MutationRead
 	eventEmbeddingDimensions int
 	embeddingOwner           *BadgerEngine
 	embeddingOwnerID         NodeID
 	embeddingRevision        EmbeddingBodyRevision
 	embeddingAttempt         *EmbeddingAttempt
+	embeddingMark            *EmbeddingMark // of a node that a search has found
 	embeddingPublication     embeddingPublicationProof
 }
 
@@ -93,9 +96,9 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	identity.metadata = NodeRuntimeMetadata{}
 	identity.currentReadOrigin = false
 	identity.writeOwnedReadOrigin = false
-	identity.partial = false
+	identity.whole = false
 	if identity == (nodeRuntime{}) && len(state.metadata.Database) <= 256 {
-		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
+		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, whole: state.whole}
 		runtimeMetadataRecords.RLock()
 		record := runtimeMetadataRecords.values[key]
 		runtimeMetadataRecords.RUnlock()
@@ -106,7 +109,7 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 				if len(runtimeMetadataRecords.values) >= 1024 {
 					runtimeMetadataRecords.values = make(map[nodeRuntimeMetadataKey]*nodeRuntime)
 				}
-				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
+				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, whole: state.whole}
 				runtimeMetadataRecords.values[key] = record
 			}
 			runtimeMetadataRecords.Unlock()
@@ -126,7 +129,7 @@ type nodeRuntimeMetadataKey struct {
 	metadata             NodeRuntimeMetadata
 	currentReadOrigin    bool
 	writeOwnedReadOrigin bool
-	partial              bool
+	whole                bool
 }
 
 // nodeHandOut is the hand-out of a node with the runtime record of the image it was
@@ -134,6 +137,17 @@ type nodeRuntimeMetadataKey struct {
 type nodeHandOut struct {
 	MutationRead
 	runtime nodeRuntime
+}
+
+// readsSameStoredBody reports that both images are whole reads of one stored
+// version of one node, whichever read decoded them.
+func (node *Node) readsSameStoredBody(other *Node) bool {
+	if node == nil || other == nil {
+		return false
+	}
+	a, b := node.runtimeState(), other.runtimeState()
+	return a.embeddingOwner != nil && a.embeddingOwner == b.embeddingOwner && a.embeddingOwnerID == b.embeddingOwnerID &&
+		!a.embeddingRevision.isZero() && a.embeddingRevision == b.embeddingRevision && a.whole && b.whole
 }
 
 // handOut is the hand-out of the image, nil without any.
@@ -145,9 +159,9 @@ func (node *Node) handOut() *MutationRead {
 }
 
 // setHandOut makes read the hand-out of the image, nil for none.
-func (node *Node) setHandOut(read *nodeHandOut, partial bool) {
+func (node *Node) setHandOut(read *nodeHandOut) {
 	state := node.runtimeState()
-	state.handed, state.partial = nil, partial
+	state.handed = nil
 	if read == nil {
 		node.setRuntimeState(state)
 		return

@@ -89,7 +89,10 @@ type pendingRouteFixture struct {
 	marked, queued, checked []NodeID
 }
 
-func (f *pendingRouteFixture) MarkNodeEmbedded(id NodeID)       { f.marked = append(f.marked, id) }
+func (f *pendingRouteFixture) MarkNodeEmbedded(seen EmbeddingMark) bool {
+	f.marked = append(f.marked, seen.id)
+	return true
+}
 func (f *pendingRouteFixture) AddToPendingEmbeddings(id NodeID) { f.queued = append(f.queued, id) }
 func (f *pendingRouteFixture) RelationshipEndpointVisible(id NodeID) (bool, bool) {
 	f.checked = append(f.checked, id)
@@ -101,7 +104,10 @@ type markOnlyRouteFixture struct {
 	ids []NodeID
 }
 
-func (f *markOnlyRouteFixture) MarkNodeEmbedded(id NodeID) { f.ids = append(f.ids, id) }
+func (f *markOnlyRouteFixture) MarkNodeEmbedded(seen EmbeddingMark) bool {
+	f.ids = append(f.ids, seen.id)
+	return true
+}
 
 type queueOnlyRouteFixture struct {
 	Engine
@@ -113,7 +119,7 @@ func (f *queueOnlyRouteFixture) AddToPendingEmbeddings(id NodeID) { f.ids = appe
 func TestNamespacedCapabilityRoutesKeepDecoratorOwnership(t *testing.T) {
 	f := &pendingRouteFixture{}
 	n := NewNamespacedEngine(f, "tenant")
-	n.MarkNodeEmbedded("tenant:n")
+	n.MarkNodeEmbedded(EmbeddingMark{id: "tenant:n"})
 	n.AddToPendingEmbeddings("n")
 	require.Equal(t, []NodeID{"tenant:n"}, f.marked)
 	require.Equal(t, []NodeID{"tenant:n"}, f.queued)
@@ -130,19 +136,19 @@ func TestNamespacedCapabilityRoutesKeepDecoratorOwnership(t *testing.T) {
 	visible, answered = plain.RelationshipEndpointVisible("n")
 	require.False(t, visible)
 	require.False(t, answered)
-	plain.MarkNodeEmbedded("n")
+	plain.MarkNodeEmbedded(EmbeddingMark{id: "tenant:n"})
 	plain.AddToPendingEmbeddings("n")
 	require.Len(t, f.marked, 1)
 	require.Len(t, f.queued, 1)
 	require.Len(t, f.checked, 2)
 	mark := &markOnlyRouteFixture{}
 	m := NewNamespacedEngine(mark, "tenant")
-	m.MarkNodeEmbedded("n")
+	m.MarkNodeEmbedded(EmbeddingMark{id: "tenant:n"})
 	m.AddToPendingEmbeddings("n")
 	require.Equal(t, []NodeID{"tenant:n"}, mark.ids)
 	queue := &queueOnlyRouteFixture{}
 	q := NewNamespacedEngine(queue, "tenant")
-	q.MarkNodeEmbedded("n")
+	q.MarkNodeEmbedded(EmbeddingMark{id: "tenant:n"})
 	q.AddToPendingEmbeddings("n")
 	require.Equal(t, []NodeID{"tenant:n"}, queue.ids)
 }

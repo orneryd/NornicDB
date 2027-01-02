@@ -38,6 +38,9 @@ import (
 // The caller holds tx.mu and has already established that namespace is the
 // transaction's own, non-empty namespace.
 func (tx *BadgerTransaction) committedCountersDescribeRowsLocked() bool {
+	if tx.comparisonRead {
+		return false
+	}
 	if tx.engine == nil || tx.readTS.IsZero() || tx.engine.writeBehind != nil {
 		return true
 	}
@@ -128,6 +131,12 @@ func (tx *BadgerTransaction) pendingCountStoreContributionLocked(ctx context.Con
 	case CountStoreNodesByLabel:
 		answer.Count = tx.pendingLabelCountDeltas[namespaceLabel{namespace: request.Namespace, label: request.Name}]
 	case CountStoreRelationshipsByType:
+		// Staged deltas count all edges. A node-only MATCH cannot add those
+		// deltas to the committed count once a link could participate. The
+		// dictionary hint includes slots noted before staging a link.
+		if len(tx.operations) != 0 && tx.engine != nil && tx.engine.idDict != nil && tx.engine.idDict.hasRelationshipEndpoints(request.Namespace) {
+			return CountStoreRead{}, true, nil
+		}
 		for key, delta := range tx.pendingEdgeTypeCountDeltas {
 			if err := cancel.check(ctx); err != nil {
 				return CountStoreRead{}, false, err

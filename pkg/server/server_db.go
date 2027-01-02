@@ -1130,11 +1130,20 @@ func (s *Server) transactionHTTPValue(ctx context.Context, value interface{}, db
 		return row, []interface{}{metadata}, nil
 	case map[string]interface{}:
 		typed = storage.PublicRemoteMap(typed)
-		switch path := typed["_pathResult"].(type) {
-		case cypher.PathResult:
-			return s.transactionHTTPValue(ctx, path, dbName, graph...)
-		case *cypher.PathResult:
-			return s.transactionHTTPValue(ctx, path, dbName, graph...)
+		if raw, ok := typed["_pathResult"]; ok {
+			var path *cypher.PathResult
+			switch p := raw.(type) {
+			case cypher.PathResult:
+				path = &p
+			case *cypher.PathResult:
+				path = p
+			}
+			if path != nil {
+				if fields, linked := path.LinkPathFields(typed); linked {
+					return s.transactionHTTPValue(ctx, fields, dbName, graph...)
+				}
+				return s.transactionHTTPValue(ctx, path, dbName, graph...)
+			}
 		}
 		result := make(map[string]interface{}, len(typed))
 		metadata := make([]interface{}, 0)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -107,6 +108,7 @@ func rsvOpen(t *testing.T, root string) *rsvLab {
 	require.NoError(t, err)
 	lab := &rsvLab{t: t, root: root, db: db}
 	t.Cleanup(lab.close)
+	testfixture.KeepSnapshotsDue(t, root)
 	return lab
 }
 

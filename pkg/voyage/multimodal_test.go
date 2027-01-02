@@ -8,19 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseMultimodalContentAcceptsMixedTextAndImageRepresentations(t *testing.T) {
-	parts, err := ParseMultimodalContent([]any{
+func TestCheckMultimodalInputAcceptsMixedTextAndImageRepresentations(t *testing.T) {
+	input, err := CheckMultimodalInput([]any{
 		map[string]any{"type": "text", "text": "caption"},
 		map[string]any{"type": "image_url", "image_url": "https://example.invalid/image.png"},
 	})
 	require.NoError(t, err)
+	parts := input.Content
 	require.Len(t, parts, 2)
 	require.Equal(t, "caption", parts[0].Text)
 	require.Equal(t, "https://example.invalid/image.png", parts[1].ImageURL)
 
-	parts, err = ParseMultimodalContent(`[{"type":"image_base64","image_base64":"data:image/png;base64,YQ=="}]`)
+	input, err = CheckMultimodalInput(`[{"type":"image_base64","image_base64":"data:image/png;base64,YQ=="}]`)
 	require.NoError(t, err)
-	require.Equal(t, "data:image/png;base64,YQ==", parts[0].ImageBase64)
+	require.Equal(t, "data:image/png;base64,YQ==", input.Content[0].ImageBase64)
 }
 
 func TestEmbedMultimodalRejectsTooManyInputsAsTerminal(t *testing.T) {
@@ -37,7 +38,7 @@ func TestEmbedMultimodalRejectsTooManyInputsAsTerminal(t *testing.T) {
 	require.False(t, classified.Retryable())
 }
 
-func TestParseMultimodalContentRejectsUnsafeOrOversizedImages(t *testing.T) {
+func TestCheckMultimodalInputRejectsUnsafeOrOversizedImages(t *testing.T) {
 	invalid := []any{
 		[]any{map[string]any{"type": "image_url", "image_url": "file:///etc/passwd"}},
 		[]any{map[string]any{"type": "image_base64", "image_base64": "data:image/svg+xml;base64,YQ=="}},
@@ -45,7 +46,7 @@ func TestParseMultimodalContentRejectsUnsafeOrOversizedImages(t *testing.T) {
 		[]any{},
 	}
 	for _, value := range invalid {
-		_, err := ParseMultimodalContent(value)
+		_, err := CheckMultimodalInput(value)
 		require.Error(t, err)
 	}
 }

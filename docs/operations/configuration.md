@@ -229,7 +229,11 @@ The restart-bound index controls
 `db.nornic.memory.index.{bm25,vector,metadata}.max` use byte values and `0`
 means unlimited. Limits are independent and reject index mutations or startup
 builds before they exceed the configured accounted resident-byte ceiling. Metadata is checked
-separately for the BM25 and vector implementations. BM25 currently supports
+separately for the BM25 and vector implementations. For BM25, `bm25.max` counts the
+record of each node (its properties and their words, as numbers), but never more than
+the bytes of its text, and `metadata.max` its postings, ID and words. Both are
+estimates. A limit that was enough for an earlier version is enough after the upgrade, and long
+texts take less of it. BM25 currently supports
 `db.nornic.index.bm25.storage=memory`. Vector storage supports `auto`, `memory`,
 and `disk`; explicit `disk` requires search-index persistence and a configured
 index path, while `auto` preserves the existing file-backed build behavior.
@@ -772,7 +776,7 @@ database:
 
 | Variable                          | Default | Description                                                                                                                                                                                                                |
 | --------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NORNICDB_PERSIST_SEARCH_INDEXES` | `false` | **EXPERIMENTAL.** When `true`, save and load BM25, vector, and HNSW indexes under `DataDir/search/<dbname>/` (e.g. `bm25.v2`, `vectors`, `hnsw`). Has no effect if `NORNICDB_DATA_DIR` (or config `data_dir`) is not set. |
+| `NORNICDB_PERSIST_SEARCH_INDEXES` | `false` | **EXPERIMENTAL.** When `true`, save and load BM25, vector, and HNSW indexes under `DataDir/search/<dbname>/` (e.g. `bm25.v2`, `vectors`, `hnsw`). Has no effect if `NORNICDB_DATA_DIR` (or config `data_dir`) is not set. The vectors are then read from their file; see [Vectors in files and exact searches](../user-guides/vector-search.md#vectors-in-files-and-exact-searches) for the memory and the disk they need. |
 
 **Behavior:**
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,7 +60,7 @@ func TestPendingCandidatesStaleMarkerDrain(t *testing.T) {
 						return err
 					}
 				}
-				return e.setPendingEmbeddingInTxn(txn, staleID)
+				return e.writeMark(txn, staleID, true)
 			}))
 			_, err := e.CreateNode(t.Context(), pendingCandidateNode(0))
 			require.NoError(t, err)
@@ -72,7 +72,7 @@ func TestPendingCandidatesStaleMarkerDrain(t *testing.T) {
 				require.ErrorIs(t, err, badger.ErrKeyNotFound, "cleanup must remove the durable stale marker")
 				return nil
 			}))
-			e.MarkNodeEmbedded(node.ID)
+			takeMark(e, node.ID)
 			require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 		})
 	}

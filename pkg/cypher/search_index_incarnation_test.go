@@ -938,7 +938,7 @@ func runIncarnationOrder(t *testing.T, representation string, failures bool, ops
 			setIncarnationVector(stored, representation, incarnationOrderVectors[op.vector])
 			stored.Properties["text"] = "short"
 			if op.oversize {
-				stored.Properties["text"] = strings.Repeat("payload ", 1024)
+				stored.Properties["text"] = payloadWords(1024)
 			}
 			require.NoError(t, store.UpdateNode(ctx, storage.NodeUpdateRequest{After: stored}))
 			pending = append(pending, pendingRefresh{id: n.id, mutation: f.service.ReserveNodeMutation(id)})
@@ -1326,7 +1326,7 @@ func TestReview1753R7PublishAfterFailedCatchUp(t *testing.T) {
 				node := storage.CopyNode(nodes[0])
 				node.Properties["emb"] = []float64{0.6, 0.8, 0}
 				if failure == "capacity" {
-					node.Properties["text"] = strings.Repeat("payload ", 2048)
+					node.Properties["text"] = payloadWords(2048)
 				}
 				require.NoError(t, store.UpdateNode(ctx, storage.NodeUpdateRequest{After: node}))
 				queued := svc.ReserveNodeMutation(node.ID)
@@ -1410,11 +1410,11 @@ func TestNOR386LiveRefreshRefusalKeepsStoredEntries(t *testing.T) {
 	}
 
 	// A text beyond the budget, the vector unchanged: the vector stays.
-	write([]float64{1, 0, 0}, strings.Repeat("payload ", 1024))
+	write([]float64{1, 0, 0}, payloadWords(1024))
 	require.ErrorIs(t, f.service.RefreshNode(ctx, a), search.ErrIndexMemoryBudgetExceeded)
 	f.requireServes("docs", map[interface{}]float64{"a": 1, "b": 0.5}, "after a text beyond the budget")
 	// And with a changed vector: the stored vector is installed.
-	write([]float64{0.6, 0.8, 0}, strings.Repeat("payload ", 1024))
+	write([]float64{0.6, 0.8, 0}, payloadWords(1024))
 	require.ErrorIs(t, f.service.RefreshNode(ctx, a), search.ErrIndexMemoryBudgetExceeded)
 	f.requireServes("docs", map[interface{}]float64{"a": 0.8, "b": 0.5}, "after a changed vector with a text beyond the budget")
 	write([]float64{0.6, 0.8, 0}, "short again")
@@ -2184,4 +2184,14 @@ func TestReview1753R15CreateWithPassiveService(t *testing.T) {
 			require.Equal(t, incarnationScores(t, procedure.Rows), incarnationScores(t, match.Rows), "a newly ONLINE index must serve all its stored nodes to passive MATCH too")
 		})
 	}
+}
+
+// payloadWords is a text of n different words, which a word index has to keep.
+func payloadWords(n int) string {
+	var text strings.Builder
+	text.WriteString("payload")
+	for i := range n - 1 {
+		fmt.Fprintf(&text, " w%d", i)
+	}
+	return text.String()
 }

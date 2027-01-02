@@ -115,6 +115,10 @@ does not fetch remote images: Voyage fetches an `http` or `https` URL and
 enforces pixel and token limits. Provider 4xx responses are terminal for the
 node; rate limits and server failures use the configured bounded retry policy.
 
+In such a database `db.index.vector.embed` and the vector queries also take the parts
+as an argument, for a picture that is not stored: see
+[Pictures and Other Content Parts](../../features/vector-embeddings.md#pictures-and-other-content-parts).
+
 Managed vectors persist a provider/model-space identity. Search services only
 index managed vectors for their configured database space, so contextualized
 and multimodal vectors are not compared merely because their dimensions match.

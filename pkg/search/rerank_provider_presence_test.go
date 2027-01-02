@@ -185,7 +185,7 @@ func TestRerankProviderOutputMatrix(t *testing.T) {
 				t.Cleanup(func() { _ = service.Close() })
 				var logs bytes.Buffer
 				service.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
-				outcome := service.runRerank(context.Background(), reranker, "query", candidates, rerankRunOptions{providerLimit: 3})
+				outcome := service.rerankWith(context.Background(), reranker, "query", candidates, rerankRunOptions{providerLimit: 3})
 				if testCase.wantApplied {
 					if outcome.Method != rerankMethodApplied || outcome.FallbackTriggered {
 						t.Fatalf("valid provider response rejected: method=%q fallback=%v reason=%q", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason)
@@ -198,11 +198,11 @@ func TestRerankProviderOutputMatrix(t *testing.T) {
 						t.Fatalf("invalid provider response was not logged: %q", logs.String())
 					}
 				}
-				if len(outcome.Results) != len(wantIDs) {
-					t.Fatalf("complete result length = %d want %d", len(outcome.Results), len(wantIDs))
+				if len(outcome.rows) != len(wantIDs) {
+					t.Fatalf("complete result length = %d want %d", len(outcome.rows), len(wantIDs))
 				}
-				seen := make(map[string]bool, len(outcome.Results))
-				for index, result := range outcome.Results {
+				seen := make(map[string]bool, len(outcome.rows))
+				for index, result := range outcome.results(candidates) {
 					if result.ID != wantIDs[index] {
 						t.Fatalf("result %d = %q want %q", index, result.ID, wantIDs[index])
 					}
@@ -322,7 +322,7 @@ func executableProviderShapeCases(name string) []providerShapeCase {
 		return append(cases, llmEnvelopeFailures...)
 	case "cross_encoder.scores":
 		cases := append(failures("absent", "null", "wrong_type", "nan_or_inf", "out_of_range"),
-			success("negative", "b", "c"), success("valid_zero_index", "a", "b", "c"), success("valid_zero_score", "c", "b", "a"))
+			success("negative", "b", "c", "a"), success("valid_zero_index", "a", "b", "c"), success("valid_zero_score", "c", "b", "a"))
 		return append(cases, structuredSuffixFailures...)
 	case "local.scorer":
 		return []providerShapeCase{
@@ -360,7 +360,8 @@ func sortedProviderTypeKeys(values map[string]int) []string {
 	return keys
 }
 
-func discoverProductionRerankerTypes(t *testing.T) []string {
+// listRepository lists the packages of the repo and what they import, as this build takes them.
+func listRepository(t *testing.T) *providerSourceImporter {
 	t.Helper()
 	moduleRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -381,6 +382,12 @@ func discoverProductionRerankerTypes(t *testing.T) []string {
 		}
 		imp.listed[listed.ImportPath] = listed
 	}
+	return imp
+}
+
+func discoverProductionRerankerTypes(t *testing.T) []string {
+	t.Helper()
+	imp := listRepository(t)
 	searchPackage, err := imp.Import("github.com/orneryd/nornicdb/pkg/search")
 	if err != nil {
 		t.Fatal(err)
@@ -544,45 +551,48 @@ func TestRerankOutcomeRetainsExplicitProviderFilters(t *testing.T) {
 	}
 	for _, testCase := range []struct {
 		name       string
-		raw        []RerankResult
+		raw        []RerankAnswer
 		wantIDs    []string
 		excludedID []string
 	}{
 		{
 			name: "all filtered",
-			raw: []RerankResult{
-				{ID: "a", OriginalRank: 1, CrossScore: 0.3, FinalScore: 0.3, Filtered: true},
-				{ID: "b", OriginalRank: 2, CrossScore: 0.2, FinalScore: 0.2, Filtered: true},
-				{ID: "c", OriginalRank: 3, CrossScore: 0.1, FinalScore: 0.1, Filtered: true},
+			raw: []RerankAnswer{
+				{ID: "a", OriginalRank: 1, Verdict: RerankScored(0.3)},
+				{ID: "b", OriginalRank: 2, Verdict: RerankScored(0.2)},
+				{ID: "c", OriginalRank: 3, Verdict: RerankScored(0.1)},
 			},
 			excludedID: []string{"a", "b", "c"},
 		},
 		{
 			name: "filtered row plus flat survivors",
-			raw: []RerankResult{
-				{ID: "a", OriginalRank: 1, CrossScore: 0.1, FinalScore: 0.1, Filtered: true},
-				{ID: "b", OriginalRank: 2, CrossScore: 0.8, FinalScore: 0.8},
-				{ID: "c", OriginalRank: 3, CrossScore: 0.8, FinalScore: 0.8},
+			raw: []RerankAnswer{
+				{ID: "a", OriginalRank: 1, Verdict: RerankScored(0.1)},
+				{ID: "b", OriginalRank: 2, Verdict: RerankScored(0.8)},
+				{ID: "c", OriginalRank: 3, Verdict: RerankScored(0.8)},
 			},
 			wantIDs:    []string{"b", "c"},
 			excludedID: []string{"a"},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			outcome := completererankOutcome(candidates, testCase.raw, len(candidates), rerankRunOptions{resultLimit: len(candidates)})
+			service := NewService(newNamespacedEngine(t), DefaultVectorDimensions, nil)
+			t.Cleanup(func() { _ = service.Close() })
+			reranker := &scriptedWindowReranker{minimum: 0.5, script: func([]RerankCandidate) ([]RerankAnswer, error) { return testCase.raw, nil }}
+			outcome := service.rerankWith(t.Context(), reranker, "query", candidates, rerankRunOptions{resultLimit: len(candidates)})
 			if outcome.Method != rerankMethodApplied || outcome.FallbackTriggered || outcome.FallbackReason != SearchFallbackNone {
 				t.Fatalf("filter decision lost: method=%q fallback=%v reason=%q", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason)
 			}
-			if len(outcome.Results) != len(testCase.wantIDs) {
-				t.Fatalf("result count = %d want %d", len(outcome.Results), len(testCase.wantIDs))
+			if len(outcome.rows) != len(testCase.wantIDs) {
+				t.Fatalf("result count = %d want %d", len(outcome.rows), len(testCase.wantIDs))
 			}
 			for index, id := range testCase.wantIDs {
-				if outcome.Results[index].ID != id {
-					t.Fatalf("result %d = %q want %q", index, outcome.Results[index].ID, id)
+				if candidates[outcome.rows[index].index].ID != id {
+					t.Fatalf("result %d = %q want %q", index, candidates[outcome.rows[index].index].ID, id)
 				}
 			}
-			if strings.Join(outcome.excludedIDs, ",") != strings.Join(testCase.excludedID, ",") {
-				t.Fatalf("excluded IDs = %v want %v", outcome.excludedIDs, testCase.excludedID)
+			if excluded := belowMinimumIDs(outcome.judged); strings.Join(excluded, ",") != strings.Join(testCase.excludedID, ",") {
+				t.Fatalf("excluded IDs = %v want %v", excluded, testCase.excludedID)
 			}
 		})
 	}
@@ -613,14 +623,14 @@ func TestLLMRerankerRejectsMalformedStructuredOutputPublicOutcome(t *testing.T) 
 			}, func(context.Context, string) (string, error) {
 				return body, nil
 			})
-			outcome := service.runRerank(context.Background(), reranker, "query", candidates, rerankRunOptions{providerLimit: 3})
+			outcome := service.rerankWith(context.Background(), reranker, "query", candidates, rerankRunOptions{providerLimit: 3})
 			if outcome.Method != rerankMethodOriginal || !outcome.FallbackTriggered || outcome.FallbackReason != SearchFallbackRerankFailed {
-				t.Fatalf("malformed structured response accepted: method=%q fallback=%v reason=%q results=%v", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason, outcome.Results)
+				t.Fatalf("malformed structured response accepted: method=%q fallback=%v reason=%q results=%v", outcome.Method, outcome.FallbackTriggered, outcome.FallbackReason, outcome.rows)
 			}
-			if len(outcome.Results) != len(candidates) {
-				t.Fatalf("fallback result count changed: got %d want %d", len(outcome.Results), len(candidates))
+			if len(outcome.rows) != len(candidates) {
+				t.Fatalf("fallback result count changed: got %d want %d", len(outcome.rows), len(candidates))
 			}
-			for index, result := range outcome.Results {
+			for index, result := range outcome.results(candidates) {
 				if result.ID != candidates[index].ID {
 					t.Fatalf("fallback order changed at %d: got %q want %q", index, result.ID, candidates[index].ID)
 				}

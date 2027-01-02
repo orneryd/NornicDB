@@ -493,7 +493,7 @@ func applyReservedIndexMutation[ID ~string](mutation identityMutation[ID], read 
 func (s *Service) installStoredNode(ctx context.Context, id storage.NodeID) (owed graphWork, readErr, err error) {
 	node, readErr := s.readNodeImage(ctx, id, fullNodeImage)
 	if errors.Is(readErr, storage.ErrNotFound) {
-		return s.removeNodeOwing(id), nil, nil
+		return s.removeNodeOwing(id, nodeGone), nil, nil
 	}
 	if readErr != nil {
 		return graphWork{}, readErr, readErr

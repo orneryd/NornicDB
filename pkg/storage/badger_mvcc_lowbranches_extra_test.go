@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,22 +82,4 @@ func TestMVCC_MaterializeCommit_NilOpsAndHeadDecodeErrors(t *testing.T) {
 		return engine.materializeMVCCCommit(t.Context(), mvccCommitMaterialization{writer: singleBatchWriter(txn), version: version, frame: mustCommitFrame(t, ops)})
 	})
 	require.Error(t, err)
-}
-
-func TestMVCC_RebuildAndBootstrap_ContextAndSkipBranches(t *testing.T) {
-	engine := createMVCCBadgerEngine(t)
-	_, err := engine.CreateNode(t.Context(), &Node{ID: "test:b1", Labels: []string{"L"}})
-	require.NoError(t, err)
-
-	// Existing head should trigger skip branch in applyMVCCBootstrapBatch.
-	require.NoError(t, applyMVCCBootstrapBatch[*Node, NodeID, nodeMVCCBootstrapKind](engine, context.Background(), []*Node{
-		{ID: "test:b1", Labels: []string{"L"}},
-		nil,
-	}))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err = engine.bootstrapMVCCHeadsFromCurrentState(ctx)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.Canceled)
 }

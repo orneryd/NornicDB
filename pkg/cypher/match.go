@@ -16,7 +16,7 @@ import (
 // functions aggregate, and the comparison allocates nothing.
 func aggregateCallName(name string) bool {
 	for _, function := range traversalAggFnNames {
-		if strings.EqualFold(name, function.lower) {
+		if strings.EqualFold(name, function) {
 			return true
 		}
 	}

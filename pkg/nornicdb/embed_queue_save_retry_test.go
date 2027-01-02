@@ -223,7 +223,6 @@ func BenchmarkNodeEmbeddingSaveRetry(b *testing.B) {
 				b.ResetTimer()
 				for range b.N {
 					queue.attempts = make(map[storage.NodeID]int)
-					worker.recentlyProcessed = make(map[string]recentNodeEmbedding)
 					queue.pending = append(queue.pending[:0], ids...)
 					before := worker.processed.Load()
 					for worker.processed.Load()-before < int64(nodes) {

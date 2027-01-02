@@ -117,6 +117,8 @@ type Report struct {
 	SeedRelationships int       `json:"seed_relationships"`
 	ApproxSeedBytes   int64     `json:"approx_seed_payload_bytes"`
 
+	SeedWriteTiming *seedWriteTiming `json:"seed_write_timing,omitempty"`
+
 	// SeedCounts captures the post-seed graph shape as reported by the
 	// target database itself (not our local accounting). If these numbers
 	// don't match the claimed seed sizes, we silently lost writes — loud
@@ -372,6 +374,7 @@ func main() {
 		out           = flag.String("out", "", "output path for JSON report (stdout if empty)")
 		label         = flag.String("label", "db", "label for this run (e.g. nornicdb, neo4j)")
 		skipSeed      = flag.Bool("skip-seed", false, "assume dataset is already present")
+		awaitIndexes  = flag.Bool("await-indexes", false, "wait for Bolt indexes to come online before measuring writes")
 		driverName    = flag.String("driver", "bolt", "benchmark backend: bolt (default), ladybug (embedded LadybugDB), or falkor (native RESP via falkordb-go)")
 		ladybugDir    = flag.String("ladybug-dir", "", "LadybugDB data directory path (required when -driver ladybug)")
 	)
@@ -492,6 +495,7 @@ func main() {
 			parallel:      *parallel,
 			seed:          *seed,
 			label:         *label,
+			awaitIndexes:  *awaitIndexes,
 		})
 		if err != nil {
 			die("seed: %v", err)
@@ -500,6 +504,7 @@ func main() {
 		report.SeedWipeMs = stats.wipeMs
 		report.SeedIndexMs = stats.indexMs
 		report.SeedIngestionMs = stats.ingestionMs
+		report.SeedWriteTiming = &stats.writeTiming
 		report.SeedNodes = stats.nodes
 		report.SeedRelationships = stats.relationships
 		report.ApproxSeedBytes = stats.approxPayloadBytes
@@ -584,18 +589,36 @@ type seedConfig struct {
 	// write pipeline stays fed. Phases still act as barriers — all workers
 	// in phase N finish before phase N+1 begins, preserving MATCH
 	// referential integrity.
-	parallel int
-	seed     uint64
-	label    string
+	parallel     int
+	seed         uint64
+	label        string
+	awaitIndexes bool
 }
 
 type seedStats struct {
 	wipeMs             float64
 	indexMs            float64
 	ingestionMs        float64
+	writeTiming        seedWriteTiming
 	nodes              int
 	relationships      int
 	approxPayloadBytes int64
+}
+
+// seedWriteTiming separates client preparation from the interval in which
+// the driver submits batches and consumes their terminal acknowledgements.
+type seedWriteTiming struct {
+	PreparationMs       float64           `json:"preparation_ms"`
+	IndexWaitMs         *float64          `json:"index_wait_ms,omitempty"`
+	WriteMs             float64           `json:"write_ms"`
+	PayloadAccountingMs float64           `json:"payload_accounting_ms"`
+	Phases              []seedPhaseTiming `json:"phases"`
+}
+
+type seedPhaseTiming struct {
+	Name    string  `json:"name"`
+	Rows    int     `json:"rows"`
+	WriteMs float64 `json:"write_ms"`
 }
 
 // maxGraphWipeBatchSize bounds the wipe's DETACH DELETE batches. Each wipe
@@ -624,16 +647,8 @@ func seedNorthwind(ctx context.Context, driver neo4j.DriverWithContext, database
 		log("[%s] wiped %d existing nodes in bounded transactions", cfg.label, deletedNodes)
 	}
 
-	// Seeding strategy: do NOT use `UNWIND $rows MATCH ... CREATE` — that
-	// pattern falls back to a label scan per row on NornicDB's planner and
-	// seeding takes ~5ms per row (minutes at 50k scale). Instead, write
-	// nodes in two steps:
-	//   1. Bulk CREATE each node type with its foreign-key ids as properties
-	//      (no MATCH in the UNWIND — fast, ~20µs per node).
-	//   2. Wire edges in a single "cross-join" MATCH a, b WHERE a.fk = b.pk
-	//      CREATE (a)-[:REL]->(b) pass, once per relationship type.
-	// This pattern is ~50× faster on NornicDB and still fast on Neo4j 5
-	// thanks to the indexes below.
+	// The write phases seek endpoints through the indexes created here.
+	// Start their timers after index setup and out-of-band fixture preparation.
 	indexStart := time.Now()
 	for _, q := range ensureIndexQueries {
 		result, err := session.Run(ctx, q, nil)
@@ -645,28 +660,41 @@ func seedNorthwind(ctx context.Context, driver neo4j.DriverWithContext, database
 		}
 	}
 	stats.indexMs = float64(time.Since(indexStart).Microseconds()) / 1000.0
+	if cfg.awaitIndexes {
+		waitStart := time.Now()
+		result, err := session.Run(ctx, "CALL db.awaitIndexes(300)", nil)
+		if err != nil {
+			return stats, fmt.Errorf("wait for seed indexes: %w", err)
+		}
+		if _, err := result.Consume(ctx); err != nil {
+			return stats, fmt.Errorf("wait for seed indexes: %w", err)
+		}
+		waitMs := float64(time.Since(waitStart).Microseconds()) / 1000.0
+		stats.writeTiming.IndexWaitMs = &waitMs
+	}
 
 	ingestionStart := time.Now()
-
 	plan := buildSeedPlan(cfg)
+	stats.nodes, stats.relationships = planSeedNodesAndRelationships(plan)
+	stats.writeTiming.Phases = make([]seedPhaseTiming, 0, len(plan.phases))
+	stats.writeTiming.PreparationMs = float64(time.Since(ingestionStart).Microseconds()) / 1000.0
+
+	writeStart := time.Now()
 	for _, phase := range plan.phases {
+		phaseStart := time.Now()
 		if err := batchWriteParallel(ctx, driver, database, phase.rows, cfg.batchSize, cfg.parallel, phase.cypher); err != nil {
 			return stats, fmt.Errorf("%s: %w", phase.name, err)
 		}
-		switch phase.name {
-		case "products":
-			stats.nodes += len(phase.rows)
-			stats.relationships += len(phase.rows) * 2 // PART_OF + SUPPLIES
-		case "order-lines":
-			stats.relationships += len(phase.rows)
-		case "orders":
-			stats.nodes += len(phase.rows)
-			stats.relationships += len(phase.rows) // PURCHASED
-		default:
-			stats.nodes += len(phase.rows)
-		}
-		stats.approxPayloadBytes += approxBytes(phase.rows)
+		stats.writeTiming.Phases = append(stats.writeTiming.Phases, seedPhaseTiming{
+			Name: phase.name, Rows: len(phase.rows),
+			WriteMs: float64(time.Since(phaseStart).Microseconds()) / 1000.0,
+		})
 	}
+	stats.writeTiming.WriteMs = float64(time.Since(writeStart).Microseconds()) / 1000.0
+
+	accountingStart := time.Now()
+	stats.approxPayloadBytes = planApproxBytes(plan)
+	stats.writeTiming.PayloadAccountingMs = float64(time.Since(accountingStart).Microseconds()) / 1000.0
 	stats.ingestionMs = float64(time.Since(ingestionStart).Microseconds()) / 1000.0
 
 	return stats, nil

@@ -137,7 +137,7 @@ func (c *CachedEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 
 	// Cache miss - generate embedding. An unusable answer is a failed
 	// embedding and isn't cached, so the next call asks the provider again.
-	embedding, err := c.base.Embed(ctx, text)
+	embedding, err := call(ctx, c.base, func() ([]float32, error) { return c.base.Embed(ctx, text) })
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func (c *CachedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return c.EmbedBatchWithInputType(ctx, texts, InputTypeDocument)
 	}
 	return c.embedBatchWithKeyFunc(ctx, texts, "", func(misses []string) ([][]float32, error) {
-		return c.base.EmbedBatch(ctx, misses)
+		return call(ctx, c.base, func() ([][]float32, error) { return c.base.EmbedBatch(ctx, misses) })
 	})
 }
 
@@ -199,7 +199,7 @@ func (c *CachedEmbedder) EmbedBatchWithInputType(ctx context.Context, texts []st
 		return c.EmbedBatch(ctx, texts)
 	}
 	return c.embedBatchWithKeyFunc(ctx, texts, inputType, func(misses []string) ([][]float32, error) {
-		return typed.EmbedBatchWithInputType(ctx, misses, inputType)
+		return call(ctx, c.base, func() ([][]float32, error) { return typed.EmbedBatchWithInputType(ctx, misses, inputType) })
 	})
 }
 
@@ -233,17 +233,21 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 
 	// Generate embeddings for cache misses
 	if len(missTexts) > 0 {
-		embeddings, err := embedMisses(missTexts)
-		if err != nil {
-			return nil, err
-		}
-		if err := CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions()); err != nil {
-			return nil, err
+		embeddings, failure := embedMisses(missTexts)
+		if failure == nil {
+			if err := CheckEmbeddings(embeddings, len(missTexts), c.base.Dimensions()); err != nil {
+				return nil, err
+			}
+		} else if len(embeddings) != len(missTexts) {
+			return nil, failure // nobody can tell which text each vector is of
 		}
 
 		// Add to results and cache
 		c.mu.Lock()
 		for j, embedding := range embeddings {
+			if failure != nil && CheckEmbeddings([][]float32{embedding}, 1, c.base.Dimensions()) != nil {
+				continue // its request was not answered, or not with a usable vector
+			}
 			i := misses[j]
 			results[i] = slices.Clone(embedding)
 
@@ -259,6 +263,7 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 			}
 		}
 		c.mu.Unlock()
+		return results, failure
 	}
 
 	return results, nil
@@ -266,56 +271,40 @@ func (c *CachedEmbedder) embedBatchWithKeyFunc(ctx context.Context, texts []stri
 
 // EmbedDocumentChunks delegates provider-managed chunking when available.
 func (c *CachedEmbedder) EmbedDocumentChunks(ctx context.Context, text string, maxTokens, overlap int) (*DocumentChunkResult, error) {
-	chunker, ok := c.base.(DocumentChunkEmbedder)
-	if !ok {
-		chunks, err := c.ChunkText(text, maxTokens, overlap)
-		if err != nil {
-			return nil, err
-		}
-		embeddings, err := c.EmbedBatchWithInputType(ctx, chunks, InputTypeDocument)
-		if err != nil {
-			return nil, err
-		}
-		return &DocumentChunkResult{Chunks: chunks, Embeddings: embeddings, Model: c.Model()}, nil
-	}
-	return chunker.EmbedDocumentChunks(ctx, text, maxTokens, overlap)
+	return forwardDocument(ctx, c.base, c, text, maxTokens, overlap)
 }
 
 // UsesDocumentProperties preserves the wrapped provider's structured-document capability.
 func (c *CachedEmbedder) UsesDocumentProperties() bool {
-	provider, ok := c.base.(DocumentPropertyChunkEmbedder)
-	return ok && provider.UsesDocumentProperties()
+	return takesProperties(c.base)
 }
 
 // EmbedDocumentPropertyChunks delegates structured documents without placing
 // image payloads in the text-query cache.
 func (c *CachedEmbedder) EmbedDocumentPropertyChunks(ctx context.Context, fallbackText string, properties map[string]any, maxTokens, overlap int) (*DocumentChunkResult, error) {
-	if provider, ok := c.base.(DocumentPropertyChunkEmbedder); ok && provider.UsesDocumentProperties() {
-		return provider.EmbedDocumentPropertyChunks(ctx, fallbackText, properties, maxTokens, overlap)
-	}
-	return c.EmbedDocumentChunks(ctx, fallbackText, maxTokens, overlap)
+	return forwardProperties(ctx, c.base, c, fallbackText, properties, maxTokens, overlap)
 }
 
 // EmbedDocumentPropertyBatchChunks preserves structured provider batching
 // through the cache wrapper. Structured payloads deliberately bypass the text
 // cache because images and mixed content are not represented by fallbackText.
 func (c *CachedEmbedder) EmbedDocumentPropertyBatchChunks(ctx context.Context, fallbackTexts []string, properties []map[string]any, maxTokens, overlap int) ([]*DocumentChunkResult, error) {
-	if provider, ok := c.base.(DocumentPropertyBatchChunkEmbedder); ok && provider.UsesDocumentProperties() {
-		return provider.EmbedDocumentPropertyBatchChunks(ctx, fallbackTexts, properties, maxTokens, overlap)
-	}
-	return embedDocumentPropertyBatchFallback(ctx, fallbackTexts, properties, maxTokens, overlap, c, c.EmbedDocumentBatchChunks)
+	return forwardPropertyBatch(ctx, c.base, c, fallbackTexts, properties, maxTokens, overlap)
+}
+
+// TakesContent preserves the wrapped provider's content-part capability.
+func (c *CachedEmbedder) TakesContent() bool { return takesContent(c.base) }
+
+// EmbedContent delegates content parts. Like structured documents they bypass the
+// cache, so the same parts are embedded again.
+func (c *CachedEmbedder) EmbedContent(ctx context.Context, content any, inputType string) ([]float32, error) {
+	return forwardContent(ctx, c.base, content, inputType)
 }
 
 // EmbedDocumentBatchChunks preserves provider-managed batching when available
 // and otherwise batches deterministic chunks from several documents together.
 func (c *CachedEmbedder) EmbedDocumentBatchChunks(ctx context.Context, texts []string, maxTokens, overlap int) ([]*DocumentChunkResult, error) {
-	if batcher, ok := c.base.(DocumentBatchChunkEmbedder); ok {
-		return batcher.EmbedDocumentBatchChunks(ctx, texts, maxTokens, overlap)
-	}
-	return embedLocallyChunkedDocuments(ctx, texts, maxTokens, overlap, c.ChunkText, func(ctx context.Context, chunks []string) ([][]float32, []providerBatchUsage, error) {
-		vectors, err := c.EmbedBatchWithInputType(ctx, chunks, InputTypeDocument)
-		return vectors, nil, err
-	}, c.Model())
+	return forwardDocuments(ctx, c.base, c, texts, maxTokens, overlap)
 }
 
 // ChunkText delegates chunking to the wrapped embedder.
@@ -343,10 +332,7 @@ func (c *CachedEmbedder) Backend() string {
 
 // EmbeddingSpace preserves the wrapped provider's model-space identity.
 func (c *CachedEmbedder) EmbeddingSpace() string {
-	if provider, ok := c.base.(EmbeddingSpaceProvider); ok {
-		return provider.EmbeddingSpace()
-	}
-	return ""
+	return embeddingSpace(c.base)
 }
 
 // Stats returns cache statistics.

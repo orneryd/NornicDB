@@ -89,6 +89,8 @@ type bufferedCommit struct {
 	// numericBindings belongs to a recovered record and resolves its source
 	// numeric IDs against the receiving store before physical replay.
 	numericBindings []byte
+	// embeddingRule is the rule that the marks among writes follow (commitWriter.compareMarks).
+	embeddingRule *embeddingLabelPolicies
 
 	// propKeyDrain carries the property-key dictionary tokens staged by this
 	// commit; they persist out-of-transaction at replay, as the normal
@@ -102,6 +104,21 @@ type bufferedCommit struct {
 	labelDeltas         map[namespaceLabel]int64
 	edgeTypeDeltas      map[namespaceEdgeType]int64
 	edgeTypeLabelDeltas map[edgeTypeLabelDelta]int64
+}
+
+// abandon gives back what a commit that never reached the buffer had taken: its
+// dictionary entries, except those another transaction adopted, and its memory.
+func (c *bufferedCommit) abandon(b *BadgerEngine) {
+	b.idDict.abandonPending(c.idEntries)
+	if c.idEntries != nil {
+		clear(c.idEntries.nodes)
+		clear(c.idEntries.edges)
+		clear(c.idEntries.claims)
+		c.idEntries.nodes, c.idEntries.edges, c.idEntries.claims = nil, nil, nil
+	}
+	if c.memoryLease != nil {
+		c.memoryLease.Release()
+	}
 }
 
 // CommitBuffer is one generation of buffered committed writes. It is
@@ -252,7 +269,7 @@ func (b *CommitBuffer) Commits() []bufferedCommit {
 // second copy is paid per operation.
 func (b *CommitBuffer) AddCommit(c bufferedCommit) {
 	b.commits = append(b.commits, c)
-	for _, op := range c.ops {
+	for index, op := range c.ops {
 		visitOperationTotalCounts(op, b.totalCounts.add)
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
@@ -272,6 +289,12 @@ func (b *CommitBuffer) AddCommit(c bufferedCommit) {
 				}
 			}
 		case OpDeleteNode:
+			// The acknowledged index frame already owns these predecessors.
+			// Buffered materialization reads adjacency/history from its
+			// own physical view, so the generation keeps just the IDs.
+			if op.cascadeEdges != nil {
+				c.ops[index].cascadeEdges = nil
+			}
 			b.deletedNodeIDs[op.NodeID] = struct{}{}
 			// DETACH DELETE tombstones the node's relationships too. Fold
 			// them into the generation's delete set so the overlay hides
@@ -442,13 +465,21 @@ type WriteBehindBuffer struct {
 	beginPresenceClosed bool
 	// order orders the writes that commit to Badger themselves after the
 	// commits acknowledged before them (orderAfterBufferedCommits).
-	order        writeOrder
-	readScopes   sync.Map
+	order      writeOrder
+	readScopes sync.Map
+	// readEpoch grows with every commit that enters the buffer and every
+	// generation that leaves it. It is odd exactly while the buffer holds one.
+	// Both change under mu only, so generations that retire at the same time do
+	// so one after the other, and each finds the buffer as the last one left it.
 	readEpoch    atomic.Uint64
 	readTracking bool
-	active       *CommitBuffer
-	draining     []*CommitBuffer
-	opCount      int
+	// bypass counts the backups that are taking their moment (takeBackupMoment).
+	// Until they have it, new commits go to Badger directly: otherwise busy
+	// writers could fill the buffer before every attempt.
+	bypass   atomic.Int32
+	active   *CommitBuffer
+	draining []*CommitBuffer
+	opCount  int
 
 	interval time.Duration
 	maxOps   int
@@ -710,11 +741,11 @@ func (w *WriteBehindBuffer) AppendCommit(c bufferedCommit) commitStates {
 	w.mu.Lock()
 	w.readEpoch.Store((w.readEpoch.Load() + 2) | 1)
 	w.markCommitReadScopesLocked(c)
-	w.active.AddCommit(c)
-	// The statement is committed: its frame is selected on that commit's
-	// completion lifetime, so the fold cannot cancel.
+	// Select the acknowledged index frame before the buffer releases any
+	// cascade images it doesn't need for physical materialization.
 	accepted := context.Background()
 	states, _ := newCommitStates(accepted, c.ops)
+	w.active.AddCommit(c)
 	w.opCount += len(c.ops) + len(c.writes) + len(c.deletes)
 	if w.opCount < 1 {
 		w.opCount = 1
@@ -993,8 +1024,15 @@ func (w *WriteBehindBuffer) removeDrained(buf *CommitBuffer) {
 	if w.pendingIndex != nil && w.pendingIndex.empty() {
 		w.pendingIndex = nil
 	}
-	if w.opCount == 0 && len(w.draining) == 0 {
-		w.readEpoch.Store((w.readEpoch.Load() + 2) &^ 1)
+	// Every retirement advances the epoch, also while the buffer holds others: a
+	// transaction that began before it reads a store without this generation and has
+	// to learn that it was replayed (replayedSinceBeginLocked).
+	if empty := w.opCount == 0 && len(w.draining) == 0; empty || retired {
+		epoch := (w.readEpoch.Load() + 2) | 1
+		if empty {
+			epoch &^= 1
+		}
+		w.readEpoch.Store(epoch)
 	}
 	w.mu.Unlock()
 	if retired {

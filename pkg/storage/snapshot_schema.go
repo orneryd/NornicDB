@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // SnapshotCarriesSchemaFormat identifies the first schema-capable recovery
@@ -102,7 +102,21 @@ func streamSnapshotSchemas(ctx context.Context, engine Engine, visit func(Snapsh
 	}, target.scope, visit)
 }
 
+// acceptedDefinitionKey marks the restore of a definition that a store had accepted.
+type acceptedDefinitionKey struct{}
+
+// sharedValueError is the cause of a violation whose only fault is that two entities hold
+// one value. An earlier version did not see that the values are equal, so a store can hold
+// both under an accepted constraint.
+type sharedValueError struct{ first, other string }
+
+func (e *sharedValueError) Error() string { return e.first + " and " + e.other + " hold one value" }
+
+// restoreSnapshotSchema puts back a definition from a snapshot or a journal. The store
+// accepted it together with its data, so entities that share a value do not refuse it.
+// Every other violation does, as in a definition that somebody applies.
 func restoreSnapshotSchema(ctx context.Context, engine Engine, record SnapshotSchema) error {
+	ctx = context.WithValue(ctx, acceptedDefinitionKey{}, true)
 	if record.Namespace == "" {
 		return fmt.Errorf("snapshot schema has no namespace: %w", ErrInvalidData)
 	}

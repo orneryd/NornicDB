@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -79,6 +79,9 @@ func (b *BadgerEngine) EnqueueDeindexIfSuppressed(ctx context.Context, entityID 
 		}
 		return err
 	}, publish, keys, notification, nil, write.stagePublication)
+	if err == nil && nodeChanged != nil && !becameSuppressed {
+		b.nodeShown(nodeChanged.ID)
+	}
 	return becameSuppressed, err
 }
 

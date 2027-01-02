@@ -462,3 +462,45 @@ func TestMissingMutationSourceFormConflictRollbackAndCleanRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchedEdgeCreateDoesNotUseAnObsoleteEndpointKey(t *testing.T) {
+	ctx := t.Context()
+	store, peer := newMergeRaceStore(t)
+	for _, statement := range []string{
+		"CREATE INDEX left_key FOR (n:BatchLeft) ON (n.key)",
+		"CREATE INDEX right_key FOR (n:BatchRight) ON (n.key)",
+		"CREATE (:BatchLeft {key: 1, tag: 'left'}), (:BatchRight {key: 2, tag: 'right'})",
+	} {
+		_, err := peer.Execute(ctx, statement, nil)
+		require.NoError(t, err)
+	}
+	writer := beginTransactionForStaleWriteTest(t, ctx, store, "batched writer")
+	first, err := writer.Execute(ctx, "MATCH (b:BatchRight) RETURN b.key", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{int64(2)}}, first.Rows)
+	_, err = peer.Execute(ctx, "MATCH (b:BatchRight) SET b.key=3", nil)
+	require.NoError(t, err)
+
+	const create = "UNWIND $rows AS row MATCH (a:BatchLeft {key:row.a}) MATCH (b:BatchRight {key:row.b}) CREATE (a)-[:BATCH_LINK {position:row.position}]->(b)"
+	rows := func(right int64) map[string]any {
+		return map[string]any{"rows": []any{map[string]any{"a": int64(1), "b": right, "position": int64(4)}}}
+	}
+	_, err = writer.Execute(ctx, create, rows(2))
+	if err == nil {
+		_, err = writer.Execute(ctx, "COMMIT", nil)
+	}
+	if err != nil {
+		require.ErrorIs(t, err, storage.ErrConflict)
+		_, _ = writer.Execute(ctx, "ROLLBACK", nil)
+	}
+	const inspect = "MATCH (a:BatchLeft)-[r:BATCH_LINK]->(b:BatchRight) RETURN a.tag, r.position, b.key, b.tag"
+	before, err := peer.Execute(ctx, inspect, nil)
+	require.NoError(t, err)
+	require.Empty(t, before.Rows)
+	_, err = peer.Execute(ctx, create, rows(3))
+	require.NoError(t, err)
+	require.True(t, peer.LastHotPathTrace().UnwindMultiMatchCreateBatch)
+	after, err := peer.Execute(ctx, inspect, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"left", int64(4), int64(3), "right"}}, after.Rows)
+}

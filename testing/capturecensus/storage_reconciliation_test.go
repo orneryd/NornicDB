@@ -52,7 +52,17 @@ func TestStorageReconciliationRecords(t *testing.T) {
 	require.Equal(t, "unqualified", record.Historical.Status)
 	require.NotEmpty(t, record.Historical.Reason)
 	require.Equal(t, 51, len(StoragePolicy().CrossUnitOwners)+len(record.RetiredOwners), "every former cross-unit entry must remain active or have a source-pinned tombstone")
-	require.Len(t, record.RetiredSources, 4)
+	retiredSources := make([]string, 0, len(record.RetiredSources))
+	for symbol := range record.RetiredSources {
+		retiredSources = append(retiredSources, symbol)
+	}
+	require.ElementsMatch(t, []string{
+		"github.com/orneryd/nornicdb/pkg/storage.commitNotificationContext",
+		"github.com/orneryd/nornicdb/pkg/storage.pendingIndexContext",
+		"github.com/orneryd/nornicdb/pkg/storage.writeOrderContext",
+		"github.com/orneryd/nornicdb/pkg/storage.namespaceMaintenanceContext",
+		"(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).publishUniqueValues",
+	}, retiredSources, "every retired context source must retain its exact tombstone identity")
 	configuration := storageNilContextConfig(t, "./...")
 	configuration.IncludeProgram = true
 	configuration.Selectors = []workcensus.Selector{{Node: "declaration", Kind: "declaration", Reachability: "all"}}

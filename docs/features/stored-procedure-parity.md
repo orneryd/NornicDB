@@ -158,7 +158,7 @@ Built-ins are registered in `pkg/cypher/procedure_registry_builtin.go`, includin
 - fulltext/vector (`db.index.fulltext.*`, `db.index.vector.*`, `db.create.set*VectorProperty`)
 - DBMS (`dbms.components`, `dbms.info`, `dbms.listConfig`, `dbms.clientConfig`, `dbms.listConnections`, `dbms.procedures`, `dbms.functions`)
 - index/stats/ops (`db.await*`, `db.resampleIndex`, `db.stats.*`, `db.clearQueryCaches`, `tx.setMetaData`)
-- NornicDB (`nornicdb.version`, `nornicdb.stats`, `kp.decayInfo`)
+- NornicDB (`nornicdb.version`, `nornicdb.stats`, `kp.decayInfo`, `apoc.embedding.pause` / `resume` / `status`)
 
 ## Plugin-based User Procedures
 
@@ -167,6 +167,7 @@ Procedure plugins remain supported via the plugin system:
 - plugin can expose `Procedures() map[string]...` in addition to function entries
 - procedure handlers are registered in the same global runtime registry
 - plugin procedures are visible in both `SHOW PROCEDURES` and `CALL dbms.procedures()`
+- a procedure under the name of a built-in one replaces it, except `apoc.embedding.pause`, `apoc.embedding.resume` and `apoc.embedding.status`: a plugin or a `CREATE PROCEDURE` with one of these names is refused
 
 Supported plugin handler shapes:
 

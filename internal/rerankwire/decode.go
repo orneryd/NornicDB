@@ -97,7 +97,6 @@ type input struct {
 	scoresPresent bool
 	typed         []TypedResult
 	field         scoreField
-	population    int
 }
 
 // TypedResult represents a result whose index and score came from a typed
@@ -108,7 +107,9 @@ type TypedResult struct {
 	Document string
 }
 
-// AcceptedResult is the sole normalized output of built-in provider decoding.
+// AcceptedResult is the sole normalized output of built-in provider decoding. A result of
+// an answer that is only an order has no score (ScorePresent false): its place is its
+// position in the output.
 type AcceptedResult struct {
 	Index        int
 	Score        float64
@@ -124,22 +125,27 @@ func positional(values []Required[float64]) input {
 	return input{kind: positionalInput, positional: values}
 }
 
-func ordered(order []Required[int], scores []Required[float64], scoresPresent bool, population int) input {
-	return input{kind: orderedInput, order: order, orderScores: scores, scoresPresent: scoresPresent, population: population}
+func ordered(order []Required[int], scores []Required[float64], scoresPresent bool) input {
+	return input{kind: orderedInput, order: order, orderScores: scores, scoresPresent: scoresPresent}
 }
 
 func typed(values []TypedResult) input {
 	return input{kind: typedInput, typed: values}
 }
 
-// DecodeResponse is the only JSON decoding entry point exposed to provider
-// adapters. All adapters therefore share decodeEnvelope's grammar and
-// decodeBoundJSON's field-binding rules.
+// DecodeResponse reads and decodes an answer.
 func DecodeResponse(reader io.Reader, value any) error {
 	raw, err := io.ReadAll(reader)
 	if err != nil {
 		return err
 	}
+	return Decode(raw, value)
+}
+
+// Decode is the only JSON decoding entry point exposed to provider
+// adapters. All adapters therefore share decodeEnvelope's grammar and
+// decodeBoundJSON's field-binding rules.
+func Decode(raw []byte, value any) error {
 	valueJSON, err := decodeEnvelope(raw)
 	if err != nil {
 		return err
@@ -148,11 +154,10 @@ func DecodeResponse(reader io.Reader, value any) error {
 }
 
 type acceptanceEntry struct {
-	index         Required[int]
-	score         Required[float64]
-	requireScore  bool
-	synthesizeFor int
-	document      string
+	index        Required[int]
+	score        Required[float64]
+	requireScore bool
+	document     string
 }
 
 func accept(input input) ([]AcceptedResult, error) {
@@ -179,7 +184,7 @@ func accept(input input) ([]AcceptedResult, error) {
 		}
 		entries := make([]acceptanceEntry, len(input.order))
 		for index, candidateIndex := range input.order {
-			entry := acceptanceEntry{index: candidateIndex, synthesizeFor: input.population}
+			entry := acceptanceEntry{index: candidateIndex}
 			if input.scoresPresent {
 				entry.score = input.orderScores[index]
 				entry.requireScore = true
@@ -252,7 +257,7 @@ func AcceptTyped(values []TypedResult, population int) ([]AcceptedResult, error)
 // output. Every response must satisfy the one-envelope JSON grammar before a
 // ranking can be interpreted.
 func AcceptLLM(raw string, population int) ([]AcceptedResult, error) {
-	accepted, err := acceptLLM(raw, population)
+	accepted, err := acceptLLM(raw)
 	return validateAcceptedResults(accepted, population, err)
 }
 
@@ -293,12 +298,6 @@ func acceptEntries(entries []acceptanceEntry) ([]AcceptedResult, error) {
 				return nil, err
 			}
 			result.ScorePresent = true
-		} else {
-			population := entry.synthesizeFor
-			if population <= 0 {
-				population = 1
-			}
-			result.Score = 1 - float64(ordinal)/float64(population)
 		}
 		accepted[ordinal] = result
 	}
@@ -311,7 +310,7 @@ type llmResponse struct {
 	Scores Required[[]Required[float64]] `json:"scores"`
 }
 
-func acceptLLM(raw string, population int) ([]AcceptedResult, error) {
+func acceptLLM(raw string) ([]AcceptedResult, error) {
 	value, err := decodeEnvelope([]byte(raw))
 	if err != nil {
 		return nil, err
@@ -322,7 +321,7 @@ func acceptLLM(raw string, population int) ([]AcceptedResult, error) {
 		if err := decodeBoundJSON(value, &order); err != nil {
 			return nil, err
 		}
-		return accept(ordered(order, nil, false, population))
+		return accept(ordered(order, nil, false))
 	case '{':
 		var response llmResponse
 		if err := decodeBoundJSON(value, &response); err != nil {
@@ -348,7 +347,7 @@ func acceptLLM(raw string, population int) ([]AcceptedResult, error) {
 					return nil, err
 				}
 			}
-			inputs = append(inputs, ordered(order, scores, response.Scores.present, population))
+			inputs = append(inputs, ordered(order, scores, response.Scores.present))
 		}
 		return acceptExclusive(inputs...)
 	default:

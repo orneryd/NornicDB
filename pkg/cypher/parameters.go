@@ -580,8 +580,11 @@ var paramRowsKey = paramRowsKeyType{}
 type queryParamsContext struct {
 	context.Context
 	params map[string]interface{}
-	once   sync.Once
-	rows   map[string]interface{}
+	// One lock owns both lazy caches. Separate Once values enlarge every
+	// scalar query context even when no list consumer requests references.
+	mu         sync.Mutex
+	rows       map[string]interface{}
+	references *listReferenceSet
 }
 
 // Value answers paramsKey and paramRowsKey and defers every other key to
@@ -628,9 +631,11 @@ func withQueryParams(ctx context.Context, params map[string]interface{}) context
 // the statement's converted parameter values instead of walking large nested
 // parameters again for every input row. The caller owns the new rows map.
 func withPreparedParams(ctx context.Context, params, rows map[string]interface{}) context.Context {
-	cache := &queryParamsContext{Context: ctx, params: params, rows: rows}
-	cache.once.Do(func() {})
-	return cache
+	// A prepared empty scope is complete, not a request for lazy conversion.
+	if rows == nil {
+		rows = make(map[string]interface{})
+	}
+	return &queryParamsContext{Context: ctx, params: params, rows: rows}
 }
 
 // parameterRowValues returns the context's parameters as row values,
@@ -649,7 +654,11 @@ func parameterRowValues(ctx context.Context) map[string]interface{} {
 		return nil
 	}
 	if cache, ok := ctx.Value(paramRowsKey).(*queryParamsContext); ok && sameParameterMap(cache.params, params) {
-		cache.once.Do(func() { cache.rows = parameterRowsOf(params, cypher25) })
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		if cache.rows == nil {
+			cache.rows = parameterRowsOf(params, cypher25)
+		}
 		return cache.rows
 	}
 	return parameterRowsOf(params, cypher25)

@@ -20,20 +20,29 @@ type Progressive struct {
 	exhausted bool
 	closed    bool
 	expanding chan struct{}
-	expand    ExpandFunc
+	begin     func() ExpandFunc
 	growthOK  func() bool
 }
 
 // NewProgressive constructs a progressively expandable stream.
 func NewProgressive(initial [][]any, exhausted bool, initialDepth int, expand ExpandFunc) (*Progressive, error) {
-	if initialDepth < len(initial) || (!exhausted && expand == nil) {
+	if !exhausted && expand == nil {
+		return nil, ErrInvalidPosition
+	}
+	return NewProgressivePerPull(initial, exhausted, initialDepth, func() ExpandFunc { return expand })
+}
+
+// NewProgressivePerPull is NewProgressive for an expansion that belongs to one Pull: begin is called
+// when a Pull needs its first expansion, and what it returns makes all expansions of that Pull.
+func NewProgressivePerPull(initial [][]any, exhausted bool, initialDepth int, begin func() ExpandFunc) (*Progressive, error) {
+	if initialDepth < len(initial) || (!exhausted && begin == nil) {
 		return nil, ErrInvalidPosition
 	}
 	return &Progressive{
 		rows:      initial,
 		depth:     max(initialDepth, 1),
 		exhausted: exhausted,
-		expand:    expand,
+		begin:     begin,
 	}, nil
 }
 
@@ -43,6 +52,7 @@ func (s *Progressive) Pull(ctx context.Context, position uint64, n int) (*Page, 
 	if n <= 0 {
 		return nil, ErrInvalidPageSize
 	}
+	var expand ExpandFunc
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -105,9 +115,12 @@ func (s *Progressive) Pull(ctx context.Context, position uint64, n int) (*Page, 
 		}
 		done := make(chan struct{})
 		s.expanding = done
-		expand := s.expand
+		begin := s.begin
 		s.mu.Unlock()
 
+		if expand == nil {
+			expand = begin()
+		}
 		rows, exhausted, err := expand(ctx, target)
 
 		s.mu.Lock()
@@ -163,7 +176,7 @@ func (s *Progressive) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.rows = nil
-	s.expand = nil
+	s.begin = nil
 	s.growthOK = nil
 	s.mu.Unlock()
 	return nil

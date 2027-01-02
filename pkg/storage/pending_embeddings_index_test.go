@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -77,7 +77,7 @@ func TestBadgerEngine_PendingEmbeddingsIndex(t *testing.T) {
 		assert.Equal(t, 1, engine.PendingEmbeddingsCount())
 
 		// Mark as embedded
-		engine.MarkNodeEmbedded(NodeID(prefixTestID("mark-1")))
+		takeMark(engine, NodeID(prefixTestID("mark-1")))
 
 		// Should no longer be in pending
 		assert.Equal(t, 0, engine.PendingEmbeddingsCount())
@@ -103,7 +103,7 @@ func TestBadgerEngine_PendingEmbeddingsIndex(t *testing.T) {
 
 		// Manually clear the pending index (simulating corruption or bug)
 		for i := 0; i < 5; i++ {
-			engine.MarkNodeEmbedded(NodeID(prefixTestID("refresh-" + string(rune('a'+i)))))
+			takeMark(engine, NodeID(prefixTestID("refresh-"+string(rune('a'+i)))))
 		}
 		assert.Equal(t, 0, engine.PendingEmbeddingsCount())
 
@@ -299,7 +299,7 @@ func TestBadgerEngine_PendingEmbeddingsIndex(t *testing.T) {
 			processed[unprefixedID] = true
 
 			// Mark as embedded
-			engine.MarkNodeEmbedded(found.ID)
+			takeMark(engine, found.ID)
 		}
 
 		// All should have been processed
@@ -438,6 +438,8 @@ func TestBadgerEngine_PendingEmbeddingsIndex(t *testing.T) {
 		_, err := engine.CreateNode(t.Context(), node)
 		require.NoError(t, err)
 		engine.AddToPendingEmbeddings(node.ID)
+		assert.Equal(t, 0, engine.PendingEmbeddingsCount(), "it does not wait")
+		plantMark(t, engine, node.ID)
 		assert.Equal(t, 1, engine.PendingEmbeddingsCount())
 		found := requireEmbeddingCandidate(t, engine.FindNodeNeedingEmbedding)
 		assert.Nil(t, found)
@@ -547,6 +549,7 @@ func TestBadgerEngine_PendingEmbeddingsIndex(t *testing.T) {
 			"embedding_model":      "test-model",
 			"embedding_dimensions": 3,
 			"has_embedding":        true,
+			"chunk_count":          1, // which the server always states
 		}
 
 		err = engine.UpdateNodeEmbeddingSidecar(context.Background(), node)
@@ -700,6 +703,25 @@ func TestPendingEmbeddingsRespectDatabaseLabelPolicy(t *testing.T) {
 }
 
 // newTestBadgerEngineForPending creates a BadgerEngine for pending embeddings tests
+// plantMark sets a mark that the node should not have, as a damaged store can hold one.
+func plantMark(t *testing.T, engine *BadgerEngine, id NodeID) {
+	t.Helper()
+	require.NoError(t, engine.withUpdate(t.Context(), updateRequest{}, func(txn *badger.Txn) error { return engine.writeMark(txn, id, true) }))
+}
+
+// takeMark takes the mark that the node has now, as the queue does with one that it has found.
+func takeMark(engine *BadgerEngine, id NodeID) {
+	seen := EmbeddingMark{id: id}
+	_ = engine.withView(func(txn *badger.Txn) error {
+		item, err := txn.Get(pendingEmbedKey(id))
+		if err == nil {
+			seen.version = item.Version()
+		}
+		return err
+	})
+	engine.MarkNodeEmbedded(seen)
+}
+
 func newTestBadgerEngineForPending(t *testing.T) *BadgerEngine {
 	t.Helper()
 	engine, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))

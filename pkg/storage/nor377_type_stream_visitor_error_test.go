@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,4 +38,35 @@ func TestNOR377TypeStreamReturnsVisitorSentinelForAckedAndStoredEdges(t *testing
 			require.ErrorIs(t, err, ErrIterationStopped, "EdgeTypeStreamer promises to return the callback error")
 		})
 	}
+}
+
+// A typed stream must materialize each result before the storage cursor moves.
+func TestTypeStreamRetainsDetachedBodiesWithinScope(t *testing.T) {
+	engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	first := strings.Repeat("alpha", 2048)
+	second := strings.Repeat("beta", 2048)
+	scope := NewNamespacedEngine(engine, "test")
+	seedRelDatabase(t, scope,
+		relEdge("first", "x", "y", "R", map[string]any{"note": first, "rank": int64(1)}),
+		relEdge("second", "y", "x", "R", map[string]any{"note": second, "rank": int64(2)}),
+		relEdge("different", "x", "y", "T", nil))
+	seedRelDatabase(t, NewNamespacedEngine(engine, "other"),
+		relEdge("first", "x", "y", "R", map[string]any{"note": "foreign"}))
+	require.Zero(t, engine.writeBehind.PendingOps())
+
+	rows := make(map[EdgeID]*Edge)
+	err := StreamEdgesByType(t.Context(), scope, "R", func(edge *Edge) error {
+		rows[edge.ID] = edge
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, id := range []EdgeID{"first", "second"} {
+		require.Contains(t, rows, id)
+		require.Equal(t, "test", rows[id].Database)
+	}
+	require.Equal(t, NodeID("x"), rows["first"].StartNode)
+	require.Equal(t, NodeID("y"), rows["second"].StartNode)
+	require.Equal(t, map[string]any{"note": first, "rank": int64(1)}, rows["first"].Properties)
+	require.Equal(t, map[string]any{"note": second, "rank": int64(2)}, rows["second"].Properties)
 }

@@ -4,7 +4,6 @@ package cypher
 import (
 	"container/list"
 	"context"
-	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
 	"slices"
@@ -683,20 +682,41 @@ type smartCachedResult struct {
 	// cached results from retaining old providers or their embedding caches.
 	embeddingGeneration uint64
 
+	resultSources
+}
+
+// resultSources is what a cached result depends on besides its key.
+type resultSources struct {
 	// The providers whose vectors the result depends on. A database can change
 	// its model without a new publication.
 	embedders []usedEmbedder
+	rests     resultRests
 }
 
-// admits reports whether the statement of scope would embed the result's texts
-// with the same providers. Without a scope only a result that embedded no text
-// is admitted.
-func (r *smartCachedResult) admits(scope []*statementEmbedders) bool {
+// resultReader is the statement that asks for a cached result.
+type resultReader struct {
+	ctx       context.Context
+	executor  *StorageExecutor
+	statement *statementExecutionContext
+}
+
+// admits reports whether the reader would embed the result's texts with the same
+// providers, and whether what the result rests on holds still. Without a reader
+// only a result that depends on neither is admitted. The statements that run the
+// reader rest on the same.
+func (r *smartCachedResult) admits(reader []resultReader) bool {
+	if len(reader) == 0 {
+		return len(r.embedders) == 0 && r.rests.none()
+	}
 	for _, embedder := range r.embedders {
-		if len(scope) == 0 || !scope[0].uses(embedder) {
+		if !reader[0].statement.embedders.uses(embedder) {
 			return false
 		}
 	}
+	if !reader[0].executor.restsHold(reader[0].ctx, r.rests) {
+		return false
+	}
+	keptStatements(reader[0].statement, func(notes *resultNotes) { notes.take(r.rests) })
 	return true
 }
 
@@ -758,17 +778,17 @@ func (sc *SmartQueryCache) Get(cypher string, params map[string]interface{}) (*E
 
 // getWithTraceForEmbedding returns the cached result for delivery, its trace and
 // entity classification only when its embedding generation matches the
-// caller's, and when the statement of scope would still embed the result's texts
-// with the same providers. ownedDelivery detaches the entry for a Go caller
-// (cacheOwnedResult); transportDelivery detaches it for a first-party transport
-// that reads the rows once, as far as the entry was certified inert at
-// publication (transportRowsInert, transportResultShell).
-func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, scope ...*statementEmbedders) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
+// caller's, and when the reader can still rely on it (admits). ownedDelivery
+// detaches the entry for a Go caller (cacheOwnedResult); transportDelivery
+// detaches it for a first-party transport that reads the rows once, as far as
+// the entry was certified inert at publication (transportRowsInert,
+// transportResultShell).
+func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, reader ...resultReader) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
 	sc.mu.RLock()
 	cached, exists := sc.cache[key]
 	sc.mu.RUnlock()
 
-	if !exists || cached.embeddingGeneration != generation || !cached.admits(scope) {
+	if !exists || cached.embeddingGeneration != generation || !cached.admits(reader) {
 		sc.mu.Lock()
 		sc.misses++
 		sc.mu.Unlock()
@@ -819,10 +839,10 @@ func (sc *SmartQueryCache) putWithLabels(key string, result *ExecuteResult, ttl 
 }
 
 func (sc *SmartQueryCache) putWithLabelsAndTrace(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace) {
-	sc.putWithLabelsAndTraceForEmbedding(key, result, ttl, labels, trace, 0)
+	sc.putWithLabelsAndTraceForEmbedding(key, result, ttl, labels, trace, 0, resultSources{})
 }
 
-func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64, embedders ...usedEmbedder) {
+func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64, sources resultSources) {
 	result = cacheOwnedResult(result)
 	entities := resultHasMaterializedEntities(result)
 	// The delivery decision is taken here, once, on the image the cache keeps.
@@ -852,7 +872,7 @@ func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result 
 
 		transportInert:      transportInert,
 		embeddingGeneration: generation,
-		embedders:           embedders,
+		resultSources:       sources,
 	}
 	sc.cache[key] = entry
 	elem := sc.lru.PushFront(entry)
@@ -1330,136 +1350,6 @@ func normalizeQueryWithPresentation(cypher string, protected []statementPresenta
 	}
 	out := b.String()
 	return strings.TrimSpace(out)
-}
-
-// ========================================
-// Node Lookup Cache
-// ========================================
-
-// makeLookupKey creates a cache key from label and properties.
-//
-// Used for fast node lookups during query execution. The key combines
-// the label with sorted property values to ensure consistent cache hits.
-//
-// # Parameters
-//
-//   - label: The node label
-//   - props: Property map for filtering
-//
-// # Returns
-//
-//   - A string key suitable for cache lookup
-//
-// # Example
-//
-//	key := makeLookupKey("Person", map[string]interface{}{"name": "Alice"})
-//	// key = "Person:name=Alice,"
-func makeLookupKey(label string, props map[string]interface{}) string {
-	if len(props) == 0 {
-		return label
-	}
-	// Simple key: label + sorted props
-	key := label + ":"
-	for k, v := range props {
-		key += fmt.Sprintf("%s=%v,", k, v)
-	}
-	return key
-}
-
-// lookupCachedNode looks up a node by label+properties from cache.
-//
-// This provides a fast path for repeated node lookups during MATCH operations.
-// Thread-safe for concurrent access.
-//
-// # Parameters
-//
-//   - label: The node label to match
-//   - props: Property filters
-//
-// # Returns
-//
-//   - The cached node, or nil if not in cache
-func (e *StorageExecutor) lookupCachedNode(label string, props map[string]interface{}) *storage.Node {
-	e.ensureNodeLookupCache()
-
-	key := makeLookupKey(label, props)
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.RLock()
-	node := e.nodeLookupCache[key]
-	cacheMu.RUnlock()
-	return node
-}
-
-// cacheNodeLookup caches a node lookup result.
-//
-// Includes simple eviction when cache grows too large (>10000 entries).
-// Thread-safe for concurrent access.
-//
-// # Parameters
-//
-//   - label: The node label
-//   - props: Property filters used for lookup
-//   - node: The node to cache
-func (e *StorageExecutor) cacheNodeLookup(label string, props map[string]interface{}, node *storage.Node) {
-	e.ensureNodeLookupCache()
-
-	key := makeLookupKey(label, props)
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	// Simple eviction: if too large, clear
-	if len(e.nodeLookupCache) > 10000 {
-		e.nodeLookupCache = make(map[string]*storage.Node, 1000)
-	}
-	e.nodeLookupCache[key] = node
-	cacheMu.Unlock()
-}
-
-// invalidateNodeLookupCache clears the node lookup cache.
-//
-// Should be called after write operations that may affect node properties.
-func (e *StorageExecutor) invalidateNodeLookupCache() {
-	cacheMu := e.nodeLookupCacheLock()
-	cacheMu.Lock()
-	if e.nodeLookupCache != nil {
-		clear(e.nodeLookupCache)
-	} else {
-		e.nodeLookupCache = make(map[string]*storage.Node)
-	}
-	cacheMu.Unlock()
-}
-
-// promoteNodeLookupCacheTo copies this executor's MERGE/MATCH lookup cache
-// entries into dst's cache. Called after a transactional clone successfully
-// commits so its now-durable entries can serve subsequent Execute calls on
-// the parent. On rollback callers invoke invalidateNodeLookupCache instead
-// so uncommitted entries are dropped without ever reaching the parent.
-//
-// The two caches are isolated by design (see cloneWithStorage and the
-// nodeLookupCache field doc); promotion only runs in the success path.
-func (e *StorageExecutor) promoteNodeLookupCacheTo(dst *StorageExecutor) {
-	if e == nil || dst == nil || dst == e {
-		return
-	}
-	if e.nodeLookupCacheMu == dst.nodeLookupCacheMu {
-		return // already shared, nothing to promote
-	}
-	srcMu := e.nodeLookupCacheLock()
-	srcMu.RLock()
-	entries := make(map[string]*storage.Node, len(e.nodeLookupCache))
-	for k, v := range e.nodeLookupCache {
-		entries[k] = v
-	}
-	srcMu.RUnlock()
-	if len(entries) == 0 {
-		return
-	}
-	dst.ensureNodeLookupCache()
-	dstMu := dst.nodeLookupCacheLock()
-	dstMu.Lock()
-	for k, v := range entries {
-		dst.nodeLookupCache[k] = v
-	}
-	dstMu.Unlock()
 }
 
 // labelExpressionWidensMatch reports whether a label expression term that

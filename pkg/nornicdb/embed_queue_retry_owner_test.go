@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -64,11 +65,11 @@ func TestEmbedWorkerRetryOwnerAllowsFreshUnindexedWork(t *testing.T) {
 }
 
 // A sidecar/index outage may prevent deletion of the stale pending marker.
-// Its void index API must not let that failed ID hide another MAIN node.
+// A mark that could not be taken must not let that failed ID hide another MAIN node.
 type stuckIndexedRetryOwnerQueue struct{ *unindexedRetryOwnerQueue }
 
-func (*stuckIndexedRetryOwnerQueue) RefreshPendingEmbeddingsIndex() int { return 0 }
-func (*stuckIndexedRetryOwnerQueue) MarkNodeEmbedded(storage.NodeID)    {}
+func (*stuckIndexedRetryOwnerQueue) RefreshPendingEmbeddingsIndex() int          { return 0 }
+func (*stuckIndexedRetryOwnerQueue) MarkNodeEmbedded(storage.EmbeddingMark) bool { return false }
 func TestEmbedWorkerRetryOwnerAllowsFreshWithStuckIndex(t *testing.T) {
 	worker, queue, _ := nodeSaveRetryFixture(t, "whole", 2, 1000)
 	queue.attempts["node-001"] = 1000
@@ -76,6 +77,118 @@ func TestEmbedWorkerRetryOwnerAllowsFreshWithStuckIndex(t *testing.T) {
 	require.True(t, worker.processNextBatch())
 	require.True(t, worker.processNextBatch())
 	require.Equal(t, int64(1), worker.processed.Load(), "a failed node cannot block MAIN behind an undeletable marker")
+	require.False(t, worker.searchEndedEarly, "the general scan has seen all nodes: it is not repeated each second")
+}
+
+// stuckSearchedStore is a store with a search whose marks can't be removed for a time.
+type stuckSearchedStore struct {
+	*storage.BadgerEngine
+	stuck   atomic.Bool
+	removed func(storage.NodeID)
+}
+
+func (s *stuckSearchedStore) FindAdmittedEmbeddingCandidate(ctx context.Context, admits func(storage.NodeID) bool) (*storage.Node, error) {
+	return storage.FindAdmittedEmbeddingCandidate(ctx, s.BadgerEngine, admits)
+}
+
+func (s *stuckSearchedStore) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	taken := !s.stuck.Load() && s.BadgerEngine.MarkNodeEmbedded(seen)
+	if s.removed != nil {
+		s.removed(seen.NodeID())
+	}
+	return taken
+}
+
+// The failed node's mark is back in the index and can't be removed, and a new node stands behind it. The
+// failed one has its last attempt and is given up, so the pass brings nothing. The worker looks again soon,
+// not at the next scan.
+func TestEmbedWorkerRetryOwnerLooksAgainBehindAStuckMark(t *testing.T) {
+	disk, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	fixtureowner.Own(t, disk)
+	disk.SetEmbeddingsEnabled(true)
+	store := &stuckSearchedStore{BadgerEngine: disk}
+	config := DefaultEmbedWorkerConfig()
+	config.DeferWorkerStart, config.EmbedBatchSize, config.MaxRetries, config.BatchDelay = true, 1, 1, 0
+	good, bad := newMockEmbedder(), &refusingEmbedder{newMockEmbedder()}
+	worker := NewEmbedWorker(good, store, config)
+	t.Cleanup(worker.Close)
+	worker.SetEmbedderResolver(func(id storage.NodeID) (embed.Embedder, error) {
+		if id == "db:a" {
+			return bad, nil
+		}
+		return good, nil
+	})
+	add := func(id storage.NodeID) {
+		_, err := disk.CreateNode(t.Context(), &storage.Node{ID: id, Properties: map[string]any{"content": string(id)}})
+		require.NoError(t, err)
+	}
+	add("db:a")
+	require.True(t, worker.processNextBatch())
+	require.EqualValues(t, 1, worker.failed.Load())
+	disk.AddToPendingEmbeddings("db:a")
+	add("db:b")
+	store.stuck.Store(true)
+	makeNodeSaveRetriesReady(worker)
+
+	require.False(t, worker.processNextBatch(), "the failed node is given up")
+	require.EqualValues(t, 1, worker.parked.Load())
+	require.Zero(t, worker.processed.Load())
+	require.LessOrEqual(t, worker.nodeEmbeddingRetryDelay(time.Hour), time.Second, "the new node waits for the next scan")
+	require.True(t, worker.processNextBatch())
+	require.EqualValues(t, 1, worker.processed.Load())
+}
+
+// Two failed nodes wait for a long time. A scan puts their marks back while the search removes them, so it
+// uses up its bound before it comes to the new node behind them. The worker looks again soon.
+func TestEmbedWorkerRetryOwnerLooksAgainAfterAnUnfinishedSearch(t *testing.T) {
+	disk, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	fixtureowner.Own(t, disk)
+	disk.SetEmbeddingsEnabled(true)
+	store := &stuckSearchedStore{BadgerEngine: disk}
+	config := DefaultEmbedWorkerConfig()
+	config.DeferWorkerStart, config.EmbedBatchSize, config.BatchDelay = true, 1, 0
+	config.ProviderRetryBackoff, config.ProviderRetryBackoffMax = time.Hour, time.Hour
+	worker := NewEmbedWorker(&refusingEmbedder{newMockEmbedder()}, store, config)
+	t.Cleanup(worker.Close)
+	add := func(id storage.NodeID) {
+		_, err := disk.CreateNode(t.Context(), &storage.Node{ID: id, Properties: map[string]any{"content": string(id)}})
+		require.NoError(t, err)
+	}
+	add("db:a")
+	add("db:b")
+	require.True(t, worker.processNextBatch())
+	require.True(t, worker.processNextBatch())
+	require.False(t, worker.processNextBatch())
+	require.Len(t, worker.nodeRetries, 2)
+	require.Greater(t, worker.nodeEmbeddingRetryDelay(2*time.Hour), 50*time.Minute, "everything was seen")
+
+	disk.AddToPendingEmbeddings("db:a")
+	disk.AddToPendingEmbeddings("db:b")
+	add("db:c")
+	store.removed = func(id storage.NodeID) {
+		if id == "db:b" {
+			disk.AddToPendingEmbeddings("db:a")
+		}
+	}
+	node, err := worker.claimNextNode()
+	require.NoError(t, err)
+	require.Nil(t, node)
+	require.LessOrEqual(t, worker.nodeEmbeddingRetryDelay(2*time.Hour), time.Second, "the new node waits for the next scan")
+	store.removed = nil
+	node, err = worker.claimNextNode()
+	require.NoError(t, err)
+	require.NotNil(t, node)
+	require.Equal(t, storage.NodeID("db:c"), node.ID)
+	require.False(t, worker.searchEndedEarly)
+	worker.releaseNodeClaim(node.ID)
+}
+
+type refusingEmbedder struct{ *mockEmbedder }
+
+func (*refusingEmbedder) EmbedBatch(context.Context, []string) ([][]float32, error) {
+	return nil, errors.New("refused")
 }
 
 func TestEmbedWorkerRetryOwnerReportsIdleDuringBackoff(t *testing.T) {

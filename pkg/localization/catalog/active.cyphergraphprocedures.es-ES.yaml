@@ -124,3 +124,114 @@
 - id: cyphergraphprocedures.unsafe_double_conversion
   description: Un Long supera el límite de importación de Double.
   other: 'No se puede convertir de forma segura {{.Value}} en un valor double'
+- id: cyphergraphprocedures.node_not_node_or_integer
+  description: Mensaje de GDS (node not node or integer).
+  other: 'El nodo tiene que ser un NODE o un INTEGER, pero se recibió {{.Type}}'
+- id: cyphergraphprocedures.node_id_negative
+  description: Mensaje de GDS (node id negative).
+  other: 'GDS espera identificadores de nodo positivos, pero recibió el identificador negativo `{{.ID}}`.'
+- id: cyphergraphprocedures.config_key_missing_pair
+  description: Mensaje de GDS (config key missing pair).
+  other: 'Falta la clave de configuración ''{{.Missing}}'', pero se proporcionó ''{{.Provided}}''. Si realmente quería proporcionar solo `{{.Provided}}` sin valor para `{{.Missing}}`, puede establecer `{{.Missing}}` en `NULL`.'
+- id: cyphergraphprocedures.relationship_type_not_string
+  description: Mensaje de GDS (relationship type not string).
+  other: 'El valor de `relationshipType` debe ser `String`, pero era `{{.Type}}`.'
+- id: cyphergraphprocedures.undirected_types_not_projected
+  description: Mensaje de GDS (undirected types not projected).
+  other: 'Los undirectedRelationshipTypes especificados `{{.Types}}` no se proyectaron en el grafo. Los tipos proyectados son: `{{.Projected}}`.'
+- id: cyphergraphprocedures.labels_true_deprecated
+  description: Mensaje de GDS (labels true deprecated).
+  other: 'Usar `true` para cargar todas las etiquetas está obsoleto; use `{ {{.Key}}: labels({{.Variable}}) }` en su lugar'
+- id: cyphergraphprocedures.unsupported_concurrency
+  description: Mensaje de GDS (unsupported concurrency).
+  other: 'Entrada de concurrencia no compatible de tipo {{.Type}}'
+- id: cyphergraphprocedures.config_parameters_merged
+  description: Mensaje de GDS (config parameters merged).
+  other: 'Los parámetros `nodesConfig` y `relationshipsConfig` se han combinado. Actualice la consulta combinando el 4.º y el 5.º parámetro en uno.'
+- id: cyphergraphprocedures.graph_exists_aggregation
+  description: Mensaje de GDS (graph exists aggregation).
+  other: 'El grafo {{.Graph}} ya existe'
+- id: cyphergraphprocedures.relationship_type_empty
+  description: Mensaje de GDS (relationship type empty).
+  other: 'El tipo de relación no puede estar vacío'
+- id: cyphergraphprocedures.inverse_types_not_projected
+  description: Mensaje de GDS (inverse types not projected).
+  other: 'Los inverseIndexedRelationshipTypes especificados `{{.Types}}` no se proyectaron en el grafo. Los tipos proyectados son: `{{.Projected}}`.'
+- id: cyphergraphprocedures.concurrency_below_one
+  description: Mensaje de GDS (concurrency below one).
+  other: 'Los valores válidos de Concurrency son int[1..]; el valor proporcionado fue `{{.Value}}`.'
+- id: cyphergraphprocedures.property_type_unknown
+  description: GDS cannot infer a projected property type from only null values.
+  other: 'No se puede inferir el tipo de la propiedad'
+- id: cyphergraphprocedures.project_distinct
+  description: DISTINCT en la función de proyección.
+  other: "Uso no válido de DISTINCT con la función 'project'"
+- id: cyphergraphprocedures.graph_name_blank
+  description: Mensaje de GDS (graph name blank).
+  other: '`graphName` no puede ser nulo ni estar en blanco, pero era `{{.Name}}`'
+- id: cyphergraphprocedures.graph_name_whitespace
+  description: Mensaje de GDS (graph name whitespace).
+  other: '`graphName` no puede empezar ni terminar con espacios en blanco, pero se recibió `{{.Name}}`.'
+- id: cyphergraphprocedures.node_label_empty
+  description: Mensaje de GDS (node label empty).
+  other: 'La etiqueta de nodo no puede estar vacía'
+- id: cyphergraphprocedures.undirected_inverse_indexed
+  description: Mensaje de GDS (undirected inverse indexed).
+  other: 'La proyección de relación `{{.Type}}` no puede ser UNDIRECTED y tener un índice inverso. El índice de la orientación inversa solo se permite para NATURAL y REVERSE.'
+- id: cyphergraphprocedures.louvain_intermediate_consecutive
+  description: Mensaje de GDS (louvain intermediate consecutive).
+  other: '`includeIntermediateResults` y la opción `consecutiveIds` no se pueden usar al mismo tiempo.'
+- id: cyphergraphprocedures.louvain_seeding_consecutive
+  description: Mensaje de GDS (louvain seeding consecutive).
+  other: 'La siembra y la opción `consecutiveIds` no se pueden usar al mismo tiempo.'
+- id: cyphergraphprocedures.seed_property_not_found
+  description: Mensaje de GDS (seed property not found).
+  other: 'No se encontró la propiedad semilla `{{.Property}}` en el grafo con propiedades de nodo: {{.Available}}'
+- id: cyphergraphprocedures.seed_property_not_long
+  description: Mensaje de GDS (seed property not long).
+  other: 'La propiedad semilla `{{.Property}}` no contiene exclusivamente valores enteros'
+- id: cyphergraphprocedures.seed_negative
+  description: Mensaje de GDS (seed negative).
+  other: 'Los valores semilla no deben ser negativos'
+- id: cyphergraphprocedures.upper_degree_below_degree
+  description: Mensaje de GDS (upper degree below degree).
+  other: 'El valor de upperDegreeCutoff no puede ser menor que degreeCutoff'
+- id: cyphergraphprocedures.invalid_parameter_combination
+  description: Mensaje de GDS (invalid parameter combination).
+  other: 'Combinación de parámetros no válida: {{.First}} combinado con {{.Second}}'
+- id: cyphergraphprocedures.invalid_similarity_metric
+  description: Mensaje de GDS (invalid similarity metric).
+  other: '{{.Metric}} no es una métrica válida. Las métricas disponibles incluyen Jaccard y Overlap'
+- id: cyphergraphprocedures.invalid_scalar_type
+  description: Mensaje de GDS (invalid scalar type).
+  other: 'Tipo escalar no válido. Se esperaba Long o Node pero se encontró: {{.Type}}'
+- id: cyphergraphprocedures.label_not_in_graph
+  description: Mensaje de GDS (label not in graph).
+  other: 'La etiqueta `{{.Label}}` no existe en el grafo'
+- id: cyphergraphprocedures.component_property_not_found
+  description: Mensaje de GDS (component property not found).
+  other: 'No se encontró la propiedad de componente `{{.Property}}` en el grafo con propiedades de nodo: {{.Available}}'
+- id: cyphergraphprocedures.invalid_list_types
+  description: Mensaje de GDS (invalid list types).
+  other: 'Tipos no válidos en la lista. Se esperaban Longs o Nodes, pero se encontró {{.Types}}'
+- id: cyphergraphprocedures.invalid_component_property
+  description: Propiedad de componente vacía.
+  other: 'Especificación de componente no válida: se esperaba una propiedad de nodo válida'
+- id: cyphergraphprocedures.invalid_component_spec
+  description: Tipo de especificación de componente no válido.
+  other: 'Especificación de componente no válida: no se puede interpretar el tipo {{.Type}} con valor {{.Value}}'
+- id: cyphergraphprocedures.invalid_row_similarity_metric
+  description: Mensaje de gds.nodeSimilarity.rows.stream (invalid row similarity metric).
+  other: '{{.Metric}} no es una métrica válida. Las métricas disponibles son JACCARD, OVERLAP, COSINE y RESOURCE_ALLOCATION'
+- id: cyphergraphprocedures.similarity_row_not_map
+  description: Mensaje de gds.nodeSimilarity.rows.stream (similarity row not map).
+  other: 'La fila {{.Position}} de las filas de similitud debe ser un mapa con source y thing, pero se encontró: {{.Type}}'
+- id: cyphergraphprocedures.similarity_row_key
+  description: Mensaje de gds.nodeSimilarity.rows.stream (similarity row key).
+  other: 'La fila {{.Position}} de las filas de similitud tiene la clave inesperada `{{.Key}}`; las filas admiten source, thing y weight'
+- id: cyphergraphprocedures.similarity_row_node
+  description: Mensaje de gds.nodeSimilarity.rows.stream (similarity row node).
+  other: 'La fila {{.Position}} de las filas de similitud necesita un nodo o un id de nodo para `{{.Key}}`, pero se encontró: {{.Type}}'
+- id: cyphergraphprocedures.similarity_row_weight
+  description: Mensaje de gds.nodeSimilarity.rows.stream (similarity row weight).
+  other: 'La fila {{.Position}} de las filas de similitud tiene el peso {{.Weight}}; un peso debe ser un número finito mayor o igual que 0'

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 const (
@@ -17,6 +17,69 @@ const (
 
 var cleanShutdownMarkerKey = []byte{prefixMVCCMeta, prefixMVCCMetaCleanShutdown}
 
+// shutdownMark is what the mark of the last stop vouches for. Without a mark, nothing.
+type shutdownMark struct {
+	clean         bool
+	nodeIndexes   bool
+	liveEdgeHeads bool
+}
+
+// readShutdownMark reads the mark and leaves it where it is. present is also true for one
+// of an unknown kind.
+func readShutdownMark(txn *badger.Txn) (mark shutdownMark, present bool, err error) {
+	item, err := txn.Get(cleanShutdownMarkerKey)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return mark, false, nil
+	}
+	if err != nil {
+		return mark, false, err
+	}
+	err = item.Value(func(value []byte) error {
+		if len(value) != 1 || value[0] < cleanWithCounts || value[0] > cleanWithNodeIndexesAndLiveEdgeHeads {
+			return nil
+		}
+		mark.clean = true
+		mark.nodeIndexes = value[0] == cleanWithNodeIndexes || value[0] == cleanWithNodeIndexesAndLiveEdgeHeads
+		mark.liveEdgeHeads = value[0] == cleanWithLiveEdgeHeads || value[0] == cleanWithNodeIndexesAndLiveEdgeHeads
+		return nil
+	})
+	return mark, true, err
+}
+
+// startupChecks says what the reading of the store at its opening has to compare, before
+// the mark of the last stop is taken away. A migration may have written nodes,
+// relationships and derived keys after that stop: the mark says nothing about them.
+//
+// The version heads are compared at every opening, for no mark can vouch for them: releases
+// up to v1.5.6 set heads back at every start after a kill and at every restore, and stopped
+// in order after that.
+func (b *BadgerEngine) startupChecks(verifyNodeIndexes bool) (storeChecks, error) {
+	var mark shutdownMark
+	if err := b.db.View(func(txn *badger.Txn) error {
+		var err error
+		mark, _, err = readShutdownMark(txn)
+		return err
+	}); err != nil {
+		return storeChecks{}, err
+	}
+	clean := mark.clean && !b.migrationDidRun
+	labelsReady, err := b.labelCountReady()
+	if err != nil {
+		return storeChecks{}, err
+	}
+	typesReady, err := b.edgeTypeCountReady()
+	if err != nil {
+		return storeChecks{}, err
+	}
+	labelIndex := verifyNodeIndexes && (!clean || !mark.nodeIndexes)
+	return storeChecks{
+		labels:     !clean || !labelsReady || labelIndex,
+		labelIndex: labelIndex,
+		types:      !clean || !typesReady,
+		heads:      true,
+	}, nil
+}
+
 // ConsumeCleanShutdownMarker atomically reads and removes the durable clean
 // shutdown marker. Removing it before serving traffic makes an ungraceful exit
 // conservative: the next startup cannot mistake the crashed run for a clean one.
@@ -28,19 +91,19 @@ func (b *BadgerEngine) ConsumeCleanShutdownMarker(ctx context.Context) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if !b.startupCleanShutdownChecked {
+	if b.startupCleanShutdownChecked {
+		// The repair of the heads belongs to this start and takes what its opening found.
+		b.headsToRepair.Store(b.headsAtOpening.Swap(nil))
+	} else {
 		clean = observed
 	}
 	b.startupCleanShutdown = false
 	b.startupCleanShutdownChecked = true
 	if clean {
-		// Releases before v1.5.6 certified a clean stop without checking
-		// whether a live relationship body had a tombstoned MVCC head. That
-		// state makes reads and writes disagree until an unclean restart. Run
-		// the same repair as unclean startup once, then certify it in the next
-		// marker instead of scanning every clean restart.
-		if !b.startupLiveEdgeHeadsVerified.Load() {
-			if err := b.repairLiveEdgeHeads(ctx); err != nil {
+		// The opening has compared the MVCC heads. Only its findings are looked
+		// at again; without any, this reads nothing.
+		if b.headsToRepair.Load() != nil || !b.startupLiveEdgeHeadsVerified.Load() {
+			if err := b.RebuildMVCCHeads(ctx); err != nil {
 				return false, err
 			}
 		}
@@ -66,46 +129,19 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 		return false, ErrStorageClosed
 	}
 	defer b.work.Leave()
-	clean := false
+	var mark shutdownMark
 	markerPresent := false
 	err := b.db.updateMetadataContext(ctx, func(txn *badger.Txn) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, err := txn.Get(cleanShutdownMarkerKey)
-		switch {
-		case err == nil:
-			markerPresent = true
-			b.startupNodeIndexesVerified = false
-			b.startupLiveEdgeHeadsVerified.Store(false)
-			if err := item.Value(func(v []byte) error {
-				if len(v) != 1 {
-					return nil
-				}
-				switch v[0] {
-				case cleanWithCounts:
-					clean = true
-				case cleanWithNodeIndexes:
-					clean = true
-					b.startupNodeIndexesVerified = true
-				case cleanWithLiveEdgeHeads:
-					clean = true
-					b.startupLiveEdgeHeadsVerified.Store(true)
-				case cleanWithNodeIndexesAndLiveEdgeHeads:
-					clean = true
-					b.startupNodeIndexesVerified = true
-					b.startupLiveEdgeHeadsVerified.Store(true)
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			return txn.Delete(cleanShutdownMarkerKey)
-		case errors.Is(err, badger.ErrKeyNotFound):
-			return nil
-		default:
+		var err error
+		if mark, markerPresent, err = readShutdownMark(txn); err != nil || !markerPresent {
 			return err
 		}
+		b.startupNodeIndexesVerified = mark.nodeIndexes
+		b.startupLiveEdgeHeadsVerified.Store(mark.liveEdgeHeads)
+		return txn.Delete(cleanShutdownMarkerKey)
 	})
 	if err != nil {
 		return false, err
@@ -115,7 +151,7 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 			return false, err
 		}
 	}
-	return clean, nil
+	return mark.clean, nil
 }
 
 // MarkCleanShutdown durably records that all writers were stopped and flushed.
@@ -153,5 +189,7 @@ func (b *BadgerEngine) MarkCleanShutdown(ctx context.Context) error {
 		return err
 	}
 	b.startupCleanShutdownChecked = false
+	b.headsAtOpening.Store(nil)
+	b.headsToRepair.Store(nil)
 	return nil
 }

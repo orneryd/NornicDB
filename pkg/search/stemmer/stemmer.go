@@ -34,7 +34,8 @@ const (
 //
 // Stem receives one normalized, non-empty UTF-8 token and returns one
 // normalized, non-empty UTF-8 token. Implementations must be deterministic and
-// safe for concurrent calls.
+// safe for concurrent calls. A stem must not depend on neighbouring tokens: it is
+// remembered and used for the texts that follow.
 type Plugin interface {
 	Stem(token string) string
 }

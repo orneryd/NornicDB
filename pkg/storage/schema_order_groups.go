@@ -33,7 +33,12 @@ func (sm *SchemaManager) VisitPropertyIndexGroups(ctx context.Context, label, pr
 // ORDER BY … LIMIT under a range or keyset predicate (WHERE n.t > $last …)
 // starts at the bound instead of reading the whole index before it (#939).
 func (sm *SchemaManager) VisitPropertyIndexGroupsInRange(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, visit func([]NodeID) bool) (bool, error) {
-	exists, _, err := sm.VisitPropertyIndexGroupsWindow(ctx, label, property, descending, bounds, -1, PropertyIndexGroupContinuation{}, visit)
+	return sm.PropertyIndexes().VisitGroups(ctx, label, property, descending, bounds, visit)
+}
+
+// VisitGroups is VisitPropertyIndexGroupsInRange for the view.
+func (v PropertyIndexView) VisitGroups(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, visit func([]NodeID) bool) (bool, error) {
+	exists, _, err := v.VisitGroupsWindow(ctx, label, property, descending, bounds, -1, PropertyIndexGroupContinuation{}, visit)
 	return exists, err
 }
 
@@ -43,6 +48,7 @@ func (sm *SchemaManager) VisitPropertyIndexGroupsInRange(ctx context.Context, la
 type PropertyIndexGroupContinuation struct {
 	key     interface{}
 	version propertyIndexVersion
+	listed  int // the entries that the windows so far have captured
 }
 
 // Complete reports that the visit has no remaining groups to deliver.
@@ -65,6 +71,12 @@ func (c PropertyIndexGroupContinuation) Complete() bool {
 // continuation rather than silently skipping a moved entry. Without such a
 // mutation, a page copies only the entries it examines (N152-656, N152-919).
 func (sm *SchemaManager) VisitPropertyIndexGroupsWindow(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, limit int, after PropertyIndexGroupContinuation, visit func([]NodeID) bool) (exists bool, next PropertyIndexGroupContinuation, err error) {
+	return sm.PropertyIndexes().VisitGroupsWindow(ctx, label, property, descending, bounds, limit, after, visit)
+}
+
+// VisitGroupsWindow is VisitPropertyIndexGroupsWindow for the view. At a
+// transaction's snapshot no later commit invalidates a continuation.
+func (v PropertyIndexView) VisitGroupsWindow(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, limit int, after PropertyIndexGroupContinuation, visit func([]NodeID) bool) (exists bool, next PropertyIndexGroupContinuation, err error) {
 	request := propertyIndexRead{
 		descending:         descending,
 		limit:              limit,
@@ -74,12 +86,13 @@ func (sm *SchemaManager) VisitPropertyIndexGroupsWindow(ctx context.Context, lab
 		hasAfter:           !after.Complete(),
 		expectedVersion:    after.version,
 		hasExpectedVersion: !after.Complete(),
+		listed:             after.listed,
 	}
 	if limit <= 0 {
 		request.limit = -1
 		request.keepBoundaryGroup = false
 	}
-	snapshot, exists, err := sm.readPropertyIndexSnapshot(ctx, label, property, request)
+	snapshot, exists, err := v.read(ctx, label, property, request)
 	if err != nil {
 		return false, PropertyIndexGroupContinuation{}, err
 	}
@@ -96,7 +109,7 @@ func (sm *SchemaManager) VisitPropertyIndexGroupsWindow(ctx context.Context, lab
 			if request.limit < 0 || snapshot.complete && i == len(snapshot.groupEnds)-1 {
 				return true, PropertyIndexGroupContinuation{}, ctx.Err()
 			}
-			return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[i], version: snapshot.version}, ctx.Err()
+			return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[i], version: snapshot.version, listed: after.listed + end}, ctx.Err()
 		}
 		start = end
 	}
@@ -106,5 +119,5 @@ func (sm *SchemaManager) VisitPropertyIndexGroupsWindow(ctx context.Context, lab
 	// Captured groups were all delivered but the range continues past them:
 	// only a limit stop can leave no delivered group, and that delivers at
 	// least the crossing group, so groupKeys has an entry here.
-	return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[len(snapshot.groupKeys)-1], version: snapshot.version}, ctx.Err()
+	return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[len(snapshot.groupKeys)-1], version: snapshot.version, listed: after.listed + len(snapshot.ids)}, ctx.Err()
 }

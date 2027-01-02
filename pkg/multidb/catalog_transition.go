@@ -114,6 +114,7 @@ func (m *DatabaseManager) transitionCatalog(ctx context.Context, policy catalogT
 		return err
 	}
 	var publicationErr error
+	announce := func() {}
 	handoff := &dropHandoff{name: policy.dropName}
 	receipt, err := owner.route.Submitter.SubmitEntityCommit(ctx, prepared, func(outcome storage.CommitOutcome) {
 		accepted = outcome.State == storage.CommitApplied || outcome.State == storage.CommitRecoveryPending
@@ -127,7 +128,9 @@ func (m *DatabaseManager) transitionCatalog(ctx context.Context, policy catalogT
 			if p := policy.prepared; p != nil && p.engine != nil {
 				publicationErr = errors.Join(m.installIsolatedStore(p), m.syncCatalogMetadata())
 			}
-			publicationErr = errors.Join(publicationErr, m.publishCatalog(candidate))
+			var publishErr error
+			announce, publishErr = m.publishCatalog(candidate)
+			publicationErr = errors.Join(publicationErr, publishErr)
 			if freshDrop {
 				defer handoff.intentApplied(m)
 			}
@@ -159,6 +162,7 @@ func (m *DatabaseManager) transitionCatalog(ctx context.Context, policy catalogT
 		handoff.waiterDetached(m)
 		return storage.AcceptedOutcome(outcome.State, logicalID, outcome.Err)
 	}
+	announce()
 	err = errors.Join(outcome.Err, publicationErr)
 	if err != nil {
 		return storage.AcceptedOutcome(storage.CommitApplied, logicalID, err)
@@ -168,9 +172,12 @@ func (m *DatabaseManager) transitionCatalog(ctx context.Context, policy catalogT
 
 // publishCatalog is the sole publication boundary for accepted catalog changes.
 // Existing accounting/runtime identities stay attached to their physical lifetime.
-func (m *DatabaseManager) publishCatalog(candidate *DatabaseManager) (result error) {
+// The caller runs announce before it answers: it tells OnStatusChange which databases can
+// be used now and could not before, and the reverse.
+func (m *DatabaseManager) publishCatalog(candidate *DatabaseManager) (announce func(), result error) {
 	m.mu.Lock()
 	changed := false
+	usable := m.usableDatabasesLocked()
 	defer func() { m.unlockStatementCacheIndexes(changed, false) }()
 	for name, old := range m.databases {
 		next := candidate.databases[name]
@@ -264,5 +271,35 @@ func (m *DatabaseManager) publishCatalog(candidate *DatabaseManager) (result err
 	if !m.statementCachesClosed {
 		result = errors.Join(result, m.registerGraphRuntimeOwners())
 	}
-	return result
+	return m.announcement(usable, m.usableDatabasesLocked()), result
+}
+
+// usableDatabasesLocked are the databases that are started and not being dropped.
+func (m *DatabaseManager) usableDatabasesLocked() map[string]bool {
+	usable := make(map[string]bool, len(m.databases))
+	for name, info := range m.databases {
+		if info.online() && !m.pendingDrops[name] {
+			usable[name] = true
+		}
+	}
+	return usable
+}
+
+func (m *DatabaseManager) announcement(before, after map[string]bool) func() {
+	return func() {
+		changed := m.statusChanged.Load()
+		if changed == nil {
+			return
+		}
+		for name := range before {
+			if !after[name] {
+				(*changed)(name, false)
+			}
+		}
+		for name := range after {
+			if !before[name] {
+				(*changed)(name, true)
+			}
+		}
+	}
 }

@@ -319,9 +319,7 @@ func TestRelationshipEqualityLookupPreservesPinnedReadAfterPeerUpdate(t *testing
 			require.NoError(t, err)
 			return result.Rows
 		}
-		_, err := fixture.exec.Execute(t.Context(), "BEGIN", nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { _, _ = fixture.exec.Execute(t.Context(), "ROLLBACK", nil) })
+		beginRelationshipEqualityTransaction(t, fixture.exec)
 		expected := [][]interface{}{{"r289999", "n73", "n128561"}}
 		require.Equal(t, expected, query("r289999"))
 		before, err := store.GetEdge(t.Context(), "target")

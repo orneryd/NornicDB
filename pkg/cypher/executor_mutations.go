@@ -201,17 +201,18 @@ func extractScopeVariablesFromSetAndReturn(ctx context.Context, setPart, returnP
 // applicators walk the clauses with nextChainedSetClause instead.
 func collapseChainedSetClauses(ctx context.Context, setPart string) string {
 	setPart = strings.TrimSpace(setPart)
-	first, next, ok := nextChainedSetClause(ctx, setPart, 0)
+	list := expressionPart(setPart)
+	first, next, ok := nextChainedSetClause(ctx, list, 0)
 	if !ok {
 		return setPart
 	}
-	clause, next, ok := nextChainedSetClause(ctx, setPart, next)
+	clause, next, ok := nextChainedSetClause(ctx, list, next)
 	if !ok {
-		return first
+		return first.text
 	}
-	clauses := []string{first}
-	for ; ok; clause, next, ok = nextChainedSetClause(ctx, setPart, next) {
-		clauses = append(clauses, clause)
+	clauses := []string{first.text}
+	for ; ok; clause, next, ok = nextChainedSetClause(ctx, list, next) {
+		clauses = append(clauses, clause.text)
 	}
 	return strings.Join(clauses, ", ")
 }
@@ -220,18 +221,19 @@ func collapseChainedSetClauses(ctx context.Context, setPart string) string {
 // setPart, a SET assignment list that may chain further SET clauses
 // ("n += $props SET n.x = 1"), and the index where the clause after it
 // starts. ok is false when no clause is left.
-func nextChainedSetClause(ctx context.Context, setPart string, start int) (clause string, next int, ok bool) {
+func nextChainedSetClause(ctx context.Context, list expressionFragment, start int) (clause expressionFragment, next int, ok bool) {
+	setPart := list.text
 	for start < len(setPart) {
 		end, after := len(setPart), len(setPart)
 		if idx := keywordIndexFrom(ctx, setPart, "SET", start, defaultKeywordScanOpts()); idx >= 0 {
 			end, after = idx, idx+len("SET")
 		}
-		if clause = strings.TrimSpace(setPart[start:end]); clause != "" {
+		if clause = list.window(start, end).trimmed(); clause.text != "" {
 			return clause, after, true
 		}
 		start = after
 	}
-	return "", len(setPart), false
+	return expressionFragment{}, len(setPart), false
 }
 
 // firstPostSetClauseIndex returns the first index of a clause keyword that can
@@ -507,7 +509,7 @@ func forEachRelationshipSource(pattern string, visit func(start, open, close, en
 			index = end
 			continue
 		}
-		if pattern[index] != '[' || index == 0 || pattern[index-1] != '-' {
+		if pattern[index] != '[' || index == 0 || pattern[index-1] != '-' || !relationshipBracketAt(pattern, 0, index) {
 			continue
 		}
 		close := cyphertext.FindMatchingDelimiter(pattern, index, '[', ']', cyphertext.OpeningDelimiter)

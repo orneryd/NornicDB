@@ -68,6 +68,7 @@ func TestClusteringTimer_ClustersBulkLoadWhenItStops(t *testing.T) {
 
 	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
+	cfg.Memory.KmeansClusterInterval = 0 // This fixture starts its own explicit 1h timer.
 	db, err := Open("", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -77,6 +78,21 @@ func TestClusteringTimer_ClustersBulkLoadWhenItStops(t *testing.T) {
 	svc.EnableClustering(nil, 4)
 	svc.SetMinEmbeddingsForClustering(10)
 	require.NoError(t, svc.BuildIndexes(context.Background()))
+	load := func(first, end int) {
+		t.Helper()
+		for i := first; i < end; i++ {
+			node := &storage.Node{
+				ID:              storage.NodeID(fmt.Sprintf("v%d", i)),
+				ChunkEmbeddings: [][]float32{{float32(i%7) + 1, float32(i%5) + 1, float32(i%3) + 1}},
+			}
+			_, err := engine.CreateNode(t.Context(), node)
+			require.NoError(t, err)
+			require.NoError(t, svc.IndexNode(node))
+		}
+	}
+	// Complete the seed before publication so the immediate startup scan
+	// cannot cluster a partial seed and leave a sub-threshold remainder.
+	load(0, 10)
 	entry := &dbSearchService{dbName: "bulk", engine: engine, svc: svc}
 	db.searchServicesMu.Lock()
 	db.searchServices["bulk"] = entry
@@ -84,16 +100,20 @@ func TestClusteringTimer_ClustersBulkLoadWhenItStops(t *testing.T) {
 
 	db.startClusteringTimer(time.Hour)
 	t.Cleanup(db.stopClusteringTimer)
+	require.Eventually(t, func() bool {
+		entry.clusterMu.Lock()
+		defer entry.clusterMu.Unlock()
+		return entry.lastClusteredEmbedCount == 10
+	}, 5*time.Second, 10*time.Millisecond, "startup clustering finished before the bulk load")
 
-	for i := 0; i < 200; i++ {
-		node := &storage.Node{
-			ID:              storage.NodeID(fmt.Sprintf("v%d", i)),
-			ChunkEmbeddings: [][]float32{{float32(i%7) + 1, float32(i%5) + 1, float32(i%3) + 1}},
-		}
-		_, err := engine.CreateNode(t.Context(), node)
-		require.NoError(t, err)
-		require.NoError(t, svc.IndexNode(node))
-	}
+	// Stage one complete load under the existing sampling lock. A scheduling
+	// pause during insertion must not look like the load finished: clustering
+	// 185 early would correctly leave 200 below the 20% growth threshold.
+	func() {
+		entry.clusterMu.Lock()
+		defer entry.clusterMu.Unlock()
+		load(10, 200)
+	}()
 
 	require.Eventually(t, func() bool {
 		entry.clusterMu.Lock()

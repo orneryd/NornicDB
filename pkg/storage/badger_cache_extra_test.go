@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -109,15 +108,15 @@ func TestBadgerCommitPublicationCounts(t *testing.T) {
 	for _, id := range []EdgeID{EdgeID(prefixTestID("be-1")), EdgeID(prefixTestID("be-2")), EdgeID(prefixTestID("be-3"))} {
 		creates = append(creates, Operation{Type: OpCreateEdge, Edge: &Edge{ID: id, Type: "REL"}})
 	}
-	b.publishCommitOperations("", nil, mustCommitFrame(t, creates), true, true, &images)
+	b.publishCommitOperations(mustCommitFrame(t, creates), true, true, &images)
 	assert.EqualValues(t, 2, b.nodeCount.Load())
 	assert.EqualValues(t, 3, b.edgeCount.Load())
-	b.publishCommitOperations("", nil, mustCommitFrame(t, []Operation{
+	b.publishCommitOperations(mustCommitFrame(t, []Operation{
 		{Type: OpDeleteEdge, EdgeID: EdgeID(prefixTestID("be-1"))},
 		{Type: OpDeleteEdge, EdgeID: EdgeID(prefixTestID("be-2"))},
 	}), true, true, &images)
 	assert.EqualValues(t, 1, b.edgeCount.Load())
-	b.publishCommitOperations("", nil, mustCommitFrame(t, []Operation{
+	b.publishCommitOperations(mustCommitFrame(t, []Operation{
 		{Type: OpDeleteNode, NodeID: NodeID(prefixTestID("bn-1")), EdgesDeleted: 1},
 		{Type: OpDeleteNode, NodeID: NodeID(prefixTestID("bn-2"))},
 	}), true, true, &images)
@@ -135,7 +134,7 @@ func TestBadgerCache_NoopBranches_Extra(t *testing.T) {
 	b.labelCacheSetFirst(b.labelFirstCacheGen.current(), "L", "", b.db.oracle.published.Load())
 	b.labelCacheInvalidateForNodeLabels(nil, NodeID("x"))
 	b.labelCacheInvalidateForRemovedLabels(nil, nil, NodeID("x"))
-	b.publishCommitOperations("", nil, mustCommitFrame(t, nil), true, true, &commitCacheImages{})
+	b.publishCommitOperations(mustCommitFrame(t, nil), true, true, &commitCacheImages{})
 
 	assert.EqualValues(t, 0, b.nodeCount.Load())
 	assert.EqualValues(t, 0, b.edgeCount.Load())
@@ -143,15 +142,18 @@ func TestBadgerCache_NoopBranches_Extra(t *testing.T) {
 
 func TestBadgerCache_AdjacencyInvalidateAll_Extra(t *testing.T) {
 	b := createTestBadgerEngine(t)
-	b.adjCacheMu.Lock()
-	b.outgoingAdjCache[NodeID(prefixTestID("a"))] = []EdgeID{EdgeID(prefixTestID("e"))}
-	b.adjCacheMu.Unlock()
+	gen := b.adjCacheGen.current()
+	b.adjCacheStore(gen, NodeID(prefixTestID("a")), []EdgeID{EdgeID(prefixTestID("e"))}, b.db.oracle.published.Load(), true)
+	require.Len(t, b.outgoingAdjCache, 1)
 	b.adjCacheInvalidate()
 	assert.Empty(t, b.outgoingAdjCache)
 	assert.Empty(t, b.incomingAdjCache)
 
-	// An empty cache is kept, not re-allocated.
-	before := reflect.ValueOf(b.outgoingAdjCache).Pointer()
+	// A full invalidation releases the backing maps and allocates nothing
+	// when it runs again on an empty cache.
+	assert.Nil(t, b.outgoingAdjCache)
+	assert.Nil(t, b.incomingAdjCache)
 	b.adjCacheInvalidate()
-	assert.Equal(t, before, reflect.ValueOf(b.outgoingAdjCache).Pointer())
+	assert.Nil(t, b.outgoingAdjCache)
+	assert.Nil(t, b.incomingAdjCache)
 }

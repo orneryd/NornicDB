@@ -245,7 +245,7 @@ func addStretchSetWrites(list string, writes *stretchTokens) {
 }
 
 func addStretchRemoveWrites(list string, writes *stretchTokens) {
-	items, err := parseRemoveItems(list)
+	items, err := parseRemoveItems(expressionPart(list))
 	if err != nil {
 		writes.everything = true
 		return
@@ -260,7 +260,7 @@ func addStretchRemoveWrites(list string, writes *stretchTokens) {
 					writes.add(&writes.labels, label.name)
 				}
 			}
-		case item.key != "":
+		case item.key.text != "":
 			writes.anyKey = true
 		default:
 			writes.add(&writes.keys, item.property)

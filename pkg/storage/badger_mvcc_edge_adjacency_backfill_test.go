@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -232,18 +232,17 @@ func TestRepairArchivedEdgeAdjacencyToleratesLegacyVersionKeys(t *testing.T) {
 	// The archived-adjacency repair must accept the legacy key.
 	require.NoError(t, engine.repairArchivedEdgeAdjacency(context.Background()))
 
-	// The runtime version scan must yield the legacy entry with its version.
-	found := false
-	_, _, err = withViewMVCCVersionsFromKey[EdgeID, edgeMVCCRebuildKind](engine, []byte{prefixMVCCEdge}, 100, func(id EdgeID, version MVCCVersion, tombstoned bool) error {
-		if id == edgeID {
-			found = true
-			require.False(t, tombstoned)
-			require.Equal(t, head.Version, version)
-		}
-		return nil
-	})
+	// The check of the heads reads the record with the name in its key as well: a head
+	// that is lost gets a version that is newer than it.
+	require.NoError(t, engine.db.Update(func(txn *badger.Txn) error {
+		return txn.Delete(engine.mvccEdgeHeadKeyStringLookup(edgeID))
+	}))
+	require.NoError(t, engine.RebuildMVCCHeads(context.Background()))
+	repaired, err := engine.GetEdgeCurrentHead(context.Background(), edgeID)
 	require.NoError(t, err)
-	require.True(t, found, "legacy edge version key must be visible to the runtime scan")
+	require.False(t, repaired.Tombstoned)
+	require.Positive(t, repaired.Version.Compare(head.Version))
+	require.Equal(t, head.Version, repaired.FloorVersion)
 
 	// Adjacency must be restored for the legacy-keyed edge.
 	require.NoError(t, engine.db.View(func(txn *badger.Txn) error {

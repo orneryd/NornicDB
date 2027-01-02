@@ -95,11 +95,11 @@ package search
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	"hash/fnv"
 	"log/slog"
 	"maps"
 	"os"
@@ -111,6 +111,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/envutil"
@@ -161,8 +162,13 @@ type bm25Index interface {
 	// SearchAllowed is Search over the documents allowed accepts; a
 	// rejected document is never scored (#938).
 	SearchAllowed(query string, limit int, allowed func(docID string) bool) []indexResult
-	PhraseSearch(query string, limit int) []indexResult
-	GetDocument(id string) (string, bool)
+	// document is what the index holds of a document, documentWords how often it
+	// has each word, analyzeParts and install the two halves of indexing one.
+	document(id string) (bm25Document, bool)
+	documentWords(id string) map[string]float64
+	analyzeParts(parts []preparedPart, held bm25Document) []preparedPart
+	install(id string, parts []preparedPart)
+	IndexFields(id, text string, fields []FulltextField)
 	LexicalSeedDocIDs(maxTerms, perTerm int) []string
 	LexicalSeedHints(maxTerms, perTerm int) []LexicalSeedHint
 	Clear()
@@ -196,8 +202,13 @@ func (disabledBM25Index) Search(string, int) []indexResult                     {
 func (disabledBM25Index) SearchAllowed(string, int, func(string) bool) []indexResult {
 	return nil
 }
-func (disabledBM25Index) PhraseSearch(string, int) []indexResult      { return nil }
-func (disabledBM25Index) GetDocument(string) (string, bool)           { return "", false }
+func (disabledBM25Index) document(string) (bm25Document, bool)    { return nil, false }
+func (disabledBM25Index) documentWords(string) map[string]float64 { return nil }
+func (disabledBM25Index) analyzeParts(parts []preparedPart, _ bm25Document) []preparedPart {
+	return parts
+}
+func (disabledBM25Index) install(string, []preparedPart)              {}
+func (disabledBM25Index) IndexFields(string, string, []FulltextField) {}
 func (disabledBM25Index) LexicalSeedDocIDs(int, int) []string         { return nil }
 func (disabledBM25Index) LexicalSeedHints(int, int) []LexicalSeedHint { return nil }
 func (disabledBM25Index) Clear()                                      {}
@@ -247,6 +258,10 @@ type SearchResult struct {
 	RRFScore   float64 `json:"rrf_score,omitempty"`
 	VectorRank int     `json:"vector_rank"`
 	BM25Rank   int     `json:"bm25_rank"`
+	// RerankScore is the reranker's score, also when the order of the fusion was kept;
+	// null when no reranker scored the result. (A chunked search reports its best score
+	// across its chunks.)
+	RerankScore RerankScore `json:"rerank_score"`
 
 	// Relationship is a relationship search's result: its ID (also in ID),
 	// type, endpoints and returned properties; NodeID and Labels are empty.
@@ -275,6 +290,9 @@ const (
 	SearchFallbackRerankFailed       SearchFallbackReason = "rerank_failed"
 	SearchFallbackRerankScoresFlat   SearchFallbackReason = "rerank_scores_flat"
 	SearchFallbackRerankNoCandidates SearchFallbackReason = "rerank_no_candidates"
+	// The reranker ordered the results without giving scores, so there was nothing to
+	// compare RerankMinScore with: the results are unfiltered.
+	SearchFallbackRerankMinScoreNotApplied SearchFallbackReason = "rerank_min_score_not_applied"
 	// A long query had more chunks than are searched
 	// (NORNICDB_SEARCH_QUERY_MAX_CHUNKS): the results are for its first
 	// QueryChunksSearched chunks.
@@ -305,9 +323,10 @@ type SearchResponse struct {
 	// chunks, how many were searched of how many. Zero for a one-chunk query.
 	QueryChunksSearched int `json:"query_chunks_searched,omitempty"`
 	QueryChunksTotal    int `json:"query_chunks_total,omitempty"`
-	rerankExcluded      map[string]struct{}
 	rerankApplied       bool
 	rerankOrderOwned    bool
+	rerankUnreachable   bool        // the reranker couldn't be reached: who searches on needn't ask again
+	judged              []judgedHit // what the rerank said, for who merges several searches
 	// fusedOrder marks Results as a fusion's order: a hybrid search's inner
 	// RRF, or the chunked owner's outer RRF of its chunks. A ranked
 	// continuation reranks a fused selection after that fusion; a retrieval
@@ -334,7 +353,7 @@ func (r *SearchResponse) updateResults(update func(index int, result SearchResul
 // deliberately select no eligible rows, by provider filtering or by the
 // request minimum on any outcome path; that empty outcome is still final.
 func (r *SearchResponse) selectionIsAuthoritative() bool {
-	return r != nil && (len(r.Results) > 0 || r.rerankApplied || len(r.rerankExcluded) > 0)
+	return r != nil && (len(r.Results) > 0 || r.rerankApplied || slices.ContainsFunc(r.judged, func(hit judgedHit) bool { return hit.below }))
 }
 
 // reorderResultsByScore is the single post-search score-ordering boundary.
@@ -370,13 +389,20 @@ func (r *SearchResponse) ResultMetadata() map[string]any {
 	return metadata
 }
 
-// ResponseHeaders exposes the sanitized fallback reason to HTTP callers whose
-// legacy response body is a bare result array.
+// ResponseHeaders exposes the search method and the sanitized fallback reason to HTTP
+// callers whose legacy response body is a bare result array.
 func (r *SearchResponse) ResponseHeaders() map[string]string {
-	if r == nil || r.FallbackReason == SearchFallbackNone {
+	if r == nil {
 		return nil
 	}
-	return map[string]string{"X-NornicDB-Search-Fallback-Reason": string(r.FallbackReason)}
+	headers := make(map[string]string, 2)
+	if r.SearchMethod != "" {
+		headers["X-NornicDB-Search-Method"] = r.SearchMethod
+	}
+	if r.FallbackReason != SearchFallbackNone {
+		headers["X-NornicDB-Search-Fallback-Reason"] = string(r.FallbackReason)
+	}
+	return headers
 }
 
 // ResponseTrailers exposes the sanitized fallback reason to gRPC callers.
@@ -443,13 +469,14 @@ type SearchOptions struct {
 	// empty and changes neither the hits nor their order or scores. It needs
 	// SkipMatches, because matches are looked for in the whole node.
 	HitNodes HitNodeRead
-	// HitProperties are the properties HitNodeProperties reads.
+	// HitProperties are the properties HitNodeProperties and HitNodeValues read.
 	HitProperties []string
 
 	// HitImage returns each hit of an exact node vector query with its stored node
 	// (VectorQueryHit.Node), as the client may see it: the very image that gave the
-	// score and that Where has judged. Other searches do not set it.
-	HitImage bool
+	// score and that Where has judged. HitPayload is the same without the vectors of the
+	// node, for an answer that does not show them. Other searches set neither.
+	HitImage, HitPayload bool
 
 	// HNSWEf is this search's HNSW beam width (ef), as Qdrant's per-request
 	// hnsw_ef: 0 uses the configured preset (NORNICDB_VECTOR_HNSW_EF_SEARCH and
@@ -480,10 +507,16 @@ type SearchOptions struct {
 	Where func(ctx context.Context, node *storage.Node) (bool, error)
 
 	// RelationshipWhere admits a candidate relationship of a relationship or
-	// graph search, given its start and end nodes (nil when not visible), as
+	// graph search, given its start and end nodes (nil for hidden endpoints or
+	// endpoints that are themselves relationships), as
 	// Where does a node; nil admits every relationship. It is applied with
 	// the relationship types, before the limit.
 	RelationshipWhere func(ctx context.Context, edge *storage.Edge, start, end *storage.Node) (bool, error)
+
+	// RelationshipEndpointWhere receives each visible endpoint in its native
+	// form (*storage.Node or *storage.Edge), or nil. It runs before the limit
+	// and must also pass if the node-only RelationshipWhere is set.
+	RelationshipEndpointWhere func(ctx context.Context, edge *storage.Edge, start, end any) (bool, error)
 
 	// MMR (Maximal Marginal Relevance) diversification
 	// When enabled, results are re-ranked to balance relevance with diversity
@@ -493,9 +526,9 @@ type SearchOptions struct {
 	// Cross-encoder reranking (Stage 2)
 	// When enabled, top candidates are re-scored using a cross-encoder model
 	// for higher accuracy at the cost of latency
-	RerankEnabled  bool    // Enable cross-encoder reranking (default: false)
+	RerankEnabled  bool    // Rerank if the service has a reranker (default: false)
 	RerankTopK     int     // How many candidates to rerank (default: 100)
-	RerankMinScore float64 // Minimum rerank score to include; search fallbacks without rerank output are unfiltered (default: 0)
+	RerankMinScore float64 // Minimum rerank score to include; hits that no reranker scored are compared by their own score, or not at all where the reranker failed, gave only an order or wasn't there (default: 0)
 	// RerankMaxChars bounds the content sent for each candidate, in characters. Zero uses
 	// NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_CHARS or the 2048-character default.
 	RerankMaxChars int
@@ -596,51 +629,55 @@ func newSearchResultCache(maxSize int, ttl time.Duration) *searchResultCache {
 	}
 }
 
-// searchCacheKey builds a deterministic key for query, embedding, and options.
+// searchCacheKey builds a deterministic key for query, embedding, and options. Two
+// questions with different answers never share a key: every name and value is there
+// whole and with its length, so none of them can read as two others or as a part of the
+// next, and the embedding is there as its SHA-256. Types, property names and filters
+// mean the same in any order and are sorted.
 func searchCacheKey(query string, embedding []float32, opts *SearchOptions) string {
 	if opts == nil {
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
-	embeddingHash := fnv.New64a()
-	var floatBytes [4]byte
+	numbers := make([]byte, 0, 4*len(embedding))
 	for _, value := range embedding {
-		binary.LittleEndian.PutUint32(floatBytes[:], math.Float32bits(value))
-		_, _ = embeddingHash.Write(floatBytes[:])
+		numbers = binary.LittleEndian.AppendUint32(numbers, math.Float32bits(value))
 	}
-	typesCopy := make([]string, len(opts.Types))
-	copy(typesCopy, opts.Types)
-	sort.Strings(typesCopy)
-	includeProperties := append([]string(nil), opts.IncludeProperties...)
-	excludeProperties := append([]string(nil), opts.ExcludeProperties...)
-	sort.Strings(includeProperties)
-	sort.Strings(excludeProperties)
+	digest := sha256.Sum256(numbers)
 
-	// Build a stable representation of Filters: sorted keys, sorted values within each key.
-	filterKeys := make([]string, 0, len(opts.Filters))
-	for k := range opts.Filters {
-		filterKeys = append(filterKeys, k)
+	key := make([]byte, 0, 512+len(query))
+	text := func(value string) {
+		key = binary.AppendUvarint(key, uint64(len(value)))
+		key = append(key, value...)
 	}
-	sort.Strings(filterKeys)
-	filterParts := make([]string, 0, len(filterKeys))
-	for _, k := range filterKeys {
-		vals := make([]string, len(opts.Filters[k]))
-		copy(vals, opts.Filters[k])
-		sort.Strings(vals)
-		filterParts = append(filterParts, k+"="+strings.Join(vals, ","))
+	list := func(values []string) {
+		key = binary.AppendUvarint(key, uint64(len(values)))
+		for _, value := range values {
+			text(value)
+		}
 	}
+	sorted := func(values []string) { list(slices.Sorted(slices.Values(values))) }
+
+	text(query)
+	key = binary.AppendUvarint(key, uint64(len(embedding)))
+	key = append(key, digest[:]...)
+	sorted(opts.Types)
+	key = binary.AppendUvarint(key, uint64(len(opts.Filters)))
+	for _, name := range slices.Sorted(maps.Keys(opts.Filters)) {
+		text(name)
+		sorted(opts.Filters[name])
+	}
+	sorted(opts.IncludeProperties)
+	sorted(opts.ExcludeProperties)
+	list(opts.HitProperties)
 
 	quantization := effectiveHNSWQuantizationOptions(opts)
-	return strings.Join([]string{
-		query,
-		strconv.Itoa(len(embedding)),
-		strconv.FormatUint(embeddingHash.Sum64(), 16),
+	text(strings.Join([]string{ // numbers and switches: none contains the separator
 		strconv.Itoa(opts.Limit),
 		strconv.Itoa(opts.HNSWEf),
 		strconv.FormatBool(quantization.ignore),
 		strconv.FormatBool(quantization.rescore),
 		strconv.FormatFloat(quantization.oversampling, 'g', -1, 64),
-		strings.Join(typesCopy, "|"),
 		strconv.FormatBool(opts.RerankEnabled),
 		strconv.Itoa(opts.RerankTopK),
 		strconv.Itoa(effectiveRerankMaxChars(opts)),
@@ -660,12 +697,9 @@ func searchCacheKey(query string, embedding []float32, opts *SearchOptions) stri
 		strconv.FormatFloat(opts.MaxOverfetchRatio, 'g', -1, 64),
 		strconv.FormatFloat(opts.OverfetchGrowthFactor, 'g', -1, 64),
 		strconv.Itoa(opts.MaxCandidateLimit),
-		strings.Join(filterParts, ";"),
-		strings.Join(includeProperties, "|"),
-		strings.Join(excludeProperties, "|"),
 		strconv.Itoa(int(opts.hitNodeRead())),
-		fmt.Sprintf("%q", opts.HitProperties),
-	}, "\x00")
+	}, " "))
+	return string(key)
 }
 
 func (c *searchResultCache) Get(key string) *SearchResponse {
@@ -728,12 +762,6 @@ func cloneSearchResponse(response *SearchResponse) *SearchResponse {
 	}
 	clone := *response
 	clone.Results = append([]SearchResult(nil), response.Results...)
-	if response.rerankExcluded != nil {
-		clone.rerankExcluded = make(map[string]struct{}, len(response.rerankExcluded))
-		for id := range response.rerankExcluded {
-			clone.rerankExcluded[id] = struct{}{}
-		}
-	}
 	return &clone
 }
 
@@ -832,7 +860,7 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 	bytes := int64(192 + len(response.Status) + len(response.Query) + len(response.SearchMethod) + len(response.Message))
 	var resultBytes func(*SearchResult) int64
 	resultBytes = func(result *SearchResult) int64 {
-		size := int64(256 + len(result.ID) + len(result.NodeID) + len(result.GroupKey) + len(result.Phase) + len(result.Type) + len(result.Title) + len(result.Description) + len(result.ContentPreview))
+		size := int64(unsafe.Sizeof(*result)) + int64(len(result.ID)+len(result.NodeID)+len(result.GroupKey)+len(result.Phase)+len(result.Type)+len(result.Title)+len(result.Description)+len(result.ContentPreview))
 		size += result.nodeMetadataBytes()
 		for _, label := range result.Labels {
 			size += int64(16 + len(label))
@@ -847,6 +875,9 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 	}
 	for index := range response.Results {
 		bytes += resultBytes(&response.Results[index])
+	}
+	for _, hit := range response.judged {
+		bytes += int64(unsafe.Sizeof(hit)) + int64(len(hit.id))
 	}
 	return bytes
 }
@@ -965,7 +996,11 @@ type Service struct {
 
 	// cypherMetadata is a small, in-memory view of node embedding availability and labels.
 	// It allows Cypher-compatible vector queries to execute without scanning storage.
+	// What is kept of a node beside its entries is kept only while it has one
+	// (keepHitValuesLocked).
 	nodeLabels       map[string][]string          // nodeID -> labels
+	labelLists       labelLists                   // the lists in nodeLabels
+	leftOut          leftOutNodes                 // what the index was offered and does not have
 	nodeTypes        map[string]string            // nodeID -> lower-case legacy "type" property
 	documentKinds    documentKinds                // number of a document's labels and type, for types filters
 	hitPresence      hitPresence                  // which documents' nodes storage was seen to hold
@@ -975,6 +1010,7 @@ type Service struct {
 	vectorMembers    vectorMemberIndex            // node membership published by index writes
 	edgeTypes        map[string]string            // edgeID -> relationship type
 	edgePropVector   map[string]map[string][]float32
+	vectorCounts     map[VectorIndexTarget]int // how many have a vector (countVectorsLocked)
 	// nodeChunkSpans is where each indexed node's chunks lie in its string
 	// properties (#1060); a node missing from it is read on demand.
 	nodeChunkSpans map[string][]embeddingutil.ChunkSpan
@@ -1623,7 +1659,8 @@ func (s *Service) SetIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool) 
 
 // IndexRevision is a number that advances whenever what a search can return
 // changes: a node or relationship is indexed or removed, an index is cleared
-// or rebuilt, or the embedding space or index flags change. A cache of search
+// or rebuilt, an index or the whole service begins or ends to be populated, or the
+// embedding space or index flags change. A cache of search
 // results reads it before computing a result and keys the result by it, so
 // the result is never served once a later change has completed (#945).
 func (s *Service) IndexRevision() uint64 {
@@ -1661,6 +1698,13 @@ func (s *Service) BM25Enabled() bool { return s.bm25Enabled.Load() }
 
 // VectorEnabled reports whether vector search is enabled for this service.
 func (s *Service) VectorEnabled() bool { return s.vectorEnabled.Load() }
+
+// PreparesAhead reports whether full-text indexes are prepared before anybody asks for them.
+// They are not where search is switched off, nor where it is built on first use: there each
+// is prepared by its own first question, also after the first use of the built-in search.
+func (s *Service) PreparesAhead() bool {
+	return (s.BM25Enabled() || s.VectorEnabled()) && !s.warmingLazy.Load()
+}
 
 // FulltextDocCount returns the number of documents in the BM25 fulltext
 // index. Used by tests and observability to confirm whether writes are
@@ -2296,7 +2340,10 @@ func (s *Service) GetMinEmbeddingsForClustering() int {
 func (s *Service) SetDefaultMinSimilarity(threshold float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.defaultMinSimilarity = threshold
+	if s.defaultMinSimilarity != threshold {
+		s.defaultMinSimilarity = threshold
+		s.indexChanged()
+	}
 }
 
 // GetDefaultMinSimilarity returns the configured minimum similarity threshold.
@@ -2359,6 +2406,7 @@ func (s *Service) setPersistenceEnabledNow(enabled bool) {
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	s.mu.Lock()
 	s.closeVectorFileStoreLocked()
@@ -2435,6 +2483,7 @@ func (s *Service) closeResources() error {
 	s.buildMu.RLock()
 	defer s.buildMu.RUnlock()
 	s.persistRunMu.Lock()
+	s.retirePopulationProof()
 	s.indexMu.Lock()
 	// The cluster generation and index retire through the owner, leaving no
 	// index: a clustering finishing later is superseded, admissions find no
@@ -2554,6 +2603,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if s.population.work == nil {
 		s.population.saveFailed = false // this save writes again what an earlier one could not
 	}
+	fence := s.populationFence()
 	for _, writer := range s.persistWriters(ftPath, vPath, hnswPath, vfs) {
 		if err := ctx.Err(); err != nil {
 			return
@@ -2564,6 +2614,7 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
 	savedFileStep("saved settings")
 	s.completeSavedRecord()
+	s.recordLifetimeOutcome("search population certificate save", s.certifySavedPopulation(ctx, fence))
 }
 
 type persistWriter struct {
@@ -2664,6 +2715,12 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 	return failed
 }
 
+// vectorNodeTablesLocked returns the live associations without copying them.
+// The caller keeps indexMu held until it finishes using the maps.
+func (s *Service) vectorNodeTablesLocked() vectorNodeTables {
+	return vectorNodeTables{Labels: s.nodeLabels, Types: s.nodeTypes, Named: s.nodeNamedVector, Properties: s.nodePropVector, Chunks: s.nodeChunkVectors}
+}
+
 // saveVectorStore saves the vectors with the associations and, when hnswPath is
 // set, the graph of the same turn of indexMu. Writers wait for the capture only,
 // not for the disk. Publish the graph through the store's saved-file writer
@@ -2671,9 +2728,10 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.mu.RLock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
+	tables := s.vectorNodeTablesLocked()
+	vfs.noteNodeTables(tables, true, nil)
 	s.mu.RUnlock()
-	capture, err := vfs.captureCheckpoint()
+	capture, err := vfs.captureCheckpoint(&tables)
 	var graph *hnswIndexSnapshot
 	if err == nil && hnswPath != "" {
 		graph = s.graphSnapshot(capture.meta.Generation)
@@ -2779,6 +2837,10 @@ func (s *Service) persistIVFHNSWBackground(ctx context.Context, hnswPath string)
 // A service that has begun to stop saves nothing by this call: see BeginShutdownSaving.
 // Cancels any pending debounced persist so no write runs after shutdown.
 func (s *Service) PersistIndexesToDisk() {
+	s.persistIndexesToDisk(s.lifecycleCtx)
+}
+
+func (s *Service) persistIndexesToDisk(ctx context.Context) {
 	if !s.persistEnabled.Load() {
 		return
 	}
@@ -2798,7 +2860,7 @@ func (s *Service) PersistIndexesToDisk() {
 		s.persistTimer = nil
 	}
 	s.persistMu.Unlock()
-	s.runPersistWithContext(context.Background())
+	s.runPersistWithContext(ctx)
 }
 
 // resolveMinSimilarity returns the MinSimilarity to use for a search.
@@ -3157,7 +3219,7 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 			if install == installStored || install == installStoredText {
 				// The committed replacement cannot keep serving the old image
 				// while its eligibility lookup waits for retry.
-				owed = s.removeNodeOwing(node.ID)
+				owed = s.removeNodeOwing(node.ID, nodeWithdrawn)
 			}
 			return owed, err
 		}
@@ -3427,6 +3489,8 @@ func (s *Service) checkEmbeddingDimensions(node *storage.Node) error {
 // by the live owner or at admission to the build. install controls whether a
 // refused entry rejects a payload or is omitted from a stored population.
 func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall, chunks *storage.ChunkVectorObservation, live *liveGraphWrite) error {
+	s.countVectorsLocked(string(node.ID), -1)
+	defer s.countVectorsLocked(string(node.ID), 1)
 	// Vector work and its capacity accounting must use the same mode. In
 	// particular, an embedding-free text refresh cannot become a vector
 	// replacement partway through analysis.
@@ -3481,21 +3545,19 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 	}
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(string(node.ID))
 	// The node's text and vectors change together; the cluster generation
 	// accounts for the change against the node as it was before it.
 	defer s.endClusterNodeChangeLocked(string(node.ID), s.beginClusterNodeChangeLocked(string(node.ID)))
 	nodeIDStr := string(node.ID)
-	defer s.rememberChunkSpansLocked(nodeIDStr, node)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
-		fulltext.index = s.bm25Enabled.Load()
-		var unchanged bool
-		fulltext.text, _, unchanged = s.nodeTextStateLocked(node)
+		fulltext, _ = s.nodeTextStateLocked(node)
 		// The text of a node that is not to be indexed goes, unchanged or not.
-		fulltext.unchanged = unchanged && shouldIndex
+		fulltext.unchanged = fulltext.unchanged && shouldIndex
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
-		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
-			fulltext.prepare(s, node)
+		if fulltext.size != 0 && (!fulltext.unchanged || (s.indexMemoryBudgetConfigured() && !recorded)) {
+			fulltext.prepare(s, nodeIDStr)
 		}
 	}
 	// The full usage is admitted, metadata included, whether or not the
@@ -3523,7 +3585,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// The V2 backend removes old postings and installs the complete new
 	// text and provenance under one lock. Leave it the old entry to replace.
 	_, atomicTextIndex := s.fulltext().(*FulltextIndexV2)
-	replaceText := atomicTextIndex && shouldIndex && !fulltext.unchanged && fulltext.text.size() != 0
+	replaceText := atomicTextIndex && shouldIndex && !fulltext.unchanged && fulltext.size != 0
 	removeText := !fulltext.unchanged && !replaceText
 	if nodeIDStr != "" && !skipFulltext {
 		// CRITICAL: IndexNode is called for both creates and updates.
@@ -3541,11 +3603,17 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	if !shouldIndex {
 		return nil
 	}
-	if nodeIDStr != "" && !withdrawVectors {
-		if labels, _, _ := nodeFilterValues(node); skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labels) {
+	if nodeIDStr != "" {
+		labels, _, _ := nodeFilterValues(node)
+		if kept, known := s.nodeLabels[nodeIDStr]; skipFulltext || skipVectorMutation && known && !slices.Equal(kept, labels) {
 			s.noteChangeLocked(nodeIDStr) // otherwise removeNodeEntriesLocked did
 		}
-		s.keepFilterValuesLocked(nodeIDStr, node)
+		defer s.keepHitValuesLocked(nodeIDStr, node) // also when its vectors are refused: its text can stay
+		if s.leftOut.forgetLocked(nodeIDStr); withdrawVectors {
+			s.leftOut.noteLocked(nodeIDStr, leftOutRefused)
+		} else if install != installBuild { // a build that ends has offered all of them
+			defer s.noteWithoutVectorLocked(nodeIDStr)
+		}
 	}
 
 	// Per-DB master switch: when vector is disabled, skip every vector-side
@@ -3621,75 +3689,26 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	}
 
 	// Add to fulltext index (skipped when BuildIndexes batches fulltext via IndexBatch)
-	if !skipFulltext && !fulltext.unchanged && fulltext.text.size() != 0 {
-		s.installNodeFulltext(node, &fulltext)
+	if !skipFulltext && !fulltext.unchanged && fulltext.size != 0 {
+		s.fulltext().install(nodeIDStr, fulltext.parts)
 	}
-	s.commitNodeIndexCapacityLocked(nodeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, capacityUsage)
 
 	return errors.Join(indexErr, refused)
 }
 
-type preparedFieldIndexer interface {
-	IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
-}
-
-func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext) {
-	nodeIDStr := string(node.ID)
-	index := s.fulltext()
-	if owner := fulltext.sortedFor; owner != nil {
-		if owner == index {
-			owner.installPreparedFields(nodeIDStr, fulltext.text, max(len(fulltext.terms), fulltext.fieldTermCount), fulltext.counts, fulltext.provenance)
-			return
-		}
-		// A replaced backend receives its ordinary ordered prepared inputs.
-		fulltext.text = bm25TextView{base: fulltext.text.flat()}
-		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text.base)
-		fulltext.frequency = termFrequencies(fulltext.terms)
+// nodeTextStateLocked is the text the full-text index would hold of node, not yet
+// analyzed, and whether that is exactly what it holds, the parts included. found
+// reports whether it holds a text of the node at all. Caller holds indexMu.
+func (s *Service) nodeTextStateLocked(node *storage.Node) (text nodeFulltext, found bool) {
+	text = nodeFulltext{index: true, parts: prepareParts(s.searchableFieldTexts(node, s.FulltextProperties()))}
+	text.size = joinedSize(text.parts)
+	if index := s.fulltext(); index != nil && node.ID != "" {
+		var held bm25Document
+		held, found = index.document(string(node.ID))
+		text.unchanged = found && held.holds(text.parts)
 	}
-	text := fulltext.text.flat()
-	if fieldIndex, ok := index.(preparedFieldIndexer); ok {
-		fields := s.searchableFieldTexts(node, s.FulltextProperties())
-		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
-			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
-			v2.indexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency, ownsTerms, fulltext.previous)
-		} else {
-			fieldIndex.IndexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency)
-		}
-	} else {
-		index.Index(string(node.ID), text, fulltext.terms, fulltext.frequency, true)
-	}
-}
-
-// nodeTextStateLocked is the text the full-text index would hold of node. found
-// reports whether the index holds a text of the node, and unchanged whether that
-// is exactly this one, the fields it comes from included. Caller holds indexMu.
-func (s *Service) nodeTextStateLocked(node *storage.Node) (text bm25TextView, found, unchanged bool) {
-	id, properties := string(node.ID), s.FulltextProperties()
-	parts := s.searchableParts(node, properties)
-	index := s.fulltext()
-	var held bm25TextView
-	owner, isV2 := index.(*FulltextIndexV2)
-	switch {
-	case index == nil || id == "":
-	case isV2:
-		owner.mu.RLock()
-		held, found = owner.documentViewLocked(id)
-		owner.mu.RUnlock()
-	default:
-		held.base, found = index.GetDocument(id)
-	}
-	if found && isV2 && s.canPrepareFieldCounts(owner) {
-		text = composeBM25Text(held.base, parts)
-	} else {
-		text.base = strings.Join(parts, " ")
-	}
-	if !found || !held.equal(text) {
-		return text, found, false
-	}
-	if _, tracksFields := index.(preparedFieldIndexer); tracksFields {
-		return text, true, isV2 && owner.canKeepFieldProvenance(id, s.searchableFieldTexts(node, properties))
-	}
-	return text, true, true
+	return text, found
 }
 
 // nodeVectorStateUnchangedLocked reports whether re-indexing node would produce
@@ -3800,7 +3819,10 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 // vector IDs never become orphaned when embeddings change shape over time.
 func (s *Service) removeNodeLocked(nodeIDStr string) {
 	defer s.indexChanged()
+	s.notePopulationNodeLocked(nodeIDStr)
 	defer s.endClusterNodeChangeLocked(nodeIDStr, s.beginClusterNodeChangeLocked(nodeIDStr))
+	s.countVectorsLocked(nodeIDStr, -1)
+	defer s.countVectorsLocked(nodeIDStr, 1)
 	s.removeNodeEntriesLocked(nodeIDStr, true)
 }
 
@@ -3812,7 +3834,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		return
 	}
 	s.noteChangeLocked(nodeIDStr)
-	s.releaseNodeIndexCapacityLocked(nodeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByNode, nodeIDStr, indexCapacityUsage{})
 
 	// Remove the same main key the entry writer stored.
 	mainKey := nodeMainVectorKey(nodeIDStr)
@@ -3830,9 +3852,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 	// Also remove from cluster index if enabled
 	s.retireClusterVectorLocked(mainKey)
 
-	delete(s.nodeLabels, nodeIDStr)
-	delete(s.nodeTypes, nodeIDStr)
-	s.documentKinds.forget(nodeIDStr)
+	s.forgetHitValuesLocked(nodeIDStr)
 
 	// Remove property vectors tracked for Cypher compatibility.
 	if props := s.nodePropVector[nodeIDStr]; len(props) > 0 {
@@ -3877,7 +3897,6 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 		}
 	}
 	delete(s.nodeChunkVectors, nodeIDStr)
-	delete(s.nodeChunkSpans, nodeIDStr)
 }
 
 // RemoveNode removes a node from all search indexes. Also removes all chunk
@@ -3892,7 +3911,7 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 	}
 	owed := func() graphWork {
 		defer s.buildMu.RUnlock()
-		return s.removeNodeOwing(nodeID)
+		return s.removeNodeOwing(nodeID, nodeDropped)
 	}()
 	s.doGraphWork(owed) // after buildMu, as in IndexNode
 	return nil
@@ -3932,7 +3951,7 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 						if s.buildWrites.generation.Load() != admission.generation {
 							return err
 						}
-						withdrawOwed = s.removeNodeOwing(applyMutation.id)
+						withdrawOwed = s.removeNodeOwing(applyMutation.id, nodeWithdrawn)
 						return err
 					})
 				},
@@ -4015,7 +4034,7 @@ func (s *Service) applyReservedNodeRemoval(ctx context.Context, mutation NodeMut
 			if again {
 				owed, _, err = s.installStoredNode(ctx, applyMutation.id)
 			} else {
-				owed = s.removeNodeOwing(applyMutation.id)
+				owed = s.removeNodeOwing(applyMutation.id, nodeGone)
 			}
 			return err
 		})
@@ -4028,12 +4047,21 @@ func (s *Service) applyReservedNodeRemoval(ctx context.Context, mutation NodeMut
 
 // removeNodeOwned is RemoveNode for a caller holding buildMu.
 func (s *Service) removeNodeOwned(nodeID storage.NodeID) {
-	s.doGraphWork(s.removeNodeOwing(nodeID))
+	s.doGraphWork(s.removeNodeOwing(nodeID, nodeDropped))
 }
+
+// nodeRemoval is why the entries of a node go.
+type nodeRemoval uint8
+
+const (
+	nodeGone      nodeRemoval = iota // storage does not find it
+	nodeDropped                      // the caller of RemoveNode says so, whatever is stored
+	nodeWithdrawn                    // it is stored, but could not be read; it is tried again
+)
 
 // removeNodeOwing is removeNodeOwned without the graph work, as
 // indexNodeOwing.
-func (s *Service) removeNodeOwing(nodeID storage.NodeID) graphWork {
+func (s *Service) removeNodeOwing(nodeID storage.NodeID, why nodeRemoval) graphWork {
 	if !s.buildInProgress.Load() {
 		defer s.schedulePersist()
 		if s.resultCache != nil {
@@ -4045,6 +4073,12 @@ func (s *Service) removeNodeOwing(nodeID storage.NodeID) graphWork {
 	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	s.removeNodeLocked(string(nodeID))
+	switch why {
+	case nodeGone:
+		s.leftOut.forgetLocked(string(nodeID))
+	case nodeDropped:
+		s.leftOut.noteLocked(string(nodeID), leftOutDropped)
+	}
 	owed := s.finishLiveGraphWrite(&live, s.hnswCatchUp.owedMark()-mark)
 	if !s.buildInProgress.Load() {
 		s.scheduleStrategyTransitionCheck()
@@ -4168,12 +4202,6 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		s.removeEdgeLocked(edgeIDStr)
 		return nil
 	}
-	if s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
-		if err := s.ensureVectorFileStore(); err != nil {
-			return err
-		}
-	}
-
 	dim := s.VectorIndexDimensions()
 	if dim <= 0 {
 		return nil
@@ -4189,6 +4217,13 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 		copy(copied, vec)
 		indexed[key] = copied
 	}
+	// A relationship with no indexable vectors must not create an empty node
+	// tuple and thereby choose a dimension before the first vector arrives.
+	if len(indexed) != 0 && s.buildInProgress.Load() && s.persistEnabled.Load() && s.vectorIndexPath != "" {
+		if err := s.ensureVectorFileStore(); err != nil {
+			return err
+		}
+	}
 	capacityUsage, err := s.checkEdgeIndexCapacityLocked(edge, indexed)
 	var refused error
 	if err != nil {
@@ -4200,14 +4235,16 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 	}
 
 	s.mu.Lock()
+	s.countEdgeVectorsLocked(edgeIDStr, -1)
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
 	if len(indexed) > 0 {
 		s.edgePropVector[edgeIDStr] = indexed
 		s.edgeTypes[edgeIDStr] = edge.Type
+		s.countEdgeVectorsLocked(edgeIDStr, 1)
 	}
 	s.mu.Unlock()
-	s.commitEdgeIndexCapacityLocked(edgeIDStr, capacityUsage)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, capacityUsage)
 	return refused
 }
 
@@ -4216,8 +4253,9 @@ func (s *Service) removeEdgeLocked(edgeIDStr string) {
 	if edgeIDStr == "" {
 		return
 	}
-	s.releaseEdgeIndexCapacityLocked(edgeIDStr)
+	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, indexCapacityUsage{})
 	s.mu.Lock()
+	s.countEdgeVectorsLocked(edgeIDStr, -1)
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
 	s.mu.Unlock()
@@ -4259,26 +4297,13 @@ func (s *Service) removeEdgeOwned(edgeID storage.EdgeID) {
 }
 
 // HasRelationshipVectorEntries reports whether relationship vector metadata exists
-// for a relationship type/property pair. Empty relationship type matches any type.
+// for a relationship type/property pair.
 func (s *Service) HasRelationshipVectorEntries(relType, propertyKey string) bool {
 	if s == nil || propertyKey == "" {
 		return false
 	}
-	// The node and relationship metadata is written under indexMu (index
-	// writes): lock order indexMu -> mu.
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for edgeID, props := range s.edgePropVector {
-		if relType != "" && s.edgeTypes[edgeID] != relType {
-			continue
-		}
-		if _, ok := props[propertyKey]; ok {
-			return true
-		}
-	}
-	return false
+	held, known := s.CountVectors(VectorIndexTarget{Label: relType, Property: propertyKey, Relationship: true})
+	return known && held > 0
 }
 
 // CountPropertyVectorEntries reports the number of nodes that currently
@@ -4347,7 +4372,9 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 			continue
 		}
 		before := s.beginClusterNodeChangeLocked(nodeID)
+		s.notePopulationNodeLocked(nodeID)
 		s.noteChangeLocked(nodeID)
+		s.countVectorsLocked(nodeID, -1)
 		s.removeVectorLocked(propID)
 		if s.servingGPUIndex() != nil {
 			_ = s.servingGPUIndex().Remove(propID)
@@ -4358,7 +4385,12 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 		if len(props) == 0 {
 			delete(s.nodePropVector, nodeID)
 		}
+		if !s.nodeIndexedLocked(nodeID) {
+			s.forgetHitValuesLocked(nodeID)
+		}
+		s.noteWithoutVectorLocked(nodeID)
 		s.publishNodeMembersLocked(nodeID)
+		s.countVectorsLocked(nodeID, 1)
 		s.endClusterNodeChangeLocked(nodeID, before)
 	}
 }
@@ -4391,7 +4423,15 @@ func (s *Service) buildNodeIterator(snapshot storage.ReadSnapshotView) NodeItera
 	return nil
 }
 
-func iterateBuildNodes(ctx context.Context, iterator NodeIterator, fn func(*storage.Node) bool) (int, error) {
+// iterateBuildNodes visits the nodes of the build. skipped is how many it could not read,
+// and skip gets their IDs. A snapshot of another engine may only count them.
+func iterateBuildNodes(ctx context.Context, iterator NodeIterator, fn func(*storage.Node) bool, skip func(storage.NodeID)) (skipped int, err error) {
+	if snapshot, ok := iterator.(storage.SkippedNodeSnapshot); ok {
+		err := snapshot.IterateSearchNodesSkipping(ctx, fn, func(id storage.NodeID) { skipped++; skip(id) })
+		if !errors.Is(err, storage.ErrNotImplemented) {
+			return skipped, err
+		}
+	}
 	if snapshot, ok := iterator.(storage.SearchNodeSnapshot); ok {
 		return snapshot.IterateSearchNodes(ctx, fn)
 	}
@@ -4457,11 +4497,10 @@ type NodeIterator interface {
 	IterateNodes(fn func(*storage.Node) bool) error
 }
 
-// BuildIndexes builds search indexes from all nodes in the engine.
+// BuildIndexes builds search indexes from the current database snapshot.
 // Call this after storage (and WAL recovery) so indexes reflect durable state.
-// When both fulltext and vector index paths are set, tries to load both from disk;
-// if both load with count > 0 (and semver format version matches), the full iteration
-// is skipped. Otherwise iterates over storage and saves both indexes at the end when paths are set.
+// When every enabled checkpoint validates against the captured source, the
+// saved node population can be restored without iterating the stored nodes.
 func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	var notifications []func()
 	// Retry owners may re-enter the service. Run them after all build locks,
@@ -4503,6 +4542,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	s.setBuildPhase("loading_existing_indexes")
 	if err := s.beginPopulationPersistence(); err != nil {
 		return err
+	}
+	if w := s.population.work; w.record != "" && !s.indexMemoryBudgetConfigured() {
+		var err error
+		w.durableNodes, err = storage.NewDurableNodeChanges(s.engine)
+		if err != nil {
+			return err
+		}
 	}
 	snapshot, closeSnapshot, snapErr := s.openBuildSnapshot(ctx)
 	if snapErr != nil {
@@ -4587,7 +4633,11 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	// shared with first live use. Integrity is not database source equality.
 	var sourceStamp string
 	if fulltextPath != "" || vectorPath != "" || hnswPath != "" {
-		var err error
+		schemaRevision, err := storage.ReadSchemaRevision(s.engine)
+		if err != nil {
+			return err
+		}
+		s.population.work.schemaRevision = schemaRevision
 		sourceStamp, err = s.vectorSourceStamp(ctx, snapshot)
 		if err != nil {
 			return err
@@ -4600,12 +4650,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		// cannot prove fallback traversal observed one state. sourceStamp
 		// still admits an already-certified saved tuple without traversal.
 		w.baseline = populationRecord{SourceStamp: sourceStamp, VectorSettings: s.vectorSourcePolicy()}
-	}
-	var storageNodeCount int64
-	if n, err := s.engine.NodeCount(ctx); err == nil {
-		storageNodeCount = n
-		if n > 0 {
-			s.buildTotalNodes.Store(n)
+		if native, ok := snapshot.(storage.PublishedEntitySnapshot); ok && w.durableNodes != nil && sourceStamp != "" {
+			policy, err := storage.ReadNodeIndexPolicyStamp(ctx, native, vecOn)
+			if err != nil && !errors.Is(err, storage.ErrReadSnapshotUnsupported) {
+				return err
+			}
+			w.sourceCut, w.sourcePolicy = native.PublishedCut(), policy
 		}
 	}
 
@@ -4631,7 +4681,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	if savedSettings != nil {
 		forceFulltextRebuild = savedSettings.BM25 != currentSettings.BM25
-		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25V2FormatVersion) {
+		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25TextVersion) {
 			forceFulltextRebuild = false
 		}
 		forceVectorRebuild = savedSettings.Vector != currentSettings.Vector
@@ -4669,46 +4719,42 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	// Files saved under settings nobody knows are neither taken nor compared. The
 	// settings file is replaced by itself, so the record has to name them as well.
-	settingsKnown := savedSettings != nil && bm25SettingsEquivalent(savedRecord.TextSettings, currentSettings.BM25, bm25V2FormatVersion)
+	settingsKnown := savedSettings != nil && bm25SettingsEquivalent(savedRecord.TextSettings, currentSettings.BM25, bm25TextVersion)
 	if savedRecord.GraphSettings != ivfHNSWGenerationSettings() {
 		forceHNSWRebuild, forceRoutingRebuild = true, true
 	}
 	sourceUnchanged := settingsKnown && savedRecord.admits(sourceStamp)
 	comparable, notComparable := s.savedPopulationComparable(savedRecord, settingsKnown,
 		forceFulltextRebuild || forceVectorRebuild || s.population.work.restart)
-	if !vectorFileHasVectors(vectorPath) {
-		// Loading a text and comparing it is not reliably faster than building it,
-		// and what saves time, the graph, is not there.
-		sourceUnchanged, comparable, notComparable = false, false, "no vectors were saved"
+	if comparable && !vectorFileHasVectors(vectorPath) {
+		// A full comparison without saved vectors is no faster than building.
+		comparable, notComparable = false, "no vectors were saved"
 	}
-	fulltextAdmitted := false
-	if bm25On && fulltextPath != "" && !s.population.work.restart {
-		fulltextAdmitted = sourceUnchanged || comparable
-		if !fulltextAdmitted {
-			// Rows from a source the database no longer equals are discarded,
-			// including entries for nodes the source no longer holds.
-			forceFulltextRebuild = true
-			s.logPrintf("📇 BuildIndexes: saved BM25 has no equal database source certificate; rebuilding fulltext from storage (%s)", notComparable)
-		}
-	}
-	if fulltextAdmitted {
-		s.beginSavedLoad()
-		_ = s.loadFulltext(fulltextPath)
-		// Another text file than the one the record names is compared at best.
-		sourceUnchanged = sourceUnchanged && savedRecord.TextDigest == s.savedTextDigest()
-		if s.fulltext().Count() == 0 {
-			if info, statErr := security.RootedStat(fulltextPath); statErr == nil {
-				s.logPrintf("📇 BuildIndexes: BM25 file present but loaded 0 docs (%s, %d bytes); rebuilding from storage",
-					fulltextPath, info.Size())
+	fulltextLoaded := false
+	textCertified := !bm25On
+	if bm25On && fulltextPath != "" && !forceFulltextRebuild {
+		if index, ok := s.fulltext().(*FulltextIndexV2); ok && (sourceUnchanged || comparable) {
+			s.beginSavedLoad()
+			var loadErr error
+			fulltextLoaded, loadErr = index.loadCheckpoint(fulltextPath, s.loggerOrDefault())
+			if loadErr != nil {
+				s.logPrintf("📇 BuildIndexes: cannot load saved BM25: %v", loadErr)
 			}
+			textCertified = fulltextLoaded && savedRecord.TextDigest != "" && savedRecord.TextDigest == s.savedTextDigest()
+		}
+		if !fulltextLoaded {
+			// In particular, write a fresh checkpoint even if the rebuild
+			// produces no searchable text and the index does not become dirty.
+			forceFulltextRebuild = true
 		}
 	}
+	vectorsCertified := !vecOn
 	// A populated file is reusable only after source/projection admission. Every
 	// failure to admit a well-formed tuple forces an ordinary rebuild; it never
 	// installs rows the database source did not certify. The build installs a
 	// fresh store and retires the preceding one through its lifetime owner, so a
 	// superseded file or directory capability is never retained.
-	if vectorPath != "" && !s.population.work.restart && s.vectorStorageMode != "memory" && s.vectorIndex != nil {
+	if vecOn && vectorPath != "" && !forceVectorRebuild && s.vectorStorageMode != "memory" && s.vectorIndex != nil {
 		s.indexMu.Lock()
 		var candidate *VectorFileStore
 		var rejected bool
@@ -4721,25 +4767,21 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			candidate, rejected, admissionErr = s.openVectorStore(ctx, vectorPath, dims, sourceStamp, comparable)
 			vectorsAdmitted = candidate != nil && candidate.checkpointLoaded && !rejected
 			if vectorsAdmitted && sourceUnchanged {
-				sourceUnchanged, admissionErr = s.vectorStoreSourceAdmitted(candidate, sourceStamp)
+				vectorsCertified, admissionErr = s.vectorStoreSourceAdmitted(candidate, sourceStamp)
 			}
-			if vectorsAdmitted && !sourceUnchanged && candidate.Count() == 0 {
+			if vectorsAdmitted && !vectorsCertified && candidate.Count() == 0 {
 				admissionErr = errors.Join(admissionErr, candidate.Close())
 				candidate, rejected, vectorsAdmitted = nil, true, false
 			}
+		} else if os.IsNotExist(statErr) && sourceUnchanged && savedRecord.NodeVectorsAbsent &&
+			savedRecord.VectorSettings == s.vectorSourcePolicy() && s.EmbeddingCount() == 0 {
+			vectorsCertified = true
 		}
 		if admissionErr == nil && candidate != nil {
 			s.beginSavedLoad()
-			labels, types, named, properties, chunks, complete := candidate.NodeQueryMetadataWithTypes()
 			s.mu.Lock()
 			s.replaceVectorFileStoreLocked(candidate)
-			if complete {
-				s.nodeLabels, s.nodeTypes = labels, types
-				s.documentKinds.reset()
-				s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-				s.rebuildNodeMembersLocked()
-				clear(s.nodeChunkSpans)
-			}
+			s.takeSavedNodesLocked(candidate)
 			s.mu.Unlock()
 		}
 		s.indexMu.Unlock()
@@ -4758,12 +4800,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
 	}
-	compareSaved := comparable && !sourceUnchanged && (vectorsAdmitted || s.fulltext().Count() > 0)
-	if (fulltextAdmitted || vectorsAdmitted) && !sourceUnchanged && !compareSaved {
-		// There is nothing to compare with: an ordinary build.
-		if comparable {
-			notComparable = "neither the text nor the vectors could be loaded"
-		}
+	// Populated BM25 uses labels and types stored in the vector tuple. A
+	// text-only build without that metadata still reconstructs its node hits.
+	textMetadataAvailable := vectorsAdmitted || !fulltextLoaded || s.fulltext().Count() == 0
+	certified := sourceUnchanged && textCertified && vectorsCertified && textMetadataAvailable
+	compareSaved := comparable && !certified && (vectorsAdmitted || fulltextLoaded)
+	if (fulltextLoaded || vectorsAdmitted) && !certified && !compareSaved {
+		// No complete saved population can be trusted or verified.
 		s.logPrintf("📇 BuildIndexes: the saved search indexes are not used (%s); building them anew", notComparable)
 		forceFulltextRebuild, forceVectorRebuild = true, true
 		forceHNSWRebuild, forceRoutingRebuild = true, true
@@ -4795,11 +4838,19 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.recordLifetimeOutcome("IVFPQ removal", err)
 		}
 	}
-	// When both paths are set and both indexes have content, skip the full iteration.
+	var storageNodeCount int64
+	if !certified {
+		if n, err := s.engine.NodeCount(ctx); err == nil {
+			storageNodeCount = n
+			if n > 0 {
+				s.buildTotalNodes.Store(n)
+			}
+		}
+	}
 	vectorCount := s.EmbeddingCount()
 	shouldClearStaleDisk := false
 	// A comparison itself removes what an emptied database no longer holds.
-	if !compareSaved && storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
+	if !certified && !compareSaved && storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
 		// Only clear disk-backed indexes when we can prove storage changed after
 		// those artifacts were written (e.g., DB dropped/recreated with same name).
 		// This avoids breaking valid "disk-only bootstrap" test/restore scenarios.
@@ -4833,7 +4884,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.hnswMu.Unlock()
 		}, true)
 	}
-	if vectorsAdmitted && !compareSaved && fulltextPath != "" && vectorPath != "" && s.fulltext().Count() > 0 && vectorCount > 0 {
+	if certified {
 		skipIteration = true
 		if w := s.population.work; w != nil {
 			w.certificate = w.previous
@@ -4841,20 +4892,8 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.logPrintf("📇 Search indexes loaded from disk (BM25: %d docs, vector: %d); skipping node-iteration rebuild",
 			s.fulltext().Count(), vectorCount)
 	}
-	// When only BM25 loaded with content but vector is empty, we still iterate to build vectors
-	// but skip re-indexing fulltext so we don't throw away the on-disk BM25.
-	skipFulltextRebuild := fulltextPath != "" && s.fulltext().Count() > 0 && vectorCount == 0
-	if skipFulltextRebuild {
-		s.logPrintf("📇 Search indexes loaded from disk (BM25: %d docs); rebuilding vector index only",
-			s.fulltext().Count())
-	}
-	// When BM25 is disabled, also skip the fulltext side of the iteration
-	// loop. Otherwise the loop still calls extractSearchableText (which walks
-	// every property of every node) and feeds it into the no-op stub —
-	// real CPU cost for results that go to /dev/null.
-	if !bm25On {
-		skipFulltextRebuild = true
-	}
+	// Disabled BM25 never extracts or tokenizes full text during a build.
+	skipFulltextRebuild := !bm25On
 
 	// A last write later than the committed payload means the saved vector set
 	// may predate the database. It is a conservative extra restart, never an
@@ -4976,12 +5015,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		fulltextPath, vectorPath, hnswPath = w.working[0], w.working[1], w.working[2]
 	}
 	if skipIteration {
-		return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, true, 0)
+		return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, true, 0, nil)
 	}
 
 	// Start from 0 only when we cannot resume (missing/corrupt .vec/.meta). Otherwise keep existing .vec/.meta.
 	if vectorPath != "" && !resumeVectors && !compareSaved {
-		removeVectorFiles(vectorPath)
+		_ = removeVectorCheckpoint(vectorPath)
 		s.mu.Lock()
 		s.closeVectorFileStoreLocked()
 		s.mu.Unlock()
@@ -5126,18 +5165,30 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		return nil
 	}
 	skipped := 0
+	var unread map[string]struct{} // the skipped ones whose IDs the snapshot tells
 	if iterator != nil {
 		var flushErr error
 		skipped, err = iterateBuildNodes(ctx, iterator, func(node *storage.Node) bool {
 			flushErr = collect(node)
 			return flushErr == nil
+		}, func(id storage.NodeID) {
+			if unread == nil {
+				unread = make(map[string]struct{})
+			}
+			unread[string(id)] = struct{}{}
 		})
+		s.indexMu.Lock()
+		s.leftOut.scannedLocked(unread)
+		s.indexMu.Unlock()
 		s.buildUnreadable.Store(int64(skipped))
 		if err != nil {
 			return err
 		}
 		if skipped > 0 {
 			s.logPrintf("Search build omitted %d unreadable node bodies", skipped)
+		}
+		if skipped > len(unread) {
+			s.logPrintf("Search build: the storage engine does not say which nodes it could not read (%d); an exact search of a client with limited rights fails on them", skipped-len(unread))
 		}
 		if flushErr != nil {
 			return flushErr
@@ -5161,15 +5212,18 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	s.logPrintf("📊 Indexed %d total nodes", count)
 	s.logPrintf("📇 BuildIndexes: base index iteration complete (processed=%d)", count)
-	return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, false, skipped)
+	return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, false, skipped, unread)
 }
 
 // completeBuild is the end of every build, once the nodes are in the indexes:
 // the relationships and the queued writes, the base save, the warmup and the
 // final save. asSaved says that the files hold the nodes as they are stored, so
 // that they need no base save. unreadable is the number of nodes the build could
-// not read.
-func (s *Service) completeBuild(ctx context.Context, snapshot storage.ReadSnapshotView, closeSnapshot func(), fulltextPath string, asSaved bool, unreadable int) error {
+// not read, and unread are those of them whose IDs it knows.
+func (s *Service) completeBuild(ctx context.Context, snapshot storage.ReadSnapshotView, closeSnapshot func(), fulltextPath string, asSaved bool, unreadable int, unread map[string]struct{}) error {
+	s.indexMu.Lock()
+	s.leftOut.completedLocked(unread)
+	s.indexMu.Unlock()
 	// Saved files restore no relationship: all of them come from the snapshot.
 	s.setBuildPhase("iterating_relationship_vectors")
 	if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {
@@ -5503,7 +5557,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	// procedures) — none of them need to know about the lazy setting.
 	if opts != nil && opts.Graph {
 		mode = "graph"
-		return s.searchGraph(ctx, query, embedding, opts)
+		return s.searchGraph(ctx, query, embedding, opts, s.bindReranker(opts.RerankEnabled))
 	}
 	if opts != nil && opts.Relationships {
 		mode = "relationships"
@@ -5541,6 +5595,11 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	if scope != nil || opts.Where != nil || storage.NewQueryResultProjection(s.engine).Enabled() {
 		resultCache = nil
 	}
+	keep := func(ctx context.Context, response *SearchResponse) {
+		if response != nil && response.MayBeKept() {
+			resultCache.Put(ctx, cacheKey, response)
+		}
+	}
 	if resultCache != nil {
 		if cached := resultCache.Get(cacheKey); cached != nil {
 			s.maybeLogSearchTiming(query, cached, time.Since(start), true)
@@ -5563,7 +5622,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	if len(embedding) == 0 {
 		if !opts.fallbackEnabled() {
 			response := &SearchResponse{Status: "success", Query: query, SearchMethod: "rrf_hybrid", RetrievalExhausted: true}
-			resultCache.Put(ctx, cacheKey, response)
+			keep(ctx, response)
 			s.maybeLogSearchTiming(query, response, time.Since(start), false)
 			return response, nil
 		}
@@ -5571,7 +5630,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		resp, err := s.fullTextSearchOnly(ctx, query, opts)
 		resp = withSearchFallback(resp, SearchFallbackNoEmbedder)
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, resp)
+			keep(ctx, resp)
 		}
 		s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 		return resp, err
@@ -5584,34 +5643,31 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		mode = "vector" // Plan 04-05-05: closed AllowedSearchModes
 		resp, err := s.vectorSearchOnly(ctx, embedding, opts)
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, resp)
+			keep(ctx, resp)
 		}
 		s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 		return resp, err
 	}
 
 	// Try RRF hybrid search
-	response, err := s.rrfHybridSearch(ctx, query, embedding, opts)
+	response, err := s.rrfHybridSearch(ctx, query, embedding, opts, s.bindReranker(opts.RerankEnabled))
 	if err == nil && response.selectionIsAuthoritative() {
-		if response.FallbackReason != SearchFallbackRerankFailed {
-			resultCache.Put(ctx, cacheKey, response)
-		}
+		keep(ctx, response)
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, nil
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
 	}
 	if !opts.fallbackEnabled() {
 		if response == nil {
 			response = &SearchResponse{Status: "success", Query: query, SearchMethod: "rrf_hybrid"}
 		}
 		if err == nil {
-			resultCache.Put(ctx, cacheKey, response)
+			keep(ctx, response)
 		}
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, err
-	}
-
-	if canceled := ctx.Err(); canceled != nil {
-		return nil, canceled
 	}
 
 	// Fallback to vector-only
@@ -5626,13 +5682,12 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	response, err = s.vectorSearchOnly(ctx, embedding, opts)
 	if err == nil && len(response.Results) > 0 {
 		response.RetrievalExhausted = response.RetrievalExhausted && !hybridIncomplete
-		response.FallbackTriggered = true
-		response.FallbackReason = SearchFallbackNoHybridResults
 		if hybridFailed {
-			response.FallbackReason = SearchFallbackHybridSearchFailed
+			response.because(SearchFallbackHybridSearchFailed)
 		}
+		response.because(SearchFallbackNoHybridResults)
 		response.Message = "RRF search returned no results, fell back to vector search"
-		resultCache.Put(ctx, cacheKey, response)
+		keep(ctx, response)
 		s.maybeLogSearchTiming(query, response, time.Since(start), false)
 		return response, nil
 	}
@@ -5654,7 +5709,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		resp.RetrievalExhausted = resp.RetrievalExhausted && !hybridIncomplete && !vectorIncomplete
 	}
 	if err == nil {
-		resultCache.Put(ctx, cacheKey, resp)
+		keep(ctx, resp)
 	}
 	s.maybeLogSearchTiming(query, resp, time.Since(start), false)
 	return resp, err
@@ -5665,13 +5720,12 @@ func (o *SearchOptions) fallbackEnabled() bool {
 }
 
 // rrfHybridSearch performs Reciprocal Rank Fusion combining vector and BM25 results.
-func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (*SearchResponse, error) {
+func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding []float32, opts *SearchOptions, bound *rerankBinding) (*SearchResponse, error) {
 	totalStart := time.Now()
 	// Avoid holding s.mu while interacting with the vector pipeline (pipelineMu),
 	// otherwise we can deadlock with writers that lock pipelineMu and then need s.mu.
 	// See: maybeAutoSetVectorDimensions(), ClearVectorIndex(), SetGPUManager().
 	s.mu.RLock()
-	reranker := s.reranker
 	fulltextIndex := s.fulltext()
 	s.mu.RUnlock()
 
@@ -5797,34 +5851,28 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 
 	// Step 6: Stage-2 reranking (optional). The method names the rerank only
 	// when it ordered the results; otherwise the fallback says why not.
-	rerankFallback := SearchFallbackNone
-	var rerankExcluded map[string]struct{}
-	if opts.RerankEnabled {
-		var outcome rerankOutcome
+	var outcome rerankOutcome
+	if bound != nil {
 		var err error
-		if fusedResults, outcome, err = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, reranker); err != nil {
+		if fusedResults, outcome, err = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, bound); err != nil {
 			return nil, err
-		}
-		rerankFallback = outcome.FallbackReason
-		if len(outcome.excludedIDs) > 0 {
-			rerankExcluded = make(map[string]struct{}, len(outcome.excludedIDs))
-			for _, id := range outcome.excludedIDs {
-				rerankExcluded[id] = struct{}{}
-			}
 		}
 		if outcome.Method == rerankMethodApplied {
 			if searchMethod == "rrf_hybrid" {
-				searchMethod = "rrf_hybrid+rerank"
-				message = fmt.Sprintf("RRF + Reranking (%s)", reranker.Name())
+				message = fmt.Sprintf("RRF + Reranking (%s)", bound.reranker.Name())
 			} else {
-				searchMethod += "+rerank"
-				message += fmt.Sprintf(" + Reranking (%s)", reranker.Name())
+				message += fmt.Sprintf(" + Reranking (%s)", bound.reranker.Name())
 			}
 		}
 	}
 
 	// Step 7: Convert to SearchResult and enrich with node data
-	results, err := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	results, err := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true}, func(index int, result *SearchResult) {
+		if bound != nil {
+			row := outcome.rows[index]
+			result.Score, result.RerankScore = outcome.orderScore(row), row.verdict.Score
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -5835,14 +5883,7 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 	// per AllowedSearchStages.
 	s.observeSearchStage(ctx, "hybrid", "fuse", time.Since(fusionStart))
 
-	// A short page that MinRRFScore cut says so, unless the rerank already
-	// reports a reason.
-	fallback := rerankFallback
-	if fallback == SearchFallbackNone && rrfDropped > 0 && len(results) < opts.Limit {
-		fallback = SearchFallbackMinRRFScore
-	}
-
-	return &SearchResponse{
+	response := &SearchResponse{
 		Status:                 "success",
 		Query:                  query,
 		Results:                results,
@@ -5851,13 +5892,8 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 		TotalCandidates:        len(fusedResults),
 		Returned:               len(results),
 		SearchMethod:           searchMethod,
-		rerankApplied:          strings.HasSuffix(searchMethod, "+rerank"),
-		rerankExcluded:         rerankExcluded,
-		rerankOrderOwned:       opts.RerankEnabled,
 		fusedOrder:             true,
-		ownsNodes:              opts.hitNodeRead() == HitNodeProperties,
-		FallbackTriggered:      fallback != SearchFallbackNone,
-		FallbackReason:         fallback,
+		ownsNodes:              opts.hitNodeRead().inPart(),
 		Message:                message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -5872,7 +5908,15 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 			BM25OverfetchRetries:   bm25Result.stats.retries,
 			FusedCandidates:        len(fusedResults),
 		},
-	}, nil
+	}
+	if bound != nil {
+		response.decided(outcome)
+	}
+	if rrfDropped > 0 && len(results) < opts.Limit {
+		// A short page that MinRRFScore cut says so, unless the rerank has a reason.
+		response.because(SearchFallbackMinRRFScore)
+	}
+	return response, nil
 }
 
 // SearchCandidate is a lightweight vector-search result: just the ID and score.
@@ -6175,7 +6219,7 @@ func requestCoversCandidatePopulation(ctx context.Context, pipeline *VectorSearc
 // exact stage scores the vectors of the nodes the request can return, only
 // those of the requested Types when there are Types (indexedTypeAdmitter),
 // keeps each node's best vector above the minimum similarity, and filters the ranking
-// with postProcess in batches of target until target results pass or it
+// with postProcess in batches of target until target nodes pass or it
 // ends. The approximate search may still have routed through other vectors;
 // this pass scores none of them.
 func (s *Service) completeVectorSearch(
@@ -6275,6 +6319,7 @@ func (s *Service) completeVectorSearch(
 		ranked = append(ranked, indexResult{ID: nodeID, MatchID: result.ID, Score: result.Score})
 	}
 	results := make([]indexResult, 0, target)
+	given := make(map[string]struct{})
 	for start := 0; start < len(ranked) && len(results) < target; start += target {
 		if err := work.check(); err != nil {
 			return nil, stats, err
@@ -6284,7 +6329,13 @@ func (s *Service) completeVectorSearch(
 		if err != nil {
 			return nil, stats, err
 		}
-		results = append(results, admitted...)
+		for _, result := range admitted {
+			// postProcess can add the same nodes to every batch (propertyVectorNodeScores).
+			if _, done := given[result.ID]; !done {
+				given[result.ID] = struct{}{}
+				results = append(results, result)
+			}
+		}
 	}
 	if len(results) > target {
 		results = results[:target]
@@ -6341,16 +6392,16 @@ func (s *Service) adaptiveBM25Search(
 			return index.SearchAllowed(query, limit, s.indexedTypeAdmitter(opts.Types))
 		}
 	}
-	var documents map[string]string
+	var documents map[string]bm25Document
 	if scope != nil && !scopedScoring {
 		observation = nil
 		reader, ok := index.(interface {
-			searchDocuments(string, int, func(uint32) bool, map[string]string) []indexResult
+			searchDocuments(string, int, func(uint32) bool, map[string]bm25Document) []indexResult
 		})
 		if !ok {
 			return nil, vectorOverfetchStats{exhausted: true}, nil
 		}
-		documents = make(map[string]string)
+		documents = make(map[string]bm25Document)
 		search = func(query string, limit int) []indexResult {
 			clear(documents)
 			s.indexMu.RLock()
@@ -6361,17 +6412,29 @@ func (s *Service) adaptiveBM25Search(
 	filter := func(results []indexResult) ([]indexResult, error) {
 		if scope != nil && !scopedScoring {
 			admitted := results[:0]
-			for _, hit := range results {
-				document, found := documents[hit.ID]
-				if !found {
-					continue
+			for batch := range slices.Chunk(results, visibleCorpusReadBatch) {
+				var ids []storage.NodeID
+				for _, hit := range batch {
+					if _, found := documents[hit.ID]; found {
+						ids = append(ids, storage.NodeID(hit.ID))
+					}
 				}
-				node, err := ReadHit(ctx, storage.NodeID(hit.ID), scope.engine.GetNode)
+				read, err := scope.checkedNodes(ctx, ids, func(storage.NodeID) bool { return false })
 				if err != nil {
 					return nil, err
 				}
-				if node != nil && document == s.extractSearchableText(node) {
-					admitted = append(admitted, hit)
+				for _, hit := range batch {
+					document, found := documents[hit.ID]
+					if !found {
+						continue
+					}
+					node, err := read(storage.NodeID(hit.ID))
+					if err != nil {
+						return nil, err
+					}
+					if node != nil && document.readsAs(s.searchableFieldTexts(node, s.FulltextProperties())) {
+						admitted = append(admitted, hit)
+					}
 				}
 			}
 			results = admitted
@@ -7660,33 +7723,31 @@ func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedd
 // population.
 //
 // The returned outcome is the only authority for result order, whether rerank
-// applied, and any fallback. This consumer only maps the canonical result back
-// to the RRF representation; it does not filter, truncate or complete it.
-func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, reranker Reranker) ([]rrfResult, rerankOutcome, error) {
+// applied, and any fallback. This consumer only puts the fused hits into the order
+// of the outcome's rows, one for each; it does not filter, truncate or complete them.
+func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, bound *rerankBinding) ([]rrfResult, rerankOutcome, error) {
 	// Top-K bounds both provider work and this one-shot outcome's population.
 	topK := effectiveRerankTopK(opts)
 	if topK > len(results) {
 		topK = len(results)
 	}
-	candidates, newCandidates, _, err := s.stage2RerankCandidates(ctx, query, results, 0, topK, opts, seenOrphans)
+	candidates, err := s.stage2RerankCandidates(ctx, query, results, topK, opts, seenOrphans)
 	if err != nil {
 		return nil, rerankOutcome{}, err
 	}
-	if newCandidates > 0 && reranker != nil && reranker.Enabled() {
-		// Log before reranking
-		s.logPrintf("🔄 Reranking %d new candidates (query_len=%d reranker=%s)...", newCandidates, len(query), reranker.Name())
-	}
-	start := time.Now()
-	outcome := s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
+	outcome, err := s.runRerank(ctx, bound, query, candidates, rerankRunOptions{
 		providerLimit: topK,
 		resultLimit:   opts.Limit,
 		minScore:      opts.RerankMinScore,
-		memo:          rerankMemoFromContext(ctx),
 	})
-	if outcome.Method == rerankMethodApplied {
-		s.logPrintf("✅ Reranking complete: %d results in %v (%s)", len(outcome.Results), time.Since(start), reranker.Name())
+	if err != nil {
+		return nil, outcome, err
 	}
-	return stage2RerankResults(results, outcome), outcome, nil
+	ordered := make([]rrfResult, len(outcome.rows))
+	for position, row := range outcome.rows {
+		ordered[position] = results[row.index]
+	}
+	return ordered, outcome, nil
 }
 
 func effectiveRerankTopK(opts *SearchOptions) int {
@@ -7789,19 +7850,18 @@ func (s *Service) RerankCandidates(ctx context.Context, query string, candidates
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
 	}
-	s.mu.RLock()
-	reranker := s.reranker
-	s.mu.RUnlock()
-
-	outcome := s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
-		providerLimit:            effectiveRerankTopK(opts),
-		minScore:                 opts.RerankMinScore,
-		minimumGovernsCandidates: true,
+	outcome, err := s.runRerank(ctx, s.bindReranker(true), query, candidates, rerankRunOptions{
+		providerLimit:      effectiveRerankTopK(opts),
+		minScore:           opts.RerankMinScore,
+		explicitCandidates: true,
 	})
-	if outcome.failure != nil {
-		return nil, outcome.failure
+	if err == nil {
+		err = outcome.failure
 	}
-	return append([]RerankResult(nil), outcome.Results...), nil
+	if err != nil {
+		return nil, err
+	}
+	return outcome.results(candidates), nil
 }
 
 // vectorSearchOnly performs vector-only search.
@@ -7880,7 +7940,7 @@ func (s *Service) vectorSearchOnly(ctx context.Context, embedding []float32, opt
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       searchMethod,
-		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
+		ownsNodes:          opts.hitNodeRead().inPart(),
 		Message:            message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -7946,7 +8006,7 @@ func (s *Service) fullTextSearchOnly(ctx context.Context, query string, opts *Se
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       "fulltext",
-		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
+		ownsNodes:          opts.hitNodeRead().inPart(),
 		FallbackTriggered:  true,
 		Message:            "Full-text BM25 search (vector search unavailable or returned no results)",
 		Metrics: &SearchMetrics{
@@ -8060,7 +8120,7 @@ func (s *Service) searchableFieldTexts(node *storage.Node, properties []string) 
 	if !s.fulltextLabelAllowed(node) {
 		return nil
 	}
-	var fields []FulltextField
+	fields := make([]FulltextField, 0, len(node.Labels)+len(node.Properties))
 	if len(properties) == 0 {
 		for index, label := range node.Labels {
 			fields = append(fields, FulltextField{Name: "\x00label:" + strconv.Itoa(index), Text: label})
@@ -8444,7 +8504,7 @@ func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts
 			properties = append(properties, "type")
 		}
 		nodes := make(map[storage.NodeID]*storage.Node, len(ids))
-		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+		answered, err := readHitSelection(ctx, s.searchReadEngine(ctx), storage.NodeSelection{IDs: ids, Properties: properties, ValuesOnly: len(opts.Types) == 0 || typesResolved}, func(position int, node *storage.Node) {
 			nodes[ids[position]] = node
 		})
 		if err != nil || answered {

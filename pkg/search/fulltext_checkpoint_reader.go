@@ -6,21 +6,21 @@ import (
 	"errors"
 	"io"
 	"math"
+	"unique"
 	"unsafe"
 )
 
 // bm25SnapshotReader reads what bm25V2Snapshot.EncodeMsgpack writes. A snapshot
-// holds one entry for each word of each document, twice (postings and fields), so
+// holds one posting for each word of each document, so
 // the reader goes through the bytes itself instead of having the general decoder
 // look up the type of every entry. The caller checks version, integrity trailer
 // and structure.
 type bm25SnapshotReader struct {
-	in    *bufio.Reader
-	left  int64  // bytes the file can still hold: no announced length may exceed it
-	long  []byte // a string that does not fit the buffer of in
-	words []byte // the words of one field, joined
-	ends  []uint32
-	times []uint16
+	in   *bufio.Reader
+	left int64  // bytes the file can still hold: no announced length may exceed it
+	long []byte // a string that does not fit the buffer of in
+	// names are the names of parts read so far: a population has few.
+	names map[string]unique.Handle[string]
 }
 
 var errBM25Encoding = errors.New("BM25 snapshot: value of an unexpected kind")
@@ -236,7 +236,7 @@ func bm25ReadList[T any](d *bm25SnapshotReader, element func() (T, error)) ([]T,
 	return out, nil
 }
 
-func bm25ReadMap[T any](d *bm25SnapshotReader, element func() (T, error)) (map[string]T, error) {
+func bm25ReadMap[T any](d *bm25SnapshotReader, key func() (string, error), element func() (T, error)) (map[string]T, error) {
 	n, err := d.length(0x80, 0xde)
 	if err != nil || n < 0 {
 		return nil, err
@@ -244,11 +244,11 @@ func bm25ReadMap[T any](d *bm25SnapshotReader, element func() (T, error)) (map[s
 	var zero T
 	out := make(map[string]T, d.reserve(n, unsafe.Sizeof("")+unsafe.Sizeof(zero)))
 	for range n {
-		key, err := d.string()
+		name, err := key()
 		if err != nil {
 			return nil, err
 		}
-		if out[key], err = element(); err != nil {
+		if out[name], err = element(); err != nil {
 			return nil, err
 		}
 	}
@@ -311,6 +311,8 @@ func (d *bm25SnapshotReader) term() (*bm25TermState, error) {
 	state := &bm25TermState{}
 	return state, d.members(func(key byte) (err error) {
 		switch key {
+		case 'w':
+			state.Word, err = d.string()
 		case 'p':
 			state.Postings, err = bm25ReadList(d, d.posting)
 		case 'i':
@@ -322,79 +324,55 @@ func (d *bm25SnapshotReader) term() (*bm25TermState, error) {
 	})
 }
 
-// fieldTerms reads a list of {"t": word, "f": frequency}. The words are collected
-// first, since their number and joint length decide how they are kept.
-func (d *bm25SnapshotReader) fieldTerms() (bm25Terms, error) {
+// part reads what bm25Part.EncodeMsgpack writes.
+func (d *bm25SnapshotReader) part() (part bm25Part, err error) {
 	n, err := d.length(0x90, 0xdc)
-	if err != nil || n < 0 {
-		return bm25Terms{}, err
+	if err != nil {
+		return part, err
 	}
-	d.words, d.ends, d.times = d.words[:0], d.ends[:0], d.times[:0]
-	var times int64
-	member := func(key byte) (err error) {
-		var word []byte
-		switch key {
-		case 't':
-			word, err = d.text()
-			d.words = append(d.words, word...)
-		case 'f':
-			times, err = d.number()
-		default:
-			err = d.skip()
+	if n != 5 {
+		return part, errBM25Encoding
+	}
+	name, err := d.text()
+	if err != nil {
+		return part, err
+	}
+	var known bool
+	if part.name, known = d.names[string(name)]; !known {
+		if d.names == nil {
+			d.names = make(map[string]unique.Handle[string])
 		}
-		return err
+		part.name = unique.Make(string(name))
+		d.names[part.name.Value()] = part.name
 	}
-	for range n {
-		times = 0
-		if err := d.members(member); err != nil {
-			return bm25Terms{}, err
-		}
-		d.ends, d.times = append(d.ends, uint32(len(d.words))), append(d.times, uint16(times))
+	if part.length, err = d.uint32(); err != nil {
+		return part, err
 	}
-	words, start := string(d.words), uint32(0)
-	if compactTermsFit(n, len(words)) {
-		var b fieldTermBuilder
-		b.init(n, len(words))
-		for i, end := range d.ends {
-			b.add(words[start:end], int(d.times[i]))
-			start = end
-		}
-		return b.finish(), nil
+	if part.quick, err = d.uint32(); err != nil {
+		return part, err
 	}
-	entries := make([]bm25FieldFrequency, n)
-	for i, end := range d.ends {
-		entries[i] = bm25FieldFrequency{Term: words[start:end], Frequency: d.times[i]}
-		start = end
+	head, err := d.bytes(2 + len(part.digest)) // binary of one length byte
+	if err != nil {
+		return part, err
 	}
-	return plainTerms(entries), nil
+	if head[0] != 0xc4 || int(head[1]) != len(part.digest) {
+		return part, errBM25Encoding
+	}
+	copy(part.digest[:], head[2:])
+	words, err := d.string()
+	part.words = partWords(words)
+	return part, err
 }
 
-func (d *bm25SnapshotReader) field() (field bm25Field, err error) {
-	err = d.members(func(key byte) (err error) {
-		switch key {
-		case 'n':
-			field.Name, err = d.string()
-		case 'l':
-			field.Length, err = d.uint32()
-		case 't':
-			field.Terms, err = d.fieldTerms()
-		default:
-			err = d.skip()
-		}
-		return err
-	})
-	return field, err
-}
+func (d *bm25SnapshotReader) record() (bm25Document, error) { return bm25ReadList(d, d.part) }
 
-func (d *bm25SnapshotReader) fieldDocument() (document bm25FieldDocument, err error) {
-	err = d.members(func(key byte) (err error) {
-		if key == 'f' {
-			document.Fields, err = bm25ReadList(d, d.field)
-			return err
-		}
-		return d.skip()
-	})
-	return document, err
+// idOf reads the ID of a record without another copy of one that s has.
+func (d *bm25SnapshotReader) idOf(s *bm25V2Snapshot) (string, error) {
+	raw, err := d.text()
+	if number, known := s.DocIDToNum[string(raw)]; known && int(number) < len(s.DocNumToID) && s.DocNumToID[number] == string(raw) {
+		return s.DocNumToID[number], err
+	}
+	return string(raw), err
 }
 
 func (d *bm25SnapshotReader) snapshot(s *bm25V2Snapshot) error {
@@ -408,18 +386,16 @@ func (d *bm25SnapshotReader) snapshot(s *bm25V2Snapshot) error {
 		switch name {
 		case "v":
 			s.Version, err = d.string()
-		case "docs":
-			s.Documents, err = bm25ReadMap(d, d.string)
 		case "doc_id_to_num":
-			s.DocIDToNum, err = bm25ReadMap(d, d.uint32)
+			s.DocIDToNum, err = bm25ReadMap(d, d.string, d.uint32)
 		case "doc_num_to_id":
 			s.DocNumToID, err = bm25ReadList(d, d.string)
 		case "doc_lengths":
 			s.DocLengths, err = bm25ReadList(d, d.uint32)
-		case "terms":
-			s.TermIndex, err = bm25ReadMap(d, d.term)
-		case "lexicon":
-			s.Lexicon, err = bm25ReadList(d, d.string)
+		case "vocabulary":
+			s.Vocabulary, err = bm25ReadList(d, d.term)
+		case "records":
+			s.Records, err = bm25ReadMap(d, func() (string, error) { return d.idOf(s) }, d.record)
 		case "avg_doc_len":
 			s.AvgDocLength, err = d.float()
 		case "doc_count":
@@ -427,8 +403,6 @@ func (d *bm25SnapshotReader) snapshot(s *bm25V2Snapshot) error {
 			s.DocCount = int(value)
 		case "total_doc_len":
 			s.TotalDocLength, err = d.number()
-		case "fields":
-			s.FieldDocuments, err = bm25ReadMap(d, d.fieldDocument)
 		default:
 			err = d.skip()
 		}

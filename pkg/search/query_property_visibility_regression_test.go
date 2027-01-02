@@ -91,7 +91,7 @@ func TestNormalSearchProjectionCoversEnrichmentAndContinuation(t *testing.T) {
 	be.SetDecayEnabled(true)
 	opts := DefaultSearchOptions()
 	opts.Limit = 1
-	hybrid, err := svc.enrichResults(context.Background(), []rrfResult{{ID: "a", RRFScore: 1}}, opts, nil, hitMatchQuery{text: "needle"})
+	hybrid, err := svc.enrichResults(context.Background(), []rrfResult{{ID: "a", RRFScore: 1}}, opts, nil, hitMatchQuery{text: "needle"}, nil)
 	require.NoError(t, err)
 	indexed, err := svc.enrichIndexResults(context.Background(), []indexResult{{ID: "a", Score: 1}}, opts, nil, hitMatchQuery{text: "needle"})
 	require.NoError(t, err)

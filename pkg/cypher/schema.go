@@ -376,6 +376,9 @@ func (e *StorageExecutor) dropIndexByName(ctx context.Context, name string, ifEx
 		}
 		return err
 	}
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return err
+	}
 
 	// Unregister the index's vector space after the schema entry is gone so
 	// concurrent reads can't see a half-dropped index.
@@ -1223,9 +1226,6 @@ func (e *StorageExecutor) addSchemaConstraint(ctx context.Context, constraint st
 		_ = schema.DropConstraint(constraint.Name)
 		return err
 	}
-	if constraint.Type == storage.ConstraintUnique && constraint.EntityType != storage.ConstraintEntityRelationship && len(constraint.Properties) == 1 {
-		return storage.RefreshUniqueConstraintValuesForEngine(ctx, e.storage, schema)
-	}
 	return nil
 }
 
@@ -1243,6 +1243,11 @@ func (e *StorageExecutor) addPropertyIndex(ctx context.Context, name, label stri
 	}
 	if existed {
 		return nil
+	}
+	if member := e.membership(ctx).storage; member != nil {
+		if online, err := member.tx.BuildOnlineNodeIndex(ctx, name); online || err != nil {
+			return err
+		}
 	}
 	if err := e.backfillCompositeIndex(ctx, name, label, properties); err != nil {
 		_ = schema.DropIndex(name)
@@ -1262,16 +1267,18 @@ func (e *StorageExecutor) backfillCompositeIndex(ctx context.Context, name, labe
 	if schema == nil {
 		return nil
 	}
-	nodes, err := storage.GetStoredNodesByLabel(ctx, e.storage, label)
+	entries := make(map[storage.NodeID]map[string]interface{})
+	// Collect only index keys before BackfillCompositeIndex takes its pending
+	// read lease. The stored label reader can take that lease itself to merge
+	// acknowledged writes, so it must finish before index preparation starts.
+	err := storage.StreamStoredNodesByLabelProjected(ctx, e.storage, label, properties, func(node *storage.Node) error {
+		if node != nil && node.Properties != nil {
+			entries[storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, node.ID)] = node.Properties
+		}
+		return nil
+	})
 	if err != nil {
 		return localizedError(localization.CypherSchemaBackfillIndexFailed(label, err), err)
-	}
-	entries := make(map[storage.NodeID]map[string]interface{}, len(nodes))
-	for _, node := range nodes {
-		if node == nil || node.Properties == nil {
-			continue
-		}
-		entries[storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, node.ID)] = node.Properties
 	}
 	if err := schema.BackfillCompositeIndex(ctx, name, entries); err != nil {
 		property := ""
@@ -1374,13 +1381,18 @@ func (e *StorageExecutor) executeCreateFulltextIndex(ctx context.Context, cypher
 		if err := schema.AddFulltextIndex(parsed.indexName, parsed.relationshipTypes, parsed.properties, storage.ConstraintEntityRelationship); err != nil {
 			return nil, localizedError(localization.CypherSchemaAddFulltextRelationshipIndexFailed(err), err)
 		}
+		if err := e.followFulltextIndexes(ctx); err != nil {
+			return nil, err
+		}
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}
 
 	if err := schema.AddFulltextIndex(parsed.indexName, parsed.labels, parsed.properties, storage.ConstraintEntityNode); err != nil {
 		return nil, localizedError(localization.CypherSchemaAddFulltextIndexFailed(err), err)
 	}
-
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return nil, err
+	}
 	return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 }
 

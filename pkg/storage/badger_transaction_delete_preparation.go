@@ -31,7 +31,7 @@ func (tx *BadgerTransaction) resolveConnectedDeletesLocked(ctx context.Context) 
 		}
 		// Every relationship counts, hidden ones too: the delete would
 		// otherwise remove them with the node (incidentEdgesLocked).
-		remaining, err := tx.incidentEdgesLocked(ctx, id)
+		remaining, err := tx.incidentEdgesLocked(ctx, id, true)
 		if err != nil {
 			return err
 		}
@@ -44,6 +44,9 @@ func (tx *BadgerTransaction) resolveConnectedDeletesLocked(ctx context.Context) 
 			return err
 		}
 		oldNode := tx.connectedDeletes[id]
+		if err := tx.beforeMutationPhaseNodeDeleteLocked(id, true); err != nil {
+			return err
+		}
 		delete(tx.deletedNodes, id)
 		result, err := tx.engine.executeNodeDeletion(ctx, tx.staged(), id, oldNode)
 		if err != nil {

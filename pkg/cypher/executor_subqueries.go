@@ -7,12 +7,12 @@ import (
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -31,155 +31,6 @@ func isCallSubquery(ctx context.Context, cypher string) bool {
 // subquery later in the statement).
 func startsWithCallSubquery(ctx context.Context, cypher string) bool {
 	return callSubqueryAt(ctx, strings.TrimSpace(cypher), 0)
-}
-
-func appendCorrelatedBinding(result *ExecuteResult, name string, value interface{}) *ExecuteResult {
-	if result == nil || name == "" {
-		return result
-	}
-	for _, column := range result.Columns {
-		if strings.EqualFold(strings.TrimSpace(column), name) {
-			return result
-		}
-	}
-	result.Columns = append(result.Columns, name)
-	for index := range result.Rows {
-		result.Rows[index] = append(result.Rows[index], value)
-	}
-	return result
-}
-
-func (e *StorageExecutor) resolveCorrelatedImportValue(ctx context.Context, outerPart, seedVar, seedID, importVar string, cache map[string]map[string]interface{}) (interface{}, bool, error) {
-	if cache != nil {
-		if byVar, ok := cache[seedID]; ok {
-			if val, exists := byVar[importVar]; exists {
-				return val, true, nil
-			}
-		}
-	}
-
-	outerQuery := strings.TrimSpace(outerPart) + " RETURN " + seedVar + ", " + importVar
-	outerResult, err := e.executeInternal(ctx, outerQuery, nil)
-	if err != nil {
-		return nil, false, localizedError(localization.CypherSubqueriesCorrelatedImportFailed(importVar, err), err)
-	}
-
-	seedCol := -1
-	importCol := -1
-	for i, c := range outerResult.Columns {
-		if strings.EqualFold(strings.TrimSpace(c), seedVar) {
-			seedCol = i
-		}
-		if strings.EqualFold(strings.TrimSpace(c), importVar) {
-			importCol = i
-		}
-	}
-	if seedCol == -1 || importCol == -1 {
-		return nil, false, nil
-	}
-
-	for _, row := range outerResult.Rows {
-		if seedCol >= len(row) {
-			continue
-		}
-		if !rowMatchesSeedID(row[seedCol], seedID) {
-			continue
-		}
-		var val interface{}
-		if importCol < len(row) {
-			val = row[importCol]
-		}
-		if cache != nil {
-			byVar, ok := cache[seedID]
-			if !ok {
-				byVar = make(map[string]interface{}, 4)
-				cache[seedID] = byVar
-			}
-			byVar[importVar] = val
-		}
-		return val, true, nil
-	}
-	// Fallback for OPTIONAL MATCH imports: resolve the imported variable using
-	// a seed-scoped OPTIONAL MATCH query. This preserves correlated semantics for
-	// patterns like:
-	//   MATCH (o) ... OPTIONAL MATCH (o)-[:R]->(t:Label {...}) WITH o,t CALL { ... }
-	// where `t` can be null/non-null per seed.
-	if !strings.EqualFold(importVar, seedVar) {
-		if optIdx := findMultiWordKeywordIndex(ctx, outerPart, "OPTIONAL", "MATCH"); optIdx >= 0 {
-			optionalPart := strings.TrimSpace(outerPart[optIdx:])
-			end := len(optionalPart)
-			for _, kw := range []string{"WITH", "RETURN", "ORDER BY", "SKIP", "LIMIT"} {
-				if idx := findKeywordIndex(ctx, optionalPart, kw); idx >= 0 && idx < end {
-					end = idx
-				}
-			}
-			optionalPart = strings.TrimSpace(optionalPart[:end])
-			if prefixEnd := keywordEndAt(optionalPart, 0, "OPTIONAL MATCH"); prefixEnd > 0 {
-				requiredPart := "MATCH" + optionalPart[prefixEnd:]
-				seedScoped := fmt.Sprintf("MATCH (%s) WHERE id(%s) = %s %s RETURN %s", seedVar, seedVar, quoteCypherStringLiteral(seedID), requiredPart, importVar)
-				fallbackRes, fallbackErr := e.executeInternal(ctx, seedScoped, nil)
-				if fallbackErr != nil {
-					return nil, false, localizedError(localization.CypherSubqueriesOptionalImportFallbackFailed(importVar, fallbackErr), fallbackErr)
-				}
-				if fallbackRes != nil && len(fallbackRes.Rows) > 0 {
-					importCol := -1
-					for i, c := range fallbackRes.Columns {
-						if strings.EqualFold(strings.TrimSpace(c), importVar) {
-							importCol = i
-							break
-						}
-					}
-					if importCol < 0 && len(fallbackRes.Columns) == 1 {
-						importCol = 0
-					}
-					if importCol >= 0 && importCol < len(fallbackRes.Rows[0]) {
-						val := fallbackRes.Rows[0][importCol]
-						if cache != nil {
-							byVar, ok := cache[seedID]
-							if !ok {
-								byVar = make(map[string]interface{}, 4)
-								cache[seedID] = byVar
-							}
-							byVar[importVar] = val
-						}
-						return val, true, nil
-					}
-				}
-			}
-		}
-	}
-
-	return nil, false, nil
-}
-
-func rowMatchesSeedID(value interface{}, seedID string) bool {
-	switch v := value.(type) {
-	case *storage.Node:
-		return v != nil && string(v.ID) == seedID
-	case storage.Node:
-		return string(v.ID) == seedID
-	case map[string]interface{}:
-		for _, key := range []string{"_nodeId", "id", "_id", "elementId"} {
-			if raw, ok := v[key]; ok {
-				if s, ok := raw.(string); ok && s != "" {
-					if s == seedID {
-						return true
-					}
-					if last := strings.LastIndex(s, ":"); last >= 0 && last+1 < len(s) && s[last+1:] == seedID {
-						return true
-					}
-				}
-			}
-		}
-	case string:
-		if v == seedID {
-			return true
-		}
-		if last := strings.LastIndex(v, ":"); last >= 0 && last+1 < len(v) && v[last+1:] == seedID {
-			return true
-		}
-	}
-	return false
 }
 
 // isCallSubqueryPureReturn checks whether innerBody is a pure RETURN projection
@@ -202,220 +53,6 @@ func isCallSubqueryPureReturn(ctx context.Context, innerBody string) bool {
 		findKeywordIndex(ctx, trimmed, "REMOVE") < 0 &&
 		findKeywordIndex(ctx, trimmed, "WITH") < 0 &&
 		findKeywordIndex(ctx, trimmed, "UNION") < 0
-}
-
-// seedNodesFromOuterMatch executes the outer MATCH/WHERE segment through the normal
-// execution pipeline (instead of manual scan/filter) so index/hot-path optimizations
-// apply before correlated CALL {} expansion.
-func (e *StorageExecutor) seedNodesFromOuterMatch(ctx context.Context, outerPart, variable string) ([]*storage.Node, error) {
-	variable = strings.TrimSpace(variable)
-	if variable == "" {
-		return nil, localizedError(localization.CypherSubqueriesCorrelatedVariableEmpty(), nil)
-	}
-
-	trimmedOuter := strings.TrimSpace(outerPart)
-	hasOuterPipelineClauses := findKeywordIndex(ctx, trimmedOuter, "WITH") >= 0 ||
-		findKeywordIndex(ctx, trimmedOuter, "RETURN") >= 0
-
-	// Fast path for simple seeded MATCH queries without relationship patterns:
-	//   MATCH (v[:Label] {props}) [WHERE ...]
-	// including ID/property indexed WHERE predicates.
-	if findKeywordIndex(ctx, trimmedOuter, "MATCH") == 0 &&
-		!hasOuterPipelineClauses &&
-		!containsRelationshipPattern(trimmedOuter) && patternMapsAreConstant(trimmedOuter) {
-		matchBody := strings.TrimSpace(trimmedOuter[len("MATCH"):])
-		whereClause := ""
-		if whereIdx := findKeywordIndex(ctx, matchBody, "WHERE"); whereIdx >= 0 {
-			whereClause = strings.TrimSpace(matchBody[whereIdx+len("WHERE"):])
-			// Keep WHERE-only predicate text for fast-path parsing. Trailing clauses
-			// (WITH/RETURN/ORDER/SKIP/LIMIT) belong to the outer pipeline and must not
-			// be interpreted as part of the predicate expression.
-			whereEnd := len(whereClause)
-			for _, kw := range []string{"WITH", "RETURN", "ORDER BY", "SKIP", "LIMIT"} {
-				if idx := findKeywordIndex(ctx, whereClause, kw); idx >= 0 && idx < whereEnd {
-					whereEnd = idx
-				}
-			}
-			whereClause = strings.TrimSpace(whereClause[:whereEnd])
-			matchBody = strings.TrimSpace(matchBody[:whereIdx])
-		}
-
-		np, parseErr := readNodePattern(ctx, matchBody, patternPropertyKeys)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		if np.variable != "" && !isIdentifierReferenced(trimmedOuter, variable) {
-			return nil, nil
-		}
-		if strings.EqualFold(strings.TrimSpace(np.variable), variable) {
-			rowCtx, prepared, prepareErr := e.bindPatternProperties(ctx, matchBody, nil)
-			if prepareErr != nil {
-				return nil, prepareErr
-			}
-			ctx, matchBody = rowCtx, prepared
-			np, parseErr = e.parseNodePattern(ctx, matchBody)
-			if parseErr != nil {
-				return nil, parseErr
-			}
-			// The seeds come from the one node-pattern access decision, as a
-			// MATCH's do: an id seek, or the most selective indexed predicate of
-			// the WHERE and the pattern (NOR-414). The candidates are then held
-			// to the whole pattern and to the WHERE, unless the seek answered the
-			// WHERE exactly.
-			if nodes, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, np, whereClause, pipelineMatchPhysicalHint{}); err != nil {
-				return nil, err
-			} else if used {
-				var where func(*storage.Node) bool
-				if whereClause != "" && !whereApplied {
-					where = e.compileNodeWhereFilter(ctx, variable, whereClause)
-				}
-				seeds := make([]*storage.Node, 0, len(nodes))
-				for _, node := range nodes {
-					if node != nil && e.pipelineNodeMatchesPattern(ctx, node, np) && (where == nil || where(node)) {
-						seeds = append(seeds, node)
-					}
-				}
-				return seeds, nil
-			}
-
-			// Label/property-only fast path.
-			nodes, err := e.loadPatternNodes(ctx, np.labels, np.properties)
-			if err != nil {
-				return nil, err
-			}
-			if len(np.properties) == 0 {
-				// If a non-indexable WHERE exists, defer to generic executor to preserve semantics.
-				if whereClause == "" {
-					return nodes, nil
-				}
-				seedQuery := "MATCH " + matchBody + " WHERE " + whereClause + " RETURN " + variable
-				outerRes, err := e.executeInternal(ctx, seedQuery, nil)
-				if err != nil {
-					return nil, err
-				}
-				return e.extractSeedNodesFromResult(ctx, outerRes, variable)
-			}
-			filtered := make([]*storage.Node, 0, len(nodes))
-			for _, n := range nodes {
-				if n == nil {
-					continue
-				}
-				if e.nodeMatchesProps(n, np.properties) {
-					filtered = append(filtered, n)
-				}
-			}
-			// Same rule: preserve non-indexable WHERE semantics through generic executor.
-			if whereClause != "" {
-				seedQuery := "MATCH " + matchBody + " WHERE " + whereClause + " RETURN " + variable
-				outerRes, err := e.executeInternal(ctx, seedQuery, nil)
-				if err != nil {
-					return nil, err
-				}
-				return e.extractSeedNodesFromResult(ctx, outerRes, variable)
-			}
-			return filtered, nil
-		}
-	}
-
-	seedQuery := trimmedOuter
-	if topLevelKeywordIndex(ctx, seedQuery, "RETURN") < 0 {
-		seedQuery += " RETURN " + variable
-	}
-	outerRes, err := e.executeInternal(ctx, seedQuery, nil)
-	if err != nil {
-		return nil, err
-	}
-	return e.extractSeedNodesFromResult(ctx, outerRes, variable)
-}
-
-func (e *StorageExecutor) extractSeedNodesFromResult(ctx context.Context, outerRes *ExecuteResult, variable string) ([]*storage.Node, error) {
-	if outerRes == nil || len(outerRes.Rows) == 0 {
-		return []*storage.Node{}, nil
-	}
-
-	colIdx := -1
-	for i, col := range outerRes.Columns {
-		if strings.EqualFold(strings.TrimSpace(col), variable) {
-			colIdx = i
-			break
-		}
-	}
-	if colIdx < 0 {
-		return nil, localizedError(localization.CypherSubqueriesOuterMatchProjectionMissing(variable), nil)
-	}
-
-	seedNodes := make([]*storage.Node, 0, len(outerRes.Rows))
-	for _, row := range outerRes.Rows {
-		if colIdx >= len(row) {
-			continue
-		}
-		val := row[colIdx]
-		switch v := val.(type) {
-		case *storage.Node:
-			if v != nil {
-				seedNodes = append(seedNodes, v)
-			}
-		case map[string]interface{}:
-			if n := e.seedNodeFromMap(ctx, v); n != nil {
-				seedNodes = append(seedNodes, n)
-			}
-		case string:
-			if n := e.seedNodeFromIDString(ctx, v); n != nil {
-				seedNodes = append(seedNodes, n)
-			}
-		case []interface{}:
-			// Defensive: some execution paths can wrap a single projected value.
-			if len(v) == 1 {
-				switch wrapped := v[0].(type) {
-				case *storage.Node:
-					if wrapped != nil {
-						seedNodes = append(seedNodes, wrapped)
-					}
-				case map[string]interface{}:
-					if n := e.seedNodeFromMap(ctx, wrapped); n != nil {
-						seedNodes = append(seedNodes, n)
-					}
-				case string:
-					if n := e.seedNodeFromIDString(ctx, wrapped); n != nil {
-						seedNodes = append(seedNodes, n)
-					}
-				}
-			}
-		}
-	}
-	return seedNodes, nil
-}
-
-func (e *StorageExecutor) seedNodeFromMap(ctx context.Context, m map[string]interface{}) *storage.Node {
-	for _, key := range []string{"_nodeId", "id", "_id", "elementId"} {
-		if raw, ok := m[key]; ok {
-			if id, ok := raw.(string); ok && id != "" {
-				if n := e.seedNodeFromIDString(ctx, id); n != nil {
-					return n
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (e *StorageExecutor) seedNodeFromIDString(ctx context.Context, id string) *storage.Node {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil
-	}
-	// Direct NodeID lookup first.
-	if n, err := e.getQueryNode(ctx, e.storage, storage.NodeID(id)); err == nil && n != nil {
-		return n
-	}
-	// Handle elementId-style values: "<prefix>:<db>:<id>" -> "<id>"
-	if last := strings.LastIndex(id, ":"); last >= 0 && last+1 < len(id) {
-		idTail := id[last+1:]
-		if n, err := e.getQueryNode(ctx, e.storage, storage.NodeID(idTail)); err == nil && n != nil {
-			return n
-		}
-	}
-	return nil
 }
 
 // callSubqueryHasScopeClause reports whether a CALL subquery declares its
@@ -1147,18 +784,20 @@ func crossJoinCallResults(left, right *ExecuteResult) *ExecuteResult {
 
 // applyResultModifiers applies ORDER BY, LIMIT, SKIP to a result
 func (e *StorageExecutor) applyResultModifiers(ctx context.Context, result *ExecuteResult, modifiers string) (*ExecuteResult, error) {
-	skip := 0
-	if value, ok := e.parseIntModifier(ctx, modifiers, "SKIP"); ok {
-		skip = value
-	}
-	limit := -1
-	if value, ok := e.parseIntModifier(ctx, modifiers, "LIMIT"); ok {
-		limit = value
-	}
-	return e.applyCallResultOrderWindow(ctx, result, parseOrderByTerms(ctx, modifiers), skip, limit)
+	window, _ := e.clauseWindow(ctx, modifiers, nil)
+	return e.applyResultWindow(ctx, result, modifiers, window)
+}
+
+// applyResultWindow is applyResultModifiers with the window known.
+func (e *StorageExecutor) applyResultWindow(ctx context.Context, result *ExecuteResult, modifiers string, window rowWindow) (*ExecuteResult, error) {
+	return e.applyCallResultOrderWindow(ctx, result, orderTermsFor(ctx, modifiers), window.skip, window.limit)
 }
 
 func (e *StorageExecutor) applyCallResultOrderWindow(ctx context.Context, result *ExecuteResult, terms []orderByTerm, skip, limit int) (*ExecuteResult, error) {
+	if len(terms) == 0 && !slices.ContainsFunc(result.Rows, func(values []interface{}) bool { return len(values) != len(result.Columns) }) {
+		result.Rows = sliceRows(result.Rows, skip, limit)
+		return result, nil
+	}
 	rows := make([]pipelineRow, 0, len(result.Rows))
 	for _, values := range result.Rows {
 		row := make(pipelineRow, len(result.Columns))
@@ -1187,7 +826,7 @@ func (e *StorageExecutor) applyCallResultOrderWindow(ctx context.Context, result
 			return nil, err
 		}
 	}
-	rows = applyPipelineWindow(rows, skip, limit)
+	rows = sliceRows(rows, skip, limit)
 	result.Rows = make([][]interface{}, 0, len(rows))
 	for _, row := range rows {
 		values := make([]interface{}, len(result.Columns))
@@ -1213,6 +852,15 @@ func parseOrderByTerms(ctx context.Context, modifiers string) []orderByTerm {
 		return nil
 	}
 	return parseOrderByClause(ctx, modifiers[keywordEndAt(modifiers, orderByIndex, "ORDER BY"):])
+}
+
+// orderTermsFor returns the statement's reading of the sort items of modifiers,
+// which callers only read.
+func orderTermsFor(ctx context.Context, modifiers string) []orderByTerm {
+	if modifiers == "" {
+		return nil
+	}
+	return clauseAnalysisFor(ctx, clauseAnalysisOrderTerms, modifiers, func(modifiers string) []orderByTerm { return parseOrderByTerms(ctx, modifiers) })
 }
 
 // parseOrderByClause parses the sort items that follow ORDER BY. The list ends
@@ -1403,36 +1051,159 @@ func parseOrderByModifier(ctx context.Context, modifiers string) (column string,
 	return terms[0].column, terms[0].descending, terms[0].column != ""
 }
 
-// parseIntModifier returns the SKIP or LIMIT value in a RETURN/WITH modifier
-// tail. A plain integer is read directly; anything else (1 + 1, $s + 1 after
-// parameter substitution, toInteger('2')) is evaluated as a constant
-// expression through evaluatePipelinePagination, the same evaluation WITH uses,
-// so every route applies SKIP/LIMIT expressions instead of ignoring them.
-// ok is false when the keyword is absent or the value is not a non-negative
-// integer.
-func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keyword string) (value int, ok bool) {
-	idx := topLevelKeywordIndex(ctx, modifiers, keyword)
-	if idx == -1 {
-		return 0, false
+// rowWindow is a SKIP and a LIMIT; limit is -1 without one. take is the one
+// rule for rows that pass one at a time, sliceRows for a finished list.
+type rowWindow struct{ skip, limit int }
+
+// take reports whether the next row is in the window, and whether another one
+// can be. A window with limit 0 takes no row and is not asked.
+func (w *rowWindow) take() (in, more bool) {
+	if w.leaveOut() {
+		return false, true
 	}
-	kwPart := strings.TrimSpace(modifiers[idx+len(keyword):])
-	nextKw := len(kwPart)
-	for _, otherKeyword := range []string{"LIMIT", "SKIP", "ORDER BY"} {
-		if otherKeyword == keyword {
-			continue
+	if w.limit < 0 {
+		return true, true
+	}
+	w.limit--
+	return true, w.limit > 0
+}
+
+// leaveOut reports whether SKIP leaves the next row out.
+func (w *rowWindow) leaveOut() bool {
+	if w.skip == 0 {
+		return false
+	}
+	w.skip--
+	return true
+}
+
+// clauseWindow is the one evaluation of the SKIP and LIMIT in clause, a RETURN
+// or WITH or its modifiers; rows are the rows a WITH's expressions may read. ok
+// is false when one is there without a usable value, which then counts as
+// absent. A volatile value (rand()) differs at each evaluation, so a run of the
+// clause evaluates it once and keeps it.
+func (e *StorageExecutor) clauseWindow(ctx context.Context, clause string, rows []pipelineRow) (window rowWindow, ok bool) {
+	window, ok = rowWindow{limit: -1}, true
+	if clause == "" {
+		return window, true
+	}
+	read := func(keyword string, into *int) {
+		expression := pipelinePaginationExpression(ctx, clause, keyword)
+		if expression == "" {
+			return
 		}
-		if kidx := topLevelKeywordIndex(ctx, kwPart, otherKeyword); kidx != -1 && kidx < nextKw {
-			nextKw = kidx
+		value, err := strconv.Atoi(expression)
+		valid := err == nil
+		if !valid {
+			value, valid = e.evaluatePipelinePagination(ctx, keyword, expression, rows)
+		}
+		if valid && value >= 0 {
+			*into = value
+		} else {
+			ok = false
 		}
 	}
-	vs := strings.TrimSpace(kwPart[:nextKw])
-	if v, err := strconv.Atoi(vs); err == nil {
-		return v, true
+	read("SKIP", &window.skip)
+	read("LIMIT", &window.limit)
+	return window, ok
+}
+
+// prefix is how many rows the window needs, counted from the first one: the skipped ones
+// too, and none for a LIMIT of 0. Without a LIMIT it is not known.
+func (w rowWindow) prefix() rowBound {
+	if w.limit == 0 {
+		return atMost(0)
 	}
-	if vs == "" {
-		return 0, false
+	if rows, fits := util.SafeIntAdd(w.skip, w.limit); fits && w.limit > 0 {
+		return atMost(rows)
 	}
-	return e.evaluatePipelinePagination(ctx, keyword, vs, nil)
+	return rowBound{}
+}
+
+// rowBound is how many rows are asked for at most, for a read that ends when it has them.
+// The zero value means that it is not known: every row may be needed. A known bound of 0
+// asks for none.
+type rowBound struct {
+	known bool
+	rows  int
+}
+
+func atMost(rows int) rowBound { return rowBound{known: true, rows: rows} }
+
+// none reports that no row is asked for, so that nothing has to be read.
+func (b rowBound) none() bool { return b.known && b.rows <= 0 }
+
+// metBy reports that rows are enough.
+func (b rowBound) metBy(rows int) bool { return b.known && rows >= b.rows }
+
+// window is the window that gives the rows asked for and ends the source behind them.
+func (b rowBound) window() rowWindow {
+	if b.known {
+		return rowWindow{limit: max(0, b.rows)}
+	}
+	return rowWindow{limit: -1}
+}
+
+// of is how many of rows are asked for.
+func (b rowBound) of(rows int) int {
+	if b.known && b.rows < rows {
+		return max(0, b.rows)
+	}
+	return rows
+}
+
+// source is input with only the window's rows. It stops input after the last.
+func (w rowWindow) source(input pipelineRowSource) pipelineRowSource {
+	if w == (rowWindow{limit: -1}) {
+		return input
+	}
+	return func(yield func(pipelineRow) bool) bool {
+		if w.limit == 0 {
+			return true
+		}
+		window, full := w, false
+		return input(func(row pipelineRow) bool {
+			in, more := window.take()
+			if !in {
+				return true
+			}
+			if !yield(row) {
+				return false
+			}
+			full = !more
+			return more
+		}) || full
+	}
+}
+
+// openReturnWindow evaluates the window of plan's RETURN for this run, unless
+// known has it, and keeps it in the plan it returns. Without ORDER BY, DISTINCT
+// and aggregation, or when ordered says that the rows arrive in the clause's
+// order, it applies the window to the RETURN's input, rows or source: no row
+// outside of it is projected, so none of them can fail the statement.
+func (e *StorageExecutor) openReturnWindow(ctx context.Context, plan *returnProjectionPlan, known *rowWindow, ordered bool, rows []pipelineRow, source pipelineRowSource) (*returnProjectionPlan, []pipelineRow, pipelineRowSource) {
+	if !plan.valid || plan.modifiers == "" || plan.window != nil {
+		return plan, rows, source
+	}
+	opened := *plan
+	if opened.window = known; known == nil {
+		window, _ := e.clauseWindow(ctx, plan.modifiers, nil)
+		opened.window = &window
+	}
+	follows := !ordered && plan.windowFollowsProjection(ctx)
+	if follows && !plan.asksForNothing(ctx, *opened.window) {
+		return &opened, rows, source
+	}
+	if rows != nil {
+		rows = sliceRows(rows, opened.window.skip, opened.window.limit)
+	}
+	if source != nil {
+		source = opened.window.source(source)
+	}
+	if !follows {
+		opened.modifiers = ""
+	}
+	return &opened, rows, source
 }
 
 func findColumnIndexByName(cols []string, name string) int {

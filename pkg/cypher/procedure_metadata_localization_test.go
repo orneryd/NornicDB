@@ -248,6 +248,9 @@ func TestBuiltInProcedureMetadataDescriptorCoverage(t *testing.T) {
 		}
 		if len(spec.Name) >= len("apoc.") && spec.Name[:len("apoc.")] == "apoc." {
 			apocCount++
+			if strings.HasPrefix(spec.Name, "apoc.embedding.") {
+				apocCount-- // TestEmbeddingControlProcedures
+			}
 			require.Empty(t, spec.DescriptionMessage.ID, "APOC metadata must remain literal: %s", spec.Name)
 			continue
 		}
@@ -267,7 +270,7 @@ func TestBuiltInProcedureMetadataDescriptorCoverage(t *testing.T) {
 		require.NotEmpty(t, spec.DescriptionMessage.ID, "core metadata requires a descriptor: %s", spec.Name)
 		require.Equal(t, spec.Description, spec.DescriptionMessage.Fallback, "English fallback changed: %s", spec.Name)
 	}
-	require.Equal(t, 74, coreCount) // gds.graph.exists (#1161)
+	require.Equal(t, 78, coreCount) // gds.louvain and gds.nodeSimilarity (3) streams (N152-431)
 	require.Equal(t, 31, apocCount) // Includes canonical apoc.cypher.doIt alongside the retained aliases.
 	require.Equal(t, 5, customCount)
 	require.Equal(t, 6, kpAliasCount)

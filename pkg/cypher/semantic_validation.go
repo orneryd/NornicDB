@@ -405,28 +405,26 @@ func containsIllegalProjectedPatternExpression(expression string) bool {
 	// legacy pattern expressions: their pattern argument stays valid in value
 	// position (RETURN / WITH / SET projections).
 	expression = maskPathFunctionCalls(expression)
-	segmentStart := 0
 	for index := 0; index < len(expression); index++ {
-		if expression[index] != '[' || (index > 0 && expression[index-1] == '-') {
+		if end, quoted := skipCypherLexicalToken(expression, index); quoted {
+			index = end - 1
 			continue
 		}
-		close := findMatchingBracket(expression, index)
-		if close < 0 {
+		if expression[index] != '(' && expression[index] != '[' {
 			continue
 		}
-		if containsRelationshipPattern(expression[segmentStart:index]) {
+		if _, chain := relationshipChainEnd(expression, index, len(expression)); chain {
 			return true
 		}
-		candidate := expression[index : close+1]
-		if _, _, patternComprehension := splitPatternComprehension(candidate); !patternComprehension {
-			if containsIllegalProjectedPatternExpression(expression[index+1 : close]) {
-				return true
+		if expression[index] == '[' {
+			if close := findMatchingBracket(expression, index); close >= 0 {
+				if _, _, comprehension := splitPatternComprehension(expression[index : close+1]); comprehension {
+					index = close
+				}
 			}
 		}
-		index = close
-		segmentStart = close + 1
 	}
-	return containsRelationshipPattern(expression[segmentStart:])
+	return false
 }
 
 // maskPathFunctionCalls blanks the argument spans of shortestPath(...) and
@@ -483,7 +481,7 @@ func maskPredicatePatterns(expression string) string {
 		case cypherQuoteClass:
 			index = skipCypherQuotedText(expression, index, character) - 1
 			continue
-		case '(':
+		case '(', '[':
 		default:
 			continue
 		}

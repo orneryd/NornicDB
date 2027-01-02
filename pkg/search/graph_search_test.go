@@ -79,8 +79,8 @@ func TestSearchGraph(t *testing.T) {
 
 	// One rerank over the pool: the relationship first.
 	rerank := func(o *SearchOptions) { o.RerankEnabled = true }
-	reranker := &coverageReranker{enabled: true, results: []RerankResult{
-		{ID: "\x00rr1", FinalScore: 0.9}, {ID: "river-node", FinalScore: 0.2},
+	reranker := &coverageReranker{enabled: true, results: []RerankAnswer{
+		{ID: "\x00rr1", Verdict: RerankScored(0.9)}, {ID: "river-node", Verdict: RerankScored(0.2)},
 	}}
 	svc.SetReranker(reranker)
 	response = graph("zephyrine", nil, rerank)
@@ -91,10 +91,12 @@ func TestSearchGraph(t *testing.T) {
 	require.Len(t, reranker.seen, 2)
 	response = graph("zephyrine", nil, func(o *SearchOptions) { o.RerankEnabled, o.RerankMinScore = true, 0.5 })
 	require.Len(t, response.Results, 1, "below RerankMinScore")
-	reranker.results = []RerankResult{{ID: "\x00rr1", FinalScore: 0.5}, {ID: "river-node", FinalScore: 0.49}}
+	reranker.results = []RerankAnswer{{ID: "\x00rr1", Verdict: RerankScored(0.5)}, {ID: "river-node", Verdict: RerankScored(0.49)}}
 	response = graph("zephyrine", nil, rerank)
-	require.Equal(t, SearchFallbackRerankScoresFlat, response.FallbackReason)
+	require.Equal(t, SearchFallbackNoEmbedder, response.FallbackReason, "it says more than that the scores were alike")
 	require.Equal(t, "n:river-node", keyOf(response.Results[0]), "the fused order")
+	require.Equal(t, []float64{0.49, 0.5}, []float64{response.Results[0].RerankScore.Value, response.Results[1].RerankScore.Value})
+	require.Equal(t, response.Results[0].RRFScore, response.Results[0].Score)
 	reranker.err = errors.New("provider down")
 	response = graph("zephyrine", nil, rerank)
 	require.Equal(t, SearchFallbackRerankFailed, response.FallbackReason)

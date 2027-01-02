@@ -21,6 +21,7 @@ const (
 	MessageEmbeddingRegenerationStarted  MessageID = "server.embedding_regeneration_started"
 	MessageEmbeddingWorkerAlreadyRunning MessageID = "server.embedding_worker_already_running"
 	MessageEmbeddingWorkerTriggered      MessageID = "server.embedding_worker_triggered"
+	MessageEmbeddingPaused               MessageID = "server.embedding_paused"
 	MessageRetentionPolicyDeleted        MessageID = "server.retention_policy_deleted"
 	MessageRetentionHoldReleased         MessageID = "server.retention_hold_released"
 	MessageRetentionSweepTriggered       MessageID = "server.retention_sweep_triggered"
@@ -96,6 +97,9 @@ func EmbeddingWorkerAlreadyRunning() Message {
 }
 func EmbeddingWorkerTriggered() Message {
 	return Message{ID: MessageEmbeddingWorkerTriggered, Fallback: "Embedding worker triggered - processing nodes in background"}
+}
+func EmbeddingPaused() Message {
+	return Message{ID: MessageEmbeddingPaused, Fallback: "Automatic embedding is paused - pending nodes are embedded after it is resumed"}
 }
 func RetentionPolicyDeleted() Message {
 	return Message{ID: MessageRetentionPolicyDeleted, Fallback: "deleted"}

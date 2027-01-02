@@ -9,7 +9,6 @@ package search
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"time"
 
@@ -79,6 +78,9 @@ func NewLocalReranker(scorer RerankScorer, cfg *LocalRerankerConfig, admit func(
 	return &LocalReranker{scorer: scorer, cfg: cfg, admit: admit}
 }
 
+// MinimumScore is the configured minimum, which runRerank applies.
+func (r *LocalReranker) MinimumScore() float64 { return r.cfg.MinScore }
+
 func (r *LocalReranker) Name() string { return "local_gguf" }
 
 func (r *LocalReranker) Enabled() bool {
@@ -94,15 +96,16 @@ func (r *LocalReranker) IsAvailable(ctx context.Context) bool {
 		return false
 	}
 	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
 	_, err = r.scorer.Score(ctx, "health", "check")
 	return err == nil
 }
 
-// Rerank scores each candidate with the scorer and returns results sorted by
-// score (desc). A scorer error is an error (see Reranker). The raw scored
-// batch, including entries below MinScore, is retained for Service validation.
+// Rerank scores each candidate with the scorer and passes on every score. A scorer
+// error is an error (see Reranker).
 // The caller must supply a non-nil context.
-func (r *LocalReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankResult, error) {
+func (r *LocalReranker) Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]RerankAnswer, error) {
 	if !r.Enabled() {
 		return voyage.PassThrough(candidates), nil
 	}
@@ -132,11 +135,7 @@ func (r *LocalReranker) Rerank(ctx context.Context, query string, candidates []R
 	defer cancel()
 
 	q := strings.TrimSpace(query)
-	type scored struct {
-		idx   int
-		score float64
-	}
-	scores := make([]scored, 0, len(candidates))
+	scores := make([]rerankwire.TypedResult, 0, len(candidates))
 
 	for i, c := range candidates {
 		doc := strings.TrimSpace(c.Content)
@@ -147,25 +146,16 @@ func (r *LocalReranker) Rerank(ctx context.Context, query string, candidates []R
 		if err != nil {
 			return nil, err
 		}
-		s := float64(score)
-		scores = append(scores, scored{idx: i, score: s})
+		scores = append(scores, rerankwire.TypedResult{Index: i, Score: float64(score)})
 	}
 
-	sort.Slice(scores, func(i, j int) bool { return scores[i].score > scores[j].score })
-
-	wireResults := make([]rerankwire.TypedResult, len(scores))
-	for index, score := range scores {
-		wireResults[index] = rerankwire.TypedResult{Index: score.idx, Score: score.score}
-	}
-	accepted, err := rerankwire.AcceptTyped(wireResults, len(candidates))
+	accepted, err := rerankwire.AcceptTyped(scores, len(candidates))
 	if err != nil {
 		return nil, err
 	}
-	results := make([]RerankResult, 0, len(accepted))
-	for rank, item := range accepted {
-		result := rerankResultForIndex(candidates, item.Index, rank+1, item.Score)
-		result.Filtered = r.cfg.MinScore > 0 && item.Score < r.cfg.MinScore
-		results = append(results, result)
+	answers := make([]RerankAnswer, len(accepted))
+	for i, item := range accepted {
+		answers[i] = rerankAnswerForIndex(candidates, item.Index, RerankScored(item.Score))
 	}
-	return results, nil
+	return answers, nil
 }

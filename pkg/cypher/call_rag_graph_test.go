@@ -47,7 +47,7 @@ func TestCallDbRetrieveGraph(t *testing.T) {
 		result, err = exec.Execute(ctx, "CALL db.retrieveGraph({query: 'zephyrine'})", nil)
 		return err == nil && len(result.Rows) == 3
 	}, 5*time.Second, 20*time.Millisecond)
-	require.Equal(t, []string{"kind", "node", "relationship", "start", "end", "score", "rrf_score", "vector_rank", "bm25_rank", "search_method", "fallback_triggered", "fallback_reason", "query_chunks_searched", "query_chunks_total", "matches"}, result.Columns)
+	require.Equal(t, []string{"kind", "node", "relationship", "start", "end", "score", "rrf_score", "vector_rank", "bm25_rank", "search_method", "fallback_triggered", "fallback_reason", "query_chunks_searched", "query_chunks_total", "matches", "rerank_score"}, result.Columns)
 	for _, row := range result.Rows {
 		switch row[0] {
 		case "node":

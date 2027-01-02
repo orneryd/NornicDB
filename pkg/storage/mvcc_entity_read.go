@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // mvccEntityRead selects hydration and graph visibility at one logical version.

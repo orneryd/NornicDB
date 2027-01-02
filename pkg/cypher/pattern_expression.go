@@ -92,7 +92,7 @@ func (e *StorageExecutor) evaluateRowPatternComprehensionAtom(expr string, value
 }
 
 // patternComprehensionHead reports whether pattern is the head of a pattern
-// comprehension: a node pattern "(", optionally prefixed by a path-variable
+// comprehension: a connected pattern, optionally prefixed by a path-variable
 // assignment ("p = "). A list comprehension head is an identifier followed by
 // IN, which this rejects.
 func patternComprehensionHead(pattern string) bool {
@@ -100,7 +100,7 @@ func patternComprehensionHead(pattern string) bool {
 	if _, _, start, ok := namedPathDeclaration(head, 0); ok {
 		head = head[start:]
 	}
-	if !strings.HasPrefix(head, "(") {
+	if !strings.HasPrefix(head, "(") && !strings.HasPrefix(head, "[") {
 		return false
 	}
 	end, chain := relationshipChainEnd(head, 0, len(head))
@@ -134,12 +134,12 @@ func (e *StorageExecutor) evaluateBoundPatternRows(ctx context.Context, pattern 
 // matched the pattern: ok is false for a pattern it doesn't take or an error,
 // which isn't "no rows" (#1055).
 func (e *StorageExecutor) boundPatternRows(ctx context.Context, pattern string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, values map[string]interface{}) ([]traversalOptRow, bool) {
-	pattern = strings.TrimSpace(pattern)
+	pattern, _ = canonicalizeStatementText(ctx, strings.TrimSpace(pattern))
 	if end := keywordEndAt(pattern, 0, "MATCH"); end > 0 &&
 		keywordBoundaryOK(pattern, end, keywordBoundaryWord, keywordAfter) && !clauseKeywordUsedAsName(ctx, pattern, 0, end, "MATCH") {
 		pattern = strings.TrimSpace(pattern[queryGapEnd(pattern, end):])
 	}
-	clauses := splitOptionalMatchClauses(ctx, pattern)
+	clauses := optionalMatchClausesFor(ctx, pattern)
 	if len(clauses) != 1 {
 		return nil, false
 	}
@@ -270,6 +270,13 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 // deleted entity's property is the statement error it raises everywhere else
 // (#907), not a null this fast path answers alone.
 func (e *StorageExecutor) evaluateBoundRowValue(ctx context.Context, expr string, values pipelineRow) (interface{}, bool, error) {
+	// Observed source-bearing reads must reach the canonical compiled wrappers,
+	// including receiver errors. Ordinary bound-value fast paths stay below.
+	if rowExpressionOrigin(values).had {
+		if _, observed := mutationReadUseFrameOf(ctx); observed {
+			return nil, false, nil
+		}
+	}
 	if value, found := values[expr]; found && !isLiteralKeyword(expr) {
 		return cypherfn.RuntimeValue(value), true, nil
 	}
@@ -292,7 +299,11 @@ func (e *StorageExecutor) evaluateBoundRowValue(ctx context.Context, expr string
 // read once per text (rowContextShapes), not on every evaluation: a list
 // predicate evaluated the shape of its predicate for every element (#1214).
 type rowContextShape struct {
-	pattern          bool
+	pattern bool
+	// chain is the relationship pattern that the expression is, logical its
+	// operator over operands that hold one.
+	chain            string
+	logical          logicalPlan
 	statementContext bool
 	subquery         subqueryExpression
 	isSubquery       bool
@@ -315,13 +326,14 @@ func rowContextShapeOf(ctx context.Context, expr string) *rowContextShape {
 		trimmed:          strings.TrimSpace(expr),
 		brace:            strings.Contains(expr, "{"),
 	}
+	if shape.pattern {
+		shape.chain, shape.logical = readPatternPredicate(shape.trimmed)
+	}
 	shape.subquery, shape.isSubquery = standaloneSubqueryExpression(expr)
 	shape.pattern2, shape.projection, shape.comprehension = splitPatternComprehension(expr)
 	// A canceled scan reads only part of the expression, so its verdict is not
 	// published: the entry must come from a completed read.
-	if ctx.Err() == nil {
-		rowContextShapes.put(expr, shape)
-	}
+	rowContextShapes.keep(ctx, expr, shape)
 	return shape
 }
 
@@ -352,10 +364,8 @@ func (e *StorageExecutor) evaluateRowExpressionWithContext(ctx context.Context, 
 	if _, fallback := ctx.Value(rowFallbackExpressionKey{}).(rowFallbackState); fallback {
 		values = rowValuesInExpressionContext(ctx, values)
 	}
-	if shape.pattern {
-		if value, ok, handled := e.evaluatePatternPredicateValue(ctx, expr, values); handled {
-			return value, ok
-		}
+	if value, ok, handled := e.evaluatePatternPredicateValue(ctx, shape, values); handled {
+		return value, ok
 	}
 	var extended pipelineRow
 	bind := func(name string, value interface{}) {
@@ -450,34 +460,42 @@ func (e *StorageExecutor) evaluateRowExpressionWithContext(ctx context.Context, 
 	return value, resolved
 }
 
+// readPatternPredicate reads an expression that holds a relationship pattern: the
+// pattern it is, or its logical operator.
+func readPatternPredicate(expr string) (chain string, logical logicalPlan) {
+	// A chain's first node closes before it ends, so these parentheses
+	// only ever group.
+	for len(expr) > 1 && expr[0] == '(' && findMatchingParen(expr, 0) == len(expr)-1 {
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
+	}
+	if end, chain := relationshipChainEnd(expr, 0, len(expr)); chain && end == len(expr) {
+		return expr, logicalPlan{}
+	}
+	return "", planLogicalExpression(expr, nil)
+}
+
 // evaluatePatternPredicateValue is the value of a pattern predicate in a
 // projection: a bare pattern (in grouping parentheses or not) is whether it
 // matches, as EXISTS { pattern }; NOT, AND, OR and XOR over operands that
 // hold one combine their values with Cypher's null logic (#907). handled is
 // false for any other expression.
-func (e *StorageExecutor) evaluatePatternPredicateValue(ctx context.Context, expr string, values pipelineRow) (value interface{}, ok, handled bool) {
-	trimmed := strings.TrimSpace(expr)
-	// A chain's first node closes before it ends, so these parentheses
-	// only ever group.
-	for len(trimmed) > 1 && trimmed[0] == '(' && findMatchingParen(trimmed, 0) == len(trimmed)-1 {
-		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-	}
-	if chainEnd, chain := relationshipChainEnd(trimmed, 0, len(trimmed)); chain && chainEnd == len(trimmed) {
-		value, resolved := e.evaluateRowSubqueryValue(ctx, "EXISTS", trimmed, values)
+func (e *StorageExecutor) evaluatePatternPredicateValue(ctx context.Context, shape *rowContextShape, values pipelineRow) (value interface{}, ok, handled bool) {
+	if shape.chain != "" {
+		value, resolved := e.evaluateRowSubqueryValue(ctx, "EXISTS", shape.chain, values)
 		return value, resolved, true
 	}
-	logicalValue, logical, logicalOK, err := evaluateLogicalExpression(trimmed, func(operand string) (interface{}, bool, error) {
+	if shape.logical.kind == logicalNone {
+		return nil, false, false
+	}
+	logicalValue, logicalOK, err := shape.logical.evaluate(func(index int) (interface{}, bool, error) {
 		var resolved bool
 		value, _, err := deferredExpressionValue(ctx, func(ctx context.Context) interface{} {
 			var value interface{}
-			value, resolved = e.evaluateRowExpressionWithContext(ctx, operand, rowValuesInExpressionContext(ctx, values))
+			value, resolved = e.evaluateRowExpressionWithContext(ctx, shape.logical.operands[index], rowValuesInExpressionContext(ctx, values))
 			return value
 		})
 		return value, resolved, err
 	})
-	if !logical {
-		return nil, false, false
-	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)
 		return nil, false, true

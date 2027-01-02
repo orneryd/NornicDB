@@ -42,15 +42,3 @@ func TestClearDatabaseEmbeddingsPreservesOtherNamespaces(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, two.ChunkEmbeddings)
 }
-
-func TestDatabaseEmbeddingRegenerationKeepsOtherWorkerState(t *testing.T) {
-	queue := &EmbedWorker{recentlyProcessed: map[string]recentNodeEmbedding{"scope:one": {}, "scope_other:two": {}}, loggedSkip: map[string]bool{"scope:one": true, "scope_other:two": true}, nodeUpdates: map[string]struct{}{"scope_other:pending": {}}}
-	queue.processed.Store(42)
-	queue.forgetDatabaseRecentEmbeddings("scope")
-	require.NotContains(t, queue.recentlyProcessed, "scope:one")
-	require.NotContains(t, queue.loggedSkip, "scope:one")
-	require.Contains(t, queue.recentlyProcessed, "scope_other:two")
-	require.Contains(t, queue.loggedSkip, "scope_other:two")
-	require.Contains(t, queue.nodeUpdates, "scope_other:pending")
-	require.Equal(t, int64(42), queue.processed.Load())
-}

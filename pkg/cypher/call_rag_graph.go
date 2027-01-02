@@ -33,7 +33,7 @@ func (e *StorageExecutor) runGraphSearchRequest(ctx context.Context, procedure s
 }
 
 // graphSearchEntity is one graph search result's kind and entities: a node,
-// or a relationship with its start and end nodes (null when not visible). Its
+// or a relationship with its endpoints (null when not visible). Its
 // endpoints are read through the statement's admitted point read, as the row
 // node is materialized for the statement it belongs to.
 func (e *StorageExecutor) graphSearchEntity(ctx context.Context, result *search.SearchResult) (kind string, node, relationship, start, end interface{}, err error) {
@@ -46,23 +46,12 @@ func (e *StorageExecutor) graphSearchEntity(ctx context.Context, result *search.
 	return "relationship", nil, result.Relationship, start, end, nil
 }
 
-// hitEndpoints is the start and end nodes of a relationship a search found, each
+// hitEndpoints returns the typed endpoints of a relationship a search found, each
 // null when it is gone or hidden.
 func (e *StorageExecutor) hitEndpoints(ctx context.Context, relationship *storage.Edge) (start, end interface{}, err error) {
-	endpoint := func(id storage.NodeID) (interface{}, error) {
-		node, err := e.readHitNode(ctx, id)
-		if err != nil || node == nil {
-			return nil, err
-		}
-		return node, nil
-	}
-	if start, err = endpoint(relationship.StartNode); err != nil {
-		return nil, nil, err
-	}
-	if end, err = endpoint(relationship.EndNode); err != nil {
-		return nil, nil, err
-	}
-	return start, end, nil
+	return search.ReadHitEndpoints(ctx, relationship, e.storage, func(id storage.NodeID) (*storage.Node, error) {
+		return e.readHitNode(ctx, id)
+	})
 }
 
 // graphSearchResult is a graph search's rows (db.retrieveGraph's columns),
@@ -84,7 +73,7 @@ func (e *StorageExecutor) graphSearchResult(ctx context.Context, response *searc
 			kind, node, relationship, start, end,
 			r.Score, r.RRFScore, r.VectorRank, r.BM25Rank,
 			response.SearchMethod, response.FallbackTriggered, string(response.FallbackReason),
-			chunksSearched, chunksTotal, search.SearchMatchValues(r.Matches),
+			chunksSearched, chunksTotal, search.SearchMatchValues(r.Matches), r.RerankScore.Any(),
 		})
 	}
 	return result, nil
@@ -107,6 +96,7 @@ func (e *StorageExecutor) graphSearchPage(ctx context.Context, response *search.
 			"kind": kind, "node": node, "relationship": relationship, "start": start, "end": end,
 			"score": r.Score, "rrf_score": r.RRFScore,
 			"vector_rank": int64(r.VectorRank), "bm25_rank": int64(r.BM25Rank), "matches": search.SearchMatchValues(r.Matches),
+			"rerank_score": r.RerankScore.Any(),
 		})
 	}
 	page := map[string]interface{}{

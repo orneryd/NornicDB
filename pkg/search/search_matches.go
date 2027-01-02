@@ -104,7 +104,6 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 		return nil
 	}
 	var vectorHits []int
-	scoped := s.indexedScope(ctx) != nil
 	var terms map[string]*queryTerm
 	analyzer := normalizeAnalyzer(s.bm25Analyzer)
 	var fulltextProperties []string
@@ -120,11 +119,15 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 		if nodes[index] == nil {
 			continue
 		}
-		if len(query.embedding) > 0 && (!scoped || len(nodes[index].ChunkEmbeddings) > 0) && (!query.hybrid || results[index].VectorRank > 0) {
+		if len(query.embedding) > 0 && (!query.hybrid || results[index].VectorRank > 0) {
 			vectorHits = append(vectorHits, index)
 		}
 		if len(terms) > 0 && (!query.hybrid || results[index].BM25Rank > 0) {
-			results[index].Matches = append(results[index].Matches, termMatches(nodes[index], fulltextProperties, analyzer, terms)...)
+			matches, err := termMatches(ctx, nodes[index], fulltextProperties, analyzer, terms)
+			if err != nil {
+				return err
+			}
+			results[index].Matches = append(results[index].Matches, matches...)
 		}
 	}
 	if len(vectorHits) > 0 {
@@ -156,7 +159,26 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 	vectors, fileStore := s.vectorIndex, s.vectorFileStore
 	s.mu.RUnlock()
 	s.indexMu.RUnlock()
-	if len(candidates) == 0 || (vectors == nil && fileStore == nil) {
+	if vectors == nil && fileStore == nil {
+		return nil
+	}
+	if s.indexedScope(ctx) != nil {
+		// A client with limited rights sees the chunks whose vectors it may search.
+		entries := make([]indexResult, len(candidates))
+		for index, candidate := range candidates {
+			owner, _ := vectorEntryOwner(candidate.ID)
+			entries[index] = indexResult{ID: owner, MatchID: candidate.ID}
+		}
+		entries, err := s.filterIndexedVectors(ctx, entries)
+		if err != nil {
+			return err
+		}
+		candidates = candidates[:0]
+		for _, entry := range entries {
+			candidates = append(candidates, Candidate{ID: entry.MatchID})
+		}
+	}
+	if len(candidates) == 0 {
 		return nil
 	}
 	scored, err := s.resolveVectorExactScorer(vectors, fileStore).ScoreCandidates(ctx, embedding, candidates)
@@ -230,7 +252,7 @@ func chunkSpansFromMeta(node *storage.Node, meta map[string]any, opts *embedding
 		return spans
 	}
 	chunks := managedChunkTexts(meta)
-	if len(chunks) == 0 || len(chunks) != embeddingutil.ChunkCount(meta) {
+	if len(chunks) == 0 || len(chunks) != storage.EmbeddedChunkCount(node.ChunkEmbeddings, meta) {
 		return []embeddingutil.ChunkSpan{}
 	}
 	if spans := embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts).ChunkSpans(chunks); spans != nil {
@@ -243,14 +265,9 @@ func chunkSpansFromMeta(node *storage.Node, meta map[string]any, opts *embedding
 // from the embedding metadata it carries; a node indexed without it (a
 // write that didn't load the embedding) is read on demand instead.
 func (s *Service) rememberChunkSpansLocked(nodeID string, node *storage.Node) {
-	if nodeID == "" {
-		return
+	if len(node.EmbedMeta) != 0 {
+		s.nodeChunkSpans[nodeID] = chunkSpansFromMeta(node, node.EmbedMeta, s.embedTextOptions)
 	}
-	if len(node.EmbedMeta) == 0 {
-		delete(s.nodeChunkSpans, nodeID)
-		return
-	}
-	s.nodeChunkSpans[nodeID] = chunkSpansFromMeta(node, node.EmbedMeta, s.embedTextOptions)
 }
 
 // readChunkSpans reads a hit's chunk places from its stored embedding
@@ -270,7 +287,7 @@ func (s *Service) readChunkSpans(ctx context.Context, node *storage.Node) ([]emb
 	}
 	// nodeChunkSpans is written under indexMu, as index writes do.
 	s.indexMu.Lock()
-	if _, known := s.nodeChunkSpans[string(node.ID)]; !known && s.IndexRevision() == revision {
+	if _, known := s.nodeChunkSpans[string(node.ID)]; !known && s.IndexRevision() == revision && s.nodeIndexedLocked(string(node.ID)) {
 		s.nodeChunkSpans[string(node.ID)] = spans
 	}
 	s.indexMu.Unlock()
@@ -378,22 +395,24 @@ func relationshipChunkMatches(scores []float64, spans []embeddingutil.ChunkSpan,
 // properties that the BM25 index reads, up to maxTermMatchesPerHit: the
 // rarest terms' first (terms holds each term's IDF), so a common word
 // doesn't crowd out the words that made the hit, each term's in the index's
-// property order.
-func termMatches(node *storage.Node, fulltextProperties []string, analyzer Analyzer, terms map[string]*queryTerm) []SearchMatch {
+// property order. It looks at ctx before each text and after the last one: they can be long, and
+// the hits many.
+func termMatches(ctx context.Context, node *storage.Node, fulltextProperties []string, analyzer Analyzer, terms map[string]*queryTerm) (matches []SearchMatch, err error) {
 	located, ok := analyzer.(locatingAnalyzer)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	var matches []SearchMatch
 	counts := make([]int, len(terms)) // no term contributes more than the cap
-	var buffer []byte
 	visitSearchableFields(node, fulltextProperties, func(key string, value any, _ bool) bool {
 		text, isString := value.(string)
 		if !isString {
 			return true
 		}
+		if err = ctx.Err(); err != nil {
+			return false
+		}
 		counted, runes := 0, 0 // code points in text[:counted]; occurrences come in order
-		buffer = located.locateIn(text, terms, buffer, func(term *queryTerm, start, end int) {
+		located.locateIn(text, terms, func(term *queryTerm, start, end int) {
 			if counts[term.index] == maxTermMatchesPerHit {
 				return
 			}
@@ -407,11 +426,17 @@ func termMatches(node *storage.Node, fulltextProperties []string, analyzer Analy
 		})
 		return true
 	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(matches, func(a, b SearchMatch) int {
 		return cmp.Compare(terms[b.Term].idf, terms[a.Term].idf)
 	})
 	if len(matches) > maxTermMatchesPerHit {
 		matches = matches[:maxTermMatchesPerHit]
 	}
-	return matches
+	return matches, nil
 }

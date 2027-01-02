@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +24,7 @@ func TestLifecycleStartupLoggingMatchesStatus(t *testing.T) {
 		checkLifecycleStartupStatus(t, mode)
 		return
 	}
-	for _, mode := range []string{"disabled", "periodic", "manual"} {
+	for _, mode := range []string{"disabled", "default", "periodic", "manual"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -70,6 +72,8 @@ func checkLifecycleStartupStatus(t *testing.T, mode string) {
 	cfg.Memory.SearchVectorEnabled = false
 	switch mode {
 	case "disabled":
+		cfg.Database.MVCCLifecycleEnabled = false
+	case "default":
 		require.Zero(t, cfg.Database.MVCCRetentionMaxVersions)
 		require.Zero(t, cfg.Database.MVCCRetentionTTL)
 	case "periodic":
@@ -95,16 +99,40 @@ func checkLifecycleStartupStatus(t *testing.T, mode string) {
 	status, err := db.LifecycleStatus()
 	require.NoError(t, err)
 	require.Equal(t, mode != "disabled", status["enabled"])
-	require.Equal(t, mode == "periodic", status["running"])
+	if mode != "disabled" {
+		require.Equal(t, mode == "periodic" || mode == "default", status["running"])
+	}
 	logs := output.text()
 	switch mode {
 	case "disabled":
 		require.NotContains(t, logs, "MVCC lifecycle manager enabled")
-	case "periodic":
+	case "default", "periodic":
 		require.Contains(t, logs, "MVCC lifecycle manager enabled (cycle="+cfg.Database.MVCCLifecycleCycleInterval.String()+")")
 		require.NotContains(t, logs, "MVCC lifecycle manager enabled in manual-only mode")
 	case "manual":
 		require.Contains(t, logs, "MVCC lifecycle manager enabled in manual-only mode")
 		require.NotContains(t, logs, "MVCC lifecycle manager enabled (cycle=")
 	}
+}
+
+func TestHeadOnlyPeriodicLifecycleReclaimsDeletion(t *testing.T) {
+	cfg := plaintextTestConfig()
+	cfg.Memory.SearchBM25Enabled = false
+	cfg.Memory.SearchVectorEnabled = false
+	cfg.Database.MVCCLifecycleCycleInterval = 10 * time.Millisecond
+	require.Zero(t, cfg.Database.MVCCRetentionMaxVersions)
+	db, err := Open(t.TempDir(), cfg)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	native := unwrapToBadgerEngine(db.GetBaseStorageForManager())
+	require.NotNil(t, native)
+	const a, z, edge = storage.NodeID("nornic:a"), storage.NodeID("nornic:z"), storage.EdgeID("nornic:e")
+	require.NoError(t, native.BulkCreateNodes(t.Context(), []*storage.Node{{ID: a}, {ID: z}}))
+	require.NoError(t, native.CreateEdge(t.Context(), &storage.Edge{ID: edge, StartNode: a, EndNode: z, Type: "NEXT"}))
+	require.NoError(t, native.DeleteNode(t.Context(), a))
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		nodes, edges := native.IDDictFreelistPending()
+		assert.EqualValues(t, 1, nodes)
+		assert.EqualValues(t, 1, edges)
+	}, 5*time.Second, 10*time.Millisecond)
 }

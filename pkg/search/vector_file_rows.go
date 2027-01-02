@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 	"unsafe"
 
@@ -105,11 +106,15 @@ func (r vectorRows) offset(ordinal int64) int64 {
 
 // encode returns vec as it is stored at ordinal.
 func (r vectorRows) encode(vec []float32, ordinal int64) ([]byte, error) {
-	plain := encodeVectorRow(vec)
-	if r.seal == nil {
-		return plain, nil
+	return r.appendRow(make([]byte, 0, r.stride()), vec, ordinal)
+}
+
+// appendRow is encode behind the rows in dst.
+func (r vectorRows) appendRow(dst []byte, vec []float32, ordinal int64) ([]byte, error) {
+	if r.seal != nil {
+		return r.seal.Seal(dst, encodeVectorRow(nil, vec), ordinal)
 	}
-	return r.seal.Seal(make([]byte, 0, r.stride()), plain, ordinal)
+	return encodeVectorRow(dst, vec), nil
 }
 
 // decode writes the coordinates of the stored row at ordinal to dst, which has
@@ -236,7 +241,8 @@ func (s *vfsScoreScratch) fullRow(rows vectorRows) []float32 {
 // vectorRowFailure keeps the first sealed row that could not be read. Its store
 // then refuses reads, writes and saves until the vectors are built again: a
 // query never answers with fewer hits instead, and a damaged file is never
-// certified. Readers share it without the store's lock.
+// certified. Readers share it without the store's lock. Every file has its own: who reads on
+// in the one before, which was compacted or moved, says nothing of the one in use.
 type vectorRowFailure struct {
 	first  atomic.Pointer[error]
 	report func(error) // logs the first one
@@ -260,12 +266,12 @@ func (f *vectorRowFailure) err() error {
 	return nil
 }
 
-func encodeVectorRow(vec []float32) []byte {
-	row := make([]byte, len(vec)*4)
-	for i := range vec {
-		binary.LittleEndian.PutUint32(row[i*4:], math.Float32bits(vec[i]))
+func encodeVectorRow(dst []byte, vec []float32) []byte {
+	dst = slices.Grow(dst, len(vec)*4)
+	for _, value := range vec {
+		dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(value))
 	}
-	return row
+	return dst
 }
 
 func decodeVectorFileRowInto(dst []float32, stored []byte) {

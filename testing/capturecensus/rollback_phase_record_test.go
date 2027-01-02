@@ -64,8 +64,8 @@ func TestInstalledRollbackPhaseRecord(t *testing.T) {
 		{"site-body", "badger_managed.go", "ctx := context.Background()", "ctx := context.Background(); _ = ctx.Err()", "source of"},
 		{"abort-body", "badger_managed.go", "func (lc *largeCommit) abort() error {", "func (lc *largeCommit) abort() error { _ = lc.ctx;", "source of"},
 		{"recovery-body", "badger_managed.go", "func (m *managedBadgerDB) recoverInterruptedLargeCommit() error {", "func (m *managedBadgerDB) recoverInterruptedLargeCommit() error { _ = m.DB;", "source of"},
-		{"third-caller", "badger_managed.go", "", "\nfunc (m *managedBadgerDB) extraRepairCaller(ctx context.Context) error { _ = ctx.Err(); return m.rollbackSince(1) }\n", "callers of"},
-		{"helper-body", "durable_cache_scope.go", "func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {", "func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error { _ = ts;", "source of"},
+		{"third-caller", "badger_managed.go", "", "\nfunc (m *managedBadgerDB) extraRepairCaller(ctx context.Context) error { _ = ctx.Err(); return m.rollbackSince(1, 2, nil) }\n", "callers of"},
+		{"helper-body", "durable_cache_scope.go", "func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter, written func()) error {", "func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter, written func()) error { _ = ts;", "source of"},
 	} {
 		t.Run(mutation.name, func(t *testing.T) {
 			path := filepath.Join(config.Dir, "pkg/storage", mutation.file)

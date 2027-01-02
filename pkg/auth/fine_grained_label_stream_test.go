@@ -97,9 +97,10 @@ func TestFineGrainedLabelStreamStopsAfterVisibleProjection(t *testing.T) {
 
 	// Names alone are insufficient to authorize the tenant predicate.
 	err = view.StreamNodesWithOptions(t.Context(), storage.StreamNodesOptions{
-		Label: "Person", QueryNodes: true, StripEmbeddings: true, PropertyKeysOnly: true,
+		Label: "Person", QueryNodes: true, StripEmbeddings: true, PropertyKeysOnly: true, IDsOnly: true,
 	}, func(node *storage.Node) error {
 		require.False(t, engine.opts.PropertyKeysOnly)
+		require.False(t, engine.opts.IDsOnly, "whether a node is visible depends on its labels and properties")
 		require.NotContains(t, node.Properties, "secret")
 		return storage.ErrIterationStopped
 	})

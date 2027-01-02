@@ -34,7 +34,7 @@ func (c *fulltextCountingContext) Err() error {
 // document, and Unicode terms match by their exact bytes. One pass visits each
 // document once, and an identical term set reuses the retained counts.
 func TestFulltextBodyDocumentFrequenciesContract(t *testing.T) {
-	view := newFulltextDocumentView("text", false, nil)
+	view := newFulltextDocumentView(false, nil)
 	view.resetDocuments(0, true)
 	for id, text := range map[string]string{
 		"uni:1": "Hôtel Zürich straße",
@@ -123,7 +123,7 @@ func TestFulltextBodyDocumentFrequenciesFollowUpdatesAndDeletes(t *testing.T) {
 // bounded by one query's unique terms rather than by every term a session has
 // asked for.
 func TestFulltextBodyDocumentFrequenciesRetainsOneTermSet(t *testing.T) {
-	view := newFulltextDocumentView("text", false, nil)
+	view := newFulltextDocumentView(false, nil)
 	view.resetDocuments(0, true)
 	for id, text := range map[string]string{"set:1": "hotel alpha beta", "set:2": "hotel gamma"} {
 		require.NoError(t, view.replace(t.Context(), id, &FulltextDocument{Text: text, Tokens: len(strings.Fields(text))}))
@@ -164,7 +164,7 @@ func TestFulltextBodyDocumentFrequenciesRetainsOneTermSet(t *testing.T) {
 // Canceled work counts nothing and installs nothing: a partial body pass never
 // becomes a successful result or a cached one.
 func TestFulltextBodyDocumentFrequenciesCanceledReadCountsNothing(t *testing.T) {
-	view := newFulltextDocumentView("text", false, nil)
+	view := newFulltextDocumentView(false, nil)
 	view.resetDocuments(0, true)
 	require.NoError(t, view.replace(t.Context(), "one", &FulltextDocument{Text: "orchard apple"}))
 	view.orderDirty = true
@@ -189,7 +189,7 @@ func TestFulltextBodyDocumentFrequenciesOwnsOnlyRetainedTerms(t *testing.T) {
 	term := backing[len(backing)-len("hotel"):]
 	for _, retained := range []bool{true, false} {
 		t.Run(map[bool]string{true: "retained", false: "request-local"}[retained], func(t *testing.T) {
-			view := newFulltextDocumentView("text", false, nil)
+			view := newFulltextDocumentView(false, nil)
 			view.resetDocuments(0, retained)
 			require.NoError(t, view.replace(t.Context(), "one", &FulltextDocument{Text: "hotel"}))
 			view.order = []string{"one"}

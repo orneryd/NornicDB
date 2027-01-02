@@ -268,7 +268,7 @@ All Go dependencies are listed in `go.mod`. The following have licenses other th
 
 ### Apache License 2.0
 
-- **github.com/dgraph-io/badger/v4** - Embedded key-value database
+- **github.com/orneryd/hbdb** - Embedded key-value database, forked from github.com/dgraph-io/badger/v4
 - **github.com/dgraph-io/ristretto/v2** - High-performance cache
 - **github.com/spf13/cobra** - CLI framework
 - **go.opentelemetry.io/** packages - OpenTelemetry instrumentation

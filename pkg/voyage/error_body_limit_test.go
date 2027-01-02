@@ -45,7 +45,7 @@ func TestVoyageErrorBodyReadBound(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{"3"}}, Body: body, ContentLength: -1}, nil
 			})},
 		}
-		err := client.postOnce(context.Background(), "/probe", nil, nil)
+		err := client.postOnce(context.Background(), "/probe", nil, nil, nil)
 		var apiErr apiError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests || !apiErr.Retryable() || apiErr.RetryDelay() != 3*time.Second {
 			t.Fatal("bounded error read changed status or retry classification")
@@ -72,7 +72,7 @@ func TestVoyageSuccessBodyKeepsLargeResponse(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
 	})}}
 	var response struct{ Value string }
-	if err := client.postOnce(context.Background(), "/probe", nil, &response); err != nil || len(response.Value) != size || !body.closed {
+	if err := client.postOnce(context.Background(), "/probe", nil, &response, nil); err != nil || len(response.Value) != size || !body.closed {
 		t.Fatal("error-body budget changed a successful response")
 	}
 }

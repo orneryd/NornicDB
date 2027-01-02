@@ -600,7 +600,7 @@ func referenceKnownDuplicate(members []referenceMember, names ...string) bool {
 func referenceOrdered(order []int, scores []float64, population int) []AcceptedResult {
 	results := make([]AcceptedResult, len(order))
 	for ordinal, index := range order {
-		result := AcceptedResult{Index: index, Score: 1 - float64(ordinal)/float64(max(population, 1))}
+		result := AcceptedResult{Index: index}
 		if scores != nil {
 			result.Score = scores[ordinal]
 			result.ScorePresent = true

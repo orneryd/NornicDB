@@ -41,7 +41,7 @@ func TestPublishIndexMembershipCreatedUpdatedDeleted(t *testing.T) {
 	require.Equal(t, []NodeID{node.ID}, checkedIndexRead[[]NodeID](t)(sm.PropertyIndexLookup(t.Context(), "Person", "name", "Alicia")))
 
 	engine.nodeCacheMu.Lock()
-	engine.nodeCache[node.ID] = &Node{ID: node.ID, Labels: []string{"Person"}, Properties: map[string]any{"name": "Alicia"}}
+	engine.putNodeLocked(&Node{ID: node.ID, Labels: []string{"Person"}, Properties: map[string]any{"name": "Alicia"}}, nodeReadCacheFull)
 	engine.nodeCacheMu.Unlock()
 
 	engine.publishIndexMembership(commitStatesFor(t, []Operation{{Type: OpDeleteNode, NodeID: node.ID, OldNode: node}}))

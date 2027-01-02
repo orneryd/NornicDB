@@ -218,13 +218,14 @@ func TestNodeHasNoFieldForItsHandOut(t *testing.T) {
 	node := &Node{ID: "test:n", runtime: &nodeRuntime{metadata: NodeRuntimeMetadata{Database: "test"}}}
 	shared := node.runtime
 	read := &nodeHandOut{MutationRead: MutationRead{key: mutationSourceKey{kind: bufferedNodeEntity, id: "test:n"}}}
-	node.setHandOut(read, true)
+	node.DeclareWhole()
+	node.setHandOut(read)
 	require.Same(t, &read.MutationRead, MutationReadOf(copyNode(node), nil), "copies share it")
-	require.True(t, node.IsPartialImage())
+	require.True(t, node.IsWhole(), "being handed out does not touch what the image has")
 	require.Equal(t, "test", node.RuntimeMetadata().Database)
 	require.Nil(t, shared.handed, "another image keeps its record")
-	node.setHandOut(nil, false)
+	node.setHandOut(nil)
 	require.Nil(t, node.handOut())
-	require.False(t, node.IsPartialImage())
+	require.True(t, node.IsWhole())
 	require.Equal(t, "test", node.RuntimeMetadata().Database)
 }

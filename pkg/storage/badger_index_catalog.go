@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 
-	badger "github.com/dgraph-io/badger/v4"
+	badger "github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 )
 

@@ -201,15 +201,15 @@
   },
   "pkg/embed/embed.go:OllamaEmbedder.Embed": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "82d8bbe9929cbd3867b13736e23024459cc23950bb1dca35d62debd700715ec6"
+    "sha256": "7a2d64cd490070d5753f02fcd3e2a416cb37f3767d24b87f5545579185517650"
   },
   "pkg/embed/embed.go:OllamaEmbedder.EmbedBatch": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "6d5417fca3b2747a782815b5ce122a1c92cb03d94371d13491c121fa4427d3f1"
+    "sha256": "9dc95599cb0268530ba86e263a44133054fc54390b4ed6fa1cf0cd3decc36901"
   },
   "pkg/embed/embed.go:OpenAIEmbedder.embedBatchRequest": {
     "reason": "Typed embedding model request/response protocol; vectors intentionally decode as declared floats.",
-    "sha256": "63ee54be84b41bd798e96e24a6742b07f004dddfacb0773bf78639b936ee9a6a"
+    "sha256": "edb58db478805ab918a36623883d29629833ef26f3b1ad4b9004899080f54537"
   },
   "pkg/embeddingutil/helpers.go:BuildEmbedText": {
     "reason": "Narrative embedding text generation, not a property JSON round trip.",
@@ -341,7 +341,7 @@
   },
   "pkg/nornicdb/embed_queue.go:WorkerStats.MarshalJSON": {
     "reason": "WorkerStats custom JSON contains booleans and typed integer counters only.",
-    "sha256": "2d009edcc6cf729f3f47160c514e3ec71eed6029e5b29ca2bea8fe361d6224f6"
+    "sha256": "a8db66e3fcddb954fe56611ef74ed8cfbfa1e9f3037b6a76d7d5698e03027577"
   },
   "pkg/nornicdb/storage_recovery.go:readRecoveryManifest": {
     "reason": "Decodes the pending recovery intent or the saved manifest into RecoveryStatus with typed counters and timestamps.",
@@ -389,7 +389,7 @@
   },
   "pkg/search/rerank.go:CrossEncoder.Rerank": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "8e9a540c3d987d904999ea3301da94d6d81edbe8cf1e7429be2cf8952e9a1d23"
+    "sha256": "1f103685bc3a0951496e246ce970c5dba6a8688780ac25629552a0d586620103"
   },
   "pkg/search/stemmer/stemmer.go:CheckResultLine": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
@@ -424,20 +424,32 @@
     "sha256": "c2801df6bb8d7555db3a478ba04fbed9e21533723a223cee7b08e247ddb80fc6"
   },
   "pkg/storage/wal_segments.go:accessWALManifest": {
-    "reason": "Typed WAL segment manifest read and write (one release owner, accessWALManifest, replacing loadWALManifest/writeWALManifest); segment metadata, not WAL entity data or graph properties. Reviewed by the L6 / #1665 lane (Claude Opus 5.5).",
-    "sha256": "6a4d08bc40000ec8d8db58b9644d108eb425317f4db5c3bd389239dfb3274f00"
+    "reason": "Typed WAL segment manifest read and write (one release owner, accessWALManifest, replacing loadWALManifest/writeWALManifest); segment metadata, not WAL entity data or graph properties. Reviewed by the L6 / #1665 lane (Claude Opus 5.5). N152-1216: the document ends with a checksum line and each segment has its number of records; both are typed metadata as well.",
+    "sha256": "d5f8d613c9eaf226f1dd98bd546dd20a45ebb4ef1055833e1dee8e73198b7b3b"
   },
   "pkg/voyage/client.go:Client.postJSON": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "9929d970d2edd4336b8352ac6e06f710fbb905c08fe20fc5f62b72673f45882e"
+    "sha256": "3c3d958568b75dfde2a6c24e666f6a6720915e4284e8b80b80e391a45dc6e63e"
   },
-  "pkg/voyage/multimodal.go:ParseMultimodalContent": {
-    "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "184175feb0c66c81cdd8f68c93a7dcc9e062ee3320e66a947483980e68384cf2"
+  "pkg/voyage/multimodal.go:readMultimodalContent": {
+    "reason": "Reads the content parts of a node or a call: their values are texts, never graph numbers; a value of another kind is refused.",
+    "sha256": "fada4ea9a4fa3d0fe7f01fab5f173dbc09c2079891fa935a303e735c61f080b9"
+  },
+  "pkg/voyage/multimodal.go:readAsText": {
+    "reason": "Tells whether JSON writes a stored value of a content part as a text, such as a date; a number is refused.",
+    "sha256": "77c82dc80b0747a65c6cf47742bb79d2c4cdfff4442c75f3097ce47236187923"
   },
   "pkg/voyage/multimodal.go:validateMultimodalInputs": {
     "reason": "Embedding/multimodal model request protocol; media metadata and declared model values are not graph property JSON.",
-    "sha256": "d0c62afc937b3152a7daed3d86ace16bb90a69b4e94ff5d9f9d3778689f170d8"
+    "sha256": "f723e63c330d54fa8d7705dacf0577fbbcd76a5739ed23ad3e4ede92f851c2c0"
+  },
+  "pkg/voyage/multimodal_request.go:newJSONWriter": {
+    "reason": "Writes the texts of a multimodal request; its two numbers are declared model values and written as integers.",
+    "sha256": "762305e1f9dd5e8edb81152e8f752da33b2323bca88c67f74ce689ac31aa913d"
+  },
+  "pkg/voyage/rerank_verdict.go:RerankScore.UnmarshalJSON": {
+    "reason": "Reads the reranker's score of a search answer, a number or null, into its declared float64; no graph property and no untyped number.",
+    "sha256": "cbc593eb4c634cb8cae06355b19787016137e1953b4906dbc6df4654ee0cf2e6"
   },
   "plugins/heimdall/plugin.go:WatcherPlugin.buildSynthesisPrompt": {
     "reason": "Narrative synthesis prompt rendering, not graph property import/result transport.",
@@ -484,8 +496,8 @@
     "sha256": "44bf3b3ca702aa124f25ab67782c0b897d31b1a840be4220fa49442b9574075f"
   },
   "testing/benchmarks/northwind_power/main.go:main": {
-    "reason": "Serializes the benchmark Report to a local JSON result file, including timing/count statistics and bounded query samples; it does not encode a database response or persist graph properties. Reviewed change passes the existing seed relationship total to the shared exact population verifier; the JSON encoding and report schema are unchanged.",
-    "sha256": "3f83c70cd4ba7295c4d4f25b8d5d69464186c51e9dc62d0714aac006d65d019b"
+    "reason": "Serializes the benchmark Report to a local JSON result file. The report includes separate preparation, index readiness, and acknowledged write timings. The existing JSON writer remains scoped to this local benchmark output.",
+    "sha256": "e72435d0433cfbc0c1a2a66f6f5e5e6e7d3db712e43511b718c0464f9bcb64fd"
   },
   "testing/cypher/differential/corpus.go:LoadIssues": {
     "reason": "Test/reference harness fixtures and comparison metadata, not runtime graph property transport.",
@@ -600,8 +612,8 @@
     "sha256": "c73a8cbaaa112250ddd2951a044de2d6d575a506872e7d72b6fc67a5e01967ee"
   },
   "internal/jsontext/codec.go:unmarshal": {
-    "reason": "Author: #1665 implementation lane (Codex). Retained typed/string binder: standard JSON validates syntax and locates type errors; the fork preserves projected strings. The added immutable numbers mode selects UseNumber before binding, then the numeric domain normalizes kinds. Re-reviewed after release df07c94fb: only error metadata now delegates to jsonRootName and JSON Pointer field projection to match Go 1.27; syntax validation, exact string projection and number binding/normalization are unchanged. The typed binder also supports optional unknown-field rejection for policy documents.",
-    "sha256": "1fb16b78597fbbfa7c6887de2b4694b71c75528d898bfa06c3e94a0b04161fdf"
+    "reason": "Author: #1665 implementation lane (Codex). Retained typed/string binder: standard JSON validates syntax and locates type errors; the fork preserves projected strings. The added immutable numbers mode selects UseNumber before binding, then the numeric domain normalizes kinds. Re-reviewed after release df07c94fb: only error metadata now delegates to jsonRootName and JSON Pointer field projection to match Go 1.27; syntax validation, exact string projection and number binding/normalization are unchanged. The typed binder also supports optional unknown-field rejection for policy documents. Both now read the complete document with Unmarshal, which copies its strings; number binding and syntax checks are unchanged.",
+    "sha256": "fa5514a90e25f90f1ed3ad4f37956dcce5d355768973663ef6c8a7d93f3f393a"
   },
   "internal/testutil/remotegraph/remote_graph.go:New": {
     "reason": "Author: #1665 implementation lane (Codex). Internal remote-graph fixture server reads typed control requests and writes fixed test graph envelopes, not a production property admission path; unchanged TJ body.",

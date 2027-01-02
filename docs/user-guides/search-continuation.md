@@ -59,14 +59,16 @@ in each Stage-2 reranking window. Rows beyond the first window remain reachable.
 A deeper pull admits newly retrieved rows into new windows. The stream retains
 each decision under the original query, including filtered rows, omitted rows
 and failed windows. Earlier windows keep their order and scores without another
-provider call. `rerankMinScore` applies inside each successfully reranked window.
+provider call, also when a later step finds other hits, falls back to another kind of search
+or has no reranker any more. `rerankMinScore` applies inside each successfully reranked window.
 Excluded rows do not consume page slots. Completion still depends on retrieval
 exhaustion, `max_results`, `ranked_limit`, or an explicit candidate budget.
 
 For a long query, retrieval fuses the chunk results before reranking. The
 provider scores each new window once per distinct retained query chunk, up to
 `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` calls (32 by default). Each row keeps its
-highest eligible score across chunks, with ties in fused order. A match in
+highest score across chunks, with ties in fused order. As soon as the answer to one chunk
+is only an order without scores, the best place in any answer decides instead. A match in
 the last chunk can therefore move a row to the front of its window. If any
 chunk fails or returns an invalid response, the whole window keeps its fused
 order and scores and the continuation reports a fallback.
@@ -138,8 +140,8 @@ Pull and discard use the same endpoint:
 ```
 
 When no continuation fields are supplied, HTTP preserves its legacy array
-response and exposes a fallback reason, when present, in the
-`X-NornicDB-Search-Fallback-Reason` header. A continuation request returns an
+response. It gives the search method in the `X-NornicDB-Search-Method` header
+and a fallback reason, when present, in `X-NornicDB-Search-Fallback-Reason`. A continuation request returns an
 object containing `results`, `qid`,
 `has_more`, `position`, `returned`, `discovered`, `total`, `expires_at`,
 `search_method`, `fallback_triggered`, `fallback_reason`, `mode`, `ranked_count`,
@@ -175,7 +177,7 @@ CALL db.retrieve({qid: $qid, n: 10}) YIELD page RETURN page
 Ordinary `db.retrieve` calls without continuation options retain their existing
 `node`, `score`, `rrf_score`, `vector_rank`, `bm25_rank`, `search_method`, and
 `fallback_triggered` columns, plus `fallback_reason` when the requested search
-path changed, and `matches`. Each of a page's `results` (and their `passages`)
+path changed, `matches`, and `rerank_score`, the reranker's score or null. Each of a page's `results` (and their `passages`)
 has the same `matches`: what made the hit match and where it lies in its
 properties (see the Cypher RAG procedures guide). Bolt's standard numeric qid remains local to a
 connection and transaction; it is not the opaque durable qid. A continuation
@@ -185,12 +187,14 @@ Bolt's `RUN` `SUCCESS` message when more results exist.
 `fallback_reason` is a stable diagnostic code, not a provider error string.
 Current values are `query_embedding_failed`, `query_embedding_unavailable`,
 `no_embedder`, `no_hybrid_results`, `hybrid_search_failed`, and, when a
-requested rerank didn't order the results, `rerank_failed`,
-`rerank_scores_flat` and `rerank_no_candidates`, and `query_chunks_dropped`
+requested rerank didn't order the results, `rerank_failed` (also when the reranker can't be reached),
+`rerank_scores_flat` and `rerank_no_candidates`, and `rerank_min_score_not_applied`
+when it ordered them without scores to compare `rerankMinScore` with, and `query_chunks_dropped`
 when a long query had more chunks than `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` (the
 page then reports `query_chunks_searched` and `query_chunks_total`). This keeps
 provider credentials and response bodies out of caller-visible metadata while
-the corresponding warning log retains the operational error.
+the corresponding warning log retains the operational error. A reason stays for the
+whole continued search: later steps add to it and never clear it.
 
 `fallback_reason` is also `min_rrf_score` when fused results under
 `minRRFScore` were dropped and fewer than the limit remain.

@@ -36,6 +36,14 @@ func pipelineClauseAggregates(ctx context.Context, clause pipelineClause) bool {
 	return plan != nil && plan.hasAggregate
 }
 
+// pipelineClauseGroupsSource reports whether clause aggregates and can read its
+// rows one by one from their source. A * needs the rows themselves: they name
+// its columns.
+func pipelineClauseGroupsSource(ctx context.Context, clause pipelineClause) bool {
+	plan := pipelineClauseProjection(ctx, clause)
+	return plan != nil && plan.hasAggregate && !plan.star
+}
+
 // pipelineClauseOnlyAggregates reports whether clause reduces all its rows to
 // one row of aggregates.
 func pipelineClauseOnlyAggregates(ctx context.Context, clause pipelineClause) bool {
@@ -49,14 +57,19 @@ func pipelineClauseProjection(ctx context.Context, clause pipelineClause) *retur
 	if clause.kind != pipelineClauseWith && clause.kind != pipelineClauseReturn {
 		return nil
 	}
-	body := pipelineClauseBody(clause.text, "RETURN")
-	if clause.kind == pipelineClauseWith {
-		body = pipelineClauseBody(clause.text, "WITH")
+	if ctx.Err() != nil {
+		return &returnProjectionPlan{}
 	}
-	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
-		body = body[:where]
-	}
-	return returnProjectionPlanFor(ctx, "RETURN "+body)
+	return clauseAnalysisFor(ctx, clauseAnalysisProjection, clause.text, func(text string) *returnProjectionPlan {
+		body := pipelineClauseBody(text, "RETURN")
+		if clause.kind == pipelineClauseWith {
+			body = pipelineClauseBody(text, "WITH")
+		}
+		if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
+			body = body[:where]
+		}
+		return returnProjectionPlanFor(ctx, "RETURN "+body)
+	})
 }
 
 func pipelineRowsSource(rows []pipelineRow) pipelineRowSource {
@@ -91,6 +104,40 @@ type pipelineAggregateRun struct {
 	rows   rowEstimator
 }
 
+// aggregateProjection is a projected expression with its aggregate calls taken
+// out: each call, and the expression over their results.
+type aggregateProjection struct {
+	calls      []aggregateCall
+	expression string
+	// validate reports a form whose arguments are checked for every row.
+	validate, ok bool
+}
+
+type aggregateCall struct {
+	name, argument string
+	distinct       bool
+}
+
+func readAggregateProjection(expression string) (read aggregateProjection) {
+	var rewritten strings.Builder
+	last := 0
+	for offset, span := range findAggregateSpans(expression) {
+		name, inner, distinct, ok := parsePipelineAggregate(expression[span.start:span.end])
+		if !ok {
+			return aggregateProjection{}
+		}
+		read.calls = append(read.calls, aggregateCall{name: name, argument: inner, distinct: distinct})
+		read.validate = read.validate || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc" || name == gdsProjectAggregate
+		rewritten.WriteString(expression[last:span.start])
+		rewritten.WriteString(traversalAggPlaceholder(offset))
+		last = span.end
+	}
+	rewritten.WriteString(expression[last:])
+	read.expression, read.ok = rewritten.String(), true
+	read.validate = read.validate || strings.ContainsAny(read.expression, "([")
+	return read
+}
+
 // pipelineAggregateGroups aggregates the rows of source into groups. Rows are
 // validated as they stream in, unless rowsValidated says the caller already
 // validated exactly these rows; validating them again doubled the cost of
@@ -105,23 +152,15 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 		if !projection.isAggr {
 			groupingCount++
 		}
-		needsValidation := false
-		var rewritten strings.Builder
-		last := 0
-		for offset, span := range findAggregateSpans(projection.expr) {
-			name, inner, distinct, ok := parsePipelineAggregate(projection.expr[span.start:span.end])
-			if !ok {
-				return nil, false
-			}
-			templates[index].states = append(templates[index].states, pipelineAggregateState{name: name, expression: inner, distinct: distinct, memory: memoryAccount{scope: memory}})
-			needsValidation = needsValidation || strings.ContainsAny(inner, "([") || name == "percentilecont" || name == "percentiledisc"
-			rewritten.WriteString(projection.expr[last:span.start])
-			rewritten.WriteString(traversalAggPlaceholder(offset))
-			last = span.end
+		read := clauseAnalysisFor(ctx, clauseAnalysisAggregates, projection.expr, readAggregateProjection)
+		if !read.ok {
+			return nil, false
 		}
-		rewritten.WriteString(projection.expr[last:])
-		templates[index].expression = rewritten.String()
-		if !rowsValidated && (needsValidation || strings.ContainsAny(templates[index].expression, "([")) {
+		for _, call := range read.calls {
+			templates[index].states = append(templates[index].states, pipelineAggregateState{name: call.name, expression: call.argument, distinct: call.distinct, memory: memoryAccount{scope: memory}})
+		}
+		templates[index].expression = read.expression
+		if !rowsValidated && read.validate {
 			validationExpressions = append(validationExpressions, projection.expr)
 		}
 	}
@@ -153,7 +192,7 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 	defer run.memory.close()
 	// A PROFILE statement binds each grouping item's retained expression
 	// origin for the row it evaluates; any other statement binds nothing.
-	profiling := profileRuntimeFromContext(ctx) != nil
+	profiling := rowExpressionOriginsEnabled(ctx)
 	validationPlans := compileProjectionValidationPlans(ctx, validationExpressions)
 	completed := source(func(row pipelineRow) bool {
 		if err := ctx.Err(); err != nil {
@@ -254,7 +293,7 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 	variable string
 	nodes    []*storage.Node
 }, plan *returnProjectionPlan, forcedWorkers int) ([]*pipelineAggregateGroup, bool, error) {
-	if !plan.valid || !plan.hasAggregate {
+	if !plan.valid || !plan.hasAggregate || plan.star {
 		return nil, false, nil
 	}
 	rows := 1
@@ -473,6 +512,16 @@ func (group *pipelineAggregateGroup) value(ctx context.Context, executor *Storag
 	if len(projection.states) == 0 {
 		return projection.grouping, true
 	}
+	// A standalone count's rewritten expression is just the internal
+	// placeholder for its result. It has no user expression or binding use
+	// to evaluate, so don't compile the placeholder as a statement program.
+	if len(projection.states) == 1 && projection.states[0].name == "count" && projection.expression == traversalAggPlaceholder(0) {
+		if err := ctx.Err(); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, false
+		}
+		return projection.states[0].result(ctx, executor)
+	}
 	values := group.first
 	if len(projection.states) != 0 {
 		values = make(pipelineRow, len(group.first)+len(projection.states))
@@ -490,7 +539,7 @@ func (group *pipelineAggregateGroup) value(ctx context.Context, executor *Storag
 	// A PROFILE statement binds the item's retained expression origin for
 	// the group's evaluation; any other statement binds nothing.
 	saved, bound := rowExpressionOriginBinding{}, false
-	if profileRuntimeFromContext(ctx) != nil {
+	if rowExpressionOriginsEnabled(ctx) {
 		saved, bound = bindRowExpressionOrigin(values, expressionStart)
 	}
 	value, ok := executor.evaluateRowExpressionWithContext(ctx, projection.expression, values)
@@ -512,6 +561,8 @@ type pipelineAggregateState struct {
 	values           []interface{}
 	mean, squared    float64
 	percentileRows   []pipelineRow
+	// graph is what gds.graph.project's rows gave so far (#1194).
+	graph *gdsAggregationProjection
 	// duration is the running sum of sum() / avg() over durations; numbers
 	// and durations can't be mixed (aggregateMixesNumberAndDuration).
 	duration *CypherDuration
@@ -524,6 +575,12 @@ func (state *pipelineAggregateState) add(ctx context.Context, executor *StorageE
 	if state.name == "count" && state.expression == "*" {
 		state.count++
 		return true
+	}
+	if state.name == gdsProjectAggregate {
+		if state.graph == nil {
+			state.graph = &gdsAggregationProjection{arguments: executor.splitFunctionArgs(state.expression), memory: memoryAccount{scope: state.memory.scope}}
+		}
+		return state.graph.add(ctx, executor, row)
 	}
 	if state.name == "percentilecont" || state.name == "percentiledisc" {
 		arguments := executor.splitFunctionArgs(state.expression)
@@ -677,6 +734,15 @@ func addInt64(left, right int64) (int64, bool) {
 
 func (state *pipelineAggregateState) result(ctx context.Context, executor *StorageExecutor) (interface{}, bool) {
 	switch state.name {
+	case gdsProjectAggregate:
+		if state.graph == nil {
+			return nil, true
+		}
+		value, err := state.graph.publish(ctx)
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+		}
+		return value, err == nil
 	case "count":
 		return state.count, true
 	case "sum":

@@ -26,6 +26,36 @@ before the remaining population files publish, the previous certificate cannot
 authorize that new tuple. Restart rebuilds the population from the database; it
 does not promise to retain the previous derived vector file in this case.
 
+## Codes of the vectors
+
+`vectors.vec.codes` holds an int8 code of each vector for searches that compare all vectors.
+It is no part of the checkpoint: neither `.vec` nor `.meta` mentions it, and an earlier version
+does not read it, but deletes it when it makes codes of its own. It names the checkpoint that it belongs to instead, by the digest
+of the vector payload and its number of rows. A save makes the codes durable and names the
+checkpoint before it and its own, so that an interruption leaves codes that belong to
+whichever of the two is found. A start uses the codes of the rows in that checkpoint and cuts
+off the rest. Before the first block for other rows is written, the file no longer names the
+checkpoint that had those rows. Codes that name another checkpoint are ignored and made again, and a compaction,
+which gives the rows other places, drops them. The log says at a start whether the codes were
+taken over, and why not if there is a file that is not used; without a file it says nothing.
+
+A build works on a copy of the vector file in a private directory. The rows of the copy have
+the same places, so the codes stay valid: they are moved there with it, and back when the
+build publishes its vector file, where they replace those of the file before it. A build that
+is interrupted is made again from the database, and so are the codes. A rebuild through the
+HTTP API begins with new files, and the codes are made for these.
+
+The file has an identity by chance. A block has the codes of 1,024 rows and a checksum that
+holds its place and this identity, so a block of another file does not pass. A block that
+does not fit its checksum, or was never written, counts as not made: a search reads the rows
+themselves, and the block is made again. No answer depends on the codes, only its time.
+
+Two stores can have the file open at once, for example a serving one and one that is loaded
+beside it. Both read it. The one that has only opened it does not write to it: when it wants
+to, it begins a file of its own, and its codes are made for that. The one that wrote it goes on
+adding blocks behind those that the other took over. A store moves or removes only a file that is still the
+one it has open.
+
 ## Source validation
 
 Admission checks both payload/association integrity and the source certificate
@@ -46,15 +76,24 @@ those derived vectors; current certified populations keep the warm-load path.
 An uncertified in-process store is not current merely because it has entries.
 
 A complete, unchanged certified population can be reopened without hydrating all
-nodes. Source validation still reads source metadata; zero population scans does
-not mean constant-time startup. Source-validation costs are reported separately
-from population construction.
+nodes. It validates the durable metadata of the database's node reader, including
+embedding sidecars when vector search is enabled. Relationship indexes have their own
+population and are rebuilt from the captured relationship stream. Validating the node
+source still walks its metadata without decoding stored node bodies or vectors.
 
-Live search updates do not provide durable, complete acknowledgement of every
-committed database change. A checkpoint modified after population construction
-is therefore not granted a new certificate merely because saving succeeded, and
-the first save of changed text withdraws the one it had. This deliberately avoids
-a durable acknowledgement ledger and its normal-write bookkeeping costs.
+A running save withdraws the previous certificate before replacing changed text.
+A certified native database population also retains a bounded log of node identities
+changed in storage or in the search service. The next quiet save checks those
+identities against one pinned durable snapshot and binds the exact saved file digests.
+It does not decode any unchanged node bodies. Each database accounts for at most
+2 MiB of retained storage publication facts and 1 MiB of changed index identities
+for this proof. The persistent source stamp still reads the scoped metadata.
+
+A changed schema policy, unapplied indexed change, pending write-behind overlay,
+or incomplete delta prevents the ordinary save from granting a certificate. At orderly
+shutdown, after the storage boundary settles, the final save can compare all the
+saved node entries with a pinned view when the bounded proof is unavailable. If an
+update is still missing or storage is unreadable, the next startup compares or rebuilds.
 
 ## Starting after writes
 
@@ -80,16 +119,17 @@ at once and built anew, which is about as fast. The compressed index is trained 
 once more than one eighth of its vectors changed, which is looked at after the
 comparison; its file is removed then.
 
-A part that cannot be used, such as a damaged vector file, is rebuilt while the other
-is compared. Restart rebuilds everything, and logs why, when no complete set of files was
-saved, their settings are unknown or changed, no vectors were saved, one of the two
-indexes is off, or an index memory limit is set.
+An equal source certificate can restore every enabled component without a node
+scan, including an authenticated BM25 checkpoint with zero documents. Disabled
+components have no file to validate. A build with no text or node vectors can
+record an empty population without creating a vector file that would lock in a
+dimension before the first vector arrives.
 
-A database without vectors has only its text to save. Reading that is fast, but
-checking it and comparing it with every stored node is not reliably faster than
-building it. Such a database builds its text at each start and becomes ready before it
-saves it, so that saved indexes delay no start. The saved text is used once the
-database has vectors.
+A part that cannot be used, such as a damaged vector file or a keyword index in
+the file format of another version, is rebuilt while the other is compared when
+possible. A comparison requires compatible settings and a usable saved vector
+population. A text-only build without a vector population still makes its
+first checkpoint after becoming ready so that saving it delays no start.
 
 ## Storage mode and recovery
 

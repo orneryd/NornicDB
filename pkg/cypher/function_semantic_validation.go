@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
+	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
 // validateKnownFunctions is the unknown-function check: every function a
@@ -15,13 +16,21 @@ import (
 // (#1166). A procedure a CALL names and the graph a USE names are not
 // function calls; schema and administration commands declare rules, not
 // calls. A SHOW command's YIELD / WHERE / RETURN tail is checked, as in
-// Neo4j.
+// Neo4j. It also refuses DISTINCT in gds.graph.project(…), which the executor's
+// aggregates would take.
 func validateKnownFunctions(ctx context.Context, expression string) error {
 	if !startsWithKeywordFold(strings.TrimSpace(expression), "SHOW") &&
 		(isSchemaCommandStatement(expression) || isMetadataCommand(ctx, expression, metadataCreateAdmission)) {
 		return nil
 	}
-	return forEachFunctionCall(ctx, expression, func(name, normalized string) error {
+	return forEachFunctionInvocation(ctx, expression, func(name, normalized string, open int) error {
+		if normalized == gdsProjectAggregate {
+			arguments := cyphertext.ReadFunctionArgumentSource(expression[open+1:], cyphertext.DistinctArgumentModifier, distinctFollowsAsName)
+			if arguments.Modifier == cyphertext.DistinctArgumentModifier {
+				return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "InvalidUseOfDistinct", localization.CypherGraphProceduresProjectDistinct())
+			}
+			return nil
+		}
 		if _, known := builtInCypherFunctions[normalized]; known {
 			if nativeAPOCCaseMismatch(name) {
 				if _, found := pluginFunctionHandler(name); !found {

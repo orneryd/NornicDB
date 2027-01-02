@@ -17,6 +17,7 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
@@ -100,7 +101,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	// Check if regenerate=true to clear existing embeddings first
 	if regenerate {
 		if principal := auth.FineGrainedRequestFromContext(r.Context()); principal != nil {
-			s.regenerateEmbeddingsForCaller(w, r, database, principal)
+			s.regenerateEmbeddingsForCaller(w, r, database, principal, embeddingRegenerationMessage(stats))
 			return
 		}
 		// Regenerating clears embeddings, which /nornicdb/embed/clear reserves for admins;
@@ -116,7 +117,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 		response := map[string]interface{}{
 			"accepted":   true,
 			"regenerate": true,
-			"message":    s.localizedText(w, r, localization.EmbeddingRegenerationStarted()),
+			"message":    s.localizedText(w, r, embeddingRegenerationMessage(stats)),
 		}
 		if database != "" {
 			response["database"] = database
@@ -171,7 +172,7 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Non-regenerate case: just trigger the worker (fast, synchronous is fine)
-	wasRunning := stats.Running
+	wasRunning, paused := stats.Running, stats.Paused
 
 	// Trigger (safe to call even if already running - just wakes up worker)
 	_, err := s.db.EmbedExisting(r.Context())
@@ -184,9 +185,12 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 	stats = s.db.EmbedQueueStats()
 
 	var message localization.Message
-	if wasRunning {
+	switch {
+	case paused:
+		message = localization.EmbeddingPaused()
+	case wasRunning:
 		message = localization.EmbeddingWorkerAlreadyRunning()
-	} else {
+	default:
 		message = localization.EmbeddingWorkerTriggered()
 	}
 
@@ -198,6 +202,15 @@ func (s *Server) handleEmbedTrigger(w http.ResponseWriter, r *http.Request) {
 		"stats":          stats,
 	}
 	httpresponse.WritePropertyJSON(w, http.StatusOK, response)
+}
+
+// embeddingRegenerationMessage: a paused server clears the embeddings at once, but
+// makes the new ones only after the resume.
+func embeddingRegenerationMessage(stats *nornicdb.QueueStats) localization.Message {
+	if stats.Paused {
+		return localization.EmbeddingPaused()
+	}
+	return localization.EmbeddingRegenerationStarted()
 }
 
 func (s *Server) readEmbeddingMonitoringStats(ctx context.Context) *nornicdb.QueueStats {
@@ -416,7 +429,7 @@ func (s *Server) authorizeFineGrainedEmbeddingTargets(w http.ResponseWriter, r *
 	return true
 }
 
-func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Request, database string, principal *auth.FineGrainedRequest) {
+func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Request, database string, principal *auth.FineGrainedRequest, message localization.Message) {
 	selected := database
 	if selected == "" {
 		selected = s.dbManager.DefaultDatabaseName()
@@ -441,7 +454,7 @@ func (s *Server) regenerateEmbeddingsForCaller(w http.ResponseWriter, r *http.Re
 	}
 	response := map[string]any{
 		"accepted": true, "regenerate": true,
-		"message": s.localizedText(w, r, localization.EmbeddingRegenerationStarted()),
+		"message": s.localizedText(w, r, message),
 	}
 	if database != "" {
 		response["database"] = database
@@ -529,6 +542,47 @@ func (s *Server) handleEmbedClear(w http.ResponseWriter, r *http.Request) {
 		"message": fmt.Sprintf("Cleared embeddings from %d nodes - use /nornicdb/embed/trigger to regenerate", cleared),
 	}
 	httpresponse.WritePropertyJSON(w, http.StatusOK, response)
+}
+
+// handleEmbedPause pauses or resumes automatic embedding, as apoc.embedding.pause and
+// apoc.embedding.resume do (POST, administrators of all databases), and answers the
+// state in effect.
+func (s *Server) handleEmbedPause(w http.ResponseWriter, r *http.Request, paused bool) {
+	action := "embedding.resume"
+	if paused {
+		action = "embedding.pause"
+	}
+	if !s.authorizeFineGrainedDatabaseOperation(w, r, "", action, auth.PermAdmin) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		s.writeNeo4jPostRequired(w, r, "Neo.ClientError.Request.Invalid")
+		return
+	}
+	status, err := s.db.SetEmbeddingPaused(r.Context(), paused)
+	s.writeEmbeddingStatus(w, r, status, err)
+}
+
+// handleEmbedStatus answers as apoc.embedding.status does (GET, administrators of all
+// databases).
+func (s *Server) handleEmbedStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeFineGrainedDatabaseOperation(w, r, "", "embedding.status.read", auth.PermAdmin) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		s.writeNeo4jGetRequired(w, r, "Neo.ClientError.Request.Invalid")
+		return
+	}
+	status, err := s.db.EmbeddingStatus(r.Context())
+	s.writeEmbeddingStatus(w, r, status, err)
+}
+
+func (s *Server) writeEmbeddingStatus(w http.ResponseWriter, r *http.Request, status cypher.EmbeddingStatus, err error) {
+	if err != nil {
+		s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", err)
+		return
+	}
+	httpresponse.WritePropertyJSON(w, http.StatusOK, status)
 }
 
 // handleSearchRebuild rebuilds search indexes from all nodes in the specified database.
@@ -775,7 +829,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Lazy-warm: synchronously trigger and wait for the build BEFORE any
 	// handler-side decisions that depend on search state (EmbeddingCount,
-	// RerankerAvailable, ChunkQueryForDB, etc). Without this, a lazy DB's
+	// ChunkQueryForDB, etc). Without this, a lazy DB's
 	// first request would observe EmbeddingCount=0, skip query embedding,
 	// and return BM25-only results — even though vector search is enabled
 	// and embeddings exist. EnsureWarm is a fast no-op for already-warm
@@ -850,7 +904,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	opts.IncludeProperties = append([]string(nil), req.IncludeProperties...)
 	opts.ExcludeProperties = append([]string(nil), req.ExcludeProperties...)
-	opts.RerankEnabled = searchSvc.RerankerAvailable(ctx)
+	opts.RerankEnabled = true // if the database has a reranker
 	opts.Relationships = req.Relationships
 
 	var embedQuery search.EmbedQueryFunc
@@ -973,7 +1027,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := nornicdb.MapSearchResponse(searchResponse)
-	setSearchFallbackReasonHeader(w, searchResponse.FallbackReason)
+	setSearchHeaders(w, searchResponse)
 	if searchDiagEnabled {
 		s.logEvent(ctx, slog.LevelInfo, localization.ServerSearchTimingEvent(localization.ServerSearchTimingFields{
 			Status:        "ok",
@@ -1029,12 +1083,7 @@ func (s *Server) writeSearchContinuationError(w http.ResponseWriter, _ *http.Req
 
 func (s *Server) writeSearchContinuationPage(w http.ResponseWriter, r *http.Request, owner, database string, page *search.SearchContinuationPage) {
 	response := page.SearchResponse()
-	setSearchFallbackReasonHeader(w, page.FallbackReason)
-	if provider, ok := any(response).(interface{ ResponseHeaders() map[string]string }); ok {
-		for key, value := range provider.ResponseHeaders() {
-			w.Header().Set(key, value)
-		}
-	}
+	setSearchHeaders(w, response)
 	body := map[string]any{
 		"results":               nornicdb.MapSearchResponse(page.SearchResponse()),
 		"qid":                   page.QID,
@@ -1083,9 +1132,11 @@ func addQueryChunkCounts(body map[string]any, searched, total int) {
 	}
 }
 
-func setSearchFallbackReasonHeader(w http.ResponseWriter, reason search.SearchFallbackReason) {
-	if reason != search.SearchFallbackNone {
-		w.Header().Set("X-NornicDB-Search-Fallback-Reason", string(reason))
+// setSearchHeaders tells how a search was answered. The body of one without pages is the
+// plain list of its hits, which has no place for it.
+func setSearchHeaders(w http.ResponseWriter, response *search.SearchResponse) {
+	for key, value := range response.ResponseHeaders() {
+		w.Header().Set(key, value)
 	}
 }
 

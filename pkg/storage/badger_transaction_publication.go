@@ -5,9 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -20,8 +19,10 @@ type CommitPublication struct {
 
 // PublishCommit commits atomically, then invokes AfterPublication once on
 // success after publication locks are released and before synchronous listeners.
-// Failed commits never invoke it. Buffered commits use their acknowledged
-// publication boundary. The callback must not panic.
+// A commit that returns an error or is left by a panic never invokes it, not even
+// one that stands because it was written before (publishedLocked). Buffered
+// commits use their acknowledged publication boundary. The callback should not
+// panic; if it does, the commit stands and the listeners are told of it.
 func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPublication) (commitErr error) {
 	operation := transactionRead
 	if request.prepare != nil {
@@ -37,31 +38,51 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return err
 	}
+	// The deferred releases of this call hold what they release as values; the
+	// transaction's own parts are given back by its end alone (closeLocked).
+	engine := tx.engine
 	var knowledgePolicyChanged func()
 	var notification, publication *commitNotification
+	succeeded := false
 	defer func() {
 		tx.mu.Unlock()
-		if commitErr == nil && afterPublication != nil {
+		// The caller's code may panic; the listeners are told all the same.
+		defer func() {
+			engine.completeCommitNotification(notification)
+			engine.completeCommitNotification(publication)
+			if knowledgePolicyChanged != nil {
+				knowledgePolicyChanged()
+			}
+		}()
+		if succeeded && afterPublication != nil {
 			afterPublication()
 		}
-		tx.engine.completeCommitNotification(notification)
-		tx.engine.completeCommitNotification(publication)
-		if knowledgePolicyChanged != nil {
-			knowledgePolicyChanged()
-		}
-	}()
-	var schemaPublication schemaPublicationLease
-	defer func() {
-		// Keep schema cleanup in the existing lease cleanup owner, without a
-		// separate deferred method-value callback.
-		schemaPublication.release()
-		tx.releaseWriteBarrierLocked()
 	}()
 
 	// Recheck client ownership under the same mutex as the state transition.
 	// Only the private accepted-commit continuation may publish a detached tx.
 	if err := tx.ensureOperationAllowedLocked(operation); err != nil {
+		// A transaction that stays open does not keep the write barrier its
+		// begin took for this commit.
+		tx.releaseWriteBarrierLocked()
 		return err
+	}
+	// From here on the call ends the transaction, however it is left. Every
+	// return has ended it; a panic has not.
+	var schemaPublication schemaPublicationLease
+	defer func() {
+		schemaPublication.release()
+		if tx.Status == TxStatusActive {
+			tx.closeLocked(TxStatusRolledBack, true, nil)
+			return
+		}
+		succeeded = commitErr == nil && tx.Status == TxStatusCommitted
+	}()
+	if pending := tx.mutationSources.pending; pending != nil {
+		if pending.deliveryErr != nil {
+			return pending.abortLocked(pending.deliveryErr)
+		}
+		return tx.abortCommitLocked(fmt.Errorf("pending mutation reads require statement End: %w", ErrInvalidData))
 	}
 	// An outer decorator can publish this transaction directly instead of
 	// committing through its journal decorator. The transaction owns the WAL
@@ -71,6 +92,17 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		tx.walMutationAdmission = nil
 		ctx = context.WithValue(ctx, nativeWALKey{}, admission)
 		defer admission.releaseHeld()
+	} else if owner := tx.walCommitOwner; tx.onlineNodeIndex != nil && owner != nil {
+		// Managed commits may enter directly. Reacquire the WAL before
+		// exclusive storage admission, unless the WAL wrapper already did.
+		if held, _ := ctx.Value(nativeWALKey{}).(*nativeWALAdmission); held == nil || held.owner != owner {
+			selected, admission, err := owner.beginNativeMutation(ctx)
+			if err != nil {
+				return tx.abortCommitLocked(err)
+			}
+			ctx = selected
+			defer owner.finishNativeMutation(admission)
+		}
 	}
 	// The engine's write barrier is held through publication, before listener
 	// delivery (releaseWriteBarrierLocked): exclusively for a schema transaction, so
@@ -110,7 +142,21 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return fmt.Errorf("%w: namespace %q was deleted or rewritten by maintenance after the transaction began", ErrConflict, tx.namespace)
 	}
-	if tx.schemaRuntime != nil && tx.engine.currentMVCCReadVersion(tx.namespace).CommitSequence != tx.readTS.CommitSequence {
+	if tx.onlineNodeIndex != nil {
+		if tx.schemaRuntime == nil {
+			return tx.abortCommitLocked(ErrInvalidData)
+		}
+		// Direct schema writers use the namespace publication gate. Hold
+		// it while validating the old definition and until publication.
+		lease, err := tx.schemaAdmission.beginSchemaPublication(ctx)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
+		schemaPublication = lease
+		if err := tx.reconcileOnlineNodeIndexLocked(ctx); err != nil {
+			return tx.abortCommitLocked(err)
+		}
+	} else if tx.schemaRuntime != nil && tx.engine.currentMVCCReadVersion(tx.namespace).CommitSequence != tx.readTS.CommitSequence {
 		tx.closeLocked(TxStatusRolledBack, true, nil)
 		return fmt.Errorf("schema snapshot changed before commit: %w", ErrConflict)
 	}
@@ -153,6 +199,12 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		return tx.abortCommitLocked(authorityErr)
 	}
 	defer releaseEntityAuthority()
+	if err := tx.validateReusedNumericIDs(ctx); err != nil {
+		return tx.abortCommitLocked(err)
+	}
+	if err := tx.checkRelationshipDeletionsLocked(ctx); err != nil {
+		return tx.abortCommitLocked(err)
+	}
 
 	// Acquire per-(label, property, value) commit locks for every unique
 	// constraint value touched by this transaction's pending nodes. Held
@@ -171,10 +223,11 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	releaseCommitLocks := func() {}
 	if tx.namespace != "" && (len(tx.pendingNodes) != 0 || len(tx.pendingEdges) != 0) {
 		schemaForValues := tx.engine.GetSchemaForNamespace(tx.namespace)
-		nodes := make([]*Node, 0, len(tx.pendingNodes))
-		for _, node := range tx.pendingNodes {
-			nodes = append(nodes, node)
+		states, err := collectCommitStates(ctx, false, tx.operations)
+		if err != nil {
+			return tx.abortCommitLocked(err)
 		}
+		nodes := states.takenNodeValues()
 		edges := make([]*Edge, 0, len(tx.pendingEdges))
 		for _, edge := range tx.pendingEdges {
 			edges = append(edges, edge)
@@ -209,9 +262,25 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// The positional counts are derived here, once, under the entity and
 	// endpoint authority held above and before count admission, the buffer
 	// hand-over or any physical batch (NOR-213).
-	relabelled, err := tx.derivePositionalCountDeltasLocked(ctx)
-	if err != nil {
-		return tx.abortCommitLocked(err)
+	// A large buffered batch of new relationships already checks the stored
+	// endpoint bodies before acceptance. Derive its counts from those labels.
+	shareEndpointLabels := tx.engine.writeBehindEnabled() && tx.commitMode == CommitModeImplicit &&
+		!tx.acceptedApplication && tx.offlineImport == nil && len(tx.pendingEdges) >= positionalLabelReadBatch && len(tx.pendingNodes) == 0 && len(tx.deletedNodes) == 0
+	if shareEndpointLabels {
+		// Property edits leave the total count unchanged. Do not retain labels
+		// for a batch whose counts do not need those endpoint reads.
+		var created int64
+		for _, delta := range tx.pendingEdgeTypeCountDeltas {
+			created += delta
+		}
+		shareEndpointLabels = created == int64(len(tx.pendingEdges))
+	}
+	var relabelled []NodeID
+	if !shareEndpointLabels {
+		relabelled, err = tx.derivePositionalCountDeltasLocked(ctx, nil)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 
 	// A coherent usage cut may already have replayed ACKs this transaction
@@ -235,7 +304,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err != nil {
 		return tx.abortCommitLocked(err)
 	}
-	bufferedCommit := tx.engine.writeBehindEnabled() && tx.commitMode == CommitModeImplicit && tx.schemaRuntime == nil &&
+	bufferedCommit := tx.engine.writeBehindEnabled() && tx.engine.writeBehind.bypass.Load() == 0 && tx.commitMode == CommitModeImplicit && tx.schemaRuntime == nil &&
 		!tx.knowledgeSchemaDirty && len(temporalTargets) == 0 &&
 		(tx.namespace == "" || captureMode == ChangeCaptureOff)
 
@@ -246,6 +315,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	admitted := tx.engine.journalsLargeRecords()
 	if admitted && bufferedCommit {
 		bufferedCommit = tx.bufferedForecastFitsLocked()
+	}
+
+	if shareEndpointLabels && !bufferedCommit {
+		relabelled, err = tx.derivePositionalCountDeltasLocked(ctx, nil)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
 	}
 
 	// Key admission (storeKeyLimitErrorLocked, commit_admission.go): the two
@@ -293,7 +369,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		// Commits of its endpoints or of a deleted node's relationships,
 		// drained or committed directly, may have landed after this commit
 		// staged and validated them.
-		if err := tx.revalidateEndpointsLocked(ctx); err != nil {
+		if err := tx.revalidateEndpointsLocked(ctx, nil); err != nil {
 			return tx.abortCommitLocked(err)
 		}
 	}
@@ -321,13 +397,10 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			// Its completion is independent of request and engine-stop cancellation.
 			return context.Background(), nil
 		}
-		// Direct commits already validated endpoints under their retained
-		// exclusive ordering lease above. Only buffered admission needs the
-		// mixed stripe decision here; reacquiring direct stripes would deadlock.
+		// commitBufferedLocked validates endpoints under its mixed stripes,
+		// before the prepared handoff. Direct commits already validated
+		// under their retained exclusive ordering lease above.
 		if bufferedCommit {
-			if err := tx.revalidateEndpointsBeforeDecisionLocked(ctx); err != nil {
-				return tx.abortCommitLocked(err)
-			}
 			preparedContinuation = continuePrepared
 		} else {
 			completed, err := continuePrepared(ctx)
@@ -355,13 +428,12 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// The buffered core holds this commit's publication position itself: at
 	// its entry for an ordinary commit, and only after a prepared commit's
 	// handoff accepts, so an unaccepted preparation never parks the global
-	// publication queue. It returns that hold for this call's existing defer
-	// to release after the transaction mutex and write locks.
+	// publication queue. It hands that hold to this call's existing defer,
+	// which releases it after the transaction mutex and write locks.
 	if bufferedCommit {
 		// A prepared commit's record is journaled by the handoff above; an
 		// accepted application's was journaled before it began.
-		publication, err = tx.commitBufferedLocked(ctx, admitted, prepare != nil || tx.acceptedApplication, preparedContinuation)
-		return err
+		return tx.commitBufferedLocked(ctx, admitted, prepare != nil || tx.acceptedApplication, preparedContinuation, &publication, shareEndpointLabels)
 	}
 
 	// Buffered replay can run before this function returns, including from
@@ -385,27 +457,22 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			tx.closeLocked(TxStatusRolledBack, true, nil)
 			return err
 		}
-		defer tx.endChangeCaptureLocked(false)
-		version, err = tx.engine.allocateMVCCVersion(ctx, tx.badgerTx, tx.namespace, time.Now())
+		// The version is published with the commit's Badger write, or abandoned
+		// with its failure: the transaction remembers the writer it was reserved
+		// under, whatever batch tx.badgerTx names later.
+		version, err = tx.reserveCommitVersionLocked(ctx)
 		if err != nil {
 			tx.closeLocked(TxStatusRolledBack, true, nil)
 			return fmt.Errorf("allocating mvcc commit version: %w", err)
 		}
 		tx.CommitVersion = version
-		// The version is published with the commit's Badger write, or
-		// abandoned with its failure, whichever ends this call; the writer
-		// it was reserved under is this one, whatever batch tx.badgerTx
-		// names later.
-		defer tx.engine.mvccReservations.publishTxn(tx.badgerTx)
 	}
 
 	// Every commit-phase write goes through the transaction's commit writer.
 	// It starts in tx.badgerTx, which carries the transaction's conflict-
 	// tracked reads; when a write does not fit there, the commit becomes a
 	// large commit whose batches stay invisible until the last one is
-	// written (#703). Each new batch becomes tx.badgerTx. Before the commit
-	// turns large it takes the count locks publication needs, ahead of the
-	// exclusive commit gate.
+	// written (#703). Each new batch becomes tx.badgerTx.
 	// Nothing below reads at the transaction's snapshot, so it stops counting
 	// as an active snapshot reader before the commit's writes. A superseded
 	// version is then archived for other readers (mustArchiveForHistory), not
@@ -413,13 +480,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	tx.releaseSnapshotReaderLocked()
 	tx.indexHold.release() // nor for the index entries this commit replaces
 
+	// Publication releases the MERGE keys first, possibly on another commit's
+	// goroutine; the transaction's end repeats that without effect.
 	mergeReleases := tx.mergeKeyReleases
-	tx.mergeKeyReleases = nil
-	defer func() {
-		for _, release := range mergeReleases {
-			release()
-		}
-	}()
 	acceptedRelease := tx.commitReleaseAcceptedAuthority
 	// A prepared command's acceptance owner already made the semantic decision.
 	// The writer runs on the selected phase scope; ordinary commits still use
@@ -451,8 +514,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// help an earlier same-key publisher without waiting for that goroutine.
 	operations := tx.operations
 	cw.entityOperations, cw.entityLogicalID, cw.entityMode = physicalOperations, logicalID, tx.commitMode
+	cw.embeddingRule = tx.markRuleLocked()
 	cw.entityCapture = tx.capture
-	engine, namespace := tx.engine, tx.namespace
+	namespace := tx.namespace
 	// The commit's logical frame — the operations it reports — is prepared once
 	// here, before the physical materialization that writes the commit and
 	// before the publish closure that hands those operations to publication.
@@ -462,11 +526,20 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err != nil {
 		return tx.abortCommitLocked(fmt.Errorf("preparing commit publication frame: %w", err))
 	}
+	// Separate physical folds and acknowledged overlays keep their existing
+	// projected read. The materializer rechecks history before using proof.
+	validatePrimary := tx.engine.writeBehind == nil && len(tx.cancelledEdgeWrites) == 0 && !tx.engine.mustArchiveForHistory()
+	indexBefore, releaseIndexProjection, err := tx.prepareCascadeIndexProjection(ctx, operations, validatePrimary)
+	if err != nil {
+		return tx.abortCommitLocked(err)
+	}
+	defer releaseIndexProjection()
+	logicalFrame.states.cascadeIndexBefore = indexBefore
 	if len(operations) > 0 || tx.knowledgeSchemaDirty {
 		schema := engine.GetSchemaForNamespace(namespace)
 		// The constraint metadata is captured before the physical commit
-		// below can turn large and take the commit gate exclusively: late
-		// key derivation then reads only this immutable view.
+		// below can turn large and take the turn of large commits: late key
+		// derivation then reads only this immutable view.
 		constraints, err := capturePublicationConstraintView(ctx, schema)
 		if err != nil {
 			return tx.abortCommitLocked(err)
@@ -493,7 +566,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		cw.publish = func(images *commitCacheImages) {
 			knowledgePolicyChanged = tx.publishKnowledgePolicySchemaLocked()
-			engine.publishCommitOperations(namespace, schema, logicalFrame, true, true, images)
+			engine.publishCommitOperations(logicalFrame, true, true, images)
 			releaseEntityAuthority()
 			for _, release := range mergeReleases {
 				release()
@@ -504,7 +577,23 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 
 		}
 	}
-	cw.beforeLarge = tx.acquireCommitPublicationLocked
+	// The entity and endpoint authority taken above is held until the end.
+	cw.besideLarge = true
+	// The commit holds the count lock before it is large only when its very last
+	// writes make it so. Nothing of it is counted yet: it can give the lock back.
+	countsTaken := false
+	cw.beforeLarge = func(context.Context) error {
+		countsTaken = tx.commitCountsHeld
+		tx.releaseEdgeTypeCountLockLocked()
+		tx.commitCountsHeld = false
+		return nil
+	}
+	cw.afterLarge = func(ctx context.Context) error {
+		if !countsTaken {
+			return nil
+		}
+		return tx.acquireCommitPublicationLocked(ctx)
+	}
 	cw.onBatch = func(next *badger.Txn) { tx.badgerTx = next }
 	tx.commitW = cw
 	// A schema-dirty commit publishes a schema definition into the namespace
@@ -515,11 +604,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// commit's context, and every exit releases the gate before the deferred
 	// callbacks and notifications run.
 	if tx.knowledgeSchemaDirty {
-		lease, err := tx.engine.GetSchemaForNamespace(tx.namespace).beginSchemaPublication(ctx)
-		if err != nil {
-			return tx.abortCommitLocked(err)
+		if schemaPublication.schema == nil {
+			lease, err := tx.engine.GetSchemaForNamespace(tx.namespace).beginSchemaPublication(ctx)
+			if err != nil {
+				return tx.abortCommitLocked(err)
+			}
+			schemaPublication = lease
 		}
-		schemaPublication = lease
 		blob, err := EncodeSchemaDefinition(tx.knowledgeSchemaDefinition)
 		if err != nil {
 			return tx.abortCommitLocked(err)
@@ -527,6 +618,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
 	if hasWrites {
+		cw.txn.ReserveWrites(min(len(tx.pendingWrites)+len(tx.pendingDeletes), maxStagedWriteReservation))
 		// The commit materializes the frame it writes: the logical frame it
 		// prepared once, unless a cancelled relationship write left the physical
 		// operations without operations the logical ones name.
@@ -566,12 +658,15 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// of the genuine commit-time UNIQUE shape; the property-key tokens are
 	// persisted outside it for the same reason (commitWriter.finish).
 	// Materialization can allocate numIDs, so this follows it.
-	idCounterNodeMax, idCounterEdgeMax := tx.engine.idDict.flushTxnCounters(tx.badgerTx)
-	committingTxn := tx.badgerTx
+	tx.counterMax[0], tx.counterMax[1] = tx.engine.idDict.flushTxnCounters(tx.badgerTx)
+	tx.countersWriter = tx.badgerTx
 
 	// From here to the end of the tail the derived counts this commit
-	// changes stay locked; see acquireCommitPublicationLocked. A large
-	// commit acquired them before its first batch.
+	// changes stay locked; see acquireCommitPublicationLocked. A large commit has
+	// written its other batches by now; a rebuild reads at the published timestamp
+	// and sees none of them. Taken only after the write, the
+	// lock would let a rebuild of the counts run in between: it would count this
+	// commit's relationships, and the commit would add them a second time.
 	if err := tx.acquireCommitPublicationLocked(ctx); err != nil {
 		return tx.abortCommitLocked(err)
 	}
@@ -586,52 +681,10 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	}
 	schemaPublication.release()
 	schemaPublication = schemaPublicationLease{}
-	tx.engine.idDict.markTxnCommitted(committingTxn)
-	tx.commitW = nil
 	// Later acknowledgements must order after this committed image.
 	order.release()
 	runCommitTailHook()
-
-	tx.endChangeCaptureLocked(true)
-
-	// Scalar label and edge-type count deltas were written atomically with
-	// the entity commit above (writeScalarCountDeltasInCommitLocked); a
-	// conflict there already aborted the whole commit, so there is no
-	// separate follow-up transaction for them. The positional (label, type)
-	// tier is still a read-modify-write on shared absolute keys, applied
-	// below under edgeTypeCountWriteMu: release first lets concurrent
-	// commits run the positional update without the lock, causing Badger
-	// conflicts, a rebuild storm, and ~2x counts (PR #1043 item #2).
-
-	// Persist the positional counters only after the entity and index writes
-	// commit, serialized under edgeTypeCountWriteMu so typed-count readers
-	// never observe the publication gap. A metadata failure must not turn a
-	// successful user commit into an apparent rollback — rebuild from the
-	// committed edge-type index immediately; startup verification remains
-	// the final recovery boundary.
-	// Data is already durable. Retain the metadata tail's accepted lifetime:
-	// caller cancellation cannot veto counts or their repair after publication.
-	completionContext := context.WithoutCancel(ctx)
-	if err := tx.engine.applyEdgeTypeLabelCountDeltasLocked(completionContext, tx.pendingEdgeTypeLabelCountDeltas); err != nil {
-		if repairErr := tx.engine.rebuildAuthoritativeEdgeTypeCountsLocked(completionContext); repairErr != nil {
-			tx.engine.log.Error("failed to repair derived (label, type) counts after transaction commit",
-				"subsystem", "transaction",
-				"transaction_id", tx.ID,
-				slog.Any("update_error", err),
-				slog.Any("repair_error", repairErr),
-			)
-		} else {
-			tx.engine.log.Warn("repaired derived (label, type) counts after delta update failed",
-				"subsystem", "transaction",
-				"transaction_id", tx.ID,
-				slog.Any("error", err),
-			)
-		}
-	}
-	tx.releaseEdgeTypeCountLockLocked()
-
-	// Keep ID counters outside the user transaction conflict set.
-	tx.engine.idDict.persistCounters(tx.engine.db, idCounterNodeMax, idCounterEdgeMax)
+	tx.completeCommitLocked()
 
 	// Cache, index, unique-value and logical revision publication completed in
 	// the writer's ordered memory-only stage. Durable follow-ups remain above;
@@ -661,6 +714,79 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	tx.closeLocked(TxStatusCommitted, false, nil)
 	return nil
 
+}
+
+// completeCommitLocked settles what a written commit still owes once it is
+// published: its dictionary entries, its number in the change log, the
+// positional counts and the ID counters. The commit calls it on its way out; if
+// a panic keeps it from that, the end of the transaction does
+// (completeLeftCommitLocked). It needs the count lock, held since before the
+// commit's write.
+func (tx *BadgerTransaction) completeCommitLocked() {
+	writer := tx.commitW
+	if writer == nil || writer.completed {
+		return
+	}
+	writer.completed = true
+	tx.engine.idDict.markTxnCommitted(tx.countersWriter)
+	tx.countersWriter = nil
+	tx.endChangeCaptureLocked(true)
+
+	// Scalar label and edge-type count deltas were written atomically with
+	// the entity commit above (writeScalarCountDeltasInCommitLocked); a
+	// conflict there already aborted the whole commit, so there is no
+	// separate follow-up transaction for them. The positional (label, type)
+	// tier is still a read-modify-write on shared absolute keys, applied
+	// below under edgeTypeCountWriteMu: release first lets concurrent
+	// commits run the positional update without the lock, causing Badger
+	// conflicts, a rebuild storm, and ~2x counts (PR #1043 item #2).
+
+	// Persist the positional counters only after the entity and index writes
+	// commit, serialized under edgeTypeCountWriteMu so typed-count readers
+	// never observe the publication gap. A metadata failure must not turn a
+	// successful user commit into an apparent rollback — rebuild from the
+	// committed edge-type index immediately; startup verification remains
+	// the final recovery boundary.
+	// Data is already durable. Retain the metadata tail's accepted lifetime:
+	// caller cancellation cannot veto counts or their repair after publication.
+	completionContext := context.WithoutCancel(writer.ctx)
+	if err := tx.engine.applyEdgeTypeLabelCountDeltasLocked(completionContext, tx.pendingEdgeTypeLabelCountDeltas); err != nil {
+		if repairErr := tx.engine.rebuildAuthoritativeEdgeTypeCountsLocked(completionContext); repairErr != nil {
+			tx.engine.log.Error("failed to repair derived (label, type) counts after transaction commit",
+				"subsystem", "transaction",
+				"transaction_id", tx.ID,
+				slog.Any("update_error", err),
+				slog.Any("repair_error", repairErr),
+			)
+		} else {
+			tx.engine.log.Warn("repaired derived (label, type) counts after delta update failed",
+				"subsystem", "transaction",
+				"transaction_id", tx.ID,
+				slog.Any("error", err),
+			)
+		}
+	}
+	tx.releaseEdgeTypeCountLockLocked()
+
+	// Keep ID counters outside the user transaction conflict set.
+	tx.engine.idDict.persistCounters(completionContext, tx.engine.db, tx.counterMax[0], tx.counterMax[1])
+}
+
+// completeLeftCommitLocked completes a written commit that a panic or an error
+// has left. Such a commit still holds the count lock, so asking for it here
+// takes nothing: it states what completeCommitLocked needs on this way. The
+// normal way does not ask again, so that the census still sees a commit that did
+// not take the lock before its write.
+func (tx *BadgerTransaction) completeLeftCommitLocked() {
+	writer := tx.commitW
+	if writer == nil || writer.completed {
+		return
+	}
+	if err := tx.acquireCommitPublicationLocked(context.WithoutCancel(writer.ctx)); err != nil {
+		tx.engine.log.Error("count lock not taken after transaction commit", "subsystem", "transaction", "transaction_id", tx.ID, slog.Any("error", err))
+		return
+	}
+	tx.completeCommitLocked()
 }
 
 // validateCommitLocked keeps both optimistic and protected validation on the

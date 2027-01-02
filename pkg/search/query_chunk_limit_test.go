@@ -138,22 +138,23 @@ func TestChunkedSearchReportsUnusableChunkEmbeddings(t *testing.T) {
 		require.Equal(t, chunkB.reason, response.FallbackReason, name)
 		require.True(t, response.FallbackTriggered, name)
 	}
-	require.True(t, isQueryEmbeddingFallback(SearchFallbackNoEmbedder))
-	require.False(t, isQueryEmbeddingFallback(SearchFallbackRerankScoresFlat))
 }
 
 type selectiveChunkReranker struct{}
 
+// MinimumScore leaves out b.
+func (selectiveChunkReranker) MinimumScore() float64 { return 0.3 }
+
 func (selectiveChunkReranker) Name() string                     { return "selective" }
 func (selectiveChunkReranker) Enabled() bool                    { return true }
 func (selectiveChunkReranker) IsAvailable(context.Context) bool { return true }
-func (selectiveChunkReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
-	results := make([]RerankResult, 0, len(candidates))
+func (selectiveChunkReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
+	results := make([]RerankAnswer, 0, len(candidates))
 	for _, id := range []string{"a", "c", "b"} {
 		for index, candidate := range candidates {
 			if candidate.ID == id {
-				score := map[string]float64{"a": 0.9, "b": 0.5, "c": 0.1}[id]
-				results = append(results, RerankResult{ID: id, OriginalRank: index + 1, CrossScore: score, FinalScore: score, Filtered: id == "b"})
+				score := map[string]float64{"a": 0.9, "b": 0.1, "c": 0.5}[id]
+				results = append(results, RerankAnswer{ID: id, OriginalRank: index + 1, Verdict: RerankScored(score)})
 			}
 		}
 	}
@@ -162,17 +163,21 @@ func (selectiveChunkReranker) Rerank(_ context.Context, _ string, candidates []R
 
 type emptySelectionReranker struct{ providerFiltered bool }
 
+func (r emptySelectionReranker) MinimumScore() float64 {
+	if r.providerFiltered {
+		return 0.5
+	}
+	return 0
+}
+
 func (emptySelectionReranker) Name() string                     { return "empty-selection" }
 func (emptySelectionReranker) Enabled() bool                    { return true }
 func (emptySelectionReranker) IsAvailable(context.Context) bool { return true }
-func (r emptySelectionReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankResult, error) {
-	results := make([]RerankResult, len(candidates))
+func (r emptySelectionReranker) Rerank(_ context.Context, _ string, candidates []RerankCandidate) ([]RerankAnswer, error) {
+	results := make([]RerankAnswer, len(candidates))
 	for index, candidate := range candidates {
 		score := 0.3 - 0.1*float64(index)
-		results[index] = RerankResult{
-			ID: candidate.ID, OriginalRank: index + 1,
-			CrossScore: score, FinalScore: score, Filtered: r.providerFiltered,
-		}
+		results[index] = RerankAnswer{ID: candidate.ID, OriginalRank: index + 1, Verdict: RerankScored(score)}
 	}
 	return results, nil
 }
@@ -226,7 +231,7 @@ func TestSearchTextChunksKeepsAppliedEmptyRerankSelection(t *testing.T) {
 				require.False(t, response.FallbackTriggered)
 				require.Equal(t, SearchFallbackNone, response.FallbackReason)
 				require.True(t, response.rerankApplied)
-				require.Len(t, response.rerankExcluded, 3)
+				require.Len(t, belowMinimumIDs(response.judged), 3)
 				if len(chunks) == 1 {
 					require.Equal(t, "rrf_hybrid+rerank", response.SearchMethod)
 				} else {

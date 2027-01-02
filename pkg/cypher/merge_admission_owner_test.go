@@ -18,8 +18,11 @@ func TestMergeNodeProducersAdmitBeforeSnapshot(t *testing.T) {
 	want := map[string]string{
 		"executeMergeWithContext": "findMergeNode",
 		"pipelineMergePath":       "pipelineMatchRows",
-		"pipelineApplyMerge":      "findMergeNodesScanned",
+		"pipelineApplyMergePlan":  "findMergeNodesScanned",
 	}
+	// The clause and the row whose computed names are resolved first enter through the
+	// one producer, which admits the resolved names. Nothing else may enter it.
+	entrances := make(map[string]bool)
 	seen := make(map[string]bool)
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
@@ -32,7 +35,7 @@ func TestMergeNodeProducersAdmitBeforeSnapshot(t *testing.T) {
 		require.NoError(t, err)
 		for _, declaration := range file.Decls {
 			fn, ok := declaration.(*ast.FuncDecl)
-			if !ok || !strings.Contains(fn.Name.Name, "Merge") || fn.Body == nil {
+			if !ok || fn.Body == nil {
 				continue
 			}
 			calls := make(map[string]token.Pos)
@@ -53,6 +56,12 @@ func TestMergeNodeProducersAdmitBeforeSnapshot(t *testing.T) {
 				}
 				return true
 			})
+			if calls["pipelineApplyMergePlan"] != 0 {
+				entrances[fn.Name.Name] = true
+			}
+			if !strings.Contains(fn.Name.Name, "Merge") {
+				continue
+			}
 			lookup, known := want[fn.Name.Name]
 			if calls["CreateNode"] != 0 || calls["pipelineApplyCreateClauses"] != 0 {
 				require.True(t, known, "%s: unclassified MERGE node producer %s", name, fn.Name.Name)
@@ -66,4 +75,30 @@ func TestMergeNodeProducersAdmitBeforeSnapshot(t *testing.T) {
 		}
 	}
 	require.Len(t, seen, len(want), "MERGE producers moved; re-establish the inventory")
+	require.Equal(t, map[string]bool{"pipelineApplyMerge": true, "pipelineApplyMergePlan": true}, entrances)
+}
+
+// A MERGE finds a node that was committed after its transaction began, whether its
+// label is written or resolved for the row: both admit the key before they look it up.
+func TestMergeWithAResolvedLabelAdmitsItsKey(t *testing.T) {
+	for name, statement := range map[string]string{
+		"written":  "MERGE (n:Doc {id: 'new'}) ON CREATE SET n.made = 1 ON MATCH SET n.found = 1",
+		"resolved": "UNWIND ['Doc'] AS l MERGE (n:$(l) {id: 'new'}) ON CREATE SET n.made = 1 ON MATCH SET n.found = 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			setup, writer, peer, _ := newStaleSourceWriterFixture(t, ctx, []string{"CREATE (:Doc {id: 'n', x: 0})"})
+			for _, statement := range []string{"CREATE (:Doc {id: 'new'})", "COMMIT"} {
+				_, err := peer.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			_, err := writer.Execute(ctx, statement, nil)
+			require.NoError(t, err)
+			_, err = writer.Execute(ctx, "COMMIT", nil)
+			require.NoError(t, err)
+			result, err := setup.Execute(ctx, "MATCH (n:Doc {id: 'new'}) RETURN n.found, n.made", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]interface{}{{int64(1), nil}}, result.Rows)
+		})
+	}
 }

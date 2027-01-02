@@ -17,11 +17,12 @@ func TestIdentifierReferencePolicies(t *testing.T) {
 		{"literal-skipped", "'n' + n", "n", 0, 6, IdentifierFold},
 		{"comment-skipped", "// n\nN", "n", 0, 5, IdentifierFold},
 		{"unicode-boundary", "猫n", "n", 0, -1, IdentifierFold},
-		{"anchored-hit", "x + n", "n", 4, 4, IdentifierFoldAt},
-		{"anchored-no-search", "x + n", "n", 0, -1, IdentifierFoldAt},
-		{"anchored-lexical-owner", "'n'", "n", 1, 1, IdentifierFoldAt},
+		{"anchored-hit", "x + n", "n", 4, 4, IdentifierExactAt},
+		{"anchored-other-case", "x + N", "n", 4, -1, IdentifierExactAt},
+		{"anchored-no-search", "x + n", "n", 0, -1, IdentifierExactAt},
+		{"anchored-lexical-owner", "'n'", "n", 1, 1, IdentifierExactAt},
 		{"empty-name", "x", "", 0, -1, IdentifierFold},
-		{"negative-offset", "n", "n", -1, -1, IdentifierFoldAt},
+		{"negative-offset", "n", "n", -1, -1, IdentifierExactAt},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			if got := FindIdentifier(tc.text, tc.name, tc.from, tc.policy); got != tc.want {

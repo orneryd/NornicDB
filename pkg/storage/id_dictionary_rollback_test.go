@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
@@ -81,20 +81,36 @@ func TestIDDictionaryPendingEntries(t *testing.T) {
 	require.Empty(t, d.txnCounters[third])
 	third.Discard()
 
-	// Deleting an entry drops its mark; marking an unknown txn is a no-op.
+	// Retirement staging leaves the pending owner in place until the
+	// transaction commits and publishes retirement.
 	fourth := newTxn()
-	_, err = resolveOrAllocateNumericIDInTxn(d, fourth, NodeID("p:gone"))
+	goneNodeNum, err := resolveOrAllocateNumericIDInTxn(d, fourth, NodeID("p:gone"))
 	require.NoError(t, err)
-	_, err = resolveOrAllocateNumericIDInTxn(d, fourth, EdgeID("p:gone-e"))
+	goneEdgeNum, err := resolveOrAllocateNumericIDInTxn(d, fourth, EdgeID("p:gone-e"))
 	require.NoError(t, err)
-	require.NoError(t, deleteIDEntryInTxn(fourth, &d.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, "p:gone", 0, idPairByString))
-	require.NoError(t, deleteIDEntryInTxn(fourth, &d.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, "p:gone-e", 0, idPairByString))
+	retired, err := d.stageRetiredNumber(fourth, freelistKindNode, goneNodeNum)
+	require.NoError(t, err)
+	require.True(t, retired)
+	retired, err = d.stageRetiredNumber(fourth, freelistKindEdge, goneEdgeNum)
+	require.NoError(t, err)
+	require.True(t, retired)
 	n, e = pending("p:gone", "p:gone-e")
-	require.False(t, n)
-	require.False(t, e)
+	require.True(t, n)
+	require.True(t, e)
+	d.flushTxnCounters(fourth)
+	require.NoError(t, engine.db.commit(context.Background(), fourth, nil))
+	d.publishRetiredNumber(freelistKindNode, goneNodeNum)
+	d.publishRetiredNumber(freelistKindEdge, goneEdgeNum)
 	d.markTxnCommitted(fourth)
 	d.discardTxnCounters(fourth)
 	fourth.Discard()
+	n, e = pending("p:gone", "p:gone-e")
+	require.False(t, n)
+	require.False(t, e)
+	_, found := d.lookupNodeNumID("p:gone")
+	require.False(t, found)
+	_, found = d.lookupEdgeNumID("p:gone-e")
+	require.False(t, found)
 }
 
 // Two writers allocating the same ID: the one that loses the race adopts

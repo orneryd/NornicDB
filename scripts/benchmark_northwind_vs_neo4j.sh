@@ -36,6 +36,7 @@
 #   SEED_PARALLEL=4         concurrent Bolt sessions per seed phase
 #   PRODUCTS=2000           products in seed
 #   ORDERS=2000             orders in seed
+#   NORNIC_BIN              absolute path to a prebuilt NornicDB binary (optional)
 #   NORNIC_DATA_DIR         NornicDB data dir (default ./bench-data/nornic)
 #   NEO4J_HOME              Neo4j install dir (default /opt/homebrew/opt/neo4j)
 #   NEO4J_DATA_DIR          Neo4j data dir (default /opt/homebrew/var/neo4j/data)
@@ -214,7 +215,8 @@ TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 REPORT_DIR="${REPORT_PARENT}/${TIMESTAMP}"
 mkdir -p "${REPORT_DIR}"
 
-NORNIC_BIN="${REPO_ROOT}/nornicdb"
+PREBUILT_NORNIC_BIN="${NORNIC_BIN:-}"
+NORNIC_BIN="${PREBUILT_NORNIC_BIN:-${REPO_ROOT}/nornicdb}"
 BENCH_BIN="${REPO_ROOT}/northwind_power_bench"
 NORNIC_HTTP_PORT=17474
 NORNIC_BOLT_PORT=17687
@@ -272,6 +274,10 @@ if (( NORNIC_LAYOUT_COUNT > 0 )); then
   if [[ "${NORNIC_LAYOUT_COUNT}" -eq 2 && "${NORNIC_LAYOUTS[0]}" == "${NORNIC_LAYOUTS[1]}" ]]; then
     die "--layout can select each layout once"
   fi
+fi
+if [[ -n "${NORNIC_PARSER_MODES}" && -n "${PREBUILT_NORNIC_BIN}" ]]; then
+  [[ "${NORNIC_BIN}" = /* && -f "${NORNIC_BIN}" && -x "${NORNIC_BIN}" ]] ||
+    die "NORNIC_BIN must point to an executable file at an absolute path"
 fi
 if [[ "${SKIP_POWERMETRICS}" != "1" ]]; then
   require sudo
@@ -358,8 +364,14 @@ if [[ "${SKIP_NEO4J}" != "1" && -x "${NEO4J_HOME}/bin/neo4j" ]]; then
   fi
 fi
 
-log "building nornicdb binary…"
-go build -o "${NORNIC_BIN}" ./cmd/nornicdb
+if [[ -n "${NORNIC_PARSER_MODES}" ]]; then
+  if [[ -n "${PREBUILT_NORNIC_BIN}" ]]; then
+    log "using prebuilt NornicDB binary at ${NORNIC_BIN}"
+  else
+    log "building nornicdb binary…"
+    go build -o "${NORNIC_BIN}" ./cmd/nornicdb
+  fi
+fi
 
 log "building northwind benchmark runner…"
 go build -o "${BENCH_BIN}" ./testing/benchmarks/northwind_power
@@ -616,6 +628,7 @@ run_nornic() {
     run_start=$(date +%s.%N)
   "${BENCH_BIN}" \
     -uri "bolt://localhost:${NORNIC_BOLT_PORT}" \
+    -await-indexes \
     -no-auth \
     -database "${run_databases[i]}" \
     -categories "${CATEGORIES}" \
@@ -763,6 +776,7 @@ run_neo4j() {
 
   "${BENCH_BIN}" \
     -uri "bolt://localhost:${NEO4J_BOLT_PORT}" \
+    -await-indexes \
     -user neo4j \
     -pass "${NEO4J_PASSWORD}" \
     -database "${NEO4J_DATABASE}" \

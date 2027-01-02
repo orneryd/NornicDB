@@ -8,14 +8,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
-	"github.com/dgraph-io/badger/v4"
 	"github.com/google/uuid"
+	"github.com/orneryd/hbdb"
 )
 
 const v4WALBackupComplete = ".nornic-v4-wal-backup-complete"
 const v4WALBackupSuffix = ".before-v4-v6"
+
+// v4WALArchiveSuffix, with a unique end, names the same files once the upgraded
+// store is on the disk.
+const v4WALArchiveSuffix = ".pre-v4-"
 
 // WALV4UpgradeOptions selects an optional application payload conversion.
 // Validation and conversion invoke Transform independently on older frames.
@@ -223,11 +228,11 @@ func UpgradeWALV4(dir string, options WALV4UpgradeOptions) (bool, error) {
 		return false, err
 	}
 	if len(current.Segments) != len(manifest.Segments) {
-		return false, fmt.Errorf("wal: segment inventory changed since V4 backup")
+		return false, fmt.Errorf("wal: segment inventory changed since V4 backup: %s", walManifestPath(dir))
 	}
 	for i := range manifest.Segments {
 		if current.Segments[i].Path != manifest.Segments[i].Path {
-			return false, fmt.Errorf("wal: segment inventory changed since V4 backup")
+			return false, fmt.Errorf("wal: segment inventory changed since V4 backup: %s", walManifestPath(dir))
 		}
 	}
 	for _, rel := range []string{filepath.Join("segments", "manifest.json"), "wal.log"} {
@@ -243,7 +248,7 @@ func UpgradeWALV4(dir string, options WALV4UpgradeOptions) (bool, error) {
 				return false, err
 			}
 			if !equal {
-				return false, fmt.Errorf("wal: manifest changed since V4 backup")
+				return false, fmt.Errorf("wal: manifest changed since V4 backup: %s", original)
 			}
 		}
 	}
@@ -271,6 +276,9 @@ func UpgradeWALV4(dir string, options WALV4UpgradeOptions) (bool, error) {
 			return false, err
 		}
 		if err := upgradeWALFileV4(filepath.Join(source, rel), dest, rel == "wal.log", records); err != nil {
+			return false, fmt.Errorf("wal: convert %s: %w", rel, err)
+		}
+		if err := countConvertedV4WAL(source, rel, dest, records, manifest); err != nil {
 			return false, fmt.Errorf("wal: convert %s: %w", rel, err)
 		}
 		original, converted := filepath.Join(dir, rel), dest
@@ -313,10 +321,7 @@ func UpgradeWALV4(dir string, options WALV4UpgradeOptions) (bool, error) {
 			return false, fmt.Errorf("wal: source changed during V4 conversion: %s", rel)
 		}
 		if !matchesConverted {
-			if err := os.Rename(converted, original); err != nil {
-				return false, err
-			}
-			if err := syncDir(filepath.Dir(original)); err != nil {
+			if err := replaceRecoveryFile(converted, original); err != nil {
 				return false, err
 			}
 		}
@@ -326,7 +331,64 @@ func UpgradeWALV4(dir string, options WALV4UpgradeOptions) (bool, error) {
 			}
 		}
 	}
+	if len(manifest.Segments) == 0 {
+		return true, nil
+	}
+	// The converted files get their counts. If a crash comes before this, they are
+	// read as files that nobody has counted.
+	if _, err := accessWALManifest(dir, walPublishManifest, manifest); err != nil {
+		return false, fmt.Errorf("wal: list the converted files: %w", err)
+	}
 	return true, nil
+}
+
+// countConvertedV4WAL reads a converted file back and compares it with its source:
+// a conversion that loses a record is refused before it replaces anything. The
+// count goes into the manifest. The writers of the older formats did not count
+// their records, but the size they have recorded for a finished file is exact.
+func countConvertedV4WAL(source, rel, converted string, records *v4UpgradeRecords, manifest *WALManifest) error {
+	original, active := filepath.Join(source, rel), rel == "wal.log"
+	had, err := countV4WALRecords(original, active, records.carries())
+	if err != nil {
+		return err
+	}
+	has, err := countV4WALRecords(converted, false, records.carries())
+	if err != nil {
+		return err
+	}
+	if has != had {
+		return fmt.Errorf("%w: it had %d records, the converted file has %d", ErrWALCorrupted, had, has)
+	}
+	if active {
+		return nil
+	}
+	i := slices.IndexFunc(manifest.Segments, func(s WALSegment) bool { return s.Path == filepath.Base(rel) })
+	info, err := os.Stat(original)
+	if err != nil {
+		return err
+	}
+	if info.Size() < manifest.Segments[i].SizeBytes {
+		return fmt.Errorf("%w: it has %d of the %d bytes listed in manifest.json", ErrWALCorrupted, info.Size(), manifest.Segments[i].SizeBytes)
+	}
+	manifest.Segments[i].Records = has
+	return nil
+}
+
+// countV4WALRecords counts the records of a file in an old or the current format as
+// the journal does: one in several parts is one record, a property epoch is none.
+func countV4WALRecords(path string, allowTornTail, carryOversized bool) (count int64, err error) {
+	var parts walRecordAssembler
+	err = scanV4MigrationWAL(path, allowTornTail, carryOversized, func(entry WALEntry, epoch *walPropertyEpochFrame, _, _ uint64) error {
+		if epoch != nil {
+			return nil
+		}
+		_, complete, err := parts.add(entry, entry.framingVersion)
+		if complete {
+			count++
+		}
+		return err
+	})
+	return count, err
 }
 
 // The pending key lives in the existing metadata key family. It is deleted in
@@ -474,7 +536,7 @@ func finalizeV4WALBackup(db *managedBadgerDB, dir string) error {
 	if err := db.Sync(); err != nil {
 		return err
 	}
-	archive := dir + ".pre-v4-" + uuid.NewString()
+	archive := dir + v4WALArchiveSuffix + uuid.NewString()
 	if _, err := os.Lstat(archive); err == nil {
 		return fmt.Errorf("wal: V4 backup archive already exists")
 	} else if !os.IsNotExist(err) {

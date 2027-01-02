@@ -2,7 +2,7 @@ package storage
 
 import (
 	"context"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // writeMVCCHeadInTxn writes one entity kind's head, carrying an existing
@@ -192,7 +192,15 @@ func (b *BadgerEngine) materializeMVCCCommit(ctx context.Context, request mvccCo
 					edge, fresh := createdEdgeBodies[edgeID]
 					var err error
 					if !fresh {
-						edge, err = b.loadEdgeForAdjacencyTombstoneInTxn(txn, edgeID)
+						// Only the shared physical frame can carry an early
+						// fully validated primary. A new history obligation
+						// still requires the canonical full body below.
+						if !retainsHistory && !staged && b.writeBehind == nil {
+							edge = states.cascadeIndexBefore.validatedPrimary(edgeID)
+						}
+						if edge == nil {
+							edge, err = b.loadEdgeForAdjacencyTombstoneInTxn(txn, edgeID)
+						}
 					}
 					if err == nil {
 						err = b.writeEdgeAdjacencyDeltaInTxn(txn, edge, nil, version)
@@ -327,8 +335,8 @@ func (b *BadgerEngine) archiveEdgeUpdateAtCommittedHeadInTxn(txn kvWriter, id Ed
 }
 
 // commitEntityState keeps one entity's committed predecessor and final image
-// together. A nil predecessor is creation (or an implicit cascade's bodyless
-// deletion); a nil final image is deletion.
+// together. A nil predecessor is creation (or a historical deletion
+// without a captured body); a nil final image is deletion.
 type commitEntityState[T any] struct {
 	before, after T
 }
@@ -338,6 +346,8 @@ type commitEntityState[T any] struct {
 type commitStates struct {
 	nodes map[NodeID]commitEntityState[*Node]
 	edges map[EdgeID]commitEntityState[*Edge]
+	// cascadeIndexBefore is a commit-local equality projection, never a history body.
+	cascadeIndexBefore *cascadeIndexProjection
 	// version is the physical version the frame was committed at, set when
 	// the frame is published.
 	version uint64
@@ -348,14 +358,23 @@ type commitStates struct {
 // intermediate images independently. ctx is the frame's own lifetime: a
 // cancelled caller selects no images and folds none.
 func newCommitStates(ctx context.Context, operationFrames ...[]Operation) (commitStates, error) {
+	return collectCommitStates(ctx, true, operationFrames...)
+}
+
+// collectCommitStates can omit relationship history for the uniqueness
+// admission phase, which uses pending relationship heads directly.
+func collectCommitStates(ctx context.Context, includeEdges bool, operationFrames ...[]Operation) (commitStates, error) {
 	var states commitStates
 	node := func(id NodeID, before, after *Node) (err error) {
 		states.nodes, err = foldCommitEntity(ctx, states.nodes, id, before, after)
 		return err
 	}
-	edge := func(id EdgeID, before, after *Edge) (err error) {
-		states.edges, err = foldCommitEntity(ctx, states.edges, id, before, after)
-		return err
+	var edge func(EdgeID, *Edge, *Edge) error
+	if includeEdges {
+		edge = func(id EdgeID, before, after *Edge) (err error) {
+			states.edges, err = foldCommitEntity(ctx, states.edges, id, before, after)
+			return err
+		}
 	}
 	for _, operations := range operationFrames {
 		if err := visitCommitEntityImages(ctx, operations, node, edge); err != nil {
@@ -381,15 +400,19 @@ func visitCommitEntityImages(
 			err = node(op.Node.ID, op.OldNode, op.Node)
 		case op.Type == OpDeleteNode:
 			err = node(op.NodeID, op.OldNode, nil)
-			for _, id := range op.DeletedEdgeIDs {
-				if err != nil {
+			for i, id := range op.DeletedEdgeIDs {
+				if edge == nil || err != nil {
 					break
 				}
-				err = edge(id, nil, nil)
+				var previous *Edge
+				if i < len(op.cascadeEdges) {
+					previous = op.cascadeEdges[i]
+				}
+				err = edge(id, previous, nil)
 			}
-		case (op.Type == OpCreateEdge || op.Type == OpUpdateEdge) && op.Edge != nil:
+		case edge != nil && (op.Type == OpCreateEdge || op.Type == OpUpdateEdge) && op.Edge != nil:
 			err = edge(op.Edge.ID, op.OldEdge, op.Edge)
-		case op.Type == OpDeleteEdge:
+		case edge != nil && op.Type == OpDeleteEdge:
 			err = edge(op.EdgeID, op.OldEdge, nil)
 		}
 		if err != nil {

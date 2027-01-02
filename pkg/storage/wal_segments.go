@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +22,13 @@ type WALSegment struct {
 	SizeBytes int64     `json:"size_bytes"`
 	CreatedAt time.Time `json:"created_at"`
 	Path      string    `json:"path"`
+	// Records is how many records the file holds, as its writer counted them. The
+	// numbers cannot tell: after a full disk one can be left out in a healthy
+	// file. Whatever rewrites the file leaves it as it is, so a record lost there
+	// is noticed as well. Zero: a version that did not count has listed the file.
+	Records int64 `json:"records,omitempty"`
+
+	unlisted bool // found by its name: nobody has said how long it was
 }
 
 // WALManifest indexes all sealed WAL segments.
@@ -30,8 +39,9 @@ type WALManifest struct {
 	// a crash from being rediscovered and preserves sequence monotonicity.
 	RetiredThrough uint64 `json:"retired_through,omitempty"`
 	// SnapshotCoveredThrough records a successful snapshot boundary even when
-	// sealed segments remain on disk for retention. Recovery still uses
-	// RetiredThrough, so retained history remains available to its consumers.
+	// sealed segments remain on disk for retention. A start replays only what is
+	// behind it: the store was synced at that cut. The files before it are
+	// history for their own readers.
 	SnapshotCoveredThrough uint64 `json:"snapshot_covered_through,omitempty"`
 	// ManagedVectorSnapshotSequence and Name identify a completed recovery
 	// snapshot whose managed vectors can serve as predecessors for later WAL
@@ -60,19 +70,56 @@ const (
 	walPublishManifest
 )
 
+// syncWALManifest makes sure that the manifest as it is now, and its name, are on
+// the disk.
+func syncWALManifest(walDir string) error {
+	file, err := os.OpenFile(walManifestPath(walDir), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close(), syncDir(walSegmentsDir(walDir)))
+}
+
+// walManifestChecksum begins the last line of the manifest. A start and a rebuild
+// leave out every record up to the numbers in the document, and one wrong digit
+// there would be a lost write that nobody notices. The checksum covers all bytes
+// before this line. A manifest without it comes from v1.5.6 or older, and those
+// versions ignore the line and write their own manifest without it.
+const walManifestChecksum = ",\n  \"checksum\": "
+
+func sealWALManifest(document []byte) []byte {
+	document = bytes.TrimSuffix(document, []byte("\n}\n"))
+	sum := crc32Checksum(document)
+	return fmt.Appendf(document, "%s%d\n}\n", walManifestChecksum, sum)
+}
+
+func checkWALManifest(path string, document []byte) error {
+	at := bytes.LastIndex(document, []byte(walManifestChecksum))
+	if at < 0 {
+		return nil
+	}
+	var sum uint32
+	if _, err := fmt.Sscanf(string(document[at+len(walManifestChecksum):]), "%d", &sum); err != nil || sum != crc32Checksum(document[:at]) {
+		return fmt.Errorf("%w: the checksum of %s does not match", ErrWALCorrupted, path)
+	}
+	return nil
+}
+
 // accessWALManifest owns the manifest document, version and filesystem lifecycle.
-// Reads recover only an unlisted tail. Publications preserve the same indented
-// JSON bytes and atomically replace a synced temporary file. No format changes.
+// Reads recover only an unlisted tail. Publications atomically replace a synced
+// temporary file.
 func accessWALManifest(walDir string, access walManifestAccess, manifest *WALManifest) (*WALManifest, error) {
 	path := walManifestPath(walDir)
 	switch access {
 	case walReadManifest:
 		manifest = &WALManifest{}
-		file, err := os.Open(path)
+		document, err := os.ReadFile(path)
 		if err == nil {
-			defer file.Close()
-			if err := json.NewDecoder(file).Decode(manifest); err != nil {
+			if err := checkWALManifest(path, document); err != nil {
 				return nil, err
+			}
+			if err := json.NewDecoder(bytes.NewReader(document)).Decode(manifest); err != nil {
+				return nil, fmt.Errorf("wal: read %s: %w", path, err)
 			}
 		} else if !os.IsNotExist(err) {
 			return nil, err
@@ -94,11 +141,16 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 		// compaction and must not resurrect an intentionally retired segment.
 		listed := make(map[string]bool, len(manifest.Segments))
 		last := manifest.RetiredThrough
-		for _, segment := range manifest.Segments {
+		for i, segment := range manifest.Segments {
 			listed[segment.Path] = true
-			_, end, ok := parseSegmentFilename(segment.Path)
-			if !ok {
-				end = segment.LastSeq
+			// The name of a file has its range too. The order of the files, and
+			// whether one is still needed, must not hang on a number in a manifest
+			// from a version that wrote no checksum. Of two last numbers the higher
+			// one counts: none is ever given to another record.
+			start, end, ok := parseSegmentFilename(segment.Path)
+			end = max(end, segment.LastSeq)
+			if ok {
+				manifest.Segments[i].FirstSeq, manifest.Segments[i].LastSeq = start, end
 			}
 			if end > last {
 				last = end
@@ -119,7 +171,7 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 				manifest.Segments = append(manifest.Segments, segment)
 				last = segment.LastSeq
 			} else if segment.LastSeq > last {
-				return nil, fmt.Errorf("wal: unlisted segment %q overlaps the manifest", segment.Path)
+				return nil, fmt.Errorf("wal: unlisted segment %q overlaps the manifest %s", segment.Path, path)
 			}
 		}
 		sort.Slice(manifest.Segments, func(i, j int) bool {
@@ -131,14 +183,16 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 	if err := os.MkdirAll(segmentDir, 0755); err != nil {
 		return nil, err
 	}
+	document, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
 	tmpPath := path + ".tmp"
 	file, err := os.Create(tmpPath)
 	if err != nil {
 		return nil, err
 	}
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(manifest); err != nil {
+	if _, err := file.Write(sealWALManifest(append(document, '\n'))); err != nil {
 		file.Close()
 		os.Remove(tmpPath)
 		return nil, err
@@ -156,10 +210,9 @@ func accessWALManifest(walDir string, access walManifestAccess, manifest *WALMan
 		os.Remove(tmpPath)
 		return nil, err
 	}
-	if err := syncDir(segmentDir); err != nil {
-		return nil, err
-	}
-	return manifest, nil
+	// The manifest is visible now. It is returned with an error if it is not
+	// known to survive a power loss: the caller can only go forward from here.
+	return manifest, syncDir(segmentDir)
 }
 
 func scanSegmentsFromDir(walDir string) ([]WALSegment, error) {
@@ -191,6 +244,7 @@ func scanSegmentsFromDir(walDir string) ([]WALSegment, error) {
 			SizeBytes: info.Size(),
 			CreatedAt: info.ModTime(),
 			Path:      entry.Name(),
+			unlisted:  true,
 		})
 	}
 
@@ -210,22 +264,22 @@ func parseSegmentFilename(name string) (uint64, uint64, bool) {
 
 func resolveWALSegmentPath(walDir, segmentName string) (string, error) {
 	if segmentName == "" {
-		return "", fmt.Errorf("wal: empty segment path in manifest")
+		return "", fmt.Errorf("wal: empty segment path in manifest.json")
 	}
 	if filepath.IsAbs(segmentName) {
-		return "", fmt.Errorf("wal: invalid absolute segment path in manifest: %q", segmentName)
+		return "", fmt.Errorf("wal: invalid absolute segment path in manifest.json: %q", segmentName)
 	}
 
 	cleanName := filepath.Clean(segmentName)
 	if cleanName == "." || cleanName == ".." {
-		return "", fmt.Errorf("wal: invalid segment path in manifest: %q", segmentName)
+		return "", fmt.Errorf("wal: invalid segment path in manifest.json: %q", segmentName)
 	}
 	// Segments are single files directly under the segments dir; disallow nested paths.
 	if filepath.Base(cleanName) != cleanName || strings.Contains(cleanName, string(filepath.Separator)) {
-		return "", fmt.Errorf("wal: invalid segment path in manifest: %q", segmentName)
+		return "", fmt.Errorf("wal: invalid segment path in manifest.json: %q", segmentName)
 	}
 	if _, _, ok := parseSegmentFilename(cleanName); !ok {
-		return "", fmt.Errorf("wal: invalid segment filename in manifest: %q", segmentName)
+		return "", fmt.Errorf("wal: invalid segment filename in manifest.json: %q", segmentName)
 	}
 
 	segmentDir := walSegmentsDir(walDir)
@@ -242,12 +296,13 @@ func resolveWALSegmentPath(walDir, segmentName string) (string, error) {
 
 // ReadWALEntriesFromDir reads WAL entries across all segments and the active WAL file.
 func ReadWALEntriesFromDir(ctx context.Context, walDir string) ([]WALEntry, error) {
-	return readWALEntriesFromDir(ctx, walDir, walFrameReader{})
+	return readWALEntriesFromDir(ctx, walDir, 0, walFrameReader{})
 }
 
-// readWALEntriesFromDir reads the retained segments and the active file of one
-// journal directory in frameReader's format.
-func readWALEntriesFromDir(ctx context.Context, walDir string, frameReader walFrameReader) ([]WALEntry, error) {
+// readWALEntriesFromDir reads the entries after afterSeq, or all with zero, from
+// the retained segments and the active file of one journal directory in
+// frameReader's format.
+func readWALEntriesFromDir(ctx context.Context, walDir string, afterSeq uint64, frameReader walFrameReader) ([]WALEntry, error) {
 	info, err := os.Stat(walDir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -261,27 +316,14 @@ func readWALEntriesFromDir(ctx context.Context, walDir string, frameReader walFr
 	}
 
 	var entries []WALEntry
-	for _, segment := range manifest.Segments {
-		segmentPath, err := resolveWALSegmentPath(walDir, segment.Path)
-		if err != nil {
-			return nil, err
+	if err := visitWALFiles(ctx, walDir, manifest, afterSeq, walPayloadRetained, frameReader, func(entry WALEntry) error {
+		if afterSeq == 0 || entry.Sequence > afterSeq {
+			entries = append(entries, entry)
 		}
-		segmentEntries, err := readWALEntries(ctx, segmentPath, nil, frameReader)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, segmentEntries...)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-
-	activePath := walActivePath(walDir)
-	if _, err := os.Stat(activePath); err == nil {
-		activeEntries, err := readWALEntries(ctx, activePath, nil, frameReader)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, activeEntries...)
-	}
-
 	return entries, nil
 }
 
@@ -298,7 +340,7 @@ func visitWALEntriesAfterFromDir(ctx context.Context, walDir string, afterSeq ui
 		return err
 	}
 
-	return visitWALFiles(ctx, walDir, manifest, walPayloadRetained, frameReader, func(entry WALEntry) error {
+	return visitWALFiles(ctx, walDir, manifest, afterSeq, walPayloadRetained, frameReader, func(entry WALEntry) error {
 		if entry.Sequence <= afterSeq {
 			return nil
 		}
@@ -306,24 +348,21 @@ func visitWALEntriesAfterFromDir(ctx context.Context, walDir string, afterSeq ui
 	})
 }
 
-// visitWALFiles preserves manifest order and the caller's payload lifetime.
-func visitWALFiles(ctx context.Context, walDir string, manifest *WALManifest, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
-	visitFile := func(path string) error {
-		return visitWALEntriesWithLogger(ctx, path, nil, lifetime, frameReader, visit)
-	}
+// visitWALFiles preserves manifest order and the caller's payload lifetime. A
+// finished file that holds nothing after afterSeq is not read.
+func visitWALFiles(ctx context.Context, walDir string, manifest *WALManifest, afterSeq uint64, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	for _, segment := range manifest.Segments {
-		segmentPath, err := resolveWALSegmentPath(walDir, segment.Path)
-		if err != nil {
-			return err
+		if afterSeq > 0 && segment.LastSeq <= afterSeq {
+			continue
 		}
-		if err := visitFile(segmentPath); err != nil {
+		if _, _, err := readFinishedWALFile(ctx, walDir, segment, lifetime, frameReader, visit); err != nil {
 			return err
 		}
 	}
 
 	activePath := walActivePath(walDir)
 	if _, err := os.Stat(activePath); err == nil {
-		return visitFile(activePath)
+		return visitWALEntriesWithLogger(ctx, activePath, nil, lifetime, frameReader, visit)
 	} else if !os.IsNotExist(err) {
 		return err
 	}

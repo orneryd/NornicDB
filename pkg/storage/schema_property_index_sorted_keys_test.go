@@ -178,7 +178,7 @@ func TestSortedKeyNotesAreOnlyTheDifference(t *testing.T) {
 			idx.unfileValueLocked("n", key)
 			delete(live, key)
 		} else {
-			idx.fileValueLocked("n", key)
+			idx.fileValueLocked("n", filingKey{key: key})
 			live[key] = true
 		}
 	}
@@ -237,7 +237,7 @@ func TestOrderedReadBuildsItsListOnce(t *testing.T) {
 	gate, read := startHeldRead(t, t.Context(), sm, probe)
 	idx.mu.Lock()
 	for i := range during {
-		idx.fileValueLocked("test:first", int64(-i))
+		idx.fileValueLocked("test:first", filingKey{key: int64(-i)})
 	}
 	idx.mu.Unlock()
 	probe.open(gate)

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // propertyIndexRead distinguishes the exact bound filtering of ordered ID APIs
@@ -32,6 +33,13 @@ type propertyIndexRead struct {
 	hasAfter           bool
 	expectedVersion    propertyIndexVersion
 	hasExpectedVersion bool
+	// listed is how many entries the windows before this one have captured.
+	listed int
+	// tx is the transaction whose view is read (PropertyIndexView), nil for the
+	// committed entries.
+	tx *transactionIndexEntries
+	// unordered is a read whose caller does not rely on the order.
+	unordered bool
 }
 
 // propertyIndexVersion identifies the committed and pending membership state
@@ -79,6 +87,11 @@ func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, p
 		if idx == captured {
 			break
 		}
+		if request.tx != nil {
+			if err := request.tx.prepare(ctx, idx); err != nil {
+				return propertyIndexSnapshot{}, false, err
+			}
+		}
 		var needsList bool
 		snapshot, needsList, err = sm.capturePropertyIndex(ctx, idx, property, request, built == idx)
 		if err != nil {
@@ -92,6 +105,9 @@ func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, p
 		if err := idx.refreshSortedKeys(ctx); err != nil {
 			return propertyIndexSnapshot{}, true, err
 		}
+	}
+	if !request.tx.certain(captured) {
+		return propertyIndexSnapshot{}, false, errTransactionIndexEntriesUnknown
 	}
 	exists = true
 	start := 0
@@ -147,11 +163,21 @@ func (sm *SchemaManager) capturePropertyIndex(ctx context.Context, idx *Property
 		return propertyIndexSnapshot{}, false, err
 	}
 	defer idx.mu.RUnlock()
-	version := propertyIndexVersion{
-		index:           idx,
-		indexRevision:   idx.orderedRevision,
-		pending:         view.index,
-		pendingRevision: view.propertyRevision(idx.Label, property),
+	corrected := false
+	if request.tx != nil {
+		if err := request.tx.open(ctx, idx); err != nil {
+			return propertyIndexSnapshot{}, false, err
+		}
+		corrected = request.tx.corrected
+	}
+	version := propertyIndexVersion{index: idx}
+	if corrected {
+		// What a snapshot sees does not change with what is committed or
+		// buffered after it.
+		view = pendingWriteView{}
+	} else {
+		version.indexRevision = idx.orderedRevision
+		version.pending, version.pendingRevision = view.index, view.propertyRevision(idx.Label, property)
 	}
 	if request.hasExpectedVersion && request.expectedVersion != version {
 		return propertyIndexSnapshot{}, false, ErrPropertyIndexWindowChanged
@@ -226,13 +252,21 @@ func walkPropertyIndexKeyGroups(ctx context.Context, views [][]interface{}, desc
 }
 
 // snapshotPropertyIndexLocked merges memberships using the same pending view
-// as equality seeks. It returns privately owned IDs; no external callback runs
-// with any read lease held. Caller owns an index reader and pending lease;
-// value-order mode additionally requires the sorted key list.
+// as equality seeks, and what a transaction sees otherwise (request.tx) in the
+// same way. It returns privately owned IDs; no external callback runs with any
+// read lease held. Caller owns an index reader and pending lease; value-order
+// mode additionally requires the sorted key list.
 func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view pendingWriteView, property string, request propertyIndexRead) (propertyIndexSnapshot, error) {
 	pending, err := view.propertyEntries(ctx, idx.Label, property)
 	if err != nil {
 		return propertyIndexSnapshot{}, err
+	}
+	keep, corrected := view.keep, request.tx != nil && request.tx.corrected
+	if corrected {
+		keep = request.tx.keep // and view is empty
+		if pending, err = request.tx.addTo(ctx, pending, idx, request.bounds); err != nil {
+			return propertyIndexSnapshot{}, err
+		}
 	}
 	// keys is candidate mode's single unordered population. Value-order mode
 	// keeps ascending sorted key views instead, each within bounds: the
@@ -243,6 +277,9 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 	var keys []interface{}
 	var views [][]interface{}
 	if request.mode == indexNonNilCandidates {
+		if request.tx.exceeds(len(idx.values)) {
+			return propertyIndexSnapshot{}, errTransactionIndexEntriesUnknown
+		}
 		keys = make([]interface{}, 0, len(idx.values))
 		for key, ids := range idx.values {
 			if err := ctx.Err(); err != nil {
@@ -278,7 +315,7 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 						if err := ctx.Err(); err != nil {
 							return propertyIndexSnapshot{}, err
 						}
-						if view.keep(id) {
+						if keep(id) {
 							return propertyIndexSnapshot{}, ErrPropertyIndexValueOrderUnavailable
 						}
 					}
@@ -343,7 +380,9 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 			if err := ctx.Err(); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			capacity += len(idx.values[key]) + len(pending[key])
+			if capacity += len(idx.values[key]) + len(pending[key]); request.tx.exceeds(capacity) {
+				return propertyIndexSnapshot{}, errTransactionIndexEntriesUnknown
+			}
 		}
 	} else {
 		for _, view := range views {
@@ -355,7 +394,9 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 				if err := ctx.Err(); err != nil {
 					return propertyIndexSnapshot{}, err
 				}
-				capacity += len(idx.values[key]) + len(pending[key])
+				if capacity += len(idx.values[key]) + len(pending[key]); request.tx.exceeds(capacity) {
+					return propertyIndexSnapshot{}, errTransactionIndexEntriesUnknown
+				}
 			}
 		}
 		if request.limit >= 0 {
@@ -378,10 +419,7 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 			for _, key := range group {
 				size += len(idx.values[key]) + len(pending[key])
 			}
-			if size < request.limit {
-				size = request.limit
-			}
-			snapshot.ids = make([]NodeID, 0, size)
+			snapshot.ids = make([]NodeID, 0, max(size, util.LimitCap(request.limit)))
 			sized = true
 		}
 		start := len(snapshot.ids)
@@ -392,7 +430,7 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 			if request.exactBounds && request.bounds.bounded() && !request.bounds.contains(key) {
 				continue
 			}
-			if view.owner == nil {
+			if view.owner == nil && !corrected {
 				var err error
 				snapshot.ids, err = appendIndexNodeIDs(ctx, snapshot.ids, idx.values[key])
 				if err != nil {
@@ -403,7 +441,7 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if view.keep(id) {
+					if keep(id) {
 						snapshot.ids = append(snapshot.ids, id)
 					}
 				}

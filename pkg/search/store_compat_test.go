@@ -36,11 +36,10 @@ func (e *countingStoreEngine) AllNodes(ctx context.Context) ([]*storage.Node, er
 
 // OpenReadSnapshot counts a node read through the build's snapshot too.
 func (e *countingStoreEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	inner, err := e.BadgerEngine.OpenReadSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &hookedReadSnapshot{ReadSnapshotView: inner, beforeNodes: func() error { e.iterations.Add(1); return nil }}, nil
+	return openHookedReadSnapshot(ctx, e.BadgerEngine, func() error {
+		e.iterations.Add(1)
+		return nil
+	}, nil)
 }
 
 func compatStoreService(engine storage.Engine, dir string) *Service {

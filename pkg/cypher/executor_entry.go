@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/transportread"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -140,6 +138,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if err := admitHistoricalStatement(ctx, cypher); err != nil {
 		return nil, err
 	}
+	// Code that a statement runs (a procedure, a callback) may execute another one with
+	// the context it got: that one shares nothing the first has prepared.
+	ctx = outsideStatementPlans(ctx)
 	member := e.membership(ctx)
 	if member.statement != nil && member.statement.executor.nativeOrigin != nil {
 		var release func()
@@ -167,10 +168,17 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			running.enterOwner()
 			defer running.leaveOwner(ctx)
 		}
+		clientStream := passedResultStream(ctx)
 		defer func() {
 			if cause := recover(); cause != nil {
 				e.failTransaction(ctx, fmt.Errorf("statement panicked: %v", cause))
 				panic(cause)
+			}
+			if clientStream.streamed() && !EndsTransaction(retErr) {
+				// The client has not reached this error, and may give the
+				// answer up before it does: the caller fails the transaction
+				// where it reports the error, as Neo4j does.
+				return
 			}
 			e.failTransaction(ctx, retErr)
 		}()
@@ -232,7 +240,10 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	}()
 	// A result stream the caller passed is for this statement only, not for
 	// the statements it runs on its behalf (#939).
-	stream, ctx := takeResultStream(ctx)
+	stream := passedResultStream(ctx)
+	if stream != nil {
+		stream.taken = true
+	}
 	e.resetHotPathTrace()
 	// A result served from the result cache that returns no node or
 	// relationship has no access to record (resultHasMaterializedEntities).
@@ -488,7 +499,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			defer func() {
 				result, retErr = (resultRestoration{source: structureRewrite}).restore(ctx, withoutGeneratedColumns(result), retErr, nil)
 			}()
-		} else if !mayUseQueryStructure(ctx, cypher) {
+		} else if !mayUseQueryStructure(cypher) {
 			// Only the quick check's verdict is the text's alone.
 			if ctx.Err() == nil {
 				markRewriteFree(rewriteFreeQueryStructure, false, cypher)
@@ -717,9 +728,10 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if allowResultCache && e.canUseResultCache(ctx, info, cypher) {
 			if key, cacheable := e.fabricResultCacheKey(ctx, preparedFabric, cypher, mergedParams); cacheable {
 				fabricResultCacheKey = key
-				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
+				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, resultReader{ctx, e, statement}); found {
 					return cached, nil
 				}
+				statement.notes.Store(new(resultNotes))
 			}
 		}
 
@@ -731,7 +743,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration, statement.embedders.used()...)
+			e.keepResult(ctx, fabricResultCacheKey, result, cypher, HotPathTrace{}, embeddingGeneration, statement)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -1072,20 +1084,16 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		// A composite reports a participant it cannot open instead of a partial
 		// revision. An unverifiable revision cannot key a cached result, so the
 		// statement executes without reusing or publishing one.
-		if version, supported, revisionErr := storage.ReadGraphMutationVersion(e.storage); revisionErr != nil {
+		if state, known := databaseStateOf(e.storage, e.search()); !known {
 			resultCacheKey = ""
-		} else if supported {
-			resultCacheKey += ":graph:" + strconv.FormatUint(version, 10)
-		}
-		if resultCacheKey != "" {
-			if svc := e.search(); svc != nil {
-				resultCacheKey += searchCacheKey(svc)
-			}
-			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
+		} else {
+			resultCacheKey += state.key()
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, resultReader{ctx, e, statement}); found {
 				e.restoreHotPathTrace(trace)
 				recordAccess = entities
 				return cached, nil
 			}
+			statement.notes.Store(new(resultNotes))
 		}
 	}
 	if running.tx == nil && running.memory == nil {
@@ -1115,10 +1123,20 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 	}
 
+	// The result-limit truncation and the restores of rewritten rows below
+	// need the whole result, so a statement with either keeps it. A streamed
+	// result is not cached.
+	streamable := stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0
+
 	// If in explicit transaction, execute within it
 	if e.txContext != nil && e.txContext.active {
 		ctx = withExpressionFailureSlot(ctx)
 		ctx = withStatementClausePlans(ctx, cypher)
+		defer endPipelineClausePlans(ctx)
+		if streamable {
+			e.armClientStream(stream, delivery, cypher, rewrite)
+			stream.transaction = e.txContext.running
+		}
 
 		held := e.explicitOperations()
 		result, err := e.executeInTransaction(ctx, cypher, upperQuery)
@@ -1156,25 +1174,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return result, nil
 	}
 
-	// An auto-commit read hands its rows to the caller's result stream as it
-	// produces them (#939). The result-limit truncation and the restores of
-	// rewritten rows below need the whole result, so a statement with
-	// either keeps it. A streamed result is not cached.
-	if stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0 {
-		// Capture the access context by value. Capturing the reassigned ctx
-		// variable here moves it to the heap even for non-streaming queries.
-		accessCtx := ctx
-		ctx = armResultStream(ctx, stream, cypher, func(ctx context.Context, columns []string) []string {
-			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
-			return restored.Columns
-		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(accessCtx, &ExecuteResult{Rows: rows})
-		})
+	if streamable {
+		e.armClientStream(stream, delivery, cypher, rewrite)
 	}
 
 	// Auto-commit single query through the implicit-transaction write path.
 	ctx = withExpressionFailureSlot(ctx)
 	ctx = withStatementClausePlans(ctx, cypher)
+	defer endPipelineClausePlans(ctx)
 	result, err = e.executeImplicitAsync(ctx, cypher, upperQuery)
 	if result != nil && err == nil {
 		if orders := snapshotMapKeyOrders(ctx); len(orders) > 0 {
@@ -1209,12 +1216,35 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
+		e.keepResult(ctx, resultCacheKey, result, cypher, e.LastHotPathTrace(), embeddingGeneration, statement)
 	}
 
-	e.invalidateCachesForQuery(ctx, info, cypher)
+	e.invalidateCachesForQuery(ctx, info)
 
 	return result, err
+}
+
+// keepResult puts the answer of a statement into the result cache, with what it rests on; no
+// route does it by itself. Once ctx is done the statement was stopped: its rows may be a part
+// of the answer, and nobody else gets them (N152-1266). An answer that has not outlasted its
+// own statement is not kept either.
+func (e *StorageExecutor) keepResult(ctx context.Context, key string, result *ExecuteResult, cypher string, trace HotPathTrace, embeddingGeneration uint64, statement *statementExecutionContext) {
+	rests, keeps := statement.notes.Load().taken()
+	if ctx.Err() != nil || !statement.embedders.keepsResult() || !keeps || !e.restsHold(ctx, rests) {
+		return
+	}
+	e.cache.putWithLabelsAndTraceForEmbedding(key, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), trace, embeddingGeneration, resultSources{embedders: statement.embedders.used(), rests: rests})
+}
+
+// armClientStream lets the client's read, the text Execute routes, hand its rows
+// to stream as it produces them (#939). rewrite maps the columns back to the client's text. A
+// transport that borrows its result reads the rows of a statement that ended
+// before it streamed as they are; rows it reads beside the running statement
+// are always its own.
+func (e *StorageExecutor) armClientStream(stream *ResultStream, delivery resultDelivery, statement string, rewrite *queryRewrite) {
+	stream.borrows = delivery == transportDelivery
+	stream.statement, stream.owner, stream.rewrite = statement, e, rewrite
+	stream.armed = true
 }
 
 // maxResults is the database's result-row limit (0 for none): the result of
@@ -1243,12 +1273,4 @@ func (e *StorageExecutor) maxResults() int64 {
 		return 0
 	}
 	return limits.GetMaxResults()
-}
-
-// searchCacheKey is the part of a result-cache key that depends on the search
-// service: its revision, and its instance, which tells a replacement service
-// (a reset or restore of the database's search) from the one it replaced,
-// whose revisions it would otherwise repeat.
-func searchCacheKey(svc *search.Service) string {
-	return ":search:" + strconv.FormatUint(svc.Instance(), 10) + ":" + strconv.FormatUint(svc.IndexRevision(), 10)
 }

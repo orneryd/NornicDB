@@ -83,7 +83,7 @@ func TestPR1682AnonymousPathWhereBindsOuterEntities(t *testing.T) {
 			{where: "outer.name = 'outer' AND rel.weight = 7", want: 1},
 			{where: "outer.name = 'other' OR rel.weight = 8", want: 0},
 		} {
-			got := exec.filterPathsByWhere(context.Background(), []PathResult{path}, &TraversalMatch{}, check.where, map[string]any{"outer": node, "rel": edge})
+			got := exec.filterPathsByWhere(context.Background(), []PathResult{path}, &TraversalMatch{}, check.where, map[string]any{"outer": node, "rel": edge}, 0)
 			require.Len(t, got, check.want)
 		}
 	})

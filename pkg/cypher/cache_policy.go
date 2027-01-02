@@ -42,12 +42,9 @@ func (e *StorageExecutor) statementWrote(ctx context.Context, info *QueryInfo) b
 // invalidateCachesForQuery discards what this statement's resolved write can
 // have staled. A statement that changed nothing keeps the cached reads of the
 // graph it left untouched.
-func (e *StorageExecutor) invalidateCachesForQuery(ctx context.Context, info *QueryInfo, query string) {
+func (e *StorageExecutor) invalidateCachesForQuery(ctx context.Context, info *QueryInfo) {
 	if !e.statementWrote(ctx, info) {
 		return
-	}
-	if info.HasDelete && queryDeletesNodes(query) {
-		e.invalidateNodeLookupCache()
 	}
 	e.invalidateResultCacheForQuery(info)
 }
@@ -87,7 +84,7 @@ func (info *QueryInfo) deterministicExecution(ctx context.Context, text string) 
 		}
 		info.cachePolicy.Store(policy)
 	}
-	return policy.allows(ctx, newExecutionBindings(ctx), 0)
+	return policy.allows(ctx, newExecutionBindings(ctx), 0) && !policy.embedsContent(ctx)
 }
 
 func isCacheableReadQuery(cypher string) bool {

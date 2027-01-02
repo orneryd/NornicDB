@@ -20,7 +20,6 @@ func validateReturnOrderBySemanticScopeIn(ctx context.Context, clause string, re
 		return nil
 	}
 	projectionBody := strings.TrimSpace(body[:orderIndex])
-	orderBody := strings.TrimSpace(body[keywordEndAt(body, orderIndex, "ORDER BY"):])
 	projectionBody, distinct := cutDistinct(projectionBody)
 
 	aliases := make(map[string]struct{})
@@ -58,8 +57,8 @@ func validateReturnOrderBySemanticScopeIn(ctx context.Context, clause string, re
 		})
 	}
 
-	for _, term := range parseOrderByClause(ctx, orderBody) {
-		expression := term.column
+	order := "ORDER BY " + clauseTextUntil(ctx, body, keywordEndAt(body, orderIndex, "ORDER BY"), "SKIP", "LIMIT", "WHERE")
+	return forEachProjectedTailExpression(ctx, projectionBody, order, func(expression string) error {
 		hasOrderAggregate := containsAggregateFunc(expression)
 		if hasOrderAggregate && !hasProjectionAggregate {
 			return newSemanticError(
@@ -69,7 +68,7 @@ func validateReturnOrderBySemanticScopeIn(ctx context.Context, clause string, re
 			)
 		}
 		if !distinct && !hasOrderAggregate {
-			continue
+			return nil
 		}
 		if hasOrderAggregate {
 			for _, call := range semanticAggregateCalls(expression) {
@@ -97,7 +96,7 @@ func validateReturnOrderBySemanticScopeIn(ctx context.Context, clause string, re
 		}
 		var referenceErr error
 		forEachFreeSemanticReference(expression, scalarExpression, func(reference semanticReference) bool {
-			if _, projectedAlias := aliases[reference.variable]; !reference.hasProperty && projectedAlias {
+			if _, projectedAlias := aliases[reference.variable]; projectedAlias {
 				return true
 			}
 			if _, projectedDirectly := directExpressions[reference]; projectedDirectly {
@@ -118,11 +117,8 @@ func validateReturnOrderBySemanticScopeIn(ctx context.Context, clause string, re
 			referenceErr = createUndefinedVariableError(reference.variable)
 			return false
 		})
-		if referenceErr != nil {
-			return referenceErr
-		}
-	}
-	return nil
+		return referenceErr
+	})
 }
 
 // semanticAggregateCalls is the text of expression's aggregate calls
@@ -136,23 +132,26 @@ func semanticAggregateCalls(expression string) []string {
 	return calls
 }
 
+// canonicalSemanticExpression is an expression without its whitespace and with function
+// names and keywords in capitals, whose case says nothing. Other names keep theirs.
 func canonicalSemanticExpression(expression string) string {
 	var normalized strings.Builder
 	normalized.Grow(len(expression))
-	for index := 0; index < len(expression); index++ {
-		if end, quoted := skipCypherLexicalToken(expression, index); quoted {
-			normalized.WriteString(expression[index:end])
-			index = end - 1
-			continue
+	for index := 0; index < len(expression); {
+		end, quoted := skipCypherLexicalToken(expression, index)
+		if !quoted {
+			if cyphertext.IsWhitespaceAt(expression, index) {
+				index++
+				continue
+			}
+			end = max(cyphertext.NamePartEnd(expression, index), index+1)
 		}
-		current := expression[index]
-		if cyphertext.IsWhitespaceAt(expression, index) {
-			continue
+		part := expression[index:end]
+		if after := queryGapEnd(expression, end); !quoted && (after < len(expression) && expression[after] == '(' || isNonFunctionSemanticKeyword(lowerASCII(part)) || isLiteralKeyword(part)) {
+			part = upperASCII(part)
 		}
-		if current >= 'a' && current <= 'z' {
-			current -= 'a' - 'A'
-		}
-		normalized.WriteByte(current)
+		normalized.WriteString(part)
+		index = end
 	}
 	return normalized.String()
 }
@@ -174,15 +173,10 @@ func validateReturnAggregationSemanticsIn(ctx context.Context, body string, oute
 	body = strings.TrimSpace(body[:end])
 	body, _ = cutDistinct(body)
 	directExpressions := make(map[semanticReference]struct{})
-	aliases := make(map[string]struct{})
 	expressions := make([]string, 0)
 	for _, item := range splitTopLevelComma(body) {
-		itemSource := readProjectionItemSource(ctx, strings.TrimSpace(item), projectionAdmitted)
-		expression, alias := itemSource.expression, itemSource.alias
+		expression := readProjectionItemSource(ctx, strings.TrimSpace(item), projectionAdmitted).expression
 		expressions = append(expressions, expression)
-		if alias != "" && alias != expression {
-			aliases[normalizeProjectionColumnName(alias)] = struct{}{}
-		}
 		if !containsAggregateFunc(expression) {
 			if reference, ok := directSemanticReference(expression); ok {
 				directExpressions[reference] = struct{}{}
@@ -211,16 +205,14 @@ func validateReturnAggregationSemanticsIn(ctx context.Context, body string, oute
 		}
 		// What the projection reads outside its aggregates: removeAggregateCalls
 		// blanks them in place, so a local's scope is read where it is
-		// (x + size(collect([x IN l | x])) reads the outer x).
+		// (x + size(collect([x IN l | x])) reads the outer x). The names that the
+		// clause gives say nothing here: its items are worked out before.
 		var referenceErr error
 		forEachFreeSemanticReference(expression, removeAggregateCalls(expression), func(reference semanticReference) bool {
 			if _, constant := outer[reference.variable]; constant {
 				return true
 			}
 			if _, projected := directExpressions[reference]; projected {
-				return true
-			}
-			if _, projectedAlias := aliases[reference.variable]; !reference.hasProperty && projectedAlias {
 				return true
 			}
 			referenceErr = newSemanticError("Neo.ClientError.Statement.SyntaxError", "AmbiguousAggregationExpression", "aggregate expression contains an implicit grouping expression")
@@ -290,9 +282,18 @@ func directSemanticReference(expression string) (semanticReference, bool) {
 // property separately, preserving dots inside quoted identities. at is the
 // variable's source offset. Returning false stops the walk; true means complete.
 func forEachSemanticExpressionReference(expression string, visit func(variable, property string, hasProperty bool, at int) bool) bool {
+	return forEachSemanticReferenceBeside(expression, "", visit)
+}
+
+// forEachSemanticReferenceBeside is forEachSemanticExpressionReference for a reader that
+// must not miss the variable bound. A variable can have the name of a word of the language
+// (end, when), and which of the two such a word is depends on what stands around it: the
+// walk skips it where it can be the word, but never when it is spelled as bound.
+func forEachSemanticReferenceBeside(expression, bound string, visit func(variable, property string, hasProperty bool, at int) bool) bool {
 	// enclosing holds the delimiters open at the current offset. A name before
 	// ':' is a map key only inside a map literal's braces; inside a node
-	// pattern's parentheses that name is the variable and a label follows it.
+	// pattern's parentheses, and directly inside a subquery's braces (kept as
+	// '|'), that name is the variable and a label follows it.
 	var enclosing []byte
 	for index := 0; index < len(expression); {
 		if end := queryGapEnd(expression, index); end > index {
@@ -305,7 +306,11 @@ func forEachSemanticExpressionReference(expression string, visit func(variable, 
 		}
 		switch expression[index] {
 		case '(', '[', '{':
-			enclosing = append(enclosing, expression[index])
+			opened := expression[index]
+			if opened == '{' && opensSubquery(expression, index) {
+				opened = '|'
+			}
+			enclosing = append(enclosing, opened)
 			index++
 			continue
 		case ')', ']', '}':
@@ -362,7 +367,7 @@ func forEachSemanticExpressionReference(expression string, visit func(variable, 
 		// keyword-shaped word standing where only an operand can (a call's
 		// argument, a list element, a whole projection item) is that variable
 		// too: the statement binds the name, so reading it reads the value.
-		if !isCypherBacktickByte(name[0]) && !propertyAccess && isSemanticLiteralWord(normalized) &&
+		if normalized != bound && !isCypherBacktickByte(name[0]) && !propertyAccess && isSemanticLiteralWord(normalized) &&
 			(isLiteralKeyword(normalized) || !semanticOperandName(expression, start, next)) {
 			continue
 		}

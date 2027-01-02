@@ -222,6 +222,53 @@ func TestStatementImagesKeepNothingAlive(t *testing.T) {
 	require.Less(t, len(images.nodes.of), 3*imagesBeforeSweep, "images that nothing holds are forgotten")
 }
 
+// A row shares a cut image that has all that its own has. One entity at the end of many
+// rows does not make the statement keep an image, or a pointer to one, for each of them.
+func TestCutImagesOfOneNodeDoNotGrowWithTheRows(t *testing.T) {
+	images, by := &statementImages{}, &imageHolder{}
+	cut := func(names ...string) *storage.Node {
+		node := &storage.Node{ID: "hub", Labels: []string{"Hub"}, Properties: map[string]any{"id": int64(1), "name": "hub", "text": "long"}}
+		node.KeepProperties(names)
+		return node
+	}
+	first := cut("id", "name")
+	kept, _ := images.holdNode(first, by, true)
+	require.Same(t, first, kept)
+	for _, names := range [][]string{{"id", "name"}, {"name"}, {"id", "missing"}, {}} {
+		kept, _ = images.holdNode(cut(names...), by, true)
+		require.Same(t, first, kept, "%v", names)
+	}
+	other := cut("text")
+	kept, _ = images.holdNode(other, by, true)
+	require.Same(t, other, kept, "nobody else has the text")
+
+	const rows = 100_000
+	for row := range rows {
+		images.holdNode(cut("text"), by, true)
+		if row%1024 == 0 {
+			runtime.GC()
+		}
+	}
+	require.Less(t, len(images.nodes.of["hub"].more), 8192)
+	require.Less(t, cap(images.nodes.of["hub"].fresh), 8192)
+
+	// One that is given to hold again and again, as under several names, is kept once.
+	images.changedNode(first)
+	for range rows {
+		images.holdNode(other, by, false)
+	}
+	require.Less(t, len(images.nodes.of["hub"].fresh), 2)
+
+	whole := &storage.Node{ID: "hub", Labels: []string{"Hub"}, Properties: map[string]any{"id": int64(1), "name": "hub", "text": "long"}}
+	whole.DeclareWhole()
+	kept, _ = images.holdNode(whole, by, true)
+	require.Same(t, whole, kept, "a cut image never stands in the place of a whole one")
+	kept, _ = images.holdNode(cut("text"), by, true)
+	require.Same(t, whole, kept)
+	runtime.KeepAlive(first)
+	runtime.KeepAlive(other)
+}
+
 // A row carries the parameters of its statement, and the lists that the statement has
 // made. They are not looked through again for each row: ten times the rows look through
 // about ten times the values.

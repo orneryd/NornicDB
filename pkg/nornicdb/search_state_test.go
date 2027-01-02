@@ -447,6 +447,7 @@ var engineWrapperExclusions = map[string]string{
 	"storage.CompositeEngine":          "a composite root; search is never built on one (the server excludes it), its constituents subscribe themselves",
 	"storage.MemoryEngine":             "embeds *BadgerEngine, whose subscription it inherits",
 	"cypher.systemGraphView":           "the system graph's view for procedures; never subscribed",
+	"storage.PassedReads":              "the part of a wrapper that passes reads on; a wrapper that embeds it is one itself and forwards the subscription",
 }
 
 // Every engine wrapper in production code forwards the event subscription
@@ -519,9 +520,9 @@ func isEngineType(expr ast.Expr, pkg string) bool {
 	switch e := expr.(type) {
 	case *ast.SelectorExpr:
 		x, ok := e.X.(*ast.Ident)
-		return ok && x.Name == "storage" && e.Sel.Name == "Engine"
+		return ok && x.Name == "storage" && (e.Sel.Name == "Engine" || e.Sel.Name == "PassedReads")
 	case *ast.Ident:
-		return pkg == "storage" && e.Name == "Engine"
+		return pkg == "storage" && (e.Name == "Engine" || e.Name == "PassedReads")
 	}
 	return false
 }

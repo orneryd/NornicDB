@@ -64,7 +64,7 @@ func matchNodeHasDirectWrite(ctx context.Context, variable string, tail []pipeli
 				}
 			}
 		case pipelineClauseRemove:
-			items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
+			items, err := parseRemoveItems(expressionPart(pipelineClauseBody(clause.text, "REMOVE")))
 			if err != nil {
 				return false
 			}
@@ -107,7 +107,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	// An earlier write in this transaction does not make the pinned snapshot
 	// current. Later keyed writes still need to discover peer-created targets;
 	// only the targets they lock enter the write-owned overlay.
-	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, latest, labels, props)
+	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, latest, labels, props, false)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 		// MERGE reads an ordinary index only for its first label and the whole
 		// pattern. A MATCH also seeks with the first properties of a composite
 		// index and with an index of another label; its targets do too.
-		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, latest)
+		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, latest, nil)
 		if err != nil {
 			return err
 		}

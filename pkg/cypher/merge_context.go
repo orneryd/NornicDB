@@ -5,22 +5,20 @@ package cypher
 
 import (
 	"context"
-	"github.com/orneryd/nornicdb/internal/cyphertext"
-	"github.com/orneryd/nornicdb/internal/queryprofile"
-
+	"maps"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// patternPropertyRead is one candidate ID set the inline pattern-property seek
-// can read: label's arity-1 index on property under value, the property's
-// indexes on every one of labels (anyLabel, for a pattern without labels),
-// or the composite index read of the pattern's values (props) for the
-// composite's first covered properties.
+// patternPropertyRead reads one candidate ID set: a scalar index for one label
+// or several labels (anyLabel), or a composite index for which inline and
+// WHERE equalities supply the leading values.
 type patternPropertyRead struct {
 	label     string
 	labels    []string
@@ -119,15 +117,21 @@ func (r *patternPropertyReads) add(read patternPropertyRead) {
 // filter that drops them anyway.
 const patternPropertyIntersectFactor = 16
 
-// planPatternPropertySeek plans the pattern's inline seek: the reads the
-// pattern's indexed inline properties are served by. planned is false when no
-// index serves one.
-func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo nodePatternInfo, store storage.Engine) (nodeIndexSeek, bool, error) {
+// planPatternPropertySeek plans the index reads that serve a pattern's
+// inline equality predicates and any stable WHERE equalities that complete a
+// composite prefix. The complete pattern and WHERE remain residual filters.
+func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo nodePatternInfo, store storage.Engine, where *nodeSeekPlan) (nodeIndexSeek, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nodeIndexSeek{}, false, err
 	}
 	if len(nodeInfo.properties) == 0 {
-		return nodeIndexSeek{}, false, nil
+		if len(nodeInfo.labels) == 0 || where == nil {
+			return nodeIndexSeek{}, false, nil
+		}
+		forms := where.points(ctx)
+		if forms.equality == nil && len(forms.equalityConjuncts) == 0 {
+			return nodeIndexSeek{}, false, nil
+		}
 	}
 	if e.fineGrainedGraph != nil && len(nodeInfo.labels) == 0 {
 		return nodeIndexSeek{}, false, nil
@@ -137,65 +141,21 @@ func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo 
 		return nodeIndexSeek{}, false, nil
 	}
 
-	// One read per inline equality that an index can serve; each narrows the
-	// result by intersection. The first read is kept in place, so the usual
-	// one-property lookup allocates no list (patternPropertyReads).
+	// One read per usable index. Intersect selective inline postings with
+	// the leading equality range, using the existing composite lookup for
+	// both committed and transaction-local candidates.
 	var reads patternPropertyReads
-
-	// Composite indexes answer a whole equality prefix in one lookup, which
-	// is far narrower than intersecting one set per property. Use the longest
-	// covered leading prefix: all index properties → LookupFull, otherwise
-	// the leading k properties → LookupPrefix. The residual nodeMatchesProps
-	// step still enforces every non-indexed predicate.
+	var compositeScratch [4]*storage.CompositeIndex
 	for _, label := range nodeInfo.labels {
-		if !schema.HasMultiPropertyIndexForLabel(label) {
-			continue // no composite index of two or more properties on the label
-		}
-		indexes, err := schema.SeekableCompositeIndexesForLabel(ctx, label)
+		indexes, err := schema.AppendSeekableMultiPropertyIndexes(ctx, label, compositeScratch[:0])
 		if err != nil {
 			return nodeIndexSeek{}, false, err
 		}
 		for _, idx := range indexes {
-			if idx == nil || len(idx.Properties) < 2 {
-				// Arity-1 indexes are served by the per-property loop below,
-				// whose authoritative-miss logic handles values an index can't
-				// key (lists, maps) without a false negative.
-				continue
+			properties, covered := e.compositeSeekPrefix(ctx, idx, nodeInfo.properties, where)
+			if covered > 0 {
+				reads.add(patternPropertyRead{composite: idx, props: properties, covered: covered, full: covered == len(idx.Properties), authoritative: true})
 			}
-			covered := 0
-			for covered < len(idx.Properties) {
-				if _, ok := nodeInfo.properties[idx.Properties[covered]]; !ok {
-					break
-				}
-				covered++
-			}
-			if covered == 0 {
-				continue
-			}
-			permitted := true
-			for i := 0; i < covered; i++ {
-				if !e.canUseNodePropertyIndexForFGAC(ctx, label, idx.Properties[i]) {
-					permitted = false
-					break
-				}
-			}
-			if !permitted {
-				continue
-			}
-			// Every covered value must be a scalar the index files under an
-			// equality-exact key; otherwise a miss is not authoritative and
-			// the caller's scan must decide.
-			authoritative := true
-			for i := 0; i < covered; i++ {
-				if !propertyIndexMissIsAuthoritative(nodeInfo.properties[idx.Properties[i]]) {
-					authoritative = false
-					break
-				}
-			}
-			if !authoritative {
-				continue
-			}
-			reads.add(patternPropertyRead{composite: idx, props: nodeInfo.properties, covered: covered, full: covered == len(idx.Properties), authoritative: true})
 		}
 	}
 
@@ -230,6 +190,55 @@ func (e *StorageExecutor) planPatternPropertySeek(ctx context.Context, nodeInfo 
 		seek.inline = reads.all
 	}
 	return seek, true, nil
+}
+
+// compositeSeekPrefix combines inline equalities with necessary WHERE
+// equalities in index order. Stop at the first missing field. An equality
+// over a row, a function result, or an OR alternative stays in the residual
+// predicate because it cannot safely determine this candidate population.
+func (e *StorageExecutor) compositeSeekPrefix(ctx context.Context, index *storage.CompositeIndex, inline map[string]interface{}, where *nodeSeekPlan) (properties map[string]interface{}, covered int) {
+	properties = inline
+	hasWhereValues := false
+	for _, field := range index.Properties {
+		value, exists := inline[field]
+		if !exists {
+			if where == nil {
+				break
+			}
+			value, exists = e.compositeWhereEqualityValue(ctx, where.points(ctx), field)
+			if !exists {
+				break
+			}
+			if !hasWhereValues {
+				properties = maps.Clone(inline)
+				if properties == nil {
+					properties = make(map[string]interface{}, len(index.Properties))
+				}
+				hasWhereValues = true
+			}
+			properties[field] = value
+		}
+		if !e.canUseNodePropertyIndexForFGAC(ctx, index.Label, field) || !propertyIndexMissIsAuthoritative(value) {
+			return nil, 0
+		}
+		covered++
+	}
+	return properties, covered
+}
+
+func (e *StorageExecutor) compositeWhereEqualityValue(ctx context.Context, forms *pointSeekForms, property string) (interface{}, bool) {
+	terms := forms.equalityConjuncts
+	if forms.equality != nil {
+		terms = []*equalitySeekTerm{forms.equality}
+	}
+	for _, term := range terms {
+		if term.property == property && isStableSeekScalar(term.operand.text) {
+			if value, ok := e.seekStableScalar(ctx, term.operand); ok && propertyIndexMissIsAuthoritative(value) {
+				return value, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // patternPropertyIndexLabel returns the pattern label whose index on property
@@ -338,7 +347,14 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 		switch {
 		case read.composite != nil:
 			var buf [4]interface{}
-			ids, err = compositeIndexLookup(ctx, store, schema, read.composite, read.compositeValues(buf[:0]), read.full)
+			var answered bool
+			ids, answered, err = readNodeIndex(ctx, store, schema, nodeIndexRead{
+				label: read.composite.Label, composite: read.composite, full: read.full,
+			}, read.compositeValues(buf[:0])...)
+			if err == nil && !answered {
+				// An index retired after planning cannot prove a miss.
+				continue
+			}
 		case read.anyLabel:
 			wrapper, transactional := nativeTransactionView(store)
 			pinned := transactional && wrapper.owner != nil
@@ -361,7 +377,13 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 					}
 				}
 			} else {
-				ids, err = schema.PropertyIndexLookupAnyLabel(ctx, read.property, read.value)
+				var answered bool
+				ids, answered, err = schema.PropertyIndexLookupAnyLabelAvailable(ctx, read.property, read.value)
+				if err == nil && !answered {
+					// A dropped member makes the union incomplete; let the
+					// remaining probes or the caller's graph scan decide.
+					continue
+				}
 			}
 			// The current-view any-label read is one lookup. A pinned view
 			// instead counts each repaired label lookup in propertyIndexLookup,
@@ -521,8 +543,8 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 		// Both endpoints are bound by earlier clauses: a pattern with an endpoint
 		// the row doesn't bind is a whole-path MERGE (pipelineMergePath), which
 		// matches every existing path or creates the whole pattern (#509, #640).
-		startNode := nodeContext[parsedPattern.startVariable]
-		endNode := nodeContext[parsedPattern.endVariable]
+		startNode := parsedPattern.startNode
+		endNode := parsedPattern.endNode
 		if startNode == nil {
 			return nil, localizedError(localization.CypherMergeStartVariableNotBound(parsedPattern.startVariable, getKeys(nodeContext)), nil)
 		}
@@ -566,6 +588,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 				EndNode:    mergeEndNode.ID,
 				Properties: parsedPattern.properties,
 			}
+			edge.DeclareWhole()
 			if err := edge.SetEndpoints(mergeStartNode, mergeEndNode); err != nil {
 				return nil, err
 			}
@@ -643,6 +666,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			Properties: matchProps,
 		}
 		node.SetRuntimeMetadata(storage.NodeRuntimeMetadata{Database: storage.DatabaseOf(store)})
+		node.DeclareWhole()
 		if err := validatePropertyValues(node.Properties); err != nil {
 			return nil, err
 		}
@@ -670,7 +694,6 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			countCreatedEntity(result.Stats, node.Labels, node.Properties)
 		}
 	}
-	e.cacheMergeNode(labels, matchProps, node)
 
 	// Anonymous pattern nodes do not introduce a variable into scope.
 	if varName != "" {
@@ -708,12 +731,13 @@ func (e *StorageExecutor) parseMergeNodePattern(ctx context.Context, pattern str
 
 // applySetToRelationshipWithContext is the single per-relationship SET
 // applicator (pipeline, MERGE, CREATE ... SET). It applies every assignment in
-// setClause that targets varName: r = map / entity (replace), r += map / entity
-// (merge) and r.p = value. A null value removes the key. setClause may chain
-// several SET clauses (a SET b). It returns the number of properties written
+// assignments that targets varName: r = map / entity (replace), r += map / entity
+// (merge) and r.p = value. A null value removes the key. assignments are one
+// run (setClauseRuns). observe is the entity that is stored, if edge is an older
+// version of it. It returns the number of properties written
 // by Neo4j's properties_set rule (setWrites), or an error for a value Cypher
 // cannot store (replacing with a non-map, a map or entity as a property value).
-func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context, edge *storage.Edge, varName string, setClause string, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
+func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context, edge *storage.Edge, varName string, assignments []setAssignment, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
 	if edge == nil || varName == "" {
 		return 0, nil
 	}
@@ -723,86 +747,81 @@ func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context,
 	}
 	fullRelContext[varName] = edge
 
-	writes := setWrites{known: propertyKeyLookup(e.getStorage(ctx))}
+	writes, stored := setWrites{known: propertyKeyLookup(e.getStorage(ctx))}, edge
 	if len(observe) > 0 {
-		writes.intent = observe[0]
+		writes.observe(ctx, observe[0])
+		stored = observe[0].relationship
 	}
 	var run setPropertyRun
-	for segment, next, ok := nextChainedSetClause(ctx, setClause, 0); ok; segment, next, ok = nextChainedSetClause(ctx, setClause, next) {
-		run.applyToRelationship(edge, &writes)
-		writes.endRun()
-		for _, assignment := range splitSetAssignments(segment) {
-			assignment = strings.TrimSpace(assignment)
-			if assignment == "" {
-				continue
+	for _, assignment := range assignments {
+		target, propName, operator, right := assignment.target, assignment.property.text, assignment.operator, assignment.right
+		if target != varName {
+			continue
+		}
+		switch {
+		case operator == "=" && propName == "":
+			props, err := e.setSourceMap(ctx, &setEntityState{relationship: stored}, right, "=", nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
 			}
-
-			target, propName, operator, right := splitSetAssignment(assignment)
-			if target != varName || propName == "" {
-				run.applyToRelationship(edge, &writes)
-				writes.endRun()
-			}
-			if target != varName {
-				continue
-			}
-			switch {
-			case operator == "=" && propName == "":
-				props, err := e.setSourceMap(ctx, right, "=", nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				// A source without properties (an empty node) clears them.
-				writes.mapEntries(edge.Properties, props, true)
+			// A source without properties (an empty node) clears them.
+			writes.mapEntries(stored.Properties, props, true)
+			refillProperties(&stored.Properties, setPropertyMap(props))
+			if edge != stored {
 				refillProperties(&edge.Properties, setPropertyMap(props))
-			case operator == "+=":
-				props, err := e.setSourceMap(ctx, right, "+=", nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				writes.mapEntries(edge.Properties, props, false)
-				for k, v := range props {
+			}
+		case operator == "+=":
+			props, err := e.setSourceMap(ctx, &setEntityState{relationship: stored}, right, "+=", nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
+			}
+			writes.mapEntries(stored.Properties, props, false)
+			for k, v := range props {
+				setRelationshipProperty(stored, k, v)
+				if edge != stored {
 					setRelationshipProperty(edge, k, v)
 				}
-			case operator == "=":
-				// Direct $param resolution (in setPropertyValue) preserves declared
-				// types (e.g. []string, []float64) end-to-end. The run's values
-				// are written together (setPropertyRun).
-				value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				run.add(propName, value)
-			case operator == "[]=":
-				key, err := e.dynamicPropertyKeyOf(ctx, propName, nodeContext, fullRelContext, false)
-				if err != nil {
-					return writes.count, err
-				}
-				value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
-				if err != nil {
-					return writes.count, err
-				}
-				run.add(key, value)
-			case operator == ":":
-				// Labels belong to nodes (validateSetClauseScope rejects a
-				// relationship target it can see statically).
-				return writes.count, labelTargetTypeError("Relationship")
 			}
+		case operator == "=":
+			// Direct $param resolution (in setPropertyValue) preserves declared
+			// types (e.g. []string, []float64) end-to-end. The run's values
+			// are written together (setPropertyRun).
+			value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
+			}
+			run.add(propName, value)
+		case operator == "[]=":
+			key, err := e.dynamicPropertyKeyOf(ctx, assignment.property, nodeContext, fullRelContext, false)
+			if err != nil {
+				return writes.count, err
+			}
+			value, err := e.setPropertyValue(ctx, right, nodeContext, fullRelContext)
+			if err != nil {
+				return writes.count, err
+			}
+			run.add(key, value)
+		case operator == ":":
+			// Labels belong to nodes (validateSetClauseScope rejects a
+			// relationship target it can see statically).
+			return writes.count, labelTargetTypeError("Relationship")
 		}
 	}
-	run.applyToRelationship(edge, &writes)
+	run.applyToRelationship(stored, edge, &writes)
 	return writes.count, nil
 }
 
 // applySetToNodeWithContext is the single per-node SET applicator used by
 // every SET route (MATCH / pipeline, MERGE in all its forms, CREATE ... SET).
-// It applies every assignment in setClause that targets varName: n = map /
+// It applies every assignment in assignments that targets varName: n = map /
 // entity (replace), n += map / entity (merge), n.p = value and n:L1:L2 labels.
-// A null value removes the key. setClause may chain several SET clauses
-// (a SET b). It returns the number of properties written by Neo4j's
+// A null value removes the key. assignments are one run (setClauseRuns).
+// observe is the entity that is stored, if node is an older version of it.
+// It returns the number of properties written by Neo4j's
 // properties_set rule (setWrites), or an error for a value Cypher cannot
 // store (replacing with a non-map, a map or entity as a property value);
 // assignments are validated statically by validatePipelineSetAssignments.
-func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *storage.Node, varName string, setClause string, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
+func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *storage.Node, varName string, assignments []setAssignment, nodeContext map[string]*storage.Node, relContext map[string]*storage.Edge, observe ...*setEntityState) (int, error) {
 	// Add current node to context for self-references
 	fullContext := make(map[string]*storage.Node)
 	for k, v := range nodeContext {
@@ -810,48 +829,41 @@ func (e *StorageExecutor) applySetToNodeWithContext(ctx context.Context, node *s
 	}
 	fullContext[varName] = node
 
-	writes := setWrites{known: propertyKeyLookup(e.getStorage(ctx))}
+	writes, stored := setWrites{known: propertyKeyLookup(e.getStorage(ctx))}, node
 	if len(observe) > 0 {
-		writes.intent = observe[0]
+		writes.observe(ctx, observe[0])
+		stored = observe[0].node
 	}
-	var run setPropertyRun
-	for segment, next, ok := nextChainedSetClause(ctx, setClause, 0); ok; segment, next, ok = nextChainedSetClause(ctx, setClause, next) {
-		writes.endRun()
-		if err := e.applyNodeSetClause(ctx, node, varName, segment, fullContext, relContext, &writes, &run); err != nil {
-			return writes.count, err
-		}
-	}
-	return writes.count, nil
+	err := e.applyNodeSetClause(ctx, stored, node, varName, assignments, fullContext, relContext, &writes)
+	return writes.count, err
 }
 
-// applyNodeSetClause applies the assignments of one SET clause that target
-// varName to node (applySetToNodeWithContext), recording what they write.
-func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.Node, varName string, setClause string, fullContext map[string]*storage.Node, relContext map[string]*storage.Edge, writes *setWrites, run *setPropertyRun) error {
-	defer run.applyToNode(node, writes)
-	for _, assignment := range splitSetAssignments(setClause) {
-		assignment = strings.TrimSpace(assignment)
-
-		target, propName, operator, right := splitSetAssignment(assignment)
-		if target != varName || propName == "" {
-			run.applyToNode(node, writes)
-			writes.endRun()
-		}
+// applyNodeSetClause applies the assignments of one run that target varName
+// (applySetToNodeWithContext) to stored, recording what they write, and to
+// shown, which the name holds: stored itself, or an older version of it.
+func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, stored, shown *storage.Node, varName string, assignments []setAssignment, fullContext map[string]*storage.Node, relContext map[string]*storage.Edge, writes *setWrites) error {
+	var run setPropertyRun
+	for _, assignment := range assignments {
+		target, propName, operator, right := assignment.target, assignment.property.text, assignment.operator, assignment.right
 		if target != varName {
 			continue
 		}
 		switch {
 		case operator == "+=":
-			if err := e.applySetMapMergeToNode(ctx, node, varName, right, fullContext, relContext, writes); err != nil {
+			if err := e.applySetMapMergeToNode(ctx, stored, varName, right, fullContext, relContext, writes, shown); err != nil {
 				return err
 			}
 		case operator == "=" && propName == "":
-			props, err := e.setSourceMap(ctx, right, "=", fullContext, relContext)
+			props, err := e.setSourceMap(ctx, &setEntityState{node: stored}, right, "=", fullContext, relContext)
 			if err != nil {
 				return err
 			}
 			// A source without properties (an empty node) clears them.
-			writes.mapEntries(node.Properties, props, true)
-			refillProperties(&node.Properties, setPropertyMap(props))
+			writes.mapEntries(stored.Properties, props, true)
+			refillProperties(&stored.Properties, setPropertyMap(props))
+			if shown != stored {
+				refillProperties(&shown.Properties, setPropertyMap(props))
+			}
 		case operator == ":":
 			items, err := setLabelChainItems(right)
 			if err != nil {
@@ -865,12 +877,15 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 				return err
 			}
 			for _, label := range labels {
-				if !containsString(node.Labels, label) {
-					node.Labels = append(node.Labels, label)
+				if !containsString(stored.Labels, label) {
+					stored.Labels = append(stored.Labels, label)
+				}
+				if !containsString(shown.Labels, label) {
+					shown.Labels = append(shown.Labels, label)
 				}
 			}
 		case operator == "[]=":
-			key, err := e.dynamicPropertyKeyOf(ctx, propName, fullContext, relContext, false)
+			key, err := e.dynamicPropertyKeyOf(ctx, assignment.property, fullContext, relContext, false)
 			if err != nil {
 				return err
 			}
@@ -890,13 +905,14 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 			run.add(propName, value)
 		}
 	}
+	run.applyToNode(stored, shown, writes)
 	return nil
 }
 
 // setPropertyValue evaluates the right-hand side of SET x.p = <expr>. A direct
 // $param keeps its declared Go type. A map, entity or nested list is rejected
 // with a TypeError, as in Neo4j (storablePropertyValue).
-func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
 	value, err := e.evaluateSetExpressionWithContext(ctx, expr, nodes, rels)
 	if err != nil {
 		return nil, err
@@ -907,17 +923,43 @@ func (e *StorageExecutor) setPropertyValue(ctx context.Context, expr string, nod
 
 // setSourceMap evaluates the right-hand side of SET x = <expr> or
 // SET x += <expr> (operator): a map, or a node / relationship whose
-// properties are copied. Any other value, null included, is a TypeError
+// properties are copied, as far as the statement may see them: what decay hides of the
+// source does not become a property of target, the entity that is written. If the source is
+// the target itself, under another name or as an older version of it, the target keeps what
+// decay hides of it: the statement cannot have meant to remove that. Any other value, null included, is a TypeError
 // (setPropertyMapValue, #907), as is a map holding a value a property cannot
 // store. Both operators evaluate their source through the checked boundary;
 // every SET route (pipeline, MERGE actions, FOREACH, the UNWIND
 // batch routes) calls this.
-func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (map[string]interface{}, error) {
+func (e *StorageExecutor) setSourceMap(ctx context.Context, target *setEntityState, expr expressionFragment, operator string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (map[string]interface{}, error) {
 	value, err := e.evaluateSetExpressionWithContext(ctx, expr, nodes, rels)
 	if err != nil {
 		return nil, err
 	}
-	return setPropertyMapValue(value, operator)
+	value = cypherfn.RuntimeValue(value)
+	props, err := setPropertyMapValue(e.queryVisibleValue(value), operator)
+	if err != nil || !target.holds(entityOf(value)) || !e.queryPropertyDecayEnabled() {
+		return props, err
+	}
+	var stored, shown map[string]interface{}
+	if target.node != nil {
+		stored, shown = target.node.Properties, e.queryEntityProperties(target.node)
+	} else {
+		stored, shown = target.relationship.Properties, e.queryEntityProperties(target.relationship)
+	}
+	var kept map[string]interface{}
+	for name, hidden := range stored {
+		if _, visible := shown[name]; visible {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string]interface{}, len(stored))
+			maps.Copy(kept, props)
+			props = kept
+		}
+		kept[name] = hidden
+	}
+	return props, nil
 }
 
 // splitSetAssignment splits one SET assignment into its target variable,
@@ -933,38 +975,67 @@ func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator strin
 // item as writing any key. x[expr] += v is not Cypher. Unrecognized text
 // yields an empty operator.
 func splitSetAssignment(assignment string) (target, property, operator, right string) {
-	assignment = strings.TrimSpace(assignment)
+	read := readSetAssignment(expressionPart(assignment))
+	return read.target, read.property.text, read.operator, read.right.text
+}
+
+// setAssignment is one SET item (splitSetAssignment). right, and the key
+// expression that property is in x[expr] = v, keep where they start in the
+// clause: they are evaluated.
+type setAssignment struct {
+	target, operator string
+	property, right  expressionFragment
+	text             string
+	// first is set where a SET clause begins (setClauseRuns).
+	first bool
+}
+
+// readSetAssignment is splitSetAssignment for an item that has its place in a
+// clause.
+func readSetAssignment(part expressionFragment) setAssignment {
+	part = part.trimmed()
+	assignment := part.text
 	eq := findTopLevelOperator(assignment, "=", false, true)
 	if colon := findTopLevelOperator(assignment, ":", false, true); colon > 0 && (eq < 0 || colon < eq) {
 		// Label form x:L1:L2 / x:$(expr); a dynamic label expression may
 		// itself contain "=".
 		if target := strings.TrimSpace(assignment[:colon]); cyphertext.IsIdentifier(target) {
-			return target, "", ":", strings.TrimSpace(assignment[colon+1:])
+			return setAssignment{text: assignment, target: target, operator: ":", right: part.window(colon+1, len(assignment)).trimmed()}
 		}
 	}
 	if eq < 0 {
-		return "", "", "", ""
+		return setAssignment{text: assignment}
 	}
 	left := assignment[:eq]
-	operator = "="
+	operator := "="
 	if eq > 0 && assignment[eq-1] == '+' {
 		left = assignment[:eq-1]
 		operator = "+="
 	}
-	right = strings.TrimSpace(assignment[eq+1:])
-	if receiver, key, subscript, ok := staticPostfixSplit(strings.TrimSpace(left)); ok && subscript {
-		key = strings.TrimSpace(key)
-		if operator == "+=" || key == "" {
-			return "", "", "", ""
+	right := part.window(eq+1, len(assignment)).trimmed()
+	if receiver, key, ok := subscriptKey(part.window(0, len(left)).trimmed()); ok {
+		if operator == "+=" || key.text == "" {
+			return setAssignment{text: assignment}
 		}
 		variable, _, _ := parseSetAssignmentTarget(receiver)
-		return variable, key, "[]=", right
+		return setAssignment{text: assignment, target: variable, property: key, operator: "[]=", right: right}
 	}
 	target, property, hasProperty := parseSetAssignmentTarget(left)
 	if operator == "+=" && hasProperty {
-		return "", "", "", ""
+		return setAssignment{text: assignment}
 	}
-	return target, property, operator, right
+	return setAssignment{text: assignment, target: target, property: expressionFragment{text: property, start: unplacedExpression}, operator: operator, right: right}
+}
+
+// subscriptKey splits a trimmed x[expr] into x and the key expression in its
+// place; ok is false for any other text.
+func subscriptKey(item expressionFragment) (receiver string, key expressionFragment, ok bool) {
+	receiver, inner, subscript, ok := staticPostfixSplit(item.text)
+	if !ok || !subscript {
+		return "", expressionFragment{}, false
+	}
+	end := len(item.text) - 1 // the closing bracket
+	return receiver, item.window(end-len(inner), end).trimmed(), true
 }
 
 // requireSetParameter reports a SET value that is a bare $name parameter not
@@ -1037,9 +1108,19 @@ func setPropertyMapValue(value interface{}, operator string) (map[string]interfa
 // constructor's ArgumentError, a division by zero) is returned: it is the
 // statement's error, which a check of the value it left (null is not a map,
 // a list may not hold null) must not replace.
-func (e *StorageExecutor) evaluateSetExpressionWithContext(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+func (e *StorageExecutor) evaluateSetExpressionWithContext(ctx context.Context, part expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge) (interface{}, error) {
+	expr := part.text
 	if err := requireSetParameter(ctx, expr); err != nil {
 		return nil, err
+	}
+	if frame, observed := mutationReadUseFrameOf(ctx); observed {
+		origin, err := frame.expressionOrigin(ctx, part)
+		if err != nil {
+			return checkedPropertyResult(ctx, expr, nil, false, err)
+		}
+		row := entityRow(ctx, nodes, rels)
+		bindRowExpressionOrigin(row, origin)
+		return e.checkedPropertyExpression(ctx, expr, row)
 	}
 	if value, resolved := resolveValueReference(ctx, expr, parameterName); resolved {
 		return checkedPropertyResult(ctx, expr, value, true, nil)

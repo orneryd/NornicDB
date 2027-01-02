@@ -56,7 +56,8 @@ Behavior:
 - `search_method` reports the winning path: `rrf_hybrid`, `rrf_hybrid+rerank`, `vector_only`, or `bm25_only`.
 - `fallback_triggered: true` means one strategy returned nothing and the engine fell back.
 - `fallback_reason` explains why the requested search path changed using a stable code such as `query_embedding_failed`, `query_embedding_unavailable`, `no_embedder`, `no_hybrid_results`, or `hybrid_search_failed`. Provider error text is logged, not returned to callers. An empty, missing or wrong-dimension vector from the provider is a failed embedding (`query_embedding_failed`), never cached; an embedding failure is reported over benign reasons, and only chunks searched with their embedding count in `query_chunks_searched`.
-- `search_method` names `+rerank` only when the reranker ordered the results. When a requested rerank didn't (`rerank_failed`: the provider failed; `rerank_scores_flat`: it scored every candidate nearly the same; `rerank_no_candidates`: no candidate had content to score), the results keep their fused order and `fallback_triggered` is `true`. A failed rerank isn't cached.
+- `search_method` names `+rerank` only when the reranker ordered the results. When a requested rerank didn't (`rerank_failed`: the provider failed; `rerank_scores_flat`: it scored several candidates less than 0.05 apart; `rerank_no_candidates`: no candidate had content to score), the results keep their fused order and `fallback_triggered` is `true`. A failed rerank isn't cached.
+- `rerank_score` is the reranker's score of a hit, also when the fused order was kept; null when no reranker scored it. `rrf_score` stays the fused score. `rerankMinScore` is compared with `rerank_score` wherever there is one. A search whose reranker failed, had no text to judge, or gave only an order without scores (`rerank_min_score_not_applied`) is returned unfiltered, with `failClosed`, too.
 - `matches` lists what made each hit match and where: `{kind: 'chunk', chunk, score}` for its best matching embedding chunks (up to 3) and `{kind: 'term', term}` for query term occurrences (up to 32, rarest terms first), each with `property`, `start`, `end`, its `[start, end)` in code points of that property, so `substring(node[m.property], m.start, m.end - m.start)` is the passage. Places are null for a chunk of an older embedding that kept no chunk texts. `page.results` carry `matches` too.
 - A query longer than `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` chunks of 512 characters (32 by default) is searched by its first chunks, with `fallback_reason: query_chunks_dropped` (unless an earlier fallback holds it) and, whatever the reason, `query_chunks_searched` / `query_chunks_total` as `db.retrieve` / `db.rretrieve` columns and in the metadata; `NORNICDB_SEARCH_QUERY_CHUNK_OVERFLOW=error` makes it fail instead. A search with no hits returns no rows; a continued search (`n`) returns its `page` with the chunk counts even then. A text query to `db.index.vector.queryNodes` / `queryRelationships` is embedded whole or fails (over the limit, or when a chunk's embedding fails).
 
@@ -119,12 +120,12 @@ CALL db.rerank({
   ],
   rerankTopK: 50
 })
-YIELD id, content, original_rank, new_rank, bi_score, cross_score, final_score
-RETURN id, final_score
-ORDER BY final_score DESC
+YIELD id, content, original_rank, new_rank, bi_score, cross_score, final_score, final_score_source
+RETURN id, final_score, final_score_source
+ORDER BY new_rank
 ```
 
-`db.rerank` exercises the cross-encoder when one is configured (`NORNICDB_SEARCH_RERANK_ENABLED=true` plus a provider). Without a configured reranker the procedure still succeeds and returns candidates in pass-through order — the `cross_score` and `final_score` simply equal the input `score`, and rank order is unchanged. When a configured reranker fails, the call fails with `rerank failed (<reranker>)`; the provider's error is in the server log. Candidates must include a non-empty `id`; missing `content` is allowed but will hurt rerank quality when the reranker is on.
+`db.rerank` exercises the cross-encoder when one is configured (`NORNICDB_SEARCH_RERANK_ENABLED=true` plus a provider). Without a configured reranker the procedure still succeeds and returns candidates in pass-through order: `cross_score` is null, `final_score` equals the input `score`, and `final_score_source` is `candidate`. With a reranker, `cross_score` and `final_score` are its scores and `final_score_source` is `reranker`; a candidate it left out is shown as without one. A language model may give an order without scores: then `cross_score` is null, `final_score` is the input `score`, and `final_score_source` is `reranker_order`. `new_rank` is the order in every case. Close scores and a single candidate are no exception. When a configured reranker fails, the call fails with `rerank failed (<reranker>)`; the provider's error is in the server log. Candidates must include a non-empty `id`; missing `content` is allowed but will hurt rerank quality when the reranker is on.
 
 ## `db.infer` — LLM generation
 

@@ -99,15 +99,16 @@ func (q *orderedEmbeddingQueue) FindNodeNeedingEmbedding(ctx context.Context) (*
 	return node, err
 }
 
-func (q *orderedEmbeddingQueue) MarkNodeEmbedded(id storage.NodeID) {
+func (q *orderedEmbeddingQueue) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, pendingID := range q.pending {
-		if pendingID == id {
+		if pendingID == seen.NodeID() {
 			q.pending = append(q.pending[:i], q.pending[i+1:]...)
-			return
+			return true
 		}
 	}
+	return true
 }
 
 func (q *orderedEmbeddingQueue) AddToPendingEmbeddings(id storage.NodeID) {

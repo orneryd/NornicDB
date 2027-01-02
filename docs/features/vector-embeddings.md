@@ -136,7 +136,7 @@ export NORNICDB_EMBEDDING_LABELS_INCLUDE=Document,Chunk
 export NORNICDB_EMBEDDING_LABELS_EXCLUDE=AuditLog,Job
 ```
 
-The YAML equivalents under `embedding_worker` are `eligible_labels: [Document, Chunk]` and `excluded_labels: [AuditLog, Job]`. At least one eligible label must match when the include list is nonempty; any excluded label blocks the node even if another label is eligible. An empty include list allows all labels, including unlabeled nodes. Filtering applies to new writes, explicit requeues, and startup pending-index refresh. Filtered nodes do not enter the provider queue or contribute to pending/processed counts.
+The YAML equivalents under `embedding_worker` are `eligible_labels: [Document, Chunk]` and `excluded_labels: [AuditLog, Job]`. At least one eligible label must match when the include list is nonempty; any excluded label blocks the node even if another label is eligible. An empty include list allows all labels, including unlabeled nodes. Filtering applies to every way by which a node comes to the queue, retries included, and is checked once more right before its text is sent. Filtered nodes do not enter the provider queue or contribute to pending/processed counts.
 
 Per-database overrides use `db.nornic.embedding.labels.include` and `db.nornic.embedding.labels.exclude` via `PUT /admin/databases/{db}/config`. They override the global lists independently and require a process restart to take effect; `pendingRestart` reports this state. Changing the filter removes disallowed *pending* markers on startup refresh, but does not remove vectors already stored on nodes. Rebuild or clear those embeddings explicitly if the existing vector index must reflect the new policy. `NORNICDB_EMBEDDING_INCLUDE_LABELS` is unrelated: it only controls whether labels appear in the text sent to the provider.
 
@@ -153,6 +153,10 @@ node, err := db.CreateNode(ctx, []string{"Document"}, map[string]any{
 })
 // Embedding is generated asynchronously
 ```
+
+The worker is woken once the writes have paused for `NORNICDB_EMBED_TRIGGER_DEBOUNCE` (2 seconds by default). So a text that is written several times in a row is usually sent once. A worker that is already at work, for other texts, takes up each state that it finds, and then such a text can be sent a few times. Texts that arrive one by one then go out in small requests, often each in one of its own; a longer `NORNICDB_EMBED_BATCH_DELAY`, the rest after each request, collects more of them if the provider takes several texts in one request. While clients write without a pause, the worker is woken twice that time after the first write, and again. `0s` wakes it with every write. How soon a text is sent after that depends on the texts that wait before it, on `NORNICDB_EMBED_BATCH_DELAY`, and on running HTTP statements, to which the worker gives way.
+
+With asynchronous writes a text can be read by the worker only when its buffer is written. A text whose buffer is written later than the last wake-up waits for the next write, or for the scan every `NORNICDB_EMBED_SCAN_INTERVAL`. With the default settings the buffer is written long before. Nodes written directly on a storage engine with `BulkCreateNodes` wake nobody either.
 
 ### On Node Creation
 
@@ -221,9 +225,35 @@ so a reset never rebuilds the pending queue of another database or namespace.
 
 ### Recover Terminal Failures
 
-Transient provider failures remain in the durable pending queue and retry
-after a provider-wide exponential cooldown. Request-validation errors are
-parked instead of blocking other nodes. List and retry those terminal failures:
+What happens to a node whose text got no vector depends on what the provider says:
+
+- **The provider is away or refuses everybody:** no connection, an answer that breaks off, 401, 402,
+  403, 404, 409, 425, 429, 502, 503, 504. No text counts this as its own failure. The provider is
+  left alone for 2, 4, 8 ... up to 60 seconds, or for as long as it asks for (`Retry-After`, at
+  most 15 minutes; only Voyage's is read), for new texts too. After that it gets a call with one
+  text, and with each success the calls double until they are full again. Databases with another
+  provider go on.
+- **The text is refused:** 400, 413, 422 and any other 4xx, or no usable vector. This counts, and
+  after `NORNICDB_EMBED_MAX_RETRIES` retries the text is given up. A wrong setting that the
+  provider answers in this way, such as another number of dimensions, therefore gives texts up
+  as well: correct it, and then retry them as below. A failed save of the vectors counts too.
+- **Nobody can know:** 408, 500 and any other 5xx, the time limit, or an answer that can't be
+  read, such as the page of a proxy. This does not count either.
+
+These waits are the earliest time of the next try, as new texts go first. With several workers
+each can ask with one text if the provider answers slowly. If many texts in a row fail while others
+would not, those behind them wait as well. A provider that is exchanged in the settings of a
+database is asked when the wait is over. A restart, or a reset of the worker, forgets the wait.
+Relationships have their own worker, which waits 30 seconds after a failure.
+
+A text that fails by itself in the first or the last way goes behind the others, and is never given
+up. It is tried ever more rarely. It is counted in `pending` of `/nornicdb/embed/stats`, which stays
+above 0, and each try by itself in `failed`. It is not in the list of failures below. Which text it
+is and why it fails is in the server's log, at each try by itself: `Failed to embed node <id>, it
+stays pending and is tried again in <time> at the earliest: <answer>`. A call for several texts that
+fails has one line without their IDs, as it says nothing about any of them.
+
+List and retry the texts that were given up:
 
 ```bash
 curl 'http://localhost:7474/nornicdb/embed/failures?limit=100' \
@@ -235,6 +265,108 @@ curl -X POST http://localhost:7474/nornicdb/embed/retry-failures \
   -H 'Content-Type: application/json' \
   -d '{"node_ids":["picture-123"]}'
 ```
+
+### Pause and Resume Automatic Embedding
+
+An administrator can pause automatic embedding while the databases stay in use, for
+example to stop the cost of a provider, for maintenance or while much is imported:
+
+```cypher
+CALL apoc.embedding.pause()  YIELD paused, pending
+CALL apoc.embedding.resume() YIELD paused, pending
+CALL apoc.embedding.status() YIELD paused, pending
+```
+
+```bash
+curl -X POST http://localhost:7474/nornicdb/embed/pause  -H "Authorization: Bearer $TOKEN"
+curl -X POST http://localhost:7474/nornicdb/embed/resume -H "Authorization: Bearer $TOKEN"
+curl http://localhost:7474/nornicdb/embed/status         -H "Authorization: Bearer $TOKEN"
+# {"paused": true, "pending": 42}
+```
+
+- **Names.** The three procedures are [NornicDB extensions](apoc-functions.md#nornicdb-extensions);
+  Neo4j has no such command. The [APOC configuration](apoc-functions.md) can switch them
+  off as any other `apoc.*` procedure, for example with `apoc.embedding.*: false`; the
+  HTTP routes stay. A plugin can't replace them.
+- **Scope.** The pause holds for all databases of the server. The calls can be made in
+  any database, `system` included; in a composite database they need a `USE` with one
+  of its constituents, as every `CALL` does. They need an administrator who may use all
+  databases. With fine-grained access control the actions `embedding.pause`,
+  `embedding.resume` and `embedding.status.read` decide instead: whoever has one for all
+  databases may use it, an administrator or not.
+- **While paused,** no further text of a node or relationship is let through to the provider.
+  That holds from the answer to the pause on, also for the rest of a long text or of a
+  batch that was being sent. A request that is with the provider already is finished, and
+  its vectors are saved. All others stay pending, and none is dropped or marked as failed.
+  Nodes that are written meanwhile join them. Relationships for relationship search wait
+  as well.
+- **Where "with the provider" begins.** The server asks for the last time when the
+  connection to the provider is ready, right before the first byte of the text. From then
+  on the request counts as with the provider, and its text is sent to the end, also if the
+  pause answers in between. That is the permission to hand the text over, not a receipt:
+  if the connection breaks after it, nobody can tell whether the text has arrived, and it
+  counts as a failed attempt. So a request that still waits for its connection when the
+  pause answers does not send its text, and one that the service redirects (307, 308) or
+  that has to be repeated does not send it again. A provider that an application brings is asked
+  for before each call. So is a local model before each text; one that waits for the model
+  by then may still be worked on, and does not leave the server.
+- **A text can be sent, and paid for, more than once:** if it takes several requests and
+  one of them may not leave or fails, if its node is written while it is with the
+  provider, or if a request fails after the provider has worked on it. It then starts
+  anew. The parts that are still in the embedding cache of the server
+  (`NORNICDB_EMBEDDING_CACHE_SIZE`) are not sent again. Voyage does not use that cache
+  for the texts of nodes, and a provider that is set for one database has none.
+- `pending` counts the nodes that wait, those in work included, but not the
+  relationships. A number that stays the same does not mean that no node is in work: the
+  provider can be slow. `stats.in_flight` of `/nornicdb/embed/stats` shows that. With
+  write-behind (`NORNICDB_ASYNC_WRITES_ENABLED`) a failed node that is deleted leaves the
+  number when the deletion is written to the store.
+- **After the resume** all pending nodes are embedded. A node that the provider refuses
+  is tried again and then listed as failed, as always.
+- **One database only.** `db.nornic.embedding.enabled=false` in
+  `PATCH /admin/databases/<name>/config` switches automatic embedding of one database
+  off, without a restart, its relationships and the retries of its failed nodes
+  included. That also holds if the database is stopped at that moment. The nodes of a
+  database that is switched off are not in `pending`, because a resume does not embed
+  them. When it is switched on again they count as soon as the server has looked through
+  its nodes, also during a pause.
+- **A stopped database** (`STOP DATABASE`, with fine-grained access control) is not
+  embedded, neither its nodes nor its relationships, and they are not in `pending`. When
+  it is started they are taken up without a further step. The vectors of a request that
+  was with the provider when it was stopped are still saved. The same holds for nodes
+  whose database does not exist yet, for example after an offline import: `CREATE
+  DATABASE` takes them up, and so does the restore of a backup that has the database.
+- **What counts is the moment of the request.** A text is sent only if its database is
+  switched on and started, no excluded label applies, and the server is not paused. The
+  server checks that before each request, with the node as it is stored then. So a node
+  that is deleted, gets an excluded label or loses its database while it waits for its
+  turn is not sent.
+- **The state is stored** in the `system` database. A server that was paused starts
+  paused, before anything is embedded, also with another provider or model. It takes
+  effect at once: in an explicit transaction, `ROLLBACK` does not undo it. A restore of
+  a backup changes neither a pause nor its absence. If the stored state cannot be read,
+  the server starts paused and logs it. It is stored like any other commit: with the
+  default write-ahead log settings, a power cut right after the answer can lose the
+  last change. See [Durability](../operations/durability.md).
+- **Not affected** are queries and searches, questions that are embedded for a search
+  (`db.retrieve`, `db.index.vector.embed`) and writes `WITH EMBEDDING`.
+- **Trigger, regeneration and retry** (`/nornicdb/embed/trigger`,
+  `/nornicdb/embed/retry-failures`, the GraphQL mutation `triggerEmbedding`) are
+  accepted while paused, and their nodes wait.
+  A regeneration is answered with `202`: it was accepted. The old vectors are removed in
+  the background, and vector search does not find those nodes until they are embedded
+  again after the resume. Without fine-grained access control a server in memory or in a
+  cluster can't remove them: there the old vectors stay, and nothing is embedded again.
+  With fine-grained access control the regeneration of one database and a retry are sent
+  with the rights of the caller. If the server is started again before those nodes are
+  embedded, they are listed as failed, and `/nornicdb/embed/retry-failures` takes them up.
+- **In a cluster** each server embeds its own copy of the data, a standby too. So each
+  server is paused and resumed by itself.
+- `/nornicdb/embed/stats` shows `stats.paused`, and the Embeddings page of the browser
+  the status "Paused". Where automatic embedding is not enabled there is no `stats`, and
+  the page shows "Disabled", also when the server is paused. That route gives the count
+  100 ms and answers `503` if it takes longer, which can happen when very many nodes
+  wait, for example 200,000; `/nornicdb/embed/status` counts to the end.
 
 ## Manual Embedding
 
@@ -250,6 +382,104 @@ if err != nil {
 // Use for vector search
 results, err := db.HybridSearch(ctx, "", embedding, nil, 10)
 ```
+
+### Embed on Request in Cypher
+
+`db.index.vector.embed` returns one vector and stores nothing. It uses the embedding
+settings of the database the statement runs in, and needs read access only:
+
+```cypher
+CALL db.index.vector.embed('red teapot') YIELD embedding RETURN embedding
+```
+
+**What the vector is for.** Some models embed a question and the document that answers it
+differently. The vector is made for a question unless you say otherwise:
+
+```cypher
+CALL db.index.vector.embed('A red teapot of glazed clay', {inputType: 'document'}) YIELD embedding
+RETURN embedding
+```
+
+`inputType` is `'query'` (the default) or `'document'`; any other option or value is an
+error. Every provider accepts it. With one that makes no difference between the two
+(Ollama, OpenAI, OrcaRouter and local GGUF models) both give the same vector. For a
+provider that cuts documents itself, the text is one document with one piece, as in a write
+`WITH EMBEDDING`. A long text is cut and its vectors are averaged, for both input types.
+
+### Pictures and Other Content Parts
+
+With a [multimodal model](../advanced/embeddings/voyage-ai.md#multimodal-documents-and-text-queries)
+the same argument also takes a list of content parts, in the order in which the model
+shall read them. One list gives one vector:
+
+| Part | Content |
+| --- | --- |
+| `{type: 'text', text: …}` | a text that is not blank |
+| `{type: 'image_base64', image_base64: …}` | a data URI, `data:image/png;base64,…`; PNG, JPEG, WEBP or GIF, up to 20 MB decoded |
+| `{type: 'image_url', image_url: …}` | an `http` or `https` address, which the provider reads and NornicDB does not |
+
+A list has at most 32,000 parts, and the request to the provider at most 30 MB. That is about
+22 MB of pictures, and less where JSON needs several bytes for a character of a text. A
+longer request is refused before anything is sent. The limits are NornicDB's own and hold for a
+call; the model's limit in tokens is often reached earlier. A stored node has no limit for all
+its parts together.
+
+A STRING is always embedded as a text, also when it holds the JSON of such a list, as
+`_embedding_content` of a node can: the vector then says nothing of the picture. Pass the list
+itself.
+
+One list holds pictures of one of the two kinds only. These are the parts that the property
+[`_embedding_content`](../advanced/embeddings/voyage-ai.md#multimodal-documents-and-text-queries)
+of a stored node takes. The embedding worker makes the same vector of them as a call with
+`{inputType: 'document'}`. Two things are for a stored node only: it has no limit for the whole
+list, and a value that is not a STRING, such as a date, is taken as the text it has in JSON.
+
+Search with a picture. The third argument of `db.index.vector.queryNodes` and
+`db.index.vector.queryRelationships` takes the parts directly, always as a question:
+
+```cypher
+// $picture: [{type: 'image_base64', image_base64: 'data:image/jpeg;base64,…'}]
+CALL db.index.vector.queryNodes('product_pictures', 10, $picture) YIELD node, score
+RETURN node.name, score
+```
+
+or with the vector, for example to use it twice:
+
+```cypher
+CALL db.index.vector.embed($picture) YIELD embedding
+CALL db.index.vector.queryRelationships('catalogue_pictures', 10, embedding) YIELD relationship, score
+RETURN relationship.page, score
+```
+
+Store the vector of a picture that stays where it is:
+
+```cypher
+MATCH (p:Product {name: 'teapot'})
+CALL db.index.vector.embed([{type: 'text', text: p.name},
+                            {type: 'image_url', image_url: 'https://example.com/teapot.jpg'}],
+                           {inputType: 'document'}) YIELD embedding
+CALL db.create.setNodeVectorProperty(p, 'picture', embedding)
+RETURN p.name
+```
+
+`db.create.setRelationshipVectorProperty` does the same for a relationship.
+
+- **A picture is not stored.** It is not in a log, a trace or the audit log. If a provider
+  repeats it in an error in the spelling in which it was sent, it is taken out, and pieces of
+  fewer than 8 characters of its data can stay. The answer of a call with content parts is not
+  cached: the same call again is a new request to the provider. An answer for a text is cached
+  as before.
+- **Pass a picture as a parameter**, not inside the text of the statement. Logs leave texts in
+  a statement out as well, but the server keeps the statement itself in memory.
+- **A model for texts only** refuses a list before anything is sent.
+- **Size of a request.** An HTTP request holds 10 MB at most, which is a picture of about
+  7.5 MB; a larger one is answered with `400` and "invalid request body". Bolt takes
+  pictures up to the 20 MB above. Over WebSocket one message holds 64 KB at most by default,
+  so the client has to split the request, as Bolt allows.
+- A call from Cypher is not held back by a
+  [pause of automatic embedding](#pause-and-resume-automatic-embedding).
+- `db.retrieve` and the other searches that also rank by words, and writes `WITH EMBEDDING`,
+  take texts only.
 
 ### Pre-computed Embeddings
 

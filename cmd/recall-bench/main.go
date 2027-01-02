@@ -9,9 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -47,15 +47,9 @@ type databaseRetriever struct {
 	progress     *benchmarkProgress
 }
 
-// benchmarkBatchReranker scores every candidate for a query in one call, as
-// remote rerank APIs do. search.CrossEncoder satisfies it.
-type benchmarkBatchReranker interface {
-	Rerank(ctx context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankResult, error)
-}
-
 type benchmarkRerankConfig struct {
 	scorer      search.RerankScorer
-	batch       benchmarkBatchReranker
+	batch       search.Reranker // asked about all documents of a query at once, as remote rerank APIs are
 	topK        int
 	maxDocChars int
 	timeout     time.Duration
@@ -152,6 +146,53 @@ func (r databaseRetriever) Retrieve(ctx context.Context, query string, topK int)
 	return runResults, err
 }
 
+// rank puts the documents into the reranker's order, as a search does: search.Service decides
+// what follows from the scores.
+func (reranker *benchmarkRerankConfig) rank(ctx context.Context, query string, documents []search.RerankCandidate) ([]search.RerankResult, error) {
+	provider := reranker.batch
+	if provider == nil {
+		provider = search.NewLocalReranker(&benchmarkScorer{config: reranker, total: len(documents)},
+			&search.LocalRerankerConfig{Enabled: true, Timeout: math.MaxInt64, MaxCandidates: len(documents), MaxDocChars: math.MaxInt},
+			func(ctx context.Context) (context.Context, func(), error) { return ctx, func() {}, nil })
+	} else if reranker.timeout > 0 {
+		limited, cancel := context.WithTimeout(ctx, reranker.timeout)
+		defer cancel()
+		ctx = limited
+	}
+	service := search.NewService(nil, search.DefaultVectorDimensions, nil)
+	defer service.Close()
+	service.SetReranker(provider)
+	ranked, err := service.RerankCandidates(ctx, query, documents, &search.SearchOptions{RerankTopK: len(documents)})
+	if cause := errors.Unwrap(err); cause != nil {
+		err = cause // the service's own text names none
+	}
+	if err != nil {
+		return nil, fmt.Errorf("rerank query candidates: %w", err)
+	}
+	return ranked, nil
+}
+
+// benchmarkScorer gives each document its own time and shows the progress.
+type benchmarkScorer struct {
+	config      *benchmarkRerankConfig
+	done, total int
+}
+
+func (s *benchmarkScorer) Score(ctx context.Context, query, document string) (float32, error) {
+	if s.config.timeout > 0 {
+		limited, cancel := context.WithTimeout(ctx, s.config.timeout)
+		defer cancel()
+		ctx = limited
+	}
+	score, err := s.config.scorer.Score(ctx, query, document)
+	s.done++
+	if err != nil {
+		return 0, fmt.Errorf("document %d of %d: %w", s.done, s.total, err)
+	}
+	s.config.progress.candidate(s.done, s.total)
+	return score, nil
+}
+
 func benchmarkRunResults(ctx context.Context, query string, results []*nornicdb.SearchResult, reranker *benchmarkRerankConfig) ([]ir.RunResult, error) {
 	type candidate struct {
 		documentID string
@@ -185,58 +226,26 @@ func benchmarkRunResults(ctx context.Context, query string, results []*nornicdb.
 		if limit < 1 || limit > len(candidates) {
 			limit = len(candidates)
 		}
-		for index := 0; reranker.batch == nil && index < limit; index++ {
+		batch := make([]search.RerankCandidate, limit)
+		for index := range batch {
 			document := candidates[index].content
 			if reranker.maxDocChars > 0 && len(document) > reranker.maxDocChars {
 				document = document[:reranker.maxDocChars]
 			}
-			scoreCtx := ctx
-			cancel := func() {}
-			if reranker.timeout > 0 {
-				scoreCtx, cancel = context.WithTimeout(ctx, reranker.timeout)
-			}
-			score, err := reranker.scorer.Score(scoreCtx, query, document)
-			cancel()
-			if err != nil {
-				return nil, fmt.Errorf("rerank document %q: %w", candidates[index].documentID, err)
-			}
-			candidates[index].score = float64(score)
-			reranker.progress.candidate(index+1, limit)
+			batch[index] = search.RerankCandidate{ID: candidates[index].documentID, Content: document, Score: candidates[index].score}
 		}
-		if reranker.batch != nil {
-			batch := make([]search.RerankCandidate, limit)
-			for index := range batch {
-				document := candidates[index].content
-				if reranker.maxDocChars > 0 && len(document) > reranker.maxDocChars {
-					document = document[:reranker.maxDocChars]
-				}
-				batch[index] = search.RerankCandidate{ID: candidates[index].documentID, Content: document, Score: candidates[index].score}
-			}
-			rerankCtx := ctx
-			cancel := func() {}
-			if reranker.timeout > 0 {
-				rerankCtx, cancel = context.WithTimeout(ctx, reranker.timeout)
-			}
-			ranked, err := reranker.batch.Rerank(rerankCtx, query, batch)
-			cancel()
-			if err != nil {
-				return nil, fmt.Errorf("rerank query candidates: %w", err)
-			}
-			scores := make(map[string]float64, len(ranked))
-			for _, result := range ranked {
-				scores[result.ID] = result.CrossScore
-			}
-			for index := 0; index < limit; index++ {
-				score, ok := scores[candidates[index].documentID]
-				if !ok {
-					return nil, fmt.Errorf("reranker returned no score for document %q", candidates[index].documentID)
-				}
-				candidates[index].score = score
-			}
+		ranked, err := reranker.rank(ctx, query, batch)
+		if err != nil {
+			return nil, err
 		}
-		sort.SliceStable(candidates[:limit], func(left, right int) bool {
-			return candidates[left].score > candidates[right].score
-		})
+		judged := make([]candidate, limit)
+		for index, result := range ranked {
+			if !result.Scored && result.Content != "" {
+				return nil, fmt.Errorf("reranker returned no score for document %q", result.ID)
+			}
+			judged[index] = candidates[result.OriginalRank-1]
+		}
+		copy(candidates, judged)
 	}
 	runResults := make([]ir.RunResult, len(candidates))
 	for index, candidate := range candidates {

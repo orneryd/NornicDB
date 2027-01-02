@@ -24,13 +24,18 @@ type PropertyIndexBounds struct {
 // that cannot value-order its population reports
 // ErrPropertyIndexValueOrderUnavailable instead of omitting memberships.
 func (sm *SchemaManager) PropertyIndexRange(ctx context.Context, label, property string, bounds PropertyIndexBounds) (ids []NodeID, ok bool, err error) {
+	return sm.PropertyIndexes().Range(ctx, label, property, bounds)
+}
+
+// Range is PropertyIndexRange for the view.
+func (v PropertyIndexView) Range(ctx context.Context, label, property string, bounds PropertyIndexBounds) (ids []NodeID, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	if (bounds.HasLower && !indexRangeBoundType(bounds.Lower)) || (bounds.HasUpper && !indexRangeBoundType(bounds.Upper)) {
 		return nil, false, nil
 	}
-	snapshot, exists, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{limit: -1, bounds: bounds, exactBounds: true})
+	snapshot, exists, err := v.read(ctx, label, property, propertyIndexRead{limit: -1, bounds: bounds, exactBounds: true, unordered: true})
 	return snapshot.ids, exists, err
 }
 

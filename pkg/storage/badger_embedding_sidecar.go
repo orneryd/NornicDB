@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -84,7 +84,7 @@ type EmbeddingFailureStreamer interface {
 //   - chunk vectors under embeddingKey (old chunks replaced atomically, #703)
 //   - EmbedMeta under embedMetaKey, stamped with the body UpdatedAt the
 //     embedding was generated from
-//   - the pending-embeddings index entry is removed
+//   - the mark that the node waits is decided anew: saved vectors take it, a reset sets it
 //
 // The node record (nodeKey, MVCC head, version history) is never written and
 // no MVCC version is created. The commit first reads the stored node in its
@@ -185,7 +185,7 @@ func (b *BadgerEngine) persistNodeEmbeddingSidecar(node *Node, notification *com
 	// One atomic engine write (#703): check the stored node, then delete the
 	// previous chunk vectors and metadata record, write the new chunk
 	// vectors, write or delete the metadata record at its reserved chunk
-	// index, and remove the pending-embeddings marker. Readers see the old
+	// index, and decide the mark of the node (stageMark). Readers see the old
 	// embedding state or the new one — never a mix.
 	err := b.commitEngineWrite(write.ctx, func(cw *commitWriter) error {
 		cw.embeddingOutcome = node
@@ -197,9 +197,11 @@ func (b *BadgerEngine) persistNodeEmbeddingSidecar(node *Node, notification *com
 		if err := write.stagePublication(cw); err != nil {
 			return err
 		}
+		var stored *Node
 		if err := (func(txn *badger.Txn) error {
 			before := node.UpdatedAt
-			if err := b.checkEmbeddingSourceInTxn(write.ctx, txn, node); err != nil {
+			var err error
+			if stored, err = b.embeddingSourceInTxn(write.ctx, txn, node); err != nil {
 				return err
 			}
 			if writeMeta && !before.Equal(node.UpdatedAt) {
@@ -218,12 +220,14 @@ func (b *BadgerEngine) persistNodeEmbeddingSidecar(node *Node, notification *com
 		}
 
 		return cw.write(cw.ctx, func(txn *badger.Txn) error {
-			callerPending, _ := metadata[EmbeddingCallerPendingKey].(bool)
-			failed, _ := metadata["embedding_failed"].(bool)
-			if callerPending && !failed && len(node.ChunkEmbeddings) == 0 {
-				return b.setPendingEmbeddingInTxn(txn, node.ID)
+			// The mark is decided by what the store reads back from now on. That can differ from
+			// node: vectors in the body stay when this record goes, and vectors beside it are
+			// found by their number only.
+			after := *stored
+			if writeMeta {
+				settleSidecarState(&after, metadata)
 			}
-			return txn.Delete(pendingEmbedKey(node.ID))
+			return b.stageMark(txn, &after, false)
 		})
 	})
 	if errors.Is(err, badger.ErrConflict) {
@@ -247,24 +251,29 @@ var embeddingSourceCheckedHook atomic.Pointer[func()]
 // feeds) differs from embedded's, the copy the embedding was computed from
 // (#889, #963). The read is conflict-tracked by txn.
 func (b *BadgerEngine) checkEmbeddingSourceInTxn(ctx context.Context, txn *badger.Txn, embedded *Node, logicalSource ...*Node) error {
+	_, err := b.embeddingSourceInTxn(ctx, txn, embedded, logicalSource...)
+	return err
+}
+
+// embeddingSourceInTxn is checkEmbeddingSourceInTxn, and returns the stored body.
+func (b *BadgerEngine) embeddingSourceInTxn(ctx context.Context, txn *badger.Txn, embedded *Node, logicalSource ...*Node) (stored *Node, err error) {
 	attempt := embedded.EmbeddingAttempt()
 	if owner := embedded.runtimeState().embeddingOwner; attempt != nil && owner != nil && owner != b {
-		return ErrEmbeddingSourceChanged
+		return nil, ErrEmbeddingSourceChanged
 	}
-	var stored *Node
 	var physical uint64
 	if len(logicalSource) > 0 {
 		stored = logicalSource[0]
 		if stored == nil {
-			return ErrNotFound
+			return nil, ErrNotFound
 		}
 	} else {
 		item, err := txn.Get(nodeKey(embedded.ID))
 		if errors.Is(err, badger.ErrKeyNotFound) {
-			return ErrNotFound
+			return nil, ErrNotFound
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		physical = item.Version()
 		if err := item.Value(func(value []byte) error {
@@ -272,12 +281,12 @@ func (b *BadgerEngine) checkEmbeddingSourceInTxn(ctx context.Context, txn *badge
 			stored, err = b.decodeNodeProjected(txn, namespaceForNodeID(embedded.ID), value, nil)
 			return err
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if !b.sameEmbeddingSource(embedded, stored) {
-		return ErrEmbeddingSourceChanged
+		return nil, ErrEmbeddingSourceChanged
 	}
 	failed, _ := embedded.EmbedMeta["embedding_failed"].(bool)
 	if attempt != nil && (attempt.RequireExactBody || failed || len(embedded.EmbedMeta) == 0) {
@@ -289,10 +298,10 @@ func (b *BadgerEngine) checkEmbeddingSourceInTxn(ctx context.Context, txn *badge
 			matches, err = attempt.BodyRevision.matches(b, txn, embedded.ID, physical)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !matches {
-			return ErrEmbeddingSourceChanged
+			return nil, ErrEmbeddingSourceChanged
 		}
 	}
 	vectors, meta := embedded.ChunkEmbeddings, embedded.EmbedMeta
@@ -307,7 +316,7 @@ func (b *BadgerEngine) checkEmbeddingSourceInTxn(ctx context.Context, txn *badge
 	}
 	state.embeddingAttempt = attempt
 	embedded.setRuntimeState(state)
-	return nil
+	return stored, nil
 }
 
 // sameStoredValue compares two property values as stored values: numbers by
@@ -413,7 +422,9 @@ func (b *BadgerEngine) GetNodeEmbeddingMeta(ctx context.Context, id NodeID) (map
 			if state.deleted {
 				return ErrNotFound
 			}
-			meta = copyNode(state.node).EmbedMeta
+			if counted := EmbedMetaWithoutVectors(state.node); counted != nil {
+				meta = ownedEntries(nil, counted)
+			}
 			return nil
 		}
 		item, err := txn.Get(nodeKey(id))
@@ -429,15 +440,11 @@ func (b *BadgerEngine) GetNodeEmbeddingMeta(ctx context.Context, id NodeID) (map
 			if err != nil {
 				return err
 			}
-			sidecarMeta, fresh, err := b.freshEmbeddingSidecarMeta(embeddingRecordReader{txn: txn}, node, id)
+			node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, id, false)
 			if err != nil {
 				return err
 			}
-			if fresh {
-				meta = sidecarMeta
-			} else {
-				meta = node.EmbedMeta
-			}
+			meta = EmbedMetaWithoutVectors(node)
 			return nil
 		})
 	})

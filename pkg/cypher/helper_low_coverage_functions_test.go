@@ -11,12 +11,6 @@ import (
 )
 
 func TestLowCoverageHelpers_SmallFunctions(t *testing.T) {
-	// call_compat
-	edge := &storage.Edge{Properties: map[string]interface{}{"title": "Hello World", "desc": "Graph DB"}}
-	require.True(t, edgePropertiesContain(edge, []string{"title"}, "hello"))
-	require.False(t, edgePropertiesContain(edge, []string{"missing"}, "hello"))
-	require.True(t, edgePropertiesContain(edge, nil, "graph"))
-
 	// call_temporal
 	u, err := coerceUint64Arg(7, "seq")
 	require.NoError(t, err)
@@ -83,12 +77,12 @@ func TestLowCoverageHelpers_SmallFunctions(t *testing.T) {
 	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "low_helpers"))
 	ctx := context.WithValue(context.Background(), paramsKey, map[string]interface{}{"props": map[string]interface{}{"a": int64(1), "drop": nil}})
 	n := &storage.Node{ID: "n-1", Properties: map[string]interface{}{}}
-	exec.applySetMapMergeToNode(ctx, n, "n", "$props", map[string]*storage.Node{"n": n}, nil, &setWrites{})
+	exec.applySetMapMergeToNode(ctx, n, "n", expressionPart("$props"), map[string]*storage.Node{"n": n}, nil, &setWrites{})
 	require.EqualValues(t, int64(1), n.Properties["a"])
 	_, hasDrop := n.Properties["drop"]
 	require.False(t, hasDrop)
 
-	exec.applySetMapMergeToNode(context.Background(), n, "n", "{b: 2}", map[string]*storage.Node{"n": n}, nil, &setWrites{})
+	exec.applySetMapMergeToNode(context.Background(), n, "n", expressionPart("{b: 2}"), map[string]*storage.Node{"n": n}, nil, &setWrites{})
 	require.EqualValues(t, int64(2), n.Properties["b"])
 
 	// unwind_multi_match_create
@@ -138,36 +132,4 @@ func TestSchemaParsingHelpers_Branches(t *testing.T) {
 	_, err = parseFulltextRelationshipTypes("`BROKEN")
 	require.Error(t, err)
 	require.ErrorIs(t, err, nerrors.ErrInvalidFulltextRelationshipTypes)
-}
-
-func TestExtractSeedNodesFromResult_Branches(t *testing.T) {
-	base := newTestMemoryEngine(t)
-	store := storage.NewNamespacedEngine(base, "seed_extract")
-	exec := NewStorageExecutor(store)
-
-	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "n1", Labels: []string{"N"}})
-	require.NoError(t, err)
-	_, err = store.CreateNode(t.Context(), &storage.Node{ID: "n2", Labels: []string{"N"}})
-	require.NoError(t, err)
-
-	res := &ExecuteResult{
-		Columns: []string{"seed"},
-		Rows: [][]interface{}{
-			{storage.NodeID("n1")}, // ignored type
-			{map[string]interface{}{"_nodeId": "n1"}},
-			{"n2"},
-			{[]interface{}{"n1"}},
-			{[]interface{}{map[string]interface{}{"id": "n2"}}},
-		},
-	}
-	nodes, err := exec.extractSeedNodesFromResult(t.Context(), res, "seed")
-	require.NoError(t, err)
-	require.Len(t, nodes, 4)
-
-	_, err = exec.extractSeedNodesFromResult(t.Context(), &ExecuteResult{Columns: []string{"other"}, Rows: [][]interface{}{{"n1"}}}, "seed")
-	require.Error(t, err)
-
-	nodes, err = exec.extractSeedNodesFromResult(t.Context(), nil, "seed")
-	require.NoError(t, err)
-	require.Empty(t, nodes)
 }

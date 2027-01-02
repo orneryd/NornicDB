@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -39,12 +40,12 @@ func graphResultKey(result *SearchResult) string {
 // node hit, the first relationship hit, …). The two rankings are fused by
 // reciprocal rank, and a requested rerank orders the fused pool's top
 // candidates in one call.
-func (s *Service) searchGraph(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (*SearchResponse, error) {
+func (s *Service) searchGraph(ctx context.Context, query string, embedding []float32, opts *SearchOptions, bound *rerankBinding) (*SearchResponse, error) {
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 10
 	}
-	depth := max(limit*5, 50)
+	depth := max(scaledCandidateLimit(limit, 5, math.MaxInt), 50)
 	kindOpts := *opts
 	kindOpts.Graph = false
 	kindOpts.Relationships = false
@@ -150,42 +151,27 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 		method = "graph_vector"
 	}
 	response := &SearchResponse{
-		Status:            "success",
-		Query:             query,
-		TotalCandidates:   len(pool),
-		SearchMethod:      method,
-		FallbackTriggered: nodes.FallbackTriggered,
-		FallbackReason:    nodes.FallbackReason,
-		fusedOrder:        true,
+		Status:          "success",
+		Query:           query,
+		TotalCandidates: len(pool),
+		SearchMethod:    method,
+		fusedOrder:      true,
 	}
-	if nodes.FallbackReason == SearchFallbackNoHybridResults && len(relationships) > 0 {
-		// The node side found nothing by hybrid ranking, but the relationship
-		// side matched: the graph search as a whole didn't fall back.
-		response.FallbackTriggered, response.FallbackReason = false, SearchFallbackNone
+	if nodes.FallbackReason != SearchFallbackNoHybridResults || len(relationships) == 0 {
+		// If the node side found nothing by hybrid ranking but the relationship side
+		// matched, the graph search as a whole didn't fall back.
+		response.because(nodes.FallbackReason)
 	}
 	reranked := false
-	if opts.RerankEnabled {
+	if bound != nil {
 		var outcome rerankOutcome
 		var err error
-		if pool, outcome, err = s.rerankGraphPool(ctx, query, pool, opts); err != nil {
+		if pool, outcome, err = s.rerankGraphPool(ctx, query, pool, opts, bound); err != nil {
 			return nil, err
 		}
 		reranked = outcome.Method == rerankMethodApplied
-		if outcome.FallbackTriggered {
-			response.FallbackTriggered, response.FallbackReason = true, outcome.FallbackReason
-		}
-		if outcome.Method == rerankMethodApplied {
-			response.SearchMethod += "+rerank"
-		}
-		if len(outcome.excludedIDs) > 0 {
-			response.rerankExcluded = make(map[string]struct{}, len(outcome.excludedIDs))
-			for _, id := range outcome.excludedIDs {
-				response.rerankExcluded[id] = struct{}{}
-			}
-		}
+		response.decided(outcome)
 	}
-	response.rerankApplied = reranked
-	response.rerankOrderOwned = opts.RerankEnabled
 	results := make([]SearchResult, 0, min(limit, len(pool)))
 	for _, candidate := range pool {
 		if len(results) >= limit {
@@ -209,44 +195,42 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 // search indexes it). The shared outcome owns the TopK output cap,
 // completeness, filtering, order and fallback; this function only maps that
 // canonical order to graph hits.
-func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*graphCandidate, opts *SearchOptions) (ordered []*graphCandidate, outcome rerankOutcome, err error) {
-	s.mu.RLock()
-	reranker := s.reranker
-	s.mu.RUnlock()
+func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*graphCandidate, opts *SearchOptions, bound *rerankBinding) (ordered []*graphCandidate, outcome rerankOutcome, err error) {
 	// An empty pool has nothing to rerank, and no reason to report: a query
 	// chunk that matched nothing doesn't make the search's rerank fail, as
 	// in the node rerank (applyStage2Rerank).
 	if len(pool) == 0 {
-		return pool, s.runRerank(ctx, reranker, query, nil, rerankRunOptions{resultLimit: opts.Limit}), nil
+		outcome, err = s.runRerank(ctx, bound, query, nil, rerankRunOptions{})
+		return pool, outcome, err
 	}
 	top := len(pool)
 	if opts.RerankTopK > 0 && top > opts.RerankTopK {
 		top = opts.RerankTopK
 	}
 	maxChars := effectiveRerankMaxChars(opts)
-	byKey := make(map[string]*graphCandidate, len(pool))
 	candidates := make([]RerankCandidate, 0, len(pool))
 	for index, candidate := range pool {
-		key := candidate.key()
-		byKey[key] = candidate
 		text := ""
 		if index < top {
 			if text, err = s.graphRerankContent(ctx, &candidate.result, query, maxChars); err != nil {
 				return nil, rerankOutcome{}, err
 			}
 		}
-		candidates = append(candidates, RerankCandidate{ID: key, Content: text, Score: candidate.rrf})
+		candidates = append(candidates, RerankCandidate{ID: candidate.key(), Content: text, Score: candidate.rrf})
 	}
-	outcome = s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
+	outcome, err = s.runRerank(ctx, bound, query, candidates, rerankRunOptions{
 		providerLimit: top,
 		resultLimit:   opts.Limit,
 		minScore:      opts.RerankMinScore,
 	})
-	ordered = make([]*graphCandidate, 0, len(outcome.Results))
-	for _, result := range outcome.Results {
-		candidate := byKey[result.ID]
-		candidate.result.Score = result.FinalScore
-		ordered = append(ordered, candidate)
+	if err != nil {
+		return nil, outcome, err
+	}
+	ordered = make([]*graphCandidate, len(outcome.rows))
+	for position, row := range outcome.rows {
+		candidate := pool[row.index]
+		candidate.result.Score, candidate.result.RerankScore = outcome.orderScore(row), row.verdict.Score
+		ordered[position] = candidate
 	}
 	return ordered, outcome, nil
 }

@@ -60,36 +60,14 @@ func (reader relationshipEndpointReader) readRetained(ctx context.Context, id st
 	if err != nil || node == nil || properties == nil {
 		return node, err
 	}
-	var selected map[string]interface{}
-	if len(properties) > 0 {
-		selected = node.Properties
-		if len(selected) > 8 && len(selected) > 2*len(properties) {
-			// Do not retain a wide body's map buckets for a narrow selection.
-			selected = make(map[string]interface{}, len(properties))
-			for _, property := range properties {
-				if value, ok := node.Properties[property]; ok {
-					selected[property] = value
-				}
-			}
-		} else {
-			for property := range selected {
-				if !slices.Contains(properties, property) {
-					delete(selected, property)
-				}
-			}
-		}
-	}
 	var metadata map[string]interface{}
 	if slices.Contains(properties, "has_embedding") {
 		metadata = map[string]interface{}{"has_embedding": nodeHasEmbeddingValue(node)}
 	}
 	// Timestamps belong to property visibility. Vectors, embedding bodies and
 	// storage snapshot owners are unrelated to an ID/label/scalar projection.
-	runtimeMetadata := node.RuntimeMetadata()
-	runtimeMetadata.EmbeddingsStoredSeparately = false
-	*node = storage.Node{ID: node.ID, Labels: node.Labels, Properties: selected,
-		CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, EmbedMeta: metadata}
-	node.SetRuntimeMetadata(runtimeMetadata)
+	node.KeepProperties(properties)
+	node.EmbedMeta = metadata
 	return node, nil
 }
 

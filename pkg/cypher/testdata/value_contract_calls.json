@@ -819,6 +819,24 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
+    "id": "mutation_read_count_facts.go:*mutationDerivedCountRead.compare:cypherValueEquals:1",
+    "file": "mutation_read_count_facts.go",
+    "caller": "*mutationDerivedCountRead.compare",
+    "callee": "cypherValueEquals",
+    "contract": "equality adapter",
+    "line": 0,
+    "reason": "Compares the observed and replayed scalar subquery results under Cypher value equality when the numeric fast path does not apply."
+  },
+  {
+    "id": "mutation_read_facts.go:*mutationDerivedRun.finish:cypherValueEquals:1",
+    "file": "mutation_read_facts.go",
+    "caller": "*mutationDerivedRun.finish",
+    "callee": "cypherValueEquals",
+    "contract": "equality adapter",
+    "line": 0,
+    "reason": "Certifies a selected aggregate result against replay using Cypher value equality after handling paired nulls and the numeric fast path."
+  },
+  {
     "id": "operators.go:*StorageExecutor.evaluateComparisonExpr:cypherEquality:1",
     "file": "operators.go",
     "caller": "*StorageExecutor.evaluateComparisonExpr",
@@ -889,6 +907,33 @@
     "contract": "cypherEquivalenceContract",
     "line": 0,
     "reason": "Native DISTINCT, aggregate grouping and distinct collection values use the canonical index with explicit Cypher equivalence."
+  },
+  {
+    "id": "range_semantics.go:cypherRange.contains:cypherEquality:1",
+    "file": "range_semantics.go",
+    "caller": "cypherRange.contains",
+    "callee": "cypherEquality",
+    "contract": "three-valued equality adapter",
+    "line": 0,
+    "reason": "Range membership verifies exact Cypher equality after interpreting the probe as an integer candidate. This preserves equality with the materialized list when conversion loses precision or changes the numeric value."
+  },
+  {
+    "id": "relationship_merge_identity.go:normalizeRelationshipMergeIdentityValue:temporalIdentityParts:1",
+    "file": "relationship_merge_identity.go",
+    "caller": "normalizeRelationshipMergeIdentityValue",
+    "callee": "temporalIdentityParts",
+    "contract": "cypherValueEqualityContract",
+    "line": 0,
+    "reason": "Predicate or lookup equality: equal civil overlap datetimes must match, including nested values and MATCH/CREATE candidates."
+  },
+  {
+    "id": "relationship_merge_temporal_test.go:TestRelationshipMergeEqualityFollowsCypher:cypherEquality:1",
+    "file": "relationship_merge_temporal_test.go",
+    "caller": "TestRelationshipMergeEqualityFollowsCypher",
+    "callee": "cypherEquality",
+    "contract": "three-valued equality adapter",
+    "line": 0,
+    "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
     "id": "row_expression.go:compareCypherOrderedValues:compareTemporalOrdering:1",
@@ -1296,9 +1341,9 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
-    "id": "traversal_scan_plan.go:*StorageExecutor.requiredLabelEquality:cypherEquality:1",
+    "id": "traversal_scan_plan.go:*StorageExecutor.requiredStoredValue:cypherEquality:1",
     "file": "traversal_scan_plan.go",
-    "caller": "*StorageExecutor.requiredLabelEquality",
+    "caller": "*StorageExecutor.requiredStoredValue",
     "callee": "cypherEquality",
     "contract": "three-valued equality adapter",
     "line": 0,

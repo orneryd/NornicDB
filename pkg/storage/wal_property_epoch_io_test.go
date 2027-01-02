@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -160,7 +160,7 @@ func TestWALPropertyEpochSealingFailureKeepsControls(t *testing.T) {
 			// seal must leave it exactly as it was.
 			require.NotEmpty(t, before)
 			wal.mu.Lock()
-			err = wal.sealPropertyEpochsLocked()
+			err = wal.sealPropertyEpochsLocked(nil)
 			wal.mu.Unlock()
 			require.Error(t, err)
 			after, err := os.ReadFile(path)

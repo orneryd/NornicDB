@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
 )
@@ -32,51 +32,39 @@ const nativeBackupV2FooterSize = 8 + 8 + sha512.Size384
 // The backup file is a self-contained, portable copy of the database.
 func (b *BadgerEngine) Backup(path string) error {
 	ctx := context.Background()
-	return b.withBackupSnapshot(ctx, func(db *managedBadgerDB) error {
-		f, err := security.CreateRootedFile(path, 0o600)
-		if err != nil {
-			return localizedError(localization.StorageClientBackupFileCreateFailed(path, err), err)
-		}
-		defer f.Close()
-		if err := writeBadgerBackup(ctx, db, f, b.projected); err != nil {
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			return localizedError(localization.StorageClientBackupSyncFailed(err), err)
-		}
-		return nil
-	})
+	views, err := takeBackupMoment(ctx, b)
+	if err != nil {
+		return err
+	}
+	defer views.release()
+	f, err := security.CreateRootedFile(path, 0o600)
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFileCreateFailed(path, err), err)
+	}
+	defer f.Close()
+	if err := views[0].writeTo(ctx, f); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return localizedError(localization.StorageClientBackupSyncFailed(err), err)
+	}
+	return nil
 }
 
 // BackupTo emits the same native snapshot as Backup to a caller-owned stream.
 func (b *BadgerEngine) BackupTo(ctx context.Context, dst io.Writer) error {
-	return b.withBackupSnapshot(ctx, func(db *managedBadgerDB) error {
-		return writeBadgerBackup(ctx, db, dst, b.projected)
-	})
-}
-
-func (b *BadgerEngine) withBackupSnapshot(ctx context.Context, write func(*managedBadgerDB) error) error {
-	// Flush acknowledged buffered writes before selecting the snapshot.
-	if err := b.FlushWriteBehind(ctx); err != nil {
-		return localizedError(localization.StorageClientBackupFailed(err), err)
-	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.ensureOpenLocked(false) != nil {
-		return localizedError(localization.StorageClientStorageClosed(), ErrStorageClosed)
-	}
-	if err := ctx.Err(); err != nil {
+	views, err := takeBackupMoment(ctx, b)
+	if err != nil {
 		return err
 	}
-
-	return write(b.db)
+	defer views.release()
+	return views[0].writeTo(ctx, dst)
 }
 
-func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, projected bool) error {
+func writeBadgerBackup(ctx context.Context, view *backupView, dst io.Writer) error {
 	// Buffer small framing writes; large native frames pass through bufio.
 	buf := bufio.NewWriterSize(dst, 64*1024)
-	if projected {
+	if view.engine.projected {
 		if _, err := buf.WriteString(projectedNativeBackupPrefix); err != nil {
 			return localizedError(localization.StorageClientBackupFailed(err), err)
 		}
@@ -85,7 +73,7 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha512.New384()}
-	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
+	if _, err := view.db.backupAt(view.readTs, backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -266,7 +254,13 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 		}
 	}()
 
-	lifecycle, err := b.beginLifecycleWrite(ctx, "")
+	// A resumed prune carries adjacency evidence from the current physical
+	// image. No step or evidence from that image may survive its replacement.
+	if err := b.mvccPruneMu.LockContext(ctx); err != nil {
+		return err
+	}
+
+	lifecycle, err := b.beginLifecycleWrite(ctx, "", b.mvccPruneMu.Unlock)
 	if err != nil {
 		if errors.Is(err, ErrStorageClosed) {
 			return localizedError(localization.StorageClientStorageClosed(), ErrStorageClosed)
@@ -305,6 +299,7 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	// Once replacement begins, a disconnected caller must not strand a store
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)
+	b.mvccPruneResume = mvccPruneCursor{}
 	b.rememberIndexReadiness(startupLabelIndex, false)
 	// Readers are drained. Retire every proof before replacing the
 	// physical image, even if loading or folding that image fails.
@@ -359,9 +354,6 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	}
 
 	b.invalidateCachesAfterRestore()
-	if err := b.initializeCounts(); err != nil {
-		return localizedError(localization.StorageClientBackupFailed(err), err)
-	}
 	b.invalidateManagedEntityUsage()
 	return nil
 
@@ -412,22 +404,19 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.nodeCacheMu.Unlock()
 
 	b.nodeBodyCacheMu.Lock()
-	b.nodeBodyCache = make(map[NodeID]*nodeBodyCacheEntry)
+	b.nodeBodyCache = nil
 	b.nodeBodyCacheLRU.Init()
-	b.nodeBodyCacheBytes = 0
+	b.nodeBodyCachePeak, b.nodeBodyCacheBytes = 0, 0
 	b.nodeBodyCacheMu.Unlock()
 
 	b.cacheInvalidateEdges()
 
-	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
-	b.typedAdjCache, b.typedAdjBytes = nil, 0
-	b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-	b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-	b.adjCacheMu.Unlock()
+	b.adjCacheInvalidate()
 
 	b.labelFirstNodeCacheMu.Lock()
 	b.labelFirstCacheGen.advance()
-	b.labelFirstNodeCache = make(map[string]NodeID, b.labelFirstCacheMax)
+	b.labelFirstNodeCache = nil
+	b.labelFirstCachePeak = 0
 	b.labelFirstNodeCacheMu.Unlock()
 }
 
@@ -453,7 +442,7 @@ func (b *BadgerEngine) deleteByPrefixContext(ctx context.Context, prefix string)
 	// Every write acknowledged before the delete is applied first, no write
 	// runs during it, and a transaction open across it that writes under the
 	// prefix fails its commit (beginLifecycleWrite).
-	lifecycle, err := b.beginLifecycleWrite(ctx, prefix)
+	lifecycle, err := b.beginLifecycleWrite(ctx, prefix, nil)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -597,6 +586,9 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 		// Its held-read capability must not open an ordinary commit read.
 		mode = purgePrefixVersions
 	}
+	if !wholeNamespace {
+		b.prefixDrops.partial.Store(true)
+	}
 	if err := b.db.DropPrefix(context.Background(), prefixDropOptions{mode: mode, deletedEdgePrefix: prefix}, dropPrefixes...); err != nil {
 		return 0, 0, nil, localizedError(localization.StorageClientDropPrefixFailed(prefixNode, err), err)
 	}
@@ -717,7 +709,9 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 	}
 
 	if wholeNamespace {
-		if err := b.completeNamespaceDrop(ctx, intent, lifecycle); err != nil {
+		// The durable intent and destructive prefix pass have committed. Client
+		// cancellation cannot abandon the schema/intent tombstones or reset.
+		if err := b.completeNamespaceDrop(context.WithoutCancel(ctx), intent, lifecycle); err != nil {
 			return 0, 0, nil, err
 		}
 	}
@@ -780,14 +774,16 @@ func (b *BadgerEngine) deleteByPrefixHeld(ctx context.Context, prefix string, li
 		b.nodeCacheGen.lockInvalidation(&b.nodeCacheMu)
 		for id := range b.nodeCache {
 			if strings.HasPrefix(string(id), prefix) {
-				b.deleteNodeReadCacheLocked(id, nodeReadCacheFull)
+				b.removeNodeReadCacheImageLocked(id, nodeReadCacheFull)
 			}
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheFull)
 		for id := range b.queryNodeCache {
 			if strings.HasPrefix(string(id), prefix) {
-				b.deleteNodeReadCacheLocked(id, nodeReadCacheQuery)
+				b.removeNodeReadCacheImageLocked(id, nodeReadCacheQuery)
 			}
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheQuery)
 		b.nodeCacheMu.Unlock()
 	}
 

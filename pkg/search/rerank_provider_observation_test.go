@@ -17,6 +17,7 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -103,27 +104,42 @@ func TestRerankProviderStaysSilentWhenNotInvoked(t *testing.T) {
 	})
 }
 
-// A window whose candidates the memo already decided submits nothing, so the
+// A window that the page memory already decided submits nothing, so the
 // deeper pull of a ranked continuation records no provider invocation.
-func TestRerankProviderStaysSilentForAMemoDecidedWindow(t *testing.T) {
+func TestRerankProviderStaysSilentForADecidedWindow(t *testing.T) {
 	service := profiledRerankService(t)
 	reranker := &scriptedWindowReranker{script: firstOnlyRerankResult}
-	candidates := rerankProviderCandidates()
-	memo := newRerankMemo()
-	for _, candidate := range candidates {
-		memo.putUnranked("query", candidate, false)
-	}
 	recorder := &fixtureowner.QueryReadObserver{}
+	ctx := queryprofile.WithObserver(context.Background(), recorder)
+	found := &searchDecisions{execution: &continuationExecution{}}
+	for range 3 {
+		response := &SearchResponse{fusedOrder: true, Results: rerankPageHits("alpha", "beta")}
+		takeStep(t, ctx, service, found, reranker, response, &SearchOptions{RerankEnabled: true})
+		require.Equal(t, []string{"alpha", "beta"}, continuationResultIDs(found.hits))
+		require.Equal(t, RerankScore{Value: 0.9, Given: true}, found.hits[0].RerankScore)
+		require.Equal(t, RerankScore{}, found.hits[1].RerankScore)
+		require.Len(t, reranker.recorded(), 1)
+		require.Equal(t, []string{"rerank provider"}, recorder.Callbacks())
+	}
+}
 
-	outcome := service.runRerank(queryprofile.WithObserver(context.Background(), recorder), reranker, "query", candidates, rerankRunOptions{
-		providerLimit:      len(candidates),
-		memo:               memo,
-		continuationWindow: true,
-		memoizedCandidates: len(candidates),
-	})
-	require.Empty(t, reranker.recorded(), "the retained decisions are the canonical result")
-	require.Equal(t, []string{"alpha", "beta"}, rerankResultIDs(outcome.Results))
-	require.Empty(t, recorder.Callbacks(), "no provider was invoked, so none is reported")
+// takeStep lets a continued search take a step's answer, as startTextContinuation does.
+func takeStep(t *testing.T, ctx context.Context, service *Service, found *searchDecisions, reranker Reranker, response *SearchResponse, options *SearchOptions) {
+	t.Helper()
+	require.NoError(t, found.take(continuationStep{}, response, false, func(fresh []SearchResult, decide func([]SearchResult, rerankOutcome)) error {
+		return service.rerankWindows(ctx, "query", nil, fresh, options, boundTo(reranker), decide)
+	}))
+}
+
+// rerankPageHits are fused hits with text, as a page's search step returns them.
+func rerankPageHits(ids ...string) []SearchResult {
+	hits := make([]SearchResult, len(ids))
+	for index, id := range ids {
+		score := 1 / float64(60+index)
+		hits[index] = SearchResult{ID: id, NodeID: storage.NodeID(id), Score: score, RRFScore: score,
+			sourceNode: &storage.Node{ID: storage.NodeID(id), Properties: map[string]any{"content": id}}}
+	}
+	return hits
 }
 
 // A failed provider call is still an actual call: the owner reports the

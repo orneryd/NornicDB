@@ -118,6 +118,9 @@ func pipelineEffectVisitor(effects *pipelineClauseEffects) cypherantlr.SyntaxVis
 					}
 				}
 			}
+		case cypherantlr.CypherParserRULE_relationshipEndpoint:
+			// A linked relationship is an existing record even in CREATE.
+			effects.reads.anyRelationship = true
 		case cypherantlr.CypherParserRULE_relationshipPattern:
 			recordPattern(node.Code())
 			if !node.ChildRule(cypherantlr.CypherParserRULE_relationDetail).Valid() {

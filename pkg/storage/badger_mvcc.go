@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -348,13 +348,13 @@ func (b *BadgerEngine) writeEdgeAdjacencyDeltaInTxn(txn *badger.Txn, oldEdge, ne
 	return nil
 }
 
-func (b *BadgerEngine) loadEdgeForAdjacencyTombstoneInTxn(txn *badger.Txn, id EdgeID) (*Edge, error) {
+func (b *BadgerEngine) loadEdgeForAdjacencyTombstoneInTxn(txn *badger.Txn, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
 	item, err := txn.Get(edgeKey(id))
 	if err == nil {
 		var edge *Edge
 		if err := item.Value(func(val []byte) error {
 			var decodeErr error
-			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), val, id)
+			edge, decodeErr = b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), val, id, projection...)
 			return decodeErr
 		}); err != nil {
 			return nil, err
@@ -374,6 +374,9 @@ func (b *BadgerEngine) loadEdgeForAdjacencyTombstoneInTxn(txn *badger.Txn, id Ed
 	}
 	if record.Tombstoned || record.Edge == nil {
 		return nil, ErrNotFound
+	}
+	if len(projection) != 0 {
+		return copySelectedEmbeddingEdge(record.Edge, projection[0].Include, projection[0].Exclude), nil
 	}
 	return copyEdge(record.Edge), nil
 }
@@ -1441,511 +1444,6 @@ func nextScanStart(key []byte) []byte {
 	return append(append([]byte(nil), key...), 0x00)
 }
 
-// RebuildMVCCHeads rebuilds every MVCC head from the stored versions and
-// bodies. It replaces the heads wholesale, so it runs as a maintenance write
-// (beginMaintenanceWrite): no write runs across it, and every write-behind
-// commit acknowledged before it is applied first.
-func (b *BadgerEngine) RebuildMVCCHeads(ctx context.Context) error {
-	lifecycle, err := b.beginMaintenanceWrite(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer lifecycle.finish()
-	if err := b.clearBadgerPrefix(ctx, prefixMVCCNodeHead); err != nil {
-		return err
-	}
-	if err := b.clearBadgerPrefix(ctx, prefixMVCCEdgeHead); err != nil {
-		return err
-	}
-	if err := b.rebuildMVCCHeadsFromVersionRecords(ctx); err != nil {
-		return err
-	}
-	if err := b.bootstrapMVCCHeadsFromCurrentState(ctx); err != nil {
-		return err
-	}
-	b.startupLiveEdgeHeadsVerified.Store(true)
-	return nil
-}
-
-// repairLiveEdgeHeads is the clean-upgrade form of the live-body bootstrap
-// used by RebuildMVCCHeads. Earlier clean markers cannot certify that a
-// tombstoned head beside a live relationship body has been reconciled.
-func (b *BadgerEngine) repairLiveEdgeHeads(ctx context.Context) error {
-	lifecycle, err := b.beginMaintenanceWrite(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer lifecycle.finish()
-	if err := bootstrapMVCCFromCurrentState[*Edge, EdgeID, edgeMVCCBootstrapKind](b, ctx); err != nil {
-		return err
-	}
-	b.startupLiveEdgeHeadsVerified.Store(true)
-	return nil
-}
-
-func (b *BadgerEngine) rebuildMVCCHeadsFromVersionRecords(ctx context.Context) error {
-	if err := rebuildMVCCHeadsFromVersionsOf[NodeID, nodeMVCCRebuildKind](b, ctx); err != nil {
-		return err
-	}
-	return rebuildMVCCHeadsFromVersionsOf[EdgeID, edgeMVCCRebuildKind](b, ctx)
-}
-
-type mvccHeadWrite[ID ~string] struct {
-	id           ID
-	version      MVCCVersion
-	tombstoned   bool
-	floorVersion MVCCVersion
-}
-
-// mvccHeadRebuildKind is the per-entity-kind specialization for rebuilding
-// MVCC heads from version records. Each method selects the node or edge
-// keyspace and reuses the existing generic head writer; the scan and batch
-// algorithm in rebuildMVCCHeadsFromVersionsOf is the one implementation for
-// both kinds.
-type mvccHeadRebuildKind[ID ~string] interface {
-	mvccHeadKeyWriter
-	versionKeyspacePrefix() byte
-	versionIdentity(b *BadgerEngine, key []byte) (ID, MVCCVersion, bool, error)
-	versionTombstoned(data []byte) (bool, error)
-}
-
-type nodeMVCCRebuildKind struct{ nodeMVCCHeadKeyWriter }
-
-func (nodeMVCCRebuildKind) versionKeyspacePrefix() byte { return prefixMVCCNode }
-
-func (nodeMVCCRebuildKind) versionIdentity(b *BadgerEngine, key []byte) (NodeID, MVCCVersion, bool, error) {
-	return b.nodeVersionKeyIdentity(key)
-}
-
-func (nodeMVCCRebuildKind) versionTombstoned(data []byte) (bool, error) {
-	record, err := decodeMVCCNodeRecord(data)
-	return record.Tombstoned, err
-}
-
-type edgeMVCCRebuildKind struct{ edgeMVCCHeadKeyWriter }
-
-func (edgeMVCCRebuildKind) versionKeyspacePrefix() byte { return prefixMVCCEdge }
-
-func (edgeMVCCRebuildKind) versionIdentity(b *BadgerEngine, key []byte) (EdgeID, MVCCVersion, bool, error) {
-	return b.edgeVersionKeyIdentity(key)
-}
-
-func (edgeMVCCRebuildKind) versionTombstoned(data []byte) (bool, error) {
-	record, err := decodeMVCCEdgeRecord(data)
-	return record.Tombstoned, err
-}
-
-// rebuildMVCCHeadsFromVersionsOf is the single implementation of the
-// head-rebuild sweep. Each entity's earliest observed version becomes its
-// FloorVersion and its latest observed version becomes the head. The scanner
-// pages across transactions, but the last (possibly partial) entity's state is
-// carried between pages so a page boundary never splits an entity's
-// floor/head pair into two heads.
-func rebuildMVCCHeadsFromVersionsOf[ID ~string, M mvccHeadRebuildKind[ID]](b *BadgerEngine, ctx context.Context) error {
-	var kind M
-	start := []byte{kind.versionKeyspacePrefix()}
-	var lastID ID
-	var lastHead MVCCHead
-	var firstVersion MVCCVersion
-	var haveLast bool
-	batch := make([]mvccHeadWrite[ID], 0, mvccRebuildScanBatchSize)
-	flush := func() {
-		if !haveLast {
-			return
-		}
-		batch = append(batch, mvccHeadWrite[ID]{
-			id:           lastID,
-			version:      lastHead.Version,
-			tombstoned:   lastHead.Tombstoned,
-			floorVersion: firstVersion,
-		})
-		firstVersion = MVCCVersion{}
-	}
-
-	for {
-		lastScanned, reachedEnd, err := withViewMVCCVersionsFromKey[ID, M](b, start, mvccRebuildScanBatchSize, func(entityID ID, version MVCCVersion, tombstoned bool) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-			if haveLast && entityID != lastID {
-				flush()
-			}
-			if firstVersion.IsZero() {
-				firstVersion = version
-			}
-			lastID = entityID
-			lastHead = MVCCHead{Version: version, Tombstoned: tombstoned}
-			haveLast = true
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		if len(batch) > 0 {
-			if err := applyMVCCHeadBatch[ID, M](b, ctx, batch); err != nil {
-				return err
-			}
-			batch = batch[:0]
-		}
-		if reachedEnd {
-			flush()
-			if len(batch) > 0 {
-				if err := applyMVCCHeadBatch[ID, M](b, ctx, batch); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		start = nextScanStart(lastScanned)
-	}
-}
-
-func applyMVCCHeadBatch[ID ~string, M mvccHeadRebuildKind[ID]](b *BadgerEngine, ctx context.Context, batch []mvccHeadWrite[ID]) error {
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
-		for _, write := range batch {
-			if err := writeMVCCHeadWithFloorInTxn[M](b, txn, string(write.id), write.version, write.tombstoned, write.floorVersion); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// withViewMVCCVersionsFromKey scans one entity kind's MVCC version keyspace
-// from start, decoding the ID/version identity and tombstone flag through the
-// kind marker. Legacy variable-length and fixed-width keys are both accepted
-// by the kind's existing identity decoder.
-func withViewMVCCVersionsFromKey[ID ~string, M mvccHeadRebuildKind[ID]](b *BadgerEngine, start []byte, limit int, yield func(ID, MVCCVersion, bool) error) ([]byte, bool, error) {
-	var kind M
-	prefix := []byte{kind.versionKeyspacePrefix()}
-	var lastScanned []byte
-	reachedEnd := true
-	err := b.withView(func(txn *badger.Txn) error {
-		opts := badgerIteratorOptions()
-		opts.Prefix = prefix
-		it := txn.NewIterator(opts)
-		defer it.Close()
-		count := 0
-		for it.Seek(start); it.ValidForPrefix(opts.Prefix); it.Next() {
-			key := append([]byte(nil), it.Item().Key()...)
-			entityID, version, ok, err := kind.versionIdentity(b, key)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				lastScanned = key
-				count++
-				if count >= limit {
-					reachedEnd = false
-					break
-				}
-				continue
-			}
-			var tombstoned bool
-			if err := it.Item().Value(func(val []byte) error {
-				var decodeErr error
-				tombstoned, decodeErr = kind.versionTombstoned(val)
-				return decodeErr
-			}); err != nil {
-				return err
-			}
-			if err := yield(entityID, version, tombstoned); err != nil {
-				return err
-			}
-			lastScanned = key
-			count++
-			if count >= limit {
-				reachedEnd = false
-				break
-			}
-		}
-		return nil
-	})
-	return lastScanned, reachedEnd, err
-}
-
-func (b *BadgerEngine) bootstrapMVCCHeadsFromCurrentState(ctx context.Context) error {
-	if err := bootstrapMVCCFromCurrentState[*Node, NodeID, nodeMVCCBootstrapKind](b, ctx); err != nil {
-		return err
-	}
-	return bootstrapMVCCFromCurrentState[*Edge, EdgeID, edgeMVCCBootstrapKind](b, ctx)
-}
-
-// mvccBootstrapKind is the per-entity-kind specialization for seeding MVCC
-// heads from the materialized current state. The methods select the node or
-// edge body decoder, head loader/writer and timestamp/namespace source; the
-// batching, cancellation-checked scan, nil skip and live-head repair in the
-// functions below are shared by both kinds.
-type mvccBootstrapKind[E any, ID ~string] interface {
-	entityKeyspacePrefix() byte
-	decodeBody(b *BadgerEngine, txn *badger.Txn, data []byte, id ID) (E, bool, error)
-	entityIsNil(entity E) bool
-	entityID(entity E) ID
-	entityNamespace(entity E) string
-	entityTimes(entity E) (createdAt, updatedAt time.Time)
-	loadHead(b *BadgerEngine, txn *badger.Txn, id ID) (MVCCHead, error)
-	writeHead(b *BadgerEngine, txn *badger.Txn, id ID, version MVCCVersion) error
-}
-
-type nodeMVCCBootstrapKind struct{}
-
-func (nodeMVCCBootstrapKind) entityKeyspacePrefix() byte { return prefixNode }
-
-func (nodeMVCCBootstrapKind) decodeBody(b *BadgerEngine, txn *badger.Txn, data []byte, id NodeID) (*Node, bool, error) {
-	node, err := b.decodeNodeWithEmbeddings(txn, data, id)
-	return node, false, err
-}
-
-func (nodeMVCCBootstrapKind) entityIsNil(node *Node) bool { return node == nil }
-
-func (nodeMVCCBootstrapKind) entityID(node *Node) NodeID { return node.ID }
-
-func (nodeMVCCBootstrapKind) entityNamespace(node *Node) string {
-	return namespaceForNodeID(node.ID)
-}
-
-func (nodeMVCCBootstrapKind) entityTimes(node *Node) (time.Time, time.Time) {
-	return node.CreatedAt, node.UpdatedAt
-}
-
-func (nodeMVCCBootstrapKind) loadHead(b *BadgerEngine, txn *badger.Txn, id NodeID) (MVCCHead, error) {
-	return b.loadNodeMVCCHeadInTxn(txn, id)
-}
-
-func (nodeMVCCBootstrapKind) writeHead(b *BadgerEngine, txn *badger.Txn, id NodeID, version MVCCVersion) error {
-	return b.writeNodeMVCCHeadInTxn(txn, id, version, false)
-}
-
-type edgeMVCCBootstrapKind struct{}
-
-func (edgeMVCCBootstrapKind) entityKeyspacePrefix() byte { return prefixEdge }
-
-func (edgeMVCCBootstrapKind) decodeBody(b *BadgerEngine, txn *badger.Txn, data []byte, id EdgeID) (*Edge, bool, error) {
-	edge, err := b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(id), data, id)
-	if err != nil || edge == nil {
-		return edge, edge == nil, err
-	}
-	edge.ID = id
-	return edge, false, nil
-}
-
-func (edgeMVCCBootstrapKind) entityIsNil(edge *Edge) bool { return edge == nil }
-
-func (edgeMVCCBootstrapKind) entityID(edge *Edge) EdgeID { return edge.ID }
-
-func (edgeMVCCBootstrapKind) entityNamespace(edge *Edge) string {
-	return namespaceForEdgeID(edge.ID)
-}
-
-func (edgeMVCCBootstrapKind) entityTimes(edge *Edge) (time.Time, time.Time) {
-	return edge.CreatedAt, edge.UpdatedAt
-}
-
-func (edgeMVCCBootstrapKind) loadHead(b *BadgerEngine, txn *badger.Txn, id EdgeID) (MVCCHead, error) {
-	return b.loadEdgeMVCCHeadInTxn(txn, id)
-}
-
-func (edgeMVCCBootstrapKind) writeHead(b *BadgerEngine, txn *badger.Txn, id EdgeID, version MVCCVersion) error {
-	return b.writeEdgeMVCCHeadInTxn(txn, id, version, false)
-}
-
-func bootstrapMVCCFromCurrentState[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context) error {
-	var kind M
-	start := []byte{kind.entityKeyspacePrefix()}
-	for {
-		batch, lastScanned, reachedEnd, err := collectMVCCPendingBootstrapBatch[E, ID, M](b, ctx, start, mvccRebuildScanBatchSize)
-		if err != nil {
-			return err
-		}
-		if len(batch) > 0 {
-			if err := applyMVCCBootstrapBatch[E, ID, M](b, ctx, batch); err != nil {
-				return err
-			}
-		}
-		if reachedEnd {
-			return nil
-		}
-		start = nextScanStart(lastScanned)
-	}
-}
-
-func collectMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int) ([]E, []byte, bool, error) {
-	return collectMVCCBootstrapBatchWithMode[E, ID, M](b, ctx, start, limit, false)
-}
-
-// The adjacency migration needs every body, while live-head reconciliation
-// needs only bodies whose heads are missing or tombstoned. Both use the same
-// bounded keyspace scan and body decoder.
-func collectMVCCPendingBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int) ([]E, []byte, bool, error) {
-	return collectMVCCBootstrapBatchWithMode[E, ID, M](b, ctx, start, limit, true)
-}
-
-func collectMVCCBootstrapBatchWithMode[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int, pendingOnly bool) ([]E, []byte, bool, error) {
-	var kind M
-	prefix := []byte{kind.entityKeyspacePrefix()}
-	entities := make([]E, 0, util.SafePreallocCap(limit))
-	var lastScanned []byte
-	reachedEnd := true
-	err := b.withView(func(txn *badger.Txn) error {
-		opts := badgerIteratorOptions()
-		opts.Prefix = prefix
-		it := txn.NewIterator(opts)
-		defer it.Close()
-		scanned := 0
-		for it.Seek(start); it.ValidForPrefix(opts.Prefix); it.Next() {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-			key := append([]byte(nil), it.Item().Key()...)
-			if len(key) <= 1 {
-				continue
-			}
-			lastScanned = key
-			scanned++
-			id := ID(key[1:])
-			if pendingOnly {
-				// A certified clean store needs only key/head reads. Decode
-				// the body only when its head needs repair.
-				pending, err := mvccBootstrapHeadPending[E, ID, M](b, txn, id)
-				if err != nil {
-					return err
-				}
-				if !pending {
-					if scanned >= limit {
-						reachedEnd = false
-						break
-					}
-					continue
-				}
-			}
-			var entity E
-			var skip bool
-			if err := it.Item().Value(func(val []byte) error {
-				var decodeErr error
-				entity, skip, decodeErr = kind.decodeBody(b, txn, val, id)
-				return decodeErr
-			}); err != nil {
-				return err
-			}
-			if skip {
-				if pendingOnly && scanned >= limit {
-					reachedEnd = false
-					break
-				}
-				continue
-			}
-			entities = append(entities, entity)
-			if (pendingOnly && scanned >= limit) || (!pendingOnly && len(entities) >= limit) {
-				reachedEnd = false
-				break
-			}
-		}
-		return nil
-	})
-	return entities, lastScanned, reachedEnd, err
-}
-
-func applyMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, entities []E) error {
-	var kind M
-	return b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(txn *badger.Txn) error {
-		for _, entity := range entities {
-			if kind.entityIsNil(entity) {
-				continue
-			}
-			id := kind.entityID(entity)
-			pending, err := mvccBootstrapHeadPending[E, ID, M](b, txn, id)
-			if err != nil {
-				return err
-			}
-			if !pending {
-				continue
-			}
-			if err := writeMVCCBootstrapHead[E, ID, M](b, ctx, txn, id, entity); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// mvccBootstrapHeadPending reports whether the bootstrap must write a live
-// entity's head: none exists yet, or the stored head reports the entity as
-// deleted. A stored body is the entity's current state, so a tombstoned head
-// beside it is stale; keeping it would let pruning reclaim the recreated
-// entity's identity, removing the ID dictionary entry that its compact
-// relationship bodies address.
-func mvccBootstrapHeadPending[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, txn *badger.Txn, id ID) (bool, error) {
-	var kind M
-	head, err := kind.loadHead(b, txn, id)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return true, nil
-	case err != nil:
-		return false, err
-	}
-	return head.Tombstoned, nil
-}
-
-// writeMVCCBootstrapHead seeds one entity's head after the caller has
-// established that no head exists, or that the stored head reports the live
-// body as deleted. Version allocation keeps the existing per-namespace
-// sequence and the body's timestamps.
-func writeMVCCBootstrapHead[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, txn *badger.Txn, id ID, entity E) error {
-	var kind M
-	createdAt, updatedAt := kind.entityTimes(entity)
-	version, err := b.allocateHistoricalMVCCVersion(ctx, txn, kind.entityNamespace(entity), mvccBootstrapTime(createdAt, updatedAt))
-	if err != nil {
-		return err
-	}
-	return kind.writeHead(b, txn, id, version)
-}
-
-// bootstrapMVCCFromCurrentStateInTxn is the single-transaction form used by
-// callers that already own a write transaction. It keeps the head-repair
-// decision before body decoding, matching the batched collector's skip
-// behavior without opening a second transaction.
-func bootstrapMVCCFromCurrentStateInTxn[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, txn *badger.Txn) error {
-	var kind M
-	opts := badgerIteratorOptions()
-	opts.Prefix = []byte{kind.entityKeyspacePrefix()}
-	it := txn.NewIterator(opts)
-	defer it.Close()
-	for it.Rewind(); it.Valid(); it.Next() {
-		key := append([]byte(nil), it.Item().Key()...)
-		if len(key) <= 1 {
-			continue
-		}
-		id := ID(key[1:])
-		pending, err := mvccBootstrapHeadPending[E, ID, M](b, txn, id)
-		if err != nil {
-			return err
-		}
-		if !pending {
-			continue
-		}
-		var entity E
-		var skip bool
-		if err := it.Item().Value(func(val []byte) error {
-			var decodeErr error
-			entity, skip, decodeErr = kind.decodeBody(b, txn, val, id)
-			return decodeErr
-		}); err != nil {
-			return err
-		}
-		if skip {
-			continue
-		}
-		if err := writeMVCCBootstrapHead[E, ID, M](b, context.Background(), txn, id, entity); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // pruneMVCCKeyspaceInTxn is the kernel that decides which version records of
 // the logical keys under prefix go. Besides the retention rules it never
 // deletes a record that any registered reader of the key's database sees
@@ -1965,6 +1463,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 
 	type versionKey struct {
 		size       int64
+		physical   uint64
 		logical    []byte
 		full       []byte
 		version    MVCCVersion
@@ -1989,15 +1488,17 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		deletedBefore := deleted
 		hasExternalHead := len(currentGroup[0].logical) == 1+8
 		var head MVCCHead
+		var physical uint64
 		if hasExternalHead {
 			var err error
-			head, err = b.loadMVCCHeadForLogicalKeyInTxn(txn, currentGroup[0].logical)
+			head, physical, err = loadMVCCHeadAndPhysicalVersion(txn, currentGroup[0].logical)
 			if err != nil {
 				if err != ErrNotFound {
 					return err
 				}
 				latest := currentGroup[len(currentGroup)-1]
 				head = MVCCHead{Version: latest.version, Tombstoned: latest.tombstoned, FloorVersion: latest.version}
+				physical = latest.physical
 			}
 		} else {
 			latest := currentGroup[len(currentGroup)-1]
@@ -2013,18 +1514,20 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			readerKeep, hasReader = readers.keepFrom(b, currentGroup[0].logical, records, head.Version)
 		}
 
-		if head.Tombstoned && !hasReader && protectedAfter.IsZero() {
+		logical := currentGroup[0].logical
+		if readers != nil && !hasExternalHead {
+			readers.adjacencyRemains = true
+		}
+		tombstoneExpired := head.Tombstoned && (protectedAfter.IsZero() || !head.Version.CommitTimestamp.After(protectedAfter))
+		if tombstoneExpired && !hasReader {
 			for _, entry := range currentGroup {
 				if entry.version.Compare(head.Version) == 0 {
 					continue
 				}
 				if !room() {
-					// The rest of this key's records go in a later call;
-					// entry is the oldest record left.
 					more = true
 					if hasExternalHead && deleted > deletedBefore {
-						b.markMVCCFloorKey(currentGroup[0].logical)
-						if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(entry.version)); err != nil {
+						if err := b.writePruneFloor(txn, logical, entry.version, readers); err != nil {
 							return err
 						}
 					}
@@ -2039,66 +1542,46 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 					readers.freed += entry.size
 				}
 			}
-			// Also drop the tombstone marker + head + dict entry so the
-			// numID is fully reclaimable. This runs only when retention
-			// is not being requested (opts.MaxVersionsPerKey == 0 or the
-			// group is already at one tombstone marker).
-			if opts.MaxVersionsPerKey <= 0 {
-				// Delete the tombstone marker (head.Version entry).
-				for _, entry := range currentGroup {
-					if entry.version.Compare(head.Version) == 0 {
-						if err := txn.Delete(entry.full); err != nil {
-							return err
-						}
-						deleted++
-						if readers != nil {
-							readers.freed += entry.size
-						}
-						break
+			canRetire := !hasExternalHead
+			if hasExternalHead && readers != nil && readers.retirement != nil {
+				proof := readers.retirement
+				canRetire = physical <= proof.cut && physical <= readers.oldestPhysical && !proof.references(logical)
+				// An unbound transaction can hold a physical cut without a
+				// logical registration. Its cut also keeps the final marker.
+				if physical <= proof.cut && physical > readers.oldestPhysical {
+					marker := currentGroup[len(currentGroup)-1]
+					if marker.version.Compare(head.Version) == 0 {
+						readers.pinned += marker.size
 					}
 				}
-				// Delete the MVCC head itself, drop the dict entry, and
-				// push the numID onto the debounced freelist so future
-				// allocations can recycle it after the TTL window.
-				if hasExternalHead {
-					logical := currentGroup[0].logical
-					switch logical[0] {
-					case prefixMVCCNode:
-						numID := binary.BigEndian.Uint64(logical[1:])
-						if err := txn.Delete(mvccPruneFloorKey(logical)); err != nil {
-							return err
-						}
-						if err := txn.Delete(mvccNodeHeadKey(numID)); err != nil {
-							return err
-						}
-						if err := deleteIDEntryInTxn(txn, &b.idDict.nodes, nodeForwardShard, nodeReverseShard, nodeIDForwardKey, prefixIDDictNodeReverse, NodeID(""), numID, idPairByNumber); err != nil {
-							return err
-						}
-						if err := b.idDict.pushFreeNodeInTxn(txn, numID); err != nil {
-							return err
-						}
-					case prefixMVCCEdge:
-						numID := binary.BigEndian.Uint64(logical[1:])
-						if err := txn.Delete(mvccPruneFloorKey(logical)); err != nil {
-							return err
-						}
-						if err := txn.Delete(mvccEdgeHeadKey(numID)); err != nil {
-							return err
-						}
-						if err := deleteIDEntryInTxn(txn, &b.idDict.edges, edgeForwardShard, edgeReverseShard, edgeIDForwardKey, prefixIDDictEdgeReverse, EdgeID(""), numID, idPairByNumber); err != nil {
-							return err
-						}
-						if err := b.idDict.pushFreeEdgeInTxn(txn, numID); err != nil {
-							return err
-						}
-					}
-				}
-				currentGroup = currentGroup[:0]
-				return nil
 			}
-			if hasExternalHead && deleted > deletedBefore {
-				b.markMVCCFloorKey(currentGroup[0].logical)
-				if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(head.Version)); err != nil {
+			if canRetire {
+				// The final marker is the resumable proof of a deleted entity. Remove
+				// it only with its dictionary and persisted head in the same commit.
+				for _, entry := range currentGroup {
+					if entry.version.Compare(head.Version) != 0 {
+						continue
+					}
+					if err := txn.Delete(entry.full); err != nil {
+						return err
+					}
+					deleted++
+					if readers != nil {
+						readers.freed += entry.size
+					}
+					break
+				}
+				if hasExternalHead {
+					retired, err := b.stageMVCCRetirement(txn, logical)
+					if err != nil {
+						return err
+					}
+					readers.retired = retired
+				} else if readers != nil {
+					readers.adjacencyRemains = false
+				}
+			} else if deleted > deletedBefore {
+				if err := b.writePruneFloor(txn, logical, head.Version, readers); err != nil {
 					return err
 				}
 			}
@@ -2119,11 +1602,6 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 
-		if len(currentGroup) <= 1 && headInGroup {
-			currentGroup = currentGroup[:0]
-			return nil
-		}
-
 		keepHistorical := opts.MaxVersionsPerKey
 		// maxDeleteIndex bounds the range of entries eligible for
 		// deletion. When the head IS in the group, the last entry is
@@ -2139,15 +1617,11 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			retainFrom = 0
 		}
 		if hasReader {
-			// Charge only records that this pass would otherwise remove.
-			// Without a TTL, reclamation drops all predecessors but keeps
-			// the marker when a positive version count is requested.
+			// Charge only records this pass would otherwise remove, including
+			// the final marker once its retention age has elapsed.
 			start, end := readerKeep, retainFrom
-			if head.Tombstoned && protectedAfter.IsZero() {
-				end = maxDeleteIndex
-				if opts.MaxVersionsPerKey <= 0 {
-					end = len(currentGroup)
-				}
+			if tombstoneExpired {
+				end = len(currentGroup)
 				start = min(readerKeep, retainFrom)
 			}
 			for i := start; i < end; i++ {
@@ -2157,6 +1631,13 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 				}
 			}
 		}
+		// A final deletion marker with a registered reader still contributes
+		// retention debt, even when there is no older version to prune.
+		if len(currentGroup) <= 1 && headInGroup {
+			currentGroup = currentGroup[:0]
+			return nil
+		}
+
 		if readerKeep < retainFrom {
 			// Keep every record a registered reader sees, and everything
 			// newer; older records are invisible to every reader
@@ -2206,8 +1687,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			floorVersion = head.Version
 		}
 		if hasExternalHead && groupDeleted {
-			b.markMVCCFloorKey(currentGroup[0].logical)
-			if err := txn.Set(mvccPruneFloorKey(currentGroup[0].logical), encodeMVCCSortVersion(floorVersion)); err != nil {
+			if err := b.writePruneFloor(txn, logical, floorVersion, readers); err != nil {
 				return err
 			}
 		}
@@ -2239,7 +1719,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 		currentLogical = logical
-		entry := versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned}
+		entry := versionKey{physical: it.Item().Version(), logical: logical, full: key, version: version, tombstoned: tombstoned}
 		if readers != nil && (readers.any || opts.Stats != nil) {
 			entry.size = int64(it.Item().ValueSize())
 		}
@@ -2252,46 +1732,31 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 }
 
 func (b *BadgerEngine) loadMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical []byte) (MVCCHead, error) {
-	if len(logical) != 1+8 {
-		return MVCCHead{}, ErrInvalidData
+	head, _, err := loadMVCCHeadAndPhysicalVersion(txn, logical)
+	return head, err
+}
+
+func mvccEntityHeadKey(logical []byte) ([]byte, error) {
+	if len(logical) != 9 {
+		return nil, ErrInvalidData
 	}
 	numID := binary.BigEndian.Uint64(logical[1:])
 	switch logical[0] {
 	case prefixMVCCNode:
-		headKey := mvccNodeHeadKey(numID)
-		item, err := txn.Get(headKey)
-		if err == badger.ErrKeyNotFound {
-			return MVCCHead{}, ErrNotFound
-		}
-		if err != nil {
-			return MVCCHead{}, err
-		}
-		var head MVCCHead
-		err = item.Value(func(val []byte) error {
-			var decodeErr error
-			head, decodeErr = decodeMVCCHead(val)
-			return decodeErr
-		})
-		return head, err
+		return mvccNodeHeadKey(numID), nil
 	case prefixMVCCEdge:
-		headKey := mvccEdgeHeadKey(numID)
-		item, err := txn.Get(headKey)
-		if err == badger.ErrKeyNotFound {
-			return MVCCHead{}, ErrNotFound
-		}
-		if err != nil {
-			return MVCCHead{}, err
-		}
-		var head MVCCHead
-		err = item.Value(func(val []byte) error {
-			var decodeErr error
-			head, decodeErr = decodeMVCCHead(val)
-			return decodeErr
-		})
-		return head, err
+		return mvccEdgeHeadKey(numID), nil
 	default:
-		return MVCCHead{}, fmt.Errorf("unknown mvcc logical key prefix: %x", logical[0])
+		return nil, fmt.Errorf("unknown mvcc logical key prefix: %x", logical[0])
 	}
+}
+
+func loadMVCCHeadAndPhysicalVersion(txn *badger.Txn, logical []byte) (MVCCHead, uint64, error) {
+	key, err := mvccEntityHeadKey(logical)
+	if err != nil {
+		return MVCCHead{}, 0, err
+	}
+	return loadMVCCHeadRecordInTxn(txn, key)
 }
 
 func (b *BadgerEngine) writeMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical []byte, version MVCCVersion, tombstoned bool, floorVersion MVCCVersion) error {
@@ -2311,16 +1776,6 @@ func (b *BadgerEngine) writeMVCCHeadForLogicalKeyInTxn(txn *badger.Txn, logical 
 	default:
 		return fmt.Errorf("unknown mvcc logical key prefix: %x", logical[0])
 	}
-}
-
-func mvccBootstrapTime(createdAt, updatedAt time.Time) time.Time {
-	if !updatedAt.IsZero() {
-		return updatedAt.UTC()
-	}
-	if !createdAt.IsZero() {
-		return createdAt.UTC()
-	}
-	return time.Now().UTC()
 }
 
 // ----- Plan 04-04-01 RISK-2: read-only accessors for observability D-15b ---

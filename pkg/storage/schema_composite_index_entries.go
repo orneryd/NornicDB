@@ -21,6 +21,12 @@ import "context"
 // Preparation made for a caller's request passes that request's context, so
 // cancellation stops it instead of filing a partially prepared attempt.
 func (idx *CompositeIndex) IndexNode(ctx context.Context, nodeID NodeID, properties map[string]interface{}) error {
+	return idx.indexNode(ctx, nodeID, properties, nil)
+}
+
+// indexNode is IndexNode. byHand is the schema of a backfill, which marks the index with the first
+// value it files (putInByHandLocked).
+func (idx *CompositeIndex) indexNode(ctx context.Context, nodeID NodeID, properties map[string]interface{}, byHand *SchemaManager) error {
 	if err := idx.mu.LockContext(ctx); err != nil {
 		return err
 	}
@@ -29,6 +35,14 @@ func (idx *CompositeIndex) IndexNode(ctx context.Context, nodeID NodeID, propert
 	if err := idx.prepareNodeKeys(ctx, properties, &keys); err != nil {
 		return err
 	}
+	if idx.buildingCompositeOrder || idx.compositeOrder != nil {
+		// This one-sided backfill cannot prove an old value for a member.
+		idx.orderedRevision++
+		idx.releaseCompositeOrderLocked()
+	}
+	if byHand != nil && keys.hasValue {
+		byHand.putInByHandLocked(idx)
+	}
 	idx.applyNodeKeysLocked(nodeID, &keys)
 	return nil
 }
@@ -36,7 +50,7 @@ func (idx *CompositeIndex) IndexNode(ctx context.Context, nodeID NodeID, propert
 // preparedCompositeNodeKeys contains every posting projection before mutation.
 // Fixed prefix slots keep the usual small arity on the caller's stack.
 type preparedCompositeNodeKeys struct {
-	value          interface{}
+	value          filingKey
 	hasValue       bool
 	fullHash       string
 	prefixHashes   [8]string
@@ -60,7 +74,7 @@ func (idx *CompositeIndex) prepareNodeKeys(ctx context.Context, properties map[s
 		value, exists := properties[idx.Properties[0]]
 		if exists {
 			var err error
-			keys.value, keys.hasValue, err = indexNonNilMembershipKey(ctx, value)
+			keys.value, keys.hasValue, err = keyToFile(ctx, value)
 			if err != nil {
 				return err
 			}
@@ -71,9 +85,15 @@ func (idx *CompositeIndex) prepareNodeKeys(ctx context.Context, properties map[s
 	if err != nil {
 		return err
 	}
+	return idx.prepareCanonicalKeys(ctx, values, keys)
+}
+
+// prepareCanonicalKeys files equality keys already projected by a caller.
+func (idx *CompositeIndex) prepareCanonicalKeys(ctx context.Context, values []interface{}, keys *preparedCompositeNodeKeys) error {
 	if len(values) == 0 {
 		return ctx.Err()
 	}
+
 	complete := len(values) == len(idx.Properties)
 	if len(values) > len(keys.prefixHashes) {
 		keys.prefixOverflow = make([]string, 0, len(values)-len(keys.prefixHashes))
@@ -134,6 +154,7 @@ func (idx *CompositeIndex) removeNodeLocked(nodeID NodeID, properties map[string
 	if err := idx.prepareNodeKeys(context.Background(), properties, &keys); err != nil {
 		return
 	}
+	idx.compositeOrderMutationLocked(nodeID, &keys, nil, properties, nil)
 	idx.removeNodeKeysLocked(nodeID, &keys, 0)
 }
 
@@ -141,7 +162,7 @@ func (idx *CompositeIndex) removeNodeLocked(nodeID NodeID, properties map[string
 // keys during replacement. The caller holds idx.mu and has prepared both sides.
 func (idx *CompositeIndex) removeNodeKeysLocked(nodeID NodeID, keys *preparedCompositeNodeKeys, shared int) {
 	if keys.hasValue {
-		idx.unfileValueLocked(nodeID, keys.value)
+		idx.unfileValueLocked(nodeID, keys.value.key)
 	}
 	for i := shared; i < keys.prefixCount; i++ {
 		hash := preparedPrefixHash(keys, i)

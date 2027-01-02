@@ -2,8 +2,6 @@ package cypher
 
 import (
 	"context"
-	"iter"
-	"slices"
 	"strings"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
@@ -53,7 +51,7 @@ func parsePipelineRowWith(ctx context.Context, clause pipelineClause) (pipelineR
 		return parsed.plan, parsed.supported
 	}
 	plan, supported := compilePipelineRowWith(ctx, clause, false)
-	pipelineRowWithPlans.put(clause.text, pipelineRowWithParse{plan: plan, supported: supported})
+	pipelineRowWithPlans.keep(ctx, clause.text, pipelineRowWithParse{plan: plan, supported: supported})
 	return plan, supported
 }
 
@@ -124,79 +122,52 @@ func pipelineUnwindUsesRange(ctx context.Context, clause string) bool {
 	if !found {
 		return false
 	}
-	var callFacts1 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(product.expression), qualifiedFunctionCall, "", &callFacts1)
-	function := callFacts1.name
-	return call && strings.EqualFold(function, "range")
+	_, _, rangeCall := rangeOperandCall(product.expression)
+	return rangeCall
 }
 
-func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (iter.Seq[interface{}], bool) {
-	var callFacts2 functionCallFacts
-	call := inspectFunctionCall(strings.TrimSpace(expression), qualifiedFunctionCall, "", &callFacts2)
-	function, arguments := callFacts2.name, callFacts2.inner
-	if call && strings.EqualFold(function, "range") {
-		origin := rowExpressionOrigin(row)
-		var parts rowValuePartList
-		if origin.had {
-			var buffer [8]expressionFragment
-			parts.spans = appendExpressionParts(buffer[:0], arguments, false)
-		} else {
-			parts.texts = e.splitFunctionArgs(arguments)
+func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression string, row pipelineRow) (rowListCursor, bool) {
+	if call, offset, ok := rangeOperandCall(expression); ok {
+		if saved, advanced := advanceRowExpressionOrigin(row, offset+call.argumentStart, rowExpressionOrigin(row)); advanced {
+			defer restoreRowExpressionOrigin(row, saved)
 		}
-		values := make([]interface{}, parts.count())
-		for index := range values {
-			part, start := parts.at(index)
-			saved, bound := advanceRowExpressionOrigin(row, callFacts2.argumentStart+start, origin)
-			value, resolved := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(part), row)
-			if bound {
-				restoreRowExpressionOrigin(row, saved)
-			}
-			if !resolved {
-				pipelineItemUnevaluable(ctx, part)
-				return nil, false
-			}
-			values[index] = value
-		}
-		sequence, err := newCypherRange(values)
+		sequence, resolved, err := e.evaluateRowRange(ctx, call.inner, row,
+			func(ctx context.Context, part string, values map[string]interface{}) (interface{}, bool, error) {
+				value, ok := e.evaluateRowExpressionWithContext(ctx, part, values)
+				if !ok {
+					pipelineItemUnevaluable(ctx, part)
+				}
+				return value, ok, nil
+			})
 		if err != nil {
 			recordExpressionFailure(ctx, err)
-			return nil, false
 		}
-		return func(yield func(interface{}) bool) {
-			for value := range sequence.values() {
-				if !yield(value) {
-					return
-				}
-			}
-		}, true
+		if !resolved {
+			return rowListCursor{}, false
+		}
+		return rowListCursor{progression: sequence}, true
 	}
 	items, ok := e.evaluateListForPipelineWithContext(ctx, expression, row)
 	if !ok {
 		pipelineItemUnevaluable(ctx, expression)
-		return nil, false
+		return rowListCursor{}, false
 	}
-	return func(yield func(interface{}) bool) {
-		for _, value := range items {
-			if !yield(value) {
-				return
-			}
-		}
-	}, true
+	return rowListCursor{items: items}, true
 }
 
 func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []pipelineRow, clause pipelineClause) error {
-	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, "WITH"))
+	return e.validatePipelineProjectionValues(ctx, rows, clause, "WITH")
 }
 
 func (e *StorageExecutor) validatePipelineProjectionValues(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string) error {
-	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
+	return e.validateProjectionValidationPlans(ctx, rows, compileProjectionValidationPlans(ctx, projectionExpressions(ctx, clause, keyword)))
 }
 
 // projectionValidationPlan holds the row-independent results of a projection
 // expression's validators: whether a trailing subscript belongs to an
 // aggregate result (and is skipped), the compiled subscript form, and the
 // size() argument validation plan. Compiled once per projection expression
-// and reused across rows; every row-dependent evaluation keeps its place.
+// of a statement and reused across rows and runs; every row-dependent evaluation keeps its place.
 type projectionValidationPlan struct {
 	skipSubscript bool
 	subscript     *rowSubscriptValidationPlan
@@ -227,7 +198,9 @@ func compileProjectionValidationPlans(ctx context.Context, expressions []string)
 	}
 	plans := make([]projectionValidationPlan, len(expressions))
 	for index, expression := range expressions {
-		plans[index] = compileProjectionValidationPlan(ctx, expression)
+		plans[index] = clauseAnalysisFor(ctx, clauseAnalysisProjectionValidation, expression, func(expression string) projectionValidationPlan {
+			return compileProjectionValidationPlan(ctx, expression)
+		})
 	}
 	return plans
 }
@@ -252,12 +225,8 @@ func (e *StorageExecutor) validateProjectionValidationPlans(ctx context.Context,
 	return nil
 }
 
-func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	return e.validateProjectionValidationPlans(ctx, rows, compileProjectionValidationPlans(ctx, expressions))
-}
-
 func (e *StorageExecutor) pipelineApplyUnwindPrefix(ctx context.Context, rows []pipelineRow, clauses []pipelineClause) ([]pipelineRow, int, bool) {
-	source, consumed, ok := e.pipelineUnwindSource(ctx, rows, clauses, nil)
+	source, consumed, ok := e.pipelineUnwindSource(ctx, pipelineRowsSource(rows), clauses, nil)
 	if !ok {
 		return nil, 0, false
 	}
@@ -327,15 +296,11 @@ func materializePipelineSource(ctx context.Context, source pipelineRowSource) ([
 	return collected.out, ok
 }
 
-func (e *StorageExecutor) pipelineNodeProductSource(ctx context.Context, rows []pipelineRow, clause string) (pipelineRowSource, bool, error) {
-	if len(splitTopLevelComma(pipelineClauseBody(clause, "MATCH"))) < 2 {
+func (e *StorageExecutor) pipelineNodeProductSource(ctx context.Context, rows []pipelineRow, shape *matchClauseShape) (pipelineRowSource, bool, error) {
+	if !shape.product {
 		return nil, false, nil
 	}
-	return e.pipelineNodeMatchSource(ctx, pipelineRowsSource(rows), clause, nil)
-}
-
-func (e *StorageExecutor) pipelineNodeMatchSource(ctx context.Context, inputSource pipelineRowSource, clause string, readTail []pipelineClause) (pipelineRowSource, bool, error) {
-	return e.pipelineNodeMatchSourceWithHint(ctx, inputSource, clause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: readTail})
+	return e.pipelineNodeMatchSourceWithHint(ctx, pipelineRowsSource(rows), shape, pipelineMatchPhysicalHint{})
 }
 
 type pipelineNodeMatchSourcePlan struct {
@@ -354,7 +319,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourcePlanFor(ctx context.Context, cl
 		return plan
 	}
 	plan := e.compilePipelineNodeMatchSource(ctx, clause)
-	pipelineNodeMatchSourcePlans.put(clause, plan)
+	pipelineNodeMatchSourcePlans.keep(ctx, clause, plan)
 	return plan
 }
 
@@ -402,16 +367,22 @@ func (e *StorageExecutor) compilePipelineNodeMatchSource(ctx context.Context, cl
 	return plan
 }
 
-func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, inputSource pipelineRowSource, clause string, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
-	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, clause, hint); supported || err != nil {
+func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, inputSource pipelineRowSource, shape *matchClauseShape, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
+	if shape.edgeEndpoints {
+		return nil, false, nil
+	}
+	if hint.needed.none() {
+		return pipelineRowsSource([]pipelineRow{}), true, nil
+	}
+	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, shape, hint); supported || err != nil {
 		return source, supported, err
 	}
-	plan := e.pipelineNodeMatchSourcePlanFor(ctx, clause)
+	plan := e.pipelineNodeMatchSourcePlanFor(ctx, shape.clause)
 	if !plan.supported {
 		return nil, false, nil
 	}
 	if plan.hasRepeatedVariables {
-		hint.limit, hint.earlyLimit = -1, -1
+		hint.needed, hint.orderRows = rowBound{}, rowBound{}
 	}
 	templates := plan.templates
 	if hint.streamScan && len(templates) == 1 {
@@ -448,140 +419,189 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	if hint.lookupPage != nil && len(templates) == 1 {
 		return e.pipelineLookupPageNodeSource(ctx, inputSource, templates[0], templateHints[0]), true, nil
 	}
-	type candidateCache struct {
-		key          string
-		nodes        []*storage.Node
-		initialized  bool
-		alternatives map[string][]*storage.Node
+	match := &nodeMatchSource{
+		e: e, ctx: ctx, from: inputSource, templates: templates, hints: templateHints, oneRow: hint.oneRow, first: hint.first,
+		current:    make(pipelineRow, len(templates)),
+		resolved:   make([]nodePatternInfo, len(templates)),
+		candidates: make([]nodeMatchCandidates, len(templates)),
 	}
-	caches := make([]candidateCache, len(templates))
-	prefetched, _ := ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
-	return func(yield func(pipelineRow) bool) bool {
-		valid := true
-		current := make(pipelineRow, len(templates))
-		resolved := make([]nodePatternInfo, len(templates))
-		candidates := make([]struct {
-			nodes []*storage.Node
-			ready bool
-		}, len(templates))
-		completed := inputSource(func(input pipelineRow) bool {
-			clear(current)
-			clear(candidates)
-			for name, value := range input {
-				current[name] = value
+	match.prefetched, _ = ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
+	return match.rows, true, nil
+}
+
+// nodeMatchSource is a MATCH of node patterns over the rows of from. Its buffers
+// serve one row after the other, and one reading of from after the other when a
+// body keeps the MATCH (matchRun); between two readings they hold no value.
+type nodeMatchSource struct {
+	e             *StorageExecutor
+	ctx           context.Context
+	from          pipelineRowSource
+	templates     []*pipelineNodeMatchTemplate
+	hints         []pipelineMatchPhysicalHint
+	prefetched    nodeBatchCandidates
+	oneRow, first bool
+
+	input      pipelineRow
+	current    pipelineRow
+	resolved   []nodePatternInfo
+	candidates []nodeMatchCandidates
+	yield      func(pipelineRow) bool
+	valid      bool
+	// bound is the last row whose candidates were read, nil before the first. A kept
+	// body begins every time with the same map.
+	bound *boundRow
+}
+
+// boundRow is a row and the context that has its values.
+type boundRow struct {
+	ctx context.Context
+	row pipelineRow
+}
+
+// nodeMatchCandidates are the nodes of one pattern: those for the row, and those
+// read before for the same or other values.
+type nodeMatchCandidates struct {
+	nodes []*storage.Node
+	ready bool
+
+	key          string
+	keyed        []*storage.Node
+	initialized  bool
+	alternatives map[string][]*storage.Node
+}
+
+func (m *nodeMatchSource) rows(yield func(pipelineRow) bool) bool {
+	m.yield, m.valid = yield, true
+	completed := m.from(m.begin)
+	m.input, m.yield = nil, nil
+	clear(m.current)
+	clear(m.resolved)
+	clear(m.candidates)
+	if !m.first {
+		m.bound = nil
+	}
+	return completed && m.valid
+}
+
+func (m *nodeMatchSource) begin(row pipelineRow) bool {
+	m.input = row
+	clear(m.current)
+	for name, value := range row {
+		m.current[name] = value
+	}
+	for index, template := range m.templates {
+		m.candidates[index].nodes, m.candidates[index].ready = nil, false
+		pattern, ok, evalErr := template.node(m.ctx, m.e, row)
+		if evalErr != nil {
+			recordExpressionFailure(m.ctx, evalErr)
+			m.valid = false
+			return false
+		}
+		if !ok {
+			pipelineItemUnevaluable(m.ctx, template.pattern)
+			m.valid = false
+			return false
+		}
+		m.resolved[index] = pattern
+	}
+	return m.visit(0)
+}
+
+// visit binds the pattern at index and those behind it, and hands on each row that
+// has them all.
+func (m *nodeMatchSource) visit(index int) bool {
+	if err := m.ctx.Err(); err != nil {
+		recordExpressionFailure(m.ctx, err)
+		m.valid = false
+		return false
+	}
+	if index == len(m.resolved) {
+		return m.yield(m.current)
+	}
+	pattern := m.resolved[index]
+	if value, bound := m.current[pattern.variable]; bound {
+		node, typed := value.(*storage.Node)
+		if !typed {
+			if err := boundPatternNodeValueError(pattern.variable, value); err != nil {
+				recordExpressionFailure(m.ctx, err)
+				m.valid = false
+				return false
 			}
-			candidateCtx := ctx
-			candidatesBound := false
-			for index, template := range templates {
-				pattern, ok, evalErr := template.node(ctx, e, input)
-				if evalErr != nil {
-					recordExpressionFailure(ctx, evalErr)
-					valid = false
+		}
+		if !typed || node == nil || !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
+			return true
+		}
+		return m.visit(index + 1)
+	}
+	// Only unbound visits discover candidates. Earlier patterns may
+	// bind this variable or reject the row before any scan is needed.
+	if !m.candidates[index].ready {
+		template := m.templates[index]
+		key, keyed := "", false
+		prefetchedPattern := false
+		var prefetchedBatch map[string][]*storage.Node
+		if len(pattern.labels) == 1 && len(pattern.properties) == 1 {
+			prefetchedBatch, prefetchedPattern = m.prefetched[nodeBatchMatchKey{label: pattern.labels[0], prop: template.properties[0].key}]
+		}
+		if !prefetchedPattern && !m.oneRow {
+			key, keyed = pipelinePropertiesKey(pattern.properties)
+		}
+		cache := &m.candidates[index]
+		nodes, cached := cache.keyed, keyed && cache.initialized && cache.key == key
+		if keyed && !cached && cache.alternatives != nil {
+			nodes, cached = cache.alternatives[key]
+		}
+		if !keyed || !cached {
+			if prefetchedPattern {
+				// The batch prefetch already index-seeked every
+				// distinct value of this UNWIND batch: the row's own
+				// value hits it directly instead of an index seek
+				// per row (see buildRelationshipBatchNodeMatchIndex).
+				value, _ := pattern.properties[template.properties[0].key]
+				// The list is the prefetch's own and is only read here.
+				nodes = prefetchedBatch[propEqKeyBatch(normalizePropValue(value))]
+			} else {
+				readCtx := m.ctx
+				if len(m.input) > 0 {
+					if m.bound == nil || !sameParameterMap(m.bound.row, m.input) {
+						m.bound = &boundRow{ctx: withValueBindings(m.ctx, m.input), row: m.input}
+					}
+					readCtx = m.bound.ctx
+				}
+				var err error
+				nodes, _, err = m.e.collectPipelineInitialNodeCandidates(readCtx, pattern, "", m.hints[index])
+				if err != nil {
+					recordExpressionFailure(m.ctx, err)
+					m.valid = false
 					return false
 				}
-				if !ok {
-					pipelineItemUnevaluable(ctx, template.pattern)
-					valid = false
-					return false
-				}
-				resolved[index] = pattern
-			}
-			var visit func(int) bool
-			visit = func(index int) bool {
-				if err := ctx.Err(); err != nil {
-					recordExpressionFailure(ctx, err)
-					valid = false
-					return false
-				}
-				if index == len(resolved) {
-					return yield(current)
-				}
-				pattern := resolved[index]
-				if value, bound := current[pattern.variable]; bound {
-					node, typed := value.(*storage.Node)
-					if !typed {
-						if err := boundPatternNodeValueError(pattern.variable, value); err != nil {
-							recordExpressionFailure(ctx, err)
-							valid = false
-							return false
+				if keyed {
+					if !cache.initialized {
+						cache.key, cache.keyed, cache.initialized = key, nodes, true
+					} else {
+						if cache.alternatives == nil {
+							cache.alternatives = make(map[string][]*storage.Node)
 						}
-					}
-					if !typed || node == nil || !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
-						return true
-					}
-					return visit(index + 1)
-				}
-				// Only unbound visits discover candidates. Earlier patterns may
-				// bind this variable or reject the row before any scan is needed.
-				if !candidates[index].ready {
-					template := templates[index]
-					key, keyed := "", false
-					prefetchedPattern := false
-					var prefetchedBatch map[string][]*storage.Node
-					if len(pattern.labels) == 1 && len(pattern.properties) == 1 {
-						prefetchedBatch, prefetchedPattern = prefetched[nodeBatchMatchKey{label: pattern.labels[0], prop: template.properties[0].key}]
-					}
-					if !prefetchedPattern {
-						key, keyed = pipelinePropertiesKey(pattern.properties)
-					}
-					cache := &caches[index]
-					nodes, cached := cache.nodes, keyed && cache.initialized && cache.key == key
-					if keyed && !cached && cache.alternatives != nil {
-						nodes, cached = cache.alternatives[key]
-					}
-					if !keyed || !cached {
-						if prefetchedPattern {
-							// The batch prefetch already index-seeked every
-							// distinct value of this UNWIND batch: the row's own
-							// value hits it directly instead of an index seek
-							// per row (see buildRelationshipBatchNodeMatchIndex).
-							value, _ := pattern.properties[template.properties[0].key]
-							// The list is the prefetch's own and is only read here.
-							nodes = prefetchedBatch[propEqKeyBatch(normalizePropValue(value))]
-						} else {
-							if !candidatesBound && len(input) > 0 {
-								candidateCtx = withValueBindings(ctx, input)
-								candidatesBound = true
-							}
-							var err error
-							nodes, _, err = e.collectPipelineInitialNodeCandidates(candidateCtx, pattern, "", templateHints[index])
-							if err != nil {
-								recordExpressionFailure(ctx, err)
-								valid = false
-								return false
-							}
-							if keyed {
-								if !cache.initialized {
-									cache.key, cache.nodes, cache.initialized = key, nodes, true
-								} else {
-									if cache.alternatives == nil {
-										cache.alternatives = make(map[string][]*storage.Node)
-									}
-									cache.alternatives[key] = nodes
-								}
-							}
-						}
-					}
-					candidates[index].nodes = nodes
-					candidates[index].ready = true
-				}
-				for _, node := range candidates[index].nodes {
-					if !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
-						continue
-					}
-					current[pattern.variable] = node
-					accepted := visit(index + 1)
-					delete(current, pattern.variable)
-					if !accepted {
-						return false
+						cache.alternatives[key] = nodes
 					}
 				}
-				return true
 			}
-			return visit(0)
-		})
-		return completed && valid
-	}, true, nil
+		}
+		m.candidates[index].nodes = nodes
+		m.candidates[index].ready = true
+	}
+	for _, node := range m.candidates[index].nodes {
+		if m.hints[index].leavesOut(node) || !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
+			continue
+		}
+		m.current[pattern.variable] = node
+		accepted := m.visit(index + 1)
+		delete(m.current, pattern.variable)
+		if !accepted {
+			return false
+		}
+	}
+	return true
 }
 
 // pipelineStreamedNodeMatchSource is the source of a one-pattern node MATCH
@@ -616,11 +636,12 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 				candidateCtx = withValueBindings(ctx, input)
 			}
 			accepted := true
+			hint.single = true
 			err := e.visitPipelineInitialNodeCandidates(candidateCtx, pattern, hint, func(node *storage.Node) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
+				if hint.leavesOut(node) || !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
 					return nil
 				}
 				current[pattern.variable] = node
@@ -696,18 +717,43 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				}
 			}
 			for _, projection := range plan.projections {
+				scalar, err := projectionScalar(ctx, projection, row)
+				if err != nil {
+					recordExpressionFailure(ctx, err)
+					valid = false
+					return false
+				}
 				value, found := row[projection.expression]
+				if found {
+					// The direct binding lookup is an actual expression read
+					// too. Its retained compiler span identifies the use; no
+					// value or row identity is inferred by the observer.
+					if frame, observed := mutationReadUseFrameOf(ctx); observed {
+						if err := frame.namedRead(ctx, projection.expressionStart, projection.expression, value); err != nil {
+							if scalar != nil {
+								scalar.phase.Close()
+							}
+							recordExpressionFailure(ctx, err)
+							valid = false
+							return false
+						}
+					}
+				}
 				if !found {
 					// A PROFILE statement binds the item's retained expression
 					// origin for this row; any other statement binds nothing.
 					saved, bound := rowExpressionOriginBinding{}, false
-					if profileRuntimeFromContext(ctx) != nil {
+					if rowExpressionOriginsEnabled(ctx) {
 						saved, bound = bindRowExpressionOrigin(row, projection.expressionStart)
 					}
 					value, found = e.evaluateRowExpressionWithContext(ctx, projection.expression, row)
 					if bound {
 						restoreRowExpressionOrigin(row, saved)
 					}
+				}
+				if scalar != nil {
+					run, _, _ := mutationDerivedClause(ctx)
+					run.scalarProduced(scalar, value, found && getExpressionFailure(ctx) == nil)
 				}
 				if !found {
 					pipelineItemUnevaluable(ctx, projection.expression)
@@ -727,14 +773,19 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				} else {
 					clear(scope)
 				}
-				for name, value := range row {
-					scope[name] = value
-				}
-				for name, value := range projected {
-					scope[name] = value
-				}
+				scopeAfterProjection(scope, row, projected)
 				if plan.where != "" {
+					predicate, err := captureDerivedPredicate(ctx, scope)
+					if err != nil {
+						recordExpressionFailure(ctx, err)
+						valid = false
+						return false
+					}
 					accepted := wherePredicate.holds(e, ctx, scope)
+					if predicate != nil {
+						run, _, _ := mutationDerivedClause(ctx)
+						run.predicateProduced(predicate, accepted, getExpressionFailure(ctx))
+					}
 					if getExpressionFailure(ctx) != nil {
 						valid = false
 						return false
@@ -753,49 +804,31 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 	}
 }
 
-func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pipelineRowSource, rows []pipelineRow, projection pipelineClause) (pipelineRowSource, bool) {
-	clause := projection.text
-	end := len(clause)
-	for _, keyword := range []string{"SKIP", "LIMIT"} {
-		if index := topLevelKeywordIndex(ctx, clause, keyword); index >= 0 && index < end {
-			end = index
-		}
+// withWindowPlan is a WITH whose rows only need SKIP and LIMIT to be cut: its
+// projection of one row.
+type withWindowPlan struct {
+	local bool
+	plan  pipelineRowWith
+}
+
+func readWithWindowPlan(ctx context.Context, clause pipelineClause) *withWindowPlan {
+	window := &withWindowPlan{}
+	if (pipelinePaginationExpression(ctx, clause.text, "SKIP") != "" || pipelinePaginationExpression(ctx, clause.text, "LIMIT") != "") && topLevelKeywordIndex(ctx, clause.text, "WHERE") < 0 {
+		window.plan, window.local = compilePipelineRowWith(ctx, clause, true)
 	}
-	if end == len(clause) || topLevelKeywordIndex(ctx, clause, "WHERE") >= 0 {
+	return window
+}
+
+func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pipelineRowSource, rows []pipelineRow, projection pipelineClause) (pipelineRowSource, bool) {
+	cut := clauseTailFor(ctx, []pipelineClause{projection}).withWindow(ctx)
+	if !cut.local {
 		return nil, false
 	}
-	plan, ok := compilePipelineRowWith(ctx, projection, true)
+	window, ok := e.clauseWindow(ctx, projection.text, rows)
 	if !ok {
 		return nil, false
 	}
-	skip, limit := 0, -1
-	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
-		if !ok {
-			return nil, false
-		}
-	}
-	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
-		if !ok {
-			return nil, false
-		}
-	}
-	projected := e.pipelineWithRowSource(ctx, input, plan)
-	return func(yield func(pipelineRow) bool) bool {
-		if limit == 0 {
-			return true
-		}
-		seen, kept := 0, 0
-		return projected(func(row pipelineRow) bool {
-			if seen < skip {
-				seen++
-				return true
-			}
-			kept++
-			return yield(row) && (limit < 0 || kept < limit)
-		})
-	}, true
+	return e.pipelineWithRowSource(ctx, window.source(input), cut.plan), true
 }
 
 // pipelineUnwindSource is the one owner of an UNWIND clause's values. prepared
@@ -803,7 +836,7 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 // where the statement prepared its leading UNWIND; it is read once for the
 // input row it belongs to and released. Without one, every input row
 // evaluates the expression itself, as before.
-func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipelineRow, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
+func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, inputSource pipelineRowSource, clauses []pipelineClause, prepared []interface{}) (pipelineRowSource, int, bool) {
 	iteration, ok := iterationClauseFor(clauses[0])
 	if err := ctx.Err(); err != nil {
 		recordExpressionFailure(ctx, err)
@@ -827,17 +860,18 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		plans = append(plans, plan)
 	}
 	source := pipelineRowSource(func(yield func(pipelineRow) bool) bool {
-		for _, input := range rows {
+		valid := true
+		completed := inputSource(func(input pipelineRow) bool {
 			// Prepared values are the same expression's evaluation, so they
 			// stream as they came; claiming them releases the reference.
-			var values iter.Seq[interface{}]
+			var values rowListCursor
 			if prepared != nil {
-				values = slices.Values(prepared)
+				values = rowListCursor{items: prepared}
 				prepared = nil
 			} else {
 				var evaluated bool
 				saved, bound := rowExpressionOriginBinding{}, false
-				if profileRuntimeFromContext(ctx) != nil {
+				if rowExpressionOriginsEnabled(ctx) {
 					saved, bound = bindRowExpressionOrigin(input, iteration.expressionStart)
 				}
 				values, evaluated = e.pipelineUnwindValues(ctx, expression, input)
@@ -845,6 +879,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 					restoreRowExpressionOrigin(input, saved)
 				}
 				if !evaluated {
+					valid = false
 					return false
 				}
 			}
@@ -852,18 +887,20 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for name, value := range input {
 				child[name] = value
 			}
-			for value := range values {
+			for value, ok := values.next(); ok; value, ok = values.next() {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
+					valid = false
 					return false
 				}
 				child[alias] = value
 				if !yield(child) {
-					return true
+					return false
 				}
 			}
-		}
-		return true
+			return true
+		})
+		return completed && valid
 	})
 	for _, plan := range plans {
 		source = e.pipelineWithRowSource(ctx, source, plan)
@@ -912,6 +949,6 @@ parse:
 		}
 		break
 	}
-	projectionExpressionCache.put(key, expressions)
+	projectionExpressionCache.keep(ctx, key, expressions)
 	return expressions
 }

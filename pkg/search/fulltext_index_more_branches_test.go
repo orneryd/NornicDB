@@ -8,21 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFulltextIndex_CalculateIDFAndPhraseLimitBranches(t *testing.T) {
+func TestFulltextIndex_CalculateIDFBranches(t *testing.T) {
 	idx := NewFulltextIndexV2WithAnalyzer(nil)
 
 	// A document frequency above the document count has no IDF.
 	idx.docCount = 1
 	require.Equal(t, 0.0, idx.calculateIDFLocked(4))
 	require.Greater(t, idx.calculateIDFLocked(1), 0.0)
-
-	// PhraseSearch scoring + limit branch.
-	idx.Index("p1", "quick brown fox", nil, nil, false)
-	idx.Index("p2", "x quick brown fox", nil, nil, false)
-	idx.Index("p3", "y y quick brown fox", nil, nil, false)
-	got := idx.PhraseSearch("quick brown", 2)
-	require.Len(t, got, 2)
-	require.GreaterOrEqual(t, got[0].Score, got[1].Score)
 }
 
 func TestFulltextIndex_SaveNoCopyErrorBranch(t *testing.T) {

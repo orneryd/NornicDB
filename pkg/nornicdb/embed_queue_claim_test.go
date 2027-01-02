@@ -37,8 +37,8 @@ func (e *delayedPendingVisibilityEngine) FindNodeNeedingEmbedding(ctx context.Co
 func (e *delayedPendingVisibilityEngine) UpdateNodeEmbeddingSidecar(ctx context.Context, node *storage.Node) error {
 	return e.Engine.(storage.EmbeddingSidecarUpdater).UpdateNodeEmbeddingSidecar(ctx, node)
 }
-func (*delayedPendingVisibilityEngine) MarkNodeEmbedded(storage.NodeID) {}
-func (*delayedPendingVisibilityEngine) PendingEmbeddingsCount() int     { return 0 }
+func (*delayedPendingVisibilityEngine) MarkNodeEmbedded(storage.EmbeddingMark) bool { return true }
+func (*delayedPendingVisibilityEngine) PendingEmbeddingsCount() int                 { return 0 }
 
 type blockingStructuredEmbedder struct {
 	calls   atomic.Int32

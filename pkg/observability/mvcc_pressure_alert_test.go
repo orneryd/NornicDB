@@ -28,3 +28,17 @@ func TestMVCCPressureAlertSelectsOneHotHighBand(t *testing.T) {
 	}
 	t.Fatal("MVCC pressure alert is missing")
 }
+
+// The journal grows with the store between two recovery snapshots, so a fixed
+// size would warn about every healthy large store.
+func TestWALLagAlertFollowsTheSizeOfTheStore(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "operations", "alerts", "nornicdb-alerts-v1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, alert, found := strings.Cut(string(data), "- alert: NornicDBWALLagHigh")
+	alert, _, _ = strings.Cut(alert, "- alert:")
+	if !found || !strings.Contains(alert, "nornicdb_storage_wal_lag_bytes") || !strings.Contains(alert, "sum by (job, instance) (nornicdb_storage_bytes{") {
+		t.Fatalf("the WAL lag alert does not compare the journal with the stored data:%s", alert)
+	}
+}

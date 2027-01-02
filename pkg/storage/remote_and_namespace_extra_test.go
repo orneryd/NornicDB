@@ -104,6 +104,8 @@ func TestStorageExtraMVCCConstructorAndPendingNoop(t *testing.T) {
 
 	badger := newIsolatedBadgerEngine(t)
 	badger.AddToPendingEmbeddings("nornic:n1")
+	require.Zero(t, badger.PendingEmbeddingsCount(), "there is no such node")
+	plantMark(t, badger, "nornic:n1")
 	require.Equal(t, 1, badger.PendingEmbeddingsCount())
 	badger.InvalidatePendingEmbeddingsIndex()
 	require.Equal(t, 1, badger.PendingEmbeddingsCount())

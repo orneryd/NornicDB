@@ -1000,3 +1000,9 @@ func (s *BaseCypherParserListener) EnterUseReferencePrefix(ctx *UseReferencePref
 
 // ExitUseReferencePrefix is called when production useReferencePrefix is exited.
 func (s *BaseCypherParserListener) ExitUseReferencePrefix(ctx *UseReferencePrefixContext) {}
+
+// EnterRelationshipEndpoint is called when production relationshipEndpoint is entered.
+func (s *BaseCypherParserListener) EnterRelationshipEndpoint(ctx *RelationshipEndpointContext) {}
+
+// ExitRelationshipEndpoint is called when production relationshipEndpoint is exited.
+func (s *BaseCypherParserListener) ExitRelationshipEndpoint(ctx *RelationshipEndpointContext) {}

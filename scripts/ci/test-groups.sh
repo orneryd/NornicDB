@@ -56,9 +56,14 @@ run_cov_server_group() {
   run_cov_group "server-${name}" -run "${pattern}" ./pkg/server/...
 }
 
-# The pkg/storage split. If you add a bucket, add its prefixes to
-# STORAGE_BUCKETS_HANDLED too; the catch-all -skip keeps coverage complete.
+# The pkg/storage split. Add each named semantic bucket's prefixes to
+# STORAGE_BUCKETS_HANDLED too. The two remainder groups separately partition
+# names outside those buckets, keeping the catch-all complete.
 STORAGE_BUCKETS_HANDLED='^(TestBadgerEngine|TestBadgerTransaction|TestBadgerCache|TestBadgerSchemaHelpers|TestBadgerConstraintValidationHelpers|TestAsyncEngine|TestAsyncEngineConfig|TestNewAsyncEngine|TestBug|TestWAL|TestAtomicWAL|TestRecoverFromWAL|TestReplayAndUndoBulkWALEntries|TestReplayAndUndoWALEntry|TestRecoveryResultSummary|TestReplayResultSummary|TestReplayResultTracking|TestReplayResultHasCriticalErrors|TestReplayWALEntry|TestNewWAL|TestNewWALSyncsDirectory|TestDefaultWALConfig|TestSaveSnapshot|TestSaveSnapshotSyncsDirectory|TestPruneOldSnapshotFiles|TestSnapshot_|TestSnapshotAndSaveSnapshot|TestCheckAtomicWALIntegrity|TestCheckWALIntegrity|TestReadWALEntriesForTruncation|TestReadWALEntriesFromDir|TestSyncDirFunction|TestSyncDirInvalidPath|TestRecoverAbortedTransaction|TestRecoverCommittedTransaction|TestRecoverIncompleteTransaction|TestRecoverMixedTransactions|TestRecoverWithTransactions|TestBuildAtomicRecordV2|TestWriteAtomicRecordV2|TestCompositeEngine|TestCompositeIndex|TestCompositeKey|TestNamespacedEngine|TestTransaction|TestBatch|TestTx|TestNewTransaction|TestUndo|TestBeginTransaction|TestSnapshotIsolationConflict)'
+# Divide the large remainder without maintaining another list of test owners.
+# Named buckets take precedence; all other names, including examples and fuzz
+# seeds, stay in storage-rest unless they start with Test followed by A through M.
+STORAGE_REST_A_M='^Test[A-M]'
 
 run_cov_storage_group() {
   local name="$1"; local pattern="$2"
@@ -90,7 +95,8 @@ groups() {
   run_cov_storage_group async         '^(TestAsyncEngine|TestAsyncEngineConfig|TestNewAsyncEngine|TestBug)' || return 1
   run_cov_storage_group wal-recovery  '^(TestWAL|TestAtomicWAL|TestRecoverFromWAL|TestReplayAndUndoBulkWALEntries|TestReplayAndUndoWALEntry|TestRecoveryResultSummary|TestReplayResultSummary|TestReplayResultTracking|TestReplayResultHasCriticalErrors|TestReplayWALEntry|TestNewWAL|TestNewWALSyncsDirectory|TestDefaultWALConfig|TestSaveSnapshot|TestSaveSnapshotSyncsDirectory|TestPruneOldSnapshotFiles|TestSnapshot_|TestSnapshotAndSaveSnapshot|TestCheckAtomicWALIntegrity|TestCheckWALIntegrity|TestReadWALEntriesForTruncation|TestReadWALEntriesFromDir|TestSyncDirFunction|TestSyncDirInvalidPath|TestRecoverAbortedTransaction|TestRecoverCommittedTransaction|TestRecoverIncompleteTransaction|TestRecoverMixedTransactions|TestRecoverWithTransactions|TestBuildAtomicRecordV2|TestWriteAtomicRecordV2)' || return 1
   run_cov_storage_group composite-tx  '^(TestCompositeEngine|TestCompositeIndex|TestCompositeKey|TestNamespacedEngine|TestTransaction|TestBatch|TestTx|TestNewTransaction|TestUndo|TestBeginTransaction|TestSnapshotIsolationConflict)' || return 1
-  run_cov_group storage-rest -skip "${STORAGE_BUCKETS_HANDLED}" ./pkg/storage || return 1
+  run_cov_group storage-rest-a-m -run "${STORAGE_REST_A_M}" -skip "${STORAGE_BUCKETS_HANDLED}" ./pkg/storage || return 1
+  run_cov_group storage-rest -skip "${STORAGE_BUCKETS_HANDLED}|${STORAGE_REST_A_M}" ./pkg/storage || return 1
 
   run_cov_group nornicdb ./pkg/nornicdb/... || return 1
 

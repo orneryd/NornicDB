@@ -159,12 +159,6 @@ func (e *StorageExecutor) executeCreateConstraintContract(ctx context.Context, d
 			}
 		}
 	}
-	// Like a standalone UNIQUE constraint, a contract's IS UNIQUE entries need
-	// their value cache built and marked complete; without it every write to
-	// the label falls back to scanning all of its nodes (#1120).
-	if err := storage.RefreshUniqueConstraintValuesForConstraintsForEngine(ctx, e.storage, schema, compiledConstraints); err != nil {
-		return nil, err
-	}
 
 	return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 }

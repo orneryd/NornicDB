@@ -535,7 +535,7 @@ func (r *nor241TimedReranker) Enabled() bool { return r.inner.Enabled() }
 
 func (r *nor241TimedReranker) IsAvailable(ctx context.Context) bool { return r.inner.IsAvailable(ctx) }
 
-func (r *nor241TimedReranker) Rerank(ctx context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *nor241TimedReranker) Rerank(ctx context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	started := time.Now()
 	results, err := r.inner.Rerank(ctx, query, candidates)
 	if phases := nor241PhasesFrom(ctx); phases != nil {

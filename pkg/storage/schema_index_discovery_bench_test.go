@@ -209,3 +209,63 @@ func BenchmarkPropertyIndexLookupAnyLabel(b *testing.B) {
 		}
 	})
 }
+
+func TestIndexedLookupHintTracksReplacement(t *testing.T) {
+	ctx := t.Context()
+	sm := discoveryBenchSchema(t, 7)
+	require.NoError(t, sm.PropertyIndexInsert("Person", "name", "person:old", "Ada"))
+	hint, filled, err := sm.GetPropertyIndex(ctx, "Person", "name")
+	require.NoError(t, err)
+	require.True(t, filled)
+	require.NotNil(t, hint)
+	assertLookup := func(ids []NodeID, complete bool) {
+		t.Helper()
+		got, answered, err := sm.PropertyIndexLookupAvailableWithHint(ctx, "Person", "name", "Ada", hint)
+		require.NoError(t, err)
+		require.Equal(t, complete, answered)
+		require.Equal(t, ids, got)
+	}
+	assertLookup([]NodeID{"person:old"}, true)
+	require.NoError(t, sm.DropIndex("person_name"))
+	assertLookup(nil, false)
+	require.NoError(t, sm.AddPropertyIndex("person_name", "Person", []string{"name"}))
+	require.NoError(t, sm.PropertyIndexInsert("Person", "name", "person:new", "Ada"))
+	assertLookup([]NodeID{"person:new"}, true)
+	replacement, filled, err := sm.GetPropertyIndex(ctx, "Person", "name")
+	require.NoError(t, err)
+	require.True(t, filled)
+	require.NotSame(t, hint, replacement)
+	replacement.unfilled.Store(true)
+	assertLookup(nil, false)
+	replacement.unfilled.Store(false)
+	replacement.mu.Lock()
+	replacement.incompleteValues = map[interface{}]struct{}{"Ada": {}}
+	replacement.mu.Unlock()
+	assertLookup(nil, false)
+}
+
+func BenchmarkIndexedLookupWithHint(b *testing.B) {
+	for _, others := range []int{4, 64, 256} {
+		sm := discoveryBenchSchema(b, others)
+		ctx := b.Context()
+		require.NoError(b, sm.PropertyIndexInsert("Person", "name", "person:1", "Ada"))
+		hint, filled, err := sm.GetPropertyIndex(ctx, "Person", "name")
+		require.NoError(b, err)
+		require.True(b, filled)
+		for _, useHint := range []bool{false, true} {
+			b.Run(fmt.Sprintf("indexes=%d/hint=%t", others+3, useHint), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					var candidate *PropertyIndex
+					if useHint {
+						candidate = hint
+					}
+					ids, ok, err := sm.PropertyIndexLookupAvailableWithHint(ctx, "Person", "name", "Ada", candidate)
+					if err != nil || !ok || len(ids) != 1 || ids[0] != "person:1" {
+						b.Fatalf("lookup: %v %t %v", ids, ok, err)
+					}
+				}
+			})
+		}
+	}
+}

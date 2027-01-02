@@ -64,6 +64,10 @@ type entityWriteLocks struct {
 	index  map[entityWriteLockIdentity]int
 	schema *SchemaManager
 	latest int
+	// committed is whether one of held is a node that the transaction has not
+	// created, among the first asked (locksCommittedNodeLocked).
+	committed bool
+	asked     int
 	// readImages caches the last committed images of held latest locks and the
 	// edge endpoint and pair indexes built with them, so an overlay read reuses
 	// an image read once under the lock instead of reading the store again
@@ -236,6 +240,10 @@ func (tx *BadgerTransaction) lockEntityForWrite(ctx context.Context, kind buffer
 	key := entityWriteLockKey(kind, id)
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return false, err
+	}
+	if tx.comparisonRead {
+		tx.mu.Unlock()
+		return false, ErrHistoricalReadOnly
 	}
 	// A write the transaction may not make reports that itself.
 	if tx.ensureOperationAllowedLocked(transactionRead) != nil || tx.schemaTransaction || tx.schemaRuntime != nil || tx.acceptedApplication {

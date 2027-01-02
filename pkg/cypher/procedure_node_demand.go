@@ -10,7 +10,8 @@ import (
 // reads of the rows it yields. The zero value is every column with whole nodes.
 type procedureNodeDemand struct {
 	// read is how much of the yielded node is used, and properties the
-	// properties it names (search.HitNodeProperties).
+	// properties it names (search.HitNodeProperties, or search.HitNodeValues when
+	// its labels are not used).
 	read       search.HitNodeRead
 	properties []string
 	// anonymous is whether not even the node's identity is read, only that it is
@@ -18,6 +19,9 @@ type procedureNodeDemand struct {
 	anonymous bool
 	// columns are the result columns the YIELD names; nil is every one.
 	columns map[string]struct{}
+	// page is how many of its first rows a full-text procedure needs to yield, 0 for all
+	// (fulltextProcedureTailLimit).
+	page int
 }
 
 type procedureNodeDemandKey struct{}
@@ -31,23 +35,28 @@ var nodeDemandProcedures = map[string]bool{
 	"db.index.vector.queryNodes":   true,
 }
 
-// withProcedureNodeDemand gives the handler of call, a procedure call with its
-// YIELD, what the clauses after it (remaining) read of its rows. The demand of
-// the node is the one MATCH uses for its variables (pipelineNodeDemand), so a
-// node is read in part only when everything that follows is proven to read
-// nothing else of it: a write, a later pattern, a subquery or a returned node
-// keeps it whole.
+// withProcedureDemand gives the handler of call, a procedure call with its YIELD, what
+// the clauses after it (remaining) read of its rows. The demand of the node is the one
+// MATCH uses for its variables (pipelineNodeDemand), so a node is read in part only when
+// everything that follows is proven to read nothing else of it: a write, a later
+// pattern, a subquery or a returned node keeps it whole. A full-text search that is the only
+// source of the rows (sole) also learns how many of them a page behind it leaves.
 //
-// A demand already on ctx belongs to an enclosing call and is always replaced.
-func (e *StorageExecutor) withProcedureNodeDemand(ctx context.Context, call string, remaining []pipelineClause) context.Context {
+// A demand already on ctx belongs to an enclosing call and is always replaced; the
+// handler takes its own off the context before it runs anything (takeProcedureNodeDemand).
+func (e *StorageExecutor) withProcedureDemand(ctx context.Context, call string, remaining []pipelineClause, sole bool) context.Context {
+	var demand procedureNodeDemand
 	name, err := extractProcedureName(ctx, call)
-	if err != nil || !nodeDemandProcedures[name] {
-		if _, enclosing := ctx.Value(procedureNodeDemandKey{}).(procedureNodeDemand); !enclosing {
-			return ctx
-		}
-		return context.WithValue(ctx, procedureNodeDemandKey{}, procedureNodeDemand{})
+	if err == nil && nodeDemandProcedures[name] {
+		demand = procedureNodeDemandOf(ctx, parseYieldClause(ctx, call), remaining)
 	}
-	return context.WithValue(ctx, procedureNodeDemandKey{}, procedureNodeDemandOf(ctx, parseYieldClause(ctx, call), remaining))
+	if sole {
+		demand.page, _ = e.fulltextProcedureTailLimit(ctx, call, remaining)
+	}
+	if _, enclosing := ctx.Value(procedureNodeDemandKey{}).(procedureNodeDemand); !enclosing && !nodeDemandProcedures[name] && demand.page == 0 {
+		return ctx
+	}
+	return context.WithValue(withReadMemory(ctx), procedureNodeDemandKey{}, demand)
 }
 
 func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []pipelineClause) procedureNodeDemand {
@@ -89,14 +98,18 @@ func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []
 	if !complete || (yield.orderBy != "" && pipelineConsumersReadWholeVisibleScope(ctx, []string{yield.orderBy})) {
 		return demand
 	}
-	var order nodeHeaderDemand
-	ordered := nodePropertyDemand(variables[0], yield.orderBy, nil, &order)
-	if ordered == nil || order.keys {
-		return demand
+	for _, term := range parseOrderByClause(ctx, yield.orderBy) {
+		ordered := nodePropertyDemand(ctx, variables[0], term.column, nil, &header)
+		if ordered == nil || header.keys {
+			return demand
+		}
+		properties = scanProjectionWithRequired(properties, ordered)
 	}
-	demand.properties = scanProjectionWithRequired(properties, ordered)
+	demand.properties = properties
 	demand.read = search.HitNodeProperties
-	header.add(order)
+	if !header.labels {
+		demand.read = search.HitNodeValues
+	}
 	if len(demand.properties) == 0 && !header.labels {
 		demand.read = search.HitNodeIdentity
 		// Without a grouping key the next clause drops the node, so nothing

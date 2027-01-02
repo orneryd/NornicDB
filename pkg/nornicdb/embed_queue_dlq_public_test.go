@@ -87,15 +87,16 @@ func (s *dlqPublicStore) RefreshPendingEmbeddingsIndex() int { return 0 }
 func (s *dlqPublicStore) StreamParkedEmbeddingFailures(ctx context.Context, visit func(storage.NodeID, map[string]any) error) (int, error) {
 	return s.Engine.(storage.EmbeddingFailureStreamer).StreamParkedEmbeddingFailures(ctx, visit)
 }
-func (s *dlqPublicStore) MarkNodeEmbedded(id storage.NodeID) {
+func (s *dlqPublicStore) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, v := range s.pending {
-		if v == id {
+		if v == seen.NodeID() {
 			s.pending = append(s.pending[:i], s.pending[i+1:]...)
-			return
+			return true
 		}
 	}
+	return true
 }
 func (s *dlqPublicStore) AddToPendingEmbeddings(id storage.NodeID) {
 	s.mu.Lock()

@@ -8,6 +8,869 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **For Go programs with a store of their own (N152-914):** `MarkNodeEmbedded` no longer takes
+  the ID of a node, but the mark by which the search has found it (`Node.EmbeddingMark`;
+  its `NodeID` names the node). A store removes the node from its pending index only if the
+  mark is still the same one, so that a text written since stays in it, and returns whether
+  the mark is gone. A store of its own gets a mark without a version (`HasVersion`): it has to
+  compare by itself whether the node was written since its search returned it, and keep its entry
+  then.
+  `AddToPendingEmbeddings` now asks the store to decide by the stored node whether it waits: it
+  is also called for a node that is gone, or has nothing to embed, and its entry has to go then.
+  A view of a database (`NamespacedEngine`) has the store below search for its nodes: one of your
+  own behind a view needs `FindAdmittedEmbeddingCandidate`, as of the nodes that it offers
+  otherwise, those of other databases are refused.
+  These methods are for the view of a whole database, not for a view behind another one.
+- **For Go programs (N152-914):** `BadgerEngine.SetEmbeddingLabelPolicy` returns whether the rule
+  in effect has changed. An interface or a function value with its old form no longer fits.
+- Large list results above the 64 MiB fast-path threshold use the configured Go
+  runtime heap headroom, reserving room for copies. Without a runtime limit the
+  conservative threshold remains. Billion-element ranges are refused before
+  allocation; configured transaction limits still cover live temporary results.
+- Badger's read cache is shared by the process. Installations with several busy
+  stores can set `NORNICDB_BADGER_READ_CACHE_BYTES` to an integer byte budget;
+  the first store selects the shared pool's capacities.
+- **`db.index.vector.queryNodes` reads its hits together, and less of them.** It read the
+  node of every hit one by one, also to return only its score or to test a label. It now
+  asks for all hits at once, and only for what the statement uses of them, as `db.retrieve` does
+  since 1.5.6. A label test (`WHERE node:Article`) needs the labels only, no longer the
+  whole node, behind every search procedure and in `MATCH`; what else the statement uses of
+  the node is read as before.
+- **Many hits are read by several goroutines.** A search that uses a property of more
+  than 1,536 hits can share the read among up to eight goroutines, its own among them.
+  All searches together get at most half of `GOMAXPROCS` as helpers, and they stop while
+  a garbage collection is due.
+- An exact Qdrant search that returns payloads without vectors no longer holds the vectors
+  of all its hits until it answers (N152-1173).
+- `db.nornic.embedding.enabled=false` now also holds back the relationships of the
+  database and the retries of its failed nodes. Until now only its other nodes were
+  held back. All of them are embedded when the setting is on again (#1021).
+- **A recovery snapshot is written when enough has changed, not every five minutes (N152-1216).**
+  A snapshot is a copy of the whole store. Until now one changed property was enough for the
+  next one, so a busy store was copied again and again. A store now gets its next snapshot when
+  the journal since the last one has reached half of that snapshot's size (at least 8 MiB) or
+  holds as many COMMITs as the store has entities (at least 10,000, at most 1,000,000), or when
+  the last one is 24 hours old. After a crash it gets one at the first check.
+  `NORNICDB_WAL_SNAPSHOT_INTERVAL` stays the time between two
+  checks: a short interval alone no longer leads to a snapshot after every change. The journal is
+  longer than before in return, so plan its disk space, and a start reads it.
+  See [when a snapshot is written](docs/operations/wal-compaction.md#when-a-snapshot-is-written).
+- **Go source compatibility:** `storage.RecoverBufferedCommitsAtOpenAfter` and
+  `(*storage.WAL).RecordNativeRestoreBoundary` have changed. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157)
+  before upgrading embedded applications that call them.
+- **Go source compatibility:** `GetDocument`, `PhraseSearch` and `IndexFieldsPrepared` of
+  `search.FulltextIndexV2` were removed. The index no longer keeps the texts that the first
+  two read. `Index` does not read its `frequency` argument any more. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157).
+- **Go source compatibility:** `IsPartialImage` and `MarkPartialImage` of `storage.Node` and
+  `storage.Edge` are now `IsWhole` and `DeclareCut`, and an image counts as a part until it is
+  known to be whole. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157).
+- The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
+  stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
+  it: the old one warns about large stores that are written to and in order.
+- A native restore is refused, before it replaces anything, if a write to the journal has failed
+  and the journal cannot be repaired yet, for example because the disk is still full. Free the
+  disk and restore again.
+
+### Added
+
+- `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
+  in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
+  in a statement equals the one computed outside the database. A NornicDB extension.
+- **Four graph functions of GDS and NornicDB (N152-431).**
+  - `RETURN gds.graph.project(name, source, target, dataConfig, configuration)`,
+    GDS's Cypher aggregation projection: a graph from the rows of any query, with
+    computed relationships, labels and weights. It needs the write privilege, as
+    `CALL gds.graph.project` does.
+  - `gds.louvain.stream`: communities of a projected graph, with GDS's levels,
+    seeds and community ids.
+  - `gds.nodeSimilarity.stream` and `gds.nodeSimilarity.filtered.stream`: nodes that
+    share neighbours, by Jaccard, Overlap or Cosine. The column `shared`, a
+    NornicDB extension, names the shared neighbours of each pair.
+  - `gds.nodeSimilarity.rows.stream`: similarity to one node over rows that the
+    statement builds itself, with no projection, also by resource allocation.
+    A NornicDB extension.
+- **Embed a picture, or a document, on request (N152-1382).** With a multimodal model
+  `db.index.vector.embed` also takes a list of text and image parts, those of the property
+  `_embedding_content`, and gives one vector for them; up to 32,000 parts and 30 MB in the request. The third argument of
+  `db.index.vector.queryNodes` and `queryRelationships` takes such a list too: a search with
+  a picture. The picture is not stored, logged or cached. A second argument,
+  `{inputType: 'query'}` or `{inputType: 'document'}`, says what the vector is for, also of
+  a text; `query` stays the default. See
+  [Pictures and Other Content Parts](docs/features/vector-embeddings.md#pictures-and-other-content-parts).
+- Pause and resume automatic embedding without a restart: `CALL apoc.embedding.pause()`,
+  `apoc.embedding.resume()` and `apoc.embedding.status() YIELD paused, pending`, or
+  `POST /nornicdb/embed/pause`, `POST /nornicdb/embed/resume` and
+  `GET /nornicdb/embed/status`, for administrators (#1021). Neo4j has no such command,
+  so the procedures are NornicDB extensions under `apoc`. After the answer to a pause no
+  further text of a node or relationship is let through to the provider until the
+  resume, also after a restart, with another provider and after a restore; what was let
+  through before is sent to the end and saved, and the rest stays pending. Where
+  fine-grained access control is already in use, grant the new actions
+  `embedding.pause` and `embedding.resume` first. See
+  [Pause and Resume Automatic Embedding](docs/features/vector-embeddings.md#pause-and-resume-automatic-embedding).
+
+### Fixed
+
+- **An index on a relationship property stays right after a restart (N152-1508).** Since the
+  changes of this version for values that many entries share, such an index gave a relationship
+  twice when it was written after a start or a restore, and went on listing one that was
+  deleted. It happened when more than 64 relationships had the same value: `count(r)` and
+  `sum(...)` were too high, without an error. The stored data was right all the time. Nothing has
+  to be rebuilt; each start makes these indexes from the stored relationships.
+- **An outage of the embedding provider costs no text its embedding (N152-1388).** After four
+  failed attempts, about 20 seconds, a text was given up for good, also when the provider was
+  away or limited its requests. Now the provider is left alone for a growing time, and the texts
+  wait for it. For
+  `NORNICDB_EMBED_MAX_RETRIES` only a refusal of the text itself counts, and a failed save.
+- **Texts that were answered before a later request of the same call failed keep their vectors
+  (N152-1389).** They were thrown away and paid for again.
+- **Other saves go on while a large one is written (N152-1104).** A transaction too large for
+  one write batch of the store (more than about 50,000 stored entries or 4.8 MiB), such as the
+  vectors of a long text or the deletion of many nodes, held up every other save until it was
+  done, a login too. Other saves are now written and visible meanwhile. The large one still
+  becomes visible all at once, after them. Saves of the same nodes and relationships still wait
+  for it, and so does a second large transaction. The stored format is unchanged.
+- **A statement no longer deletes the properties of nodes and relationships that it had read only
+  in part (N152-1502).** Since 1.5.6, a statement that read nodes along a relationship in a
+  subquery that only reads, `CALL { MATCH (:A)-[:R]->(b:A) ... }`, `EXISTS { }`, `COUNT { }`,
+  `COLLECT { }` or `apoc.cypher.run`, and then wrote the same nodes, stored them with only the
+  properties that the subquery had asked for. All others were deleted, without an error. With
+  decay switched on, a reading by an indexed property, by `id()` or by `elementId()` did the
+  same. A statement that had written and then read such nodes also returned null for stored
+  values. With asynchronous writes, or for a user with fine-grained rights, it could end with
+  "changed after transaction start" at every attempt instead.
+  Further effects of the same cause: a relationship that was found by
+  `db.retrieveRelationships` or `db.retrieveGraph` and then written lost its creation time, its
+  confidence and whether it was made automatically, and took back what the same transaction had
+  written to it before; a node or a relationship from `db.temporal.asOf` that was then written
+  brought back its old values, and a `SET` of the present one from it stored nothing at random;
+  one that was found by `db.index.fulltext.queryRelationships` or
+  `db.index.vector.queryRelationships` while decay hid one of its properties could not be
+  written; and `SET a = b` or `SET a += b` copied what decay hides of `b`.
+  The store does not show what was lost: compare the property names of nodes, and the creation
+  time and the confidence of relationships, with a backup made before 1.5.6 was installed.
+  Until you update, read in one statement and write in the next one.
+- **Kept versions outlive a kill and a restore (N152-1239).** With version history on, the first
+  start after the server was killed, and every restore of a backup, set everything that had been
+  changed back to an older version. `db.temporal.asOf` then returned no rows for the earlier
+  states and the present values for the last replaced one, without an error. A start now leaves
+  every right version as it is, with its number and its time, and repairs only wrong ones. What
+  an earlier start or restore has set back can be read again after the first start with this
+  version, if nothing has written it since. The store itself tells that, not the time of the
+  last change. If it was written since, nobody knows which version is stored: its earlier
+  states are lost, and a question for the time before that first start gets no rows instead of
+  the present values. The same holds if its last change was part of a very large transaction
+  (from about 5 MB or 50,000 written keys on). The log says how many of each that start has
+  found, and names those whose earlier states are lost. What an older version has written again
+  after the kill can have lost them without being named: see
+  [Startup and Recovery Behavior](docs/user-guides/historical-reads-mvcc-retention.md#startup-and-recovery-behavior).
+- A relationship or node with a deleted version beside its stored content is repaired by every
+  start, no longer only by one that follows a crash (N152-1031). A version entry that cannot be
+  read no longer keeps the store closed.
+- **A statement may hold the same writing clause more than once again (N152-1454).** Since
+  the changes of this version for derived values, a statement was refused with "Cannot
+  establish the statement scope and result columns" when the same `SET` stood twice in it and
+  wrote such a value, for example a count, or when one `MERGE` had two `ON CREATE SET` or two
+  `ON MATCH SET`, or created a path whose properties read a variable of the same path. Each
+  clause keeps the check of what it has read.
+- **A word search with very many hits takes their values from indexes (N152-1068).** A search
+  that returns, groups or filters by short properties read the whole record of every hit. If each
+  property that it uses has an index of its own, the values now come from these indexes: 100,000
+  hits with records of 3 KB took 1.9 to 5.3 s and take 0.7 to 2.3 s. Nothing stored changes.
+- **Texts that wait for their embedding start no walk over all nodes any more (N152-1402).** While
+  the queue looked for its next text it could meet one that waited for its next attempt or was in
+  work. It then read every node of the store with all its vectors, and held its lock for that
+  time: `apoc.embedding.status()`, `/metrics` and all embedding workers waited, for every
+  database of the server. The queue now relies on its index of waiting texts, which it has just
+  searched. If another worker removes the mark of a change made after the vector was saved,
+  the queue restores it when the claim ends.
+- **A finished HTTP request no longer stays in memory (N152-1438).** The server keeps short
+  texts of a request, such as its statement in a cache, a name of a property or an open
+  transaction. Each of them held the whole request, with every large parameter in it: 200
+  small statements with a parameter of 5 MB held 954 MiB. The same holds for a text that is
+  kept of a larger JSON document, for example from `apoc.convert.fromJsonMap`.
+- A supported count used directly in `SET`, including through a `WITH` alias,
+  is checked when a newer write lock advances the read cut within the same
+  statement. A changed count fails the write. This does not establish general
+  validation across statements, arbitrary scalar compositions or reducers,
+  `CREATE` values, or rows dropped by a predicate.
+- Retained mutation-read programs, source facts and worker domains count against
+  transaction memory limits. Failed admission or cancellation prevents an ignored
+  statement error from publishing earlier writes, and closing joins retained work.
+
+- **A server starts again when its store holds two equal times or durations under a
+  constraint (N152-1341).** Earlier versions accepted them; the start now names the first
+  pair in the log instead of ending, and refuses new writes of that value.
+- Two transactions that write the same date, time or duration at the same moment no longer
+  both go through under a constraint on relationships (N152-1342).
+- `MERGE` finds a relationship by a date, a local time or a local datetime instead of
+  creating one more each time, and tells the same clock time with another offset apart
+  (N152-1336).
+- The lists that the condition of a `WHERE` makes for one row no longer add up over all rows
+  against `db.memory.transaction.max` (N152-1305).
+- A `COUNT` or `EXISTS` subquery inside a map literal gives the memory of its lists back once,
+  not twice. A valid statement was refused with any memory limit (N152-1371).
+- Temporal and duration uniqueness use the same value identity during constraint
+  creation, writes and reopen. Async UNIQUE publication prepares pending holders
+  before exposing the rule, preventing a duplicate that would make reopen fail.
+- A retired property index falls back to the complete query view, including
+  unlabeled MATCH. Cache fills that finish after close cannot resurrect old rows.
+- Reopening includes reusable numeric IDs in the allocation ceiling; free-list
+  scans advance safely across rollback, failed claims and restore.
+- List and reduce memory accounting follows live owners and handoffs. Borrowed
+  vectors, row values and aliases are not repeatedly charged as new payloads;
+  initial, nested, simultaneous, capacity and final-copy allocations are checked.
+  Quoted range calls keep their lazy consumer path and bound parameter errors
+  retain their Cypher status classes.
+- Staged cascade deletes retain relationship facts instead of full payloads;
+  commit publication projects the current index owners' required predecessor
+  values while preserving full history and recovery images.
+- A kept result ends with every change of what it was made from (N152-1296). Until now the
+  same statement could return the old rows for up to five minutes, also to the client that
+  had made the change:
+  - A statement that reads another database through `apoc.cypher.run` or
+    `apoc.cypher.doitall` ends with a write there, and with a change of the search index or
+    the search service there. One that reads a database on another server is not kept.
+  - `db.indexes()`, `db.constraints()` and the other lists of the schema end with a schema
+    command of any client, and `db.indexes()` with the end of the population of a vector index.
+  - A search of relationships ends when their vectors have been made.
+- Two searches whose filters, labels or property names differed only in where one of them
+  ends, such as a filter on the value `Boston,London` and one on `Boston` and `London`, were one
+  question for the result cache: the second was given the answer of the first (N152-1284).
+- The graph functions answer as GDS does in more cases (N152-431).
+  `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not
+  have the label in the graph; until now it returned the value. FastRP rounds a list
+  feature with an integer above 2^53, as it rounds a single number, instead of
+  refusing it. Messages and a graph's schema print numbers as Java does: `1.0E7`,
+  `1.0E-4`, `Infinity`, not `10000000.0`, `0.0001`, `+Inf`. A `propertyRatio` of
+  NaN is refused.
+- `gds.fastRP` takes `relationshipTypes: []` for no relationship and refuses an empty
+  `relationshipWeightProperty`, as GDS does; until now it took them for every type and
+  for no weight. It stops when its statement is cancelled, and what it holds counts
+  against the statement's memory limit (N152-431).
+- `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
+  end, as GDS does; until now it made a graph with that name (N152-431).
+- **MERGE no longer makes later writes copy a growing table (N152-1069).** The
+  server kept each node that a `MERGE` of a single node with a label and a
+  property had made outside an explicit transaction, without a limit, and each
+  writing statement copied the whole table. After 20,000 such nodes the smallest
+  write took 49 ms instead of 1.7 ms, and an import with `MERGE` got slower with
+  every node. The table is gone; `MERGE` reads the indexes, the constraints or
+  the label, as it did before it asked the table.
+- `MERGE` finds a node that the same transaction created or gave the key when the
+  uniqueness constraint is on another label of the pattern than the first. Until
+  now it failed with a constraint violation. In the same case an explicit
+  transaction keeps finding the node it has read after another client has changed
+  or deleted it, where it created a second one if the node came from `CREATE`.
+- `MERGE` by a duration under a uniqueness constraint or an index of that property
+  alone, and by a byte array or a list of dates, durations or points under any,
+  reads the label when it finds no entry, because no lookup of an index finds
+  these values. Such a node is now found whoever made it, also after a restart,
+  where a second one was created. A `MERGE` of a new value of these kinds gets
+  slower with the size of the label.
+- **A condition that calculates with a property finds its nodes.** `n.q % 3 = 0`,
+  `n.q + 1 = 5`, `n.at.year = 2026` and `n.l[0] = 1` were read as a property of that
+  whole name, which no node has. Without a label such a statement found nothing, and
+  with a label nothing as soon as it had a `LIMIT`.
+- **Names that differ only by upper and lower case are two names for an index too
+  (N152-1300).** `WITH {q: 3} AS N MATCH (n:F) WHERE N.q = 3 RETURN count(n)` read
+  only the `n` whose own `q` is 3, and `WHERE n.Q IS NOT NULL … ORDER BY n.q` left out
+  the nodes without `q`.
+- **A name that a scoped `CALL` was given can be given to a node inside it (N152-1467).**
+  `WITH 0 AS a CALL (a) { MATCH (n:Article) WITH n AS a, n.id AS i WITH i RETURN a AS v, i }
+  RETURN i, v.group` returned `null` for every group: `a` goes on through `WITH i`, and the
+  planner did not know that, so it left out the properties read after it.
+- **A value can have the name of the node it is taken from without costing more (N152-1467).**
+  `WITH n.id AS n ORDER BY n` read every node whole, with all its texts, because the
+  planner took the new `n` for the node as well. So did `RETURN ... ORDER BY` and a `WHERE`
+  behind a `WITH`.
+- **`ORDER BY` behind `RETURN` checks a parameter's type against the new name (N152-1467).**
+  With `i = 1`, `WITH $i AS n MATCH (z:Article) RETURN z AS n ORDER BY n.title` was refused,
+  because `n` was still taken for the number. Behind `WITH` it was not.
+- **A search by `vector.similarity.cosine` answers the same with a vector index as without
+  one (N152-1467, N152-1513).** The index only finds the best nodes or relationships now, and
+  `WITH` and `RETURN` do the rest. Before, `ORDER BY s` without `DESC` gave the best first,
+  only the first word behind `LIMIT` counted, `RETURN n.title AS s ORDER BY s DESC` still
+  sorted by the score, and `round(s, 2)` was refused. **What changes for you:** a node without
+  a vector has the score `null`, and as in Neo4j `null` comes first with `DESC`. Such nodes
+  were left out. Add `WHERE s IS NOT NULL` behind the `WITH` to leave them out. The label is
+  read instead of the index, with the same rows, when the index is not ready, in a transaction
+  that has written, for a view of another time, when many scores are nearly equal where the
+  `LIMIT` cuts, and when many nodes have no vector and the search does not leave them out. For
+  relationships one without a vector is enough for that. Nodes whose property is no vector, or
+  one of another width, are not in the index, so a search that uses it can go on without them
+  instead of being refused.
+  Every score is the one that the function gives, to the last digit. A text in place of the
+  vector asked for, or a list that is no vector, gives the function's own error with an index
+  too; until now the index sometimes took it. Embeddings that NornicDB makes itself are kept
+  beside the properties of a node. The function never read them, but a search with
+  `s > 0.5` found such nodes all the same, and one without a condition did or did not,
+  depending on the index. Now it gives `null` for them in every statement, as for any property
+  that is not there. Search them with `db.index.vector.queryNodes` or `db.retrieve`.
+- **A similarity search uses the vector index when some nodes have no vector (N152-1533).**
+  Without `WHERE s IS NOT NULL` one such node was enough to read the whole label: 3 seconds
+  instead of a tenth over 50,000 nodes. Now only those nodes are read beside the hits of the
+  index. The rows are the same.
+- **A condition that few nodes meet no longer keeps the whole label in memory (N152-1467,
+  part of N152-1452).**
+  `MATCH (n:Article) WHERE n.part < 3 RETURN n.title` collected every `Article` before it
+  tested the first. Comparisons, null tests, `IN` and the text comparisons, joined by `AND`
+  and `OR`, are now tested as each node is read. Still as before: conditions with `NOT (...)`,
+  `EXISTS` or other functions come after, a node is built before it is tested, one reader does
+  the work, and reads through an index are unchanged. With limited rights only the memory
+  gets less.
+- **Names of variables and parameters that differ by case are different ones (N152-1467).**
+  `UNWIND $rows AS row MERGE ... WITH $Rows AS r UNWIND r AS row MERGE ...` ran both parts
+  over `$rows`, and `any(x IN ['a'] WHERE X * 2 > 1)` was refused because of `x`.
+- **`RETURN DISTINCT n AS x ORDER BY x.title` is answered (N152-1315).** The property of a name
+  that the clause gives was called unknown. Likewise `RETURN [n.id] AS n ORDER BY 'x' IN n` is
+  no longer refused because `n` was a node before.
+- **`RETURN size(labels(n)) + count(*) AS n` is refused, as in Neo4j (N152-1467).** What stands
+  beside an aggregate has to be an item of its own. With another name than `n` the statement was
+  refused before, too. Write `WITH size(labels(n)) AS l RETURN l, l + count(*) AS n` instead.
+- **`ORDER BY` with a `LIMIT` sorts by what `RETURN` has made of the name
+  (N152-1301).** `RETURN {q: 0 - n.q} AS n ORDER BY n.q LIMIT 2` took the first two
+  nodes by their own `q` and then sorted those by the new value.
+- The error of a multimodal provider that repeats a picture it has refused is cleaned of it:
+  no 8 characters in a row of the picture's data stay, in the spelling in which it was sent. Until now up to 4 KB could reach the log, also from the embedding worker (N152-1382).
+- The embedding worker needs less memory for a node with pictures: it no longer copies them
+  to check them, and it checks each one once (N152-1382).
+- A very large `LIMIT` or `SKIP` no longer reserves memory for the number itself.
+  Statements such as `MATCH (n:L) RETURN n LIMIT 10000000000000` took all memory
+  and ended the server, for a user with read access too; from 2^62 on they broke
+  the connection. They return the rows there are, as do a vector search for more
+  hits and a GraphQL page further away than there are.
+- Qdrant `Search` refuses a limit of 2^63 and more, and `SearchGroups` a number of
+  groups and points whose product does not fit, as too large. Until now they became
+  a search for 10 points; `SearchGroups` then reserved room for all the groups.
+- `lpad` and `rpad` refuse a length that no string can have, and one that goes over
+  a memory limit of the transaction, before they build the text. Until now
+  `RETURN lpad('x', 1000000000000, '0')` ended the server, and no limit stopped it.
+- A negative `offset` for all nodes or all relationships in GraphQL is an error, as
+  a negative `limit` is. It ended in an internal error.
+- **A large transaction needs less memory for nodes with long texts or lists.**
+  Changing one small property of a node, or deleting it, made several copies of all
+  its properties while the transaction was open and during its COMMIT. The
+  transaction now holds an unchanged text or list of a node once, the count of nodes
+  and relationships uses the images the transaction already holds, and a unique
+  value that does not change needs no lock of its own. When it ends, the transaction
+  lets go of its images and encoded records, even if a client keeps it. What a
+  transaction sees, its conflicts and the journal's format are unchanged.
+- **The timer of an ended transaction no longer keeps it in memory.** The stopped
+  timer of the transaction timeout could hold a committed or rolled-back
+  transaction with everything it had changed until the timeout was over. The timers
+  of a Bolt transaction timeout, of an HTTP transaction and of a remote participant
+  let go of what they refer to in the same way.
+- A subquery that tests a label of the node a search yields, such as
+  `EXISTS { MATCH (m) WHERE node:Article }` or `COUNT { ... }`, saw that node without
+  labels when the statement used nothing else of it, and answered false or 0. Behind
+  `db.retrieve`, `db.rretrieve` and `db.index.fulltext.queryNodes` since 1.5.6. The same
+  happened to a yielded name that is also a word of the language (`YIELD node AS end`),
+  and `end {.*}` was an empty map.
+- A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
+  `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
+  `SKIP toInteger(rand() * 5)` the page could be too short.
+- **A full-text index keeps its copy in memory while it is searched (N152-1470).** The copy was
+  given up although memory was not short, because garbage counted as memory in use. Then every
+  search read the whole index for itself, which took more memory than the copy. Now only what a
+  collection cannot give back counts, searches share one reading, and while memory is short a
+  copy goes only when no search uses it. For Go programs: `memory.RegisterRetainedCache` takes a
+  `func(Budget, bool) (int64, int64)` now, and `memory.Sample` has a new field `Reclaimable`.
+- **A full-text search stays fast beside writers (N152-1448).** `db.index.fulltext.queryNodes`
+  and `queryRelationships` lost their prepared copy of the texts to commits that came at the
+  wrong moment, or to many of them, and read the whole index again for every question. Every
+  question now reads at one published state what changed since the last one. The search service
+  prepares the copies at the start and after `CREATE FULLTEXT INDEX` and keeps them up to date;
+  until then `SHOW INDEXES` says `POPULATING`, and `db.awaitIndexes` waits. With
+  `NORNICDB_ASYNC_WRITES_ENABLED=true` nothing changes.
+- **A full-text query reads words outside ASCII as Neo4j does (N152-1038).**
+  `db.index.fulltext.queryNodes` and `queryRelationships` cut a question inside letters such
+  as Р, х, à and Š, and compared all letters but A to Z with their case: `Рецепт` found every
+  Russian text, `über` did not find "Über uns". Every operator now reads letters, whatever
+  their case, and `~1` allows one letter instead of one byte. A regular expression still takes
+  letters that share a capital, such as σ and ς, for one; Neo4j tells them apart. No index
+  needs a rebuild.
+- `node.has_embedding` behind `db.retrieve` answered false for a node that was written
+  with vectors but without a count of them, where `MATCH` answers true.
+- A paged search that was asked while its index was still being filled, such as
+  `db.retrieveRelationships` just after a rebuild, could end after its first page and say
+  that this was all (N152-1142).
+- A time limit did not end a search while it looked up the words of the question in the
+  texts of its hits (`matches`). It took effect only after the last hit. It is looked at
+  before each text now, and after the last one (N152-1138).
+- A scan for nodes that need an embedding, for example after
+  `db.nornic.embedding.enabled` was switched on, found only as many nodes as fit into one
+  transaction, in one measurement about 52,000 of 250,000, and none at all if an existing
+  node of the same store was updated while it ran and the two conflicted. The others stayed
+  without an embedding until a later scan and were not counted as pending.
+- `db.nornic.embedding.enabled` now takes effect when it is changed while a database with
+  a store of its own is stopped.
+- A stopped database (`STOP DATABASE`) was still embedded: its nodes if it is in the shared
+  store, its relationships in either store. Now nothing of it is sent, and its nodes are not
+  counted as pending. When it is started, they are taken up without a further step. That is
+  so on disk, in memory and in a cluster. Nodes whose database does not exist, for example
+  after an offline import, wait in the same way for `CREATE DATABASE`.
+- The text of a node was sent although the node had been deleted, had been given an excluded
+  label or had lost its database after the queue had taken it up. The setting, the labels
+  and the stored node are now checked before each request to the provider.
+- A node whose embedding had failed was given up when its database with a store of its own
+  was stopped before the next attempt. It is now embedded after the start.
+- **The reranker's scores are shown as it gave them, and `rerankMinScore` is compared with them
+  (N152-1441).** When the reranker scored its candidates less than 0.05 apart, or had only one,
+  `db.rerank` returned the scores it was given as `cross_score` and `final_score`, and
+  `rerankMinScore` let pass what the reranker had rejected. Searches showed no score of the
+  reranker in that case. When a language model answered with an order but no scores, made-up
+  scores (1, 0.5, …) were shown and compared with the minimum. In a continued search a hit that
+  the minimum had rejected could come back. All kinds of reranker now follow the same rules.
+  **To know when upgrading:**
+  - `cross_score` of `db.rerank` can be **null**: when no reranker is configured, for a candidate
+    that the reranker left out of its answer or that has no `content`, and when a language model
+    answers with an order but no scores. Until now the given score, or the made-up one, stood there.
+  - `db.rerank` has a further column at its end, `final_score_source`: `reranker`, `candidate`
+    (`final_score` is the score you gave), or `reranker_order` (the same, but the row's place is
+    the reranker's). Go by `new_rank` for the order: `final_score` needn't fall.
+  - Hits of `db.retrieve`, `db.rretrieve`, their graph forms and pages, `POST /nornicdb/search` and
+    gRPC have a new field `rerank_score`, or null. `rrf_score` is now always the score of the
+    fusion; until now it held the reranker's score after a rerank.
+  - A search or `db.rerank` with `rerankMinScore` can return fewer rows than before, or none. More
+    rows can come back, too: with negative scores of a reranker over HTTP, and from a reranker that
+    gave only an order, whose made-up scores the minimum no longer rejects. A
+    search with `rerankMinScore` above 0 whose reranker gave only an order returns its hits in that order, not
+    compared with the minimum, with the new `fallback_reason` `rerank_min_score_not_applied`,
+    unless another reason says more. `failClosed` doesn't cover the reranker.
+    Method and reason are those of the whole search. A `rerank_score` says that the reranker
+    scored the hit; null doesn't say whether the hit was compared with the minimum.
+  - **Hosted rerankers over HTTP, such as Cohere, now rerank searches.** They are first asked at
+    their health address (`/health` in place of `/rerank`; Voyage is not asked). That request carried no key and
+    had to answer 200, so with a server that wants its key everywhere, or has no such address,
+    `db.rerank` worked but searches could stay without a rerank, without any reason. Now the key is
+    sent, and any answer below 500, after redirects, counts: with such a server the order, the scores and the
+    number of hits of your searches can change, and searches make paid calls: none for a kept
+    answer, several for a long question or for deeper pages.
+  - **A reranker that can't be reached is reported.** With no connection, no answer in five seconds
+    or a 5xx at that address the search is still answered without comparing its hits with the
+    minimum, but now gives `rerank_failed`, unless a failed embedding or search says more, and no
+    cache keeps it. Of a continued search that concerns the pages that were reranked during the
+    outage, while the reason stays for the later ones, too. Until now there was no reason. The reranker
+    is asked only when a rerank is about to be made: once for a search, for a long question once for
+    each query chunk until one can't reach it, and by a cursor again for each page that needs one. A
+    first page that the start of the cursor doesn't fill can ask twice. A reranked answer that a cache
+    has kept is given during the outage, too.
+  - In a continued search with a reranker the first step that finds a hit decides about it, for good: its order,
+    its scores, and whether the minimum rejects it. In the mode `ranked_then_id` with a reranker a
+    hit stays in the ranked part with its score also when a deeper step doesn't find it again;
+    until now it moved to the catalogue without one.
+  - Equal scores keep the given order with every reranker. Scores exactly 0.05 apart, such as 0.55
+    and 0.60, are no longer taken for close ones. A reranker over HTTP no longer loses its
+    candidates with negative scores when no minimum is configured. A configured `MinScore` below 0
+    now applies to the local, language model and Voyage rerankers, too; they ignored it.
+  - `fallback_reason` names the reason that says most, in every kind of search: a failed embedding
+    or search, a failed rerank, a missing embedding, a minimum that wasn't applied, and then the
+    others. So a graph search without an embedder says `no_embedder`, no longer
+    `rerank_scores_flat`.
+  - `POST /nornicdb/search` gives the search method in the header `X-NornicDB-Search-Method`.
+  - **An answer from an outage is no longer kept (N152-1515).** `db.rretrieve` and
+    `db.rretrieveGraph` when the call of the reranker failed answered without the minimum, with `rerank_failed`. The
+    Cypher result cache repeated that for five minutes to the same statement, also after the
+    reranker was back. Now no cache keeps an answer that rests on a failed rerank, a failed hybrid
+    search or a failed embedding of the question.
+  - The columns and fields are new: a client that reads `CALL` or `YIELD *` rows by a fixed width,
+    refuses unknown JSON fields, or knows only the earlier reasons has to be adapted.
+  - gRPC asks for each request whether the database has a reranker. It asked once, when the server
+    started, for the default database: a server started while the reranker was down never used it.
+  - **Go only: a reranker of your own doesn't compile until it is adapted.** `Reranker.Rerank`
+    returns `[]search.RerankAnswer`, what was said about each candidate, instead of
+    `[]search.RerankResult`:
+
+    ```go
+    // before
+    search.RerankResult{ID: c.ID, OriginalRank: i + 1, CrossScore: score, FinalScore: score}
+    // after
+    search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankScored(score)}
+    // after, for a reranker that gives an order and no scores; place starts at 1
+    search.RerankAnswer{ID: c.ID, OriginalRank: i + 1, Verdict: search.RerankPlaced(place)}
+    ```
+
+    It needn't sort or filter any more: instead of marking candidates `Filtered`, give it a method
+    `MinimumScore() float64`. Code that calls `Rerank` of a built-in reranker itself gets the same
+    new answers, unsorted and unfiltered. The type `voyage.RankedCandidate` is gone, and
+    `voyage.PassThrough` returns no scores any more: read them from your candidates.
+    What `Service.RerankCandidates` returns keeps its fields, with two new ones at the end, so
+    literals have to name their fields: `Scored` says whether `CrossScore` is a score of the
+    reranker (it is 0 otherwise, until now the given or a made-up one), `Placed` whether it gave
+    the place. `nornicdb.SearchResult` has the new field `RerankScore` before `Relationship`; a
+    literal of it has to name its fields, too.
+    With `RerankEnabled` a search now asks your reranker's `IsAvailable` before its first rerank, as
+    often as said above. If it says no, the reranker isn't called, and the reason is `rerank_failed`,
+    unless another reason says more. `Enabled` can be asked for a search that then reranks nothing, too.
+    Without a reranker `RerankEnabled` changes nothing; a node search was cut to `RerankTopK` hits.
+    So a search function of your own that you give to `SearchTextContinuation` has to keep to its
+    `Limit` then, too, as it always had to without `RerankEnabled`.
+- **A search hit is read without its stored vectors on a server, too (N152-1418).** The layer
+  that a server puts around every database did not pass on that the store can read a node
+  without its vectors. So `db.retrieve`, `db.rretrieve`, their pages, POST /nornicdb/search,
+  the gRPC and GraphQL search and MCP `discover` read every hit with all of them, one after
+  the other: 100 hits with 400 vectors each took 4 s instead of 8 ms. The first page of a
+  grouped search read every node of the database that way and could end with "result stream
+  capacity exceeded". The same holds for a server in a cluster and for a user with limited
+  rights. Some answers change with it:
+  - `has_embedding` of a hit is now what MATCH says of the same node. It was false for vectors
+    stored within the node without a number of chunks, and true for an embedding whose first
+    chunk is empty but which states a number.
+  - A damaged stored embedding no longer ends a search for whole nodes with an error; the hit
+    is returned. The damage still shows when the search index is built, that of the metadata
+    also in MATCH and in a search with `matches: false` that returns single properties.
+  - A page by ID or by group no longer lists nodes that are hidden or have faded, so its totals
+    can be smaller.
+  - In a cluster, results now count as accesses for the ON ACCESS rules of a promotion policy,
+    so the scores that depend on them can change there.
+- Nodes with an excluded label were embedded after a node had failed and a scan had found
+  that one again.
+- A regeneration by a caller held up the queue for about half a minute if it met a node
+  that had just been embedded.
+- A failed node had no further attempt while another node was written again and again during
+  its embedding. The two now take turns.
+- A node that could not be read lost its place among the nodes that wait for an embedding,
+  or held up all others behind it. It now keeps its place, the others go on, the failure is
+  logged, and it is tried again after growing breaks.
+- **New texts are embedded while other clients write without a pause (N152-914).** The
+  embedding worker is woken once the writes have paused for two seconds
+  (`NORNICDB_EMBED_TRIGGER_DEBOUNCE`), so that a text written several times in a row is not sent
+  each time. Every write to any node began the wait anew, so under steady writes new texts were
+  missing from search by meaning until the scan of every 15 minutes. The worker is now woken
+  four seconds after the first write at the latest, twice the setting. A write no longer starts
+  a scan of all nodes.
+- A text that was written while the embedding rule changed is embedded, or left out, by the new
+  rule, also if its transaction was open during the change. Before, it could wait for a later
+  scan. `DB.SetEmbeddingLabelPolicy` on a running database looks for the nodes the new rule
+  includes.
+- A text that was written just when the embedding worker left its node out, or found it gone, could
+  lose its place among the nodes that wait (N152-914). So could a node whose deletion through a
+  database view had failed, and one whose embedding was reset when the server ended. They waited
+  for the next scan.
+- **A store could stand still for good (N152-1516).** The search for the next text to embed, a
+  node that the queue gave back or a scan found, and the start of a database's size accounting
+  could wait for each other, and then every write to the store waited as well. A write no longer
+  waits for the search.
+- A node that was hidden (`kp.suppress`, a decay rule) when its turn came is looked for again when
+  it is shown by hand, or when its stored flag goes (N152-914). Before, it waited for a later
+  scan, and so does one still that a decay rule has hidden by its age alone, without a flag. A
+  text that had failed keeps the wait for its next attempt.
+- For Go programs: `FindNodeNeedingEmbedding` of a store or a view returns the node that `GetNode`
+  gives, and takes the mark of one that is hidden or gone (N152-914).
+- A reset of the embedding queue starts as many workers as are configured, and none if none are or
+  their start is held back. It always started one (N152-914). A relationship that is embedded
+  beside a reset no longer reads the queue's state while that is replaced.
+- **Scans for nodes without an embedding never run two at a time, and none begins while a
+  restore replaces the store (N152-914).** A request that comes during a scan is served after it.
+  Each end of a restore asks for one, also if the restore failed. The next one by the clock, and
+  the repetition of one that failed, are timed from the end of the last scan.
+- Labels that are excluded for the whole server were embedded in a database after its
+  `db.nornic.embedding.enabled` had been switched off and on again.
+- **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of
+  a recovery snapshot every record of the journal was read under the lock that each COMMIT needs.
+  With a long journal, or one of many small records, all writes stood still for seconds. Now only
+  what has come in meanwhile is read under that lock, as a rule at most 1 MiB, and the journal is
+  rewritten only where asynchronous writes have left an open list of property names in a file that
+  retention keeps. It is never more than 32 MiB: if the journal grows as fast as it can be read,
+  the log says so and the next check tries again.
+- **Writes go on while an online backup runs, also when the automatic compaction checks the store
+  (N152-1057).** The backup held a share of the lock that every COMMIT needs, from its beginning to
+  its end. Each check of the compaction waits until nobody has a share, and while it waits no new
+  write gets one: with a large store no write was carried out for minutes. The backup takes no
+  share any more. A program that restores through the storage package itself while a backup runs
+  is now refused after 30 seconds instead of waiting; the server waits as before.
+- **A full backup of a server with several databases is of one moment (N152-1368).** Databases with
+  a store of their own were copied one after the other while writes went on, each from the moment
+  at which its turn came. After a restore, records that name each other across two databases did
+  not fit together: in ten of ten backups of a busy server some hundred nodes named a point of a
+  vector collection that was not in the copy. `POST /admin/backup` and the full Qdrant snapshot,
+  plain and encrypted, now fix the state of all stores at once and then copy it. Writes wait only
+  while that state is fixed, which takes well under a millisecond as a rule, and the backup does not
+  wait for a large commit. With asynchronous writes (`async_writes_enabled`) a backup of a single
+  store could miss a confirmed write in the same way and hold a later one; that is repaired as well.
+  There new writes are stored directly until the state is fixed, and the backup can have to wait for
+  a large commit. The format of the backup is unchanged.
+- With asynchronous writes, a COMMIT that is stored directly could fail with "conflict detected"
+  although nobody else had changed the node: an earlier write of the same client was applied from
+  memory after the transaction had begun, while other writes were still waiting there. A COMMIT
+  that writes a node with a temporal constraint, for example, is stored directly.
+- A start checks a journal of many small records faster: it reads them in blocks instead of four
+  file operations for each record, twice.
+- A roll-over of the journal that fails before its new file is listed, for example on a full
+  disk, no longer leaves the journal closed until a restart.
+- **A damaged journal record no longer takes the records behind it along (N152-1257).** When the
+  journal was shortened after a snapshot and one of its records could not be read, everything
+  behind that record was dropped without an error. Now nothing is removed, and the log names the
+  file and the record. The next check writes a snapshot that covers the damaged file and frees
+  the journal. A start and a rebuild could also go on without the records behind such a damage in
+  a finished journal file, without records that were cut off at its end, or without one that is
+  missing in the middle. They now refuse it and name the file. The list of the journal files has
+  the number of records for this; a file that an older version has listed has none, and there a
+  record missing in the middle still goes unnoticed.
+- `storage.RecoverFromWAL` and `storage.RecoverWithTransactions`, two rebuilds for programs, now
+  refuse as the rebuild of the server does if the snapshot is missing or older than the part of
+  the journal that has been removed. They used to return an incomplete store without an error.
+- A damaged record in a journal file that a snapshot covers and only journal retention keeps no
+  longer stops a start or a rebuild: both read only the beginning of its first record, for the
+  format.
+- A changed byte in the header of a recovery snapshot could make a rebuild leave out journal
+  records without an error (N152-1281). New snapshots repeat the number of their last record at
+  the end, and a rebuild that finds the newest snapshot damaged takes the next good one. A
+  snapshot from an older version keeps the fault until the next one replaces it.
+- The list of the journal files (`wal/segments/manifest.json`) has a checksum, because a start now
+  reads only the journal behind the last snapshot and goes by this list. See
+  [when something fails](docs/operations/wal-compaction.md#when-something-fails). v1.5.6 can still
+  open the store: it ignores the checksum and writes the list without it.
+- The snapshot that a damaged store would be rebuilt from is never pruned, also if it is older
+  than `NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE` (N152-1258). `storage.PruneOldSnapshotFiles`
+  chooses it by its number, not by the date of the file. A store without such a snapshot, for
+  example after a native restore, gets one at the next check (N152-1259).
+- If the journal cannot be shortened after a snapshot, the next check repeats only that step,
+  after it has read the snapshot to its end and synced it. It used to write another copy of the
+  whole store each time, without a limit on their number (N152-1259).
+- **An exact vector search over vectors in files no longer reads all of them when they
+  do not fit in memory (N152-1248).** It goes over int8 codes, a quarter of the size,
+  and reads only the vectors that can be hits: with 50,000 vectors of 2,048 numbers and
+  room for 300 MiB of file pages a search with 50 hits takes 0.04 to 0.07 s instead of
+  1.9 to 2.3 s. So do indexed searches while there is no graph. An indexed search by a
+  property, for the vectors at that property, still reads all of them. Hits and scores are
+  unchanged, and the order but for equal scores (N152-1280).
+  The server makes the codes in the background and keeps them beside the vectors (N152-1468).
+- **Vector queries return hits with equal scores in one order, that of their IDs
+  (N152-1280).** For indexed searches for nodes, for `MATCH ... ORDER BY` over a vector
+  similarity and for `db.index.vector.queryRelationships` the order was left to chance,
+  and with it which of them a limit kept. With a limit, relationships whose scores differ
+  only in the last digits are now chosen by these scores and not by a rougher ranking.
+  One case stays as before (N152-1287): when a filter or a label leaves few nodes, and
+  the vectors for one index lie partly at a property and partly under a name, or nodes
+  have vectors under several names, an indexed search can miss better nodes and those with
+  lower IDs, and return its hits out of the order of scores and IDs.
+- **An indexed vector query no longer returns a node more than once.** When the graph did
+  not reach all nodes, and fewer than the limit had the label or passed the filter, the
+  search added the nodes with a vector at the queried property with every further block of
+  candidates: 3 matching nodes came as 10 rows with a limit of 10, also from
+  `db.index.vector.queryNodes`.
+- **The search service keeps nothing for nodes and relationships that no search
+  can find (N152-1171).** It kept the labels and a record of sizes for every node
+  and a record of sizes for every relationship of a database, also for those
+  without a text and without a vector: 248 bytes for each such node and 121 for
+  each such relationship in our measurements. Labels are now kept only for nodes
+  in the word index or with a vector, and equal lists of labels are kept once.
+  Sizes are kept only while one of the limits `db.nornic.memory.index.*.max` is
+  set, or for vectors in memory, whose bytes the search status shows. Of a node that
+  a limit refused or that could not be read, only the ID is noted. The answers of the
+  server and what a limit refuses are as before. The first start with index files of an earlier
+  version takes over what is needed of them. Before you go back to an earlier
+  version, remove the saved index files if some clients have limited rights: until
+  that version has indexed afresh, the number of reads in their profile can tell
+  whether a hidden node has an indexed text or a vector.
+- **The reads of a limited client no longer show that a hidden vector exists
+  (N152-1171).** When one of the limits `db.nornic.memory.index.*.max` had refused
+  the vectors of a node, an exact vector search of a client that may not read the
+  whole graph no longer read that node. The number of reads in its profile then fell,
+  also for a vector the client may not see. The store alone now decides which nodes
+  such a search reads. Its hits and scores are the same. (A program that uses the
+  search package by itself can find a new node before the search was told of it.)
+- **The error of a search names no node that the client may not see (N152-1171).**
+  When a search could not read a node, the message for a client with fine-grained
+  rights had its ID, also of a hidden node. It now says only that a hit could not be
+  read.
+- An exact vector search of a client that may read the vector of a version under a
+  temporal constraint, but not its period, no longer finds a version that is not
+  valid while its write still waits for the search index (N152-1171).
+- A search build that failed and is tried again no longer counts vectors of nodes
+  deleted meanwhile against the index memory limits (N152-1171).
+- `MATCH (n:L) RETURN n LIMIT k` counts the nodes that match when they are read. Over a
+  store that lists the IDs of a label but does not stream its nodes, a hidden node ended
+  the statement with "not found", and a node that had just lost the label took the place
+  of another. The server's own stores stream them (N152-1171).
+- A statement that is cancelled or runs into its timeout answers with that, and
+  with nothing else (N152-1266). Before, a traversal that was stopped before it
+  had found a row ended the statement as if there were none: its caller got the
+  error, but the empty answer went into the result cache, and everyone who sent
+  the same text within the next five minutes got it. A text read half way could
+  be called invalid, or be kept that way for the whole process.
+- Choose the index of a lookup from a condition that is read once for each
+  statement (N152-1150). A `MATCH` behind another clause read the text of its
+  `WHERE` again for each row: a value of 8,000 characters in the text made each
+  row cost half a millisecond more. Whether an index exists is still asked for
+  each row.
+- Prepare the body of `COLLECT { }`, `EXISTS { }` and `COUNT { }` once for each
+  statement (N152-689). Until now each row split the body into its clauses, bound
+  its names and chose how to run it anew. A statement keeps up to 1,024 texts;
+  beyond that, a text is read for each use, as before.
+- Prepare the body of `CALL { }`, also of one inside another, and an
+  `OPTIONAL MATCH`, `SET`, `REMOVE`, `DELETE` or `MERGE` once for each statement
+  instead of once for each row (N15-21).
+- Let the rows of a statement that only reads share the set-up of a subquery's body
+  or a `CALL { }` (N152-689, N15-21): its executor, its context and the operator of
+  each `MATCH` serve one row after the other, up to four free set-ups of a body. A row only puts its values in, and they
+  are taken out again when it ends. A statement that writes and one under `PROFILE`
+  set the body up for each row, as before; so does a body in which a procedure ran,
+  or a function of a plugin that gets the context, because such code may keep it.
+  Where a memory limit is half used, nothing is kept, and what is kept goes when
+  the statement needs the room. Still worked out for each row are the conditions a
+  row has met before it is written, the items of a `SET` and the values in a
+  pattern's property map.
+- **A transaction no longer keeps every node of a label it has read.** An
+  explicit transaction kept all whole nodes of each label it scanned until it ended,
+  so reading 1 GB of nodes took 3.2 GiB. Now it keeps what a complete read of a label
+  gave only up to 8,192 nodes, and 32 MiB for all such reads together. A second read
+  of a larger label in the same transaction reads the same snapshot again.
+- **A large Bolt answer goes out while it is made (N152-414).** Until now
+  the server built the whole answer first in an explicit transaction, and when a
+  client asked for all rows at once.
+  - Rows are sent in batches, in both kinds of transaction and for every fetch size. A
+    batch ends after 1,000 rows, or with the row that brings its estimated size to 1 MiB. `RETURN *`, `SKIP` and a `LIMIT` above
+    1,000 stream as well.
+  - With a memory limit (`NORNICDB_MEMORY_APPLICATION_SOFT_MAX`), an answer that is
+    being sent in an explicit transaction is no longer checked, as in auto-commit
+    before for more than 1,000 rows. In auto-commit this now also holds for up to
+    1,000 rows that are together larger than 4 MiB. A complete answer is checked as
+    before, and so is the rest of an open answer that the next statement of its
+    transaction makes the server keep.
+  - `PULL` and `DISCARD` ask for no memory of their own. When the limit was used up,
+    a client could lose a finished answer at its next `PULL`. In an explicit
+    transaction the rows a client has taken no longer count.
+  - When a transaction ends by a timeout or `TERMINATE TRANSACTIONS`, its open
+    answers give back their memory at once, not with the client's next message.
+  - As in Neo4j, an error past the first rows now arrives with the `PULL` that
+    reaches it in an explicit transaction too, not with `RUN`.
+  - `NORNICDB_BOLT_STATEMENT_TIMEOUT` (off by default) now includes the time the
+    client takes to read an answer in an explicit transaction, as it already did in
+    auto-commit.
+  - The query result cache does not keep an answer that streams.
+- **A client that takes rows is not idle (N152-1223).** An explicit transaction was
+  ended by `NORNICDB_TRANSACTION_TIMEOUT` (30 s) while its client was still reading an
+  answer, and the `COMMIT` failed. The time now starts again with every `PULL` and
+  `DISCARD`, however few rows it takes, and with every batch of rows that one `PULL`
+  sends, also for an answer that is complete before the first row goes out, as after
+  `ORDER BY`. A client that stops reading is ended as before.
+- **`UNWIND` and `SKIP` no longer hold every match of a `MATCH` (N152-1221,
+  N152-1272).** `MATCH (n) UNWIND labels(n) AS l RETURN l, count(*)` kept all nodes
+  until the last one was read, and `RETURN n.k SKIP 299995 LIMIT 5` all skipped ones.
+  The nodes now go on one by one while the scan reads them. A `MATCH` with a `WHERE`
+  still collects its matches first, and the scan of a label that at least half of the
+  nodes carry still holds up to 128 MiB of them.
+- **Rows outside `SKIP` and `LIMIT` are not computed, as in Neo4j,** unless the clause
+  sorts, aggregates or has `DISTINCT`.
+  `UNWIND range(1, 2000) AS i RETURN 1 / (i - 1500) AS a LIMIT 1000` failed with a
+  division by zero in row 1,500; now it returns its 1,000 rows. A volatile value,
+  such as `SKIP toInteger(rand() * 2)`, is drawn once for each run of its clause.
+  A result without rows is an empty list, also that of an aggregate that has no group.
+- **`SKIP` and `LIMIT` hold for a count that is answered without its rows.**
+  `MATCH ()-[r:R]->() RETURN count(r) LIMIT 0` and `MATCH (n:L) RETURN count(*) SKIP 1`
+  returned the count instead of no row, also inside `COUNT { }`.
+- **`LIMIT` no longer costs rows when the condition uses the path or a random number
+  (N152-1277).** `MATCH p = (n:L) WHERE n.q > 20 AND length(p) = 0 RETURN n LIMIT 5`
+  read five nodes and tested them afterwards, so it could return none.
+  `WHERE rand() < 0.5 … LIMIT 5` tested each node twice and returned too few. Both
+  hold for `ORDER BY` an indexed property as well.
+
+### Performance
+
+- **A start reads the store once (N152-1037, N152-843).** The counts, the newest version of each
+  database, the uniqueness rules, the node indexes and each index of relationships used to read
+  all nodes or relationships for themselves, one after the other. Now up to eight goroutines
+  read them once for all of these, and decode only the properties that a rule or index names.
+  In our measurement (100,000 nodes, 200,000 relationships, a slow disk) a store was ready
+  after 38 seconds instead of 56, and after a kill instead of 136.
+- **After a kill nothing is rebuilt that is right (N152-843, N152-1102).** The same reading
+  compares the counts, the label index and the versions with what is stored. Temporal indexes
+  are built again only in databases that have a temporal constraint. The first start after
+  `nornicdb-admin database restore` gains as well.
+- The long steps of opening a store say in the log that they are under way when they take longer
+  than a second, again every ten seconds, and at the end how long they took: opening the files,
+  loading the IDs, the one reading, reading the journal, looking for commits that the store
+  lacks, the recovery snapshot, the temporal indexes and the repair of versions. The one reading,
+  the commits and the repair also say how far they are.
+- With vectors in files, the search service no longer keeps a second copy of its
+  tables of labels and vector names in memory (N152-1168): about 476 bytes for each
+  vector with one name in our measurement. A save makes one copy to write from, no longer two. A database with
+  relationships and without a vector had such a copy too.
+- Need less memory for imports, flushes and compactions. A table that is being
+  written keeps its finished blocks. Before, every uncompressed block stayed until
+  the file was complete, synced and opened, with Snappy and Zstd also a worst-case
+  output buffer for each of them (N152-1213, N152-1200, N152-1201, N152-1212).
+- **`LIMIT` ends the read when the condition has a parameter (N152-1277).**
+  `MATCH (n:L) WHERE n.q > $x RETURN n LIMIT 5` read every node of the label; only
+  with the value written out it stopped after five.
+- **The word index keeps the words of a document once, and no copy of its text
+  (N152-1169, N152-1170).** Beside its postings it kept, for good, the spelled words of
+  each property and the whole text. Now each document has the numbers of its words and a
+  digest of each property. 40,000 texts of 128 words take 1.9 KB each in the index, no
+  longer 5.7 KB, and 2.1 KB in the saved file, no longer 6.2 KB. A change of one property
+  of a long node analyzes that property only, in every script. Word searches find the
+  same, in the same order and with the same scores, also for users with limited rights.
+  One thing is counted differently: a word that one property has more than 65,535 times
+  weighs as 65,535 when a combined search chooses its clusters.
+  The first start after the upgrade builds the word index anew once and keeps saved
+  vectors and their graph; so does a start of an earlier version with the new file.
+  `db.nornic.memory.index.bm25.max` counts what is kept of a node's text, never more
+  than the bytes of the text as before: nodes that fitted a limit still fit it, and long
+  texts take less of it.
+- **A search says faster where the words of the question stand in its hits, and texts are
+  indexed faster.** For `matches` of `db.retrieve` and `db.rretrieve`, `POST
+  /nornicdb/search` and gRPC, each letter of a hit was normalized by itself and each word
+  stemmed again every time it came. Now both are looked up once and remembered. 300 hits
+  of 124,000 Cyrillic letters with a Russian stemmer take 1.2 s, no longer 6.2 s, and 20
+  such hits 71 ms, no longer 392 ms. The word index is built two to six times as fast from
+  texts with a stemmer or in other scripts than ASCII. The words and their places are the
+  same, so this change needs no new index. The remembered stems take at most 4 MiB for
+  each text that is indexed or searched at the same time.
+  A stemmer plugin that exports `Stem` and `StemTokens` is asked through `Stem` now. If
+  the two give different stems, package it again under a new version: see
+  [BM25 Stemmer Plugins](docs/user-guides/bm25-stemmers.md#runtime-contract).
+- **A search that compares all vectors no longer starts slowly after a restart, or when
+  memory is short (N152-1468).** The int8 codes of vectors in files are kept in
+  `vectors.vec.codes` and go where the vector file goes; every start made them anew, and
+  the first search read the whole vector file and kept it in memory. Vectors and codes that
+  are not in memory are now read in pieces into small buffers, by several readers at
+  once. Hits and scores are unchanged. On a server with enough memory for
+  all vectors, later searches after a restart take about two and a half times as long as
+  before, and 16 at once about three times, as long as the vector file is not in the cache
+  of the system: it is read in pieces and not kept, so memory comes before speed here. Where
+  its pages are in memory, a search reads the vectors there. On macOS and the BSDs nothing
+  changes. The codes take about a quarter of the size of the vector file on the disk (more
+  with fewer than about 16 numbers), for databases whose searches go over the vector file;
+  the search status shows it in `vector_storage`, and the log says at a start whether they
+  were taken over, if there are any. After the update the codes are made in the background once a first search
+  has gone over the vector file, and that search is still slow. Equal vectors of one
+  node now come in one order, that of the vector file.
+- `OPTIONAL MATCH … LIMIT 5` ends its read like `MATCH`; it read the whole label or
+  every path.
+- `WITH n LIMIT 5 WHERE …` reads five nodes and tests those. The `WHERE` made the
+  `MATCH` before it read the whole label.
+- `LIMIT` ends the read behind an index too (N152-1145). A condition that an index
+  answers read the node of every match before it kept the first five, which could
+  make a statement slower with an index than without one.
+- `ORDER BY` an indexed property with `SKIP` reads the rows up to the end of the page
+  from the index (N152-1056). Every page after the first read and sorted the label.
+- **A transaction keeps using a property index for ranges, `IS NOT NULL` and `ORDER BY`
+  after a node has been written (N152-1417).** After its first write to any node, or once
+  another client had committed one, `MATCH (n:L) WHERE n.q >= $a AND n.q < $b` read every
+  node of the label. The index now gives the entries as the transaction sees them, as it
+  did for equality. The label is still read where that is less work, for example when more
+  than about a quarter of a large label or a twentieth of a small one is asked for, and
+  where more than the entries decides: at an end of a relationship pattern while the
+  transaction holds a node locked and others have committed, and after a `MERGE` of a node
+  that is newer than the transaction. A transaction whose first read is a range that finds
+  nothing now keeps its snapshot, as after any other read.
+- `ORDER BY … LIMIT` no longer walks an index in its order when another index lists the
+  few nodes that can pass: `WHERE n.q > 0 AND n.g = 7 … ORDER BY n.q LIMIT 5` read the
+  order up to the first of them. Compared for equality, `IN` and `id()`, not for ranges.
+- `LIMIT` ends the read of a relationship pattern with a condition (N152-1295).
+  `MATCH (n:L)-[:R]->(m) WHERE n.q > 0 RETURN m LIMIT 5` followed every relationship
+  of the label. It reads the start nodes as it needs them and counts only paths that
+  have passed the whole `WHERE`.
+- A clause with `LIMIT 0` works nothing out, also with `DISTINCT` and `count()`, and the
+  read directly before it is not begun, unless the clause sorts.
+  `RETURN count(10 / 0) LIMIT 0` and `UNWIND [10 / 0] AS x RETURN x LIMIT 0` failed with
+  a division by zero.
+
 ## [1.5.6]
 
 ### Added
@@ -257,6 +1120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do with every such request (N152-1113). A `score_threshold` below 0 is applied;
   it was taken for none.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
+
+### Experimental
+
+- Use [explicit relationship endpoints](docs/user-guides/experimental-edge-links.md) in Cypher to link a node or relationship to a specific relationship with `[r]`.
 
 ## [1.5.5]
 

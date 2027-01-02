@@ -21,6 +21,9 @@ const (
 	MessageCypherSpecializedCallsEmbedderNotConfigured           MessageID = "cypherspecializedcalls.embedder_not_configured"
 	MessageCypherSpecializedCallsVectorEmbedTextRequired         MessageID = "cypherspecializedcalls.vector_embed_text_required"
 	MessageCypherSpecializedCallsVectorEmbedFailed               MessageID = "cypherspecializedcalls.vector_embed_failed"
+	MessageCypherSpecializedCallsVectorEmbedContentUnsupported   MessageID = "cypherspecializedcalls.vector_embed_content_unsupported"
+	MessageCypherSpecializedCallsVectorEmbedInputTypeUnknown     MessageID = "cypherspecializedcalls.vector_embed_input_type_unknown"
+	MessageCypherSpecializedCallsVectorEmbedOptionUnknown        MessageID = "cypherspecializedcalls.vector_embed_option_unknown"
 	MessageCypherSpecializedCallsVectorProcedureNotFound         MessageID = "cypherspecializedcalls.vector_procedure_not_found"
 	MessageCypherSpecializedCallsVectorParametersMissing         MessageID = "cypherspecializedcalls.vector_parameters_missing"
 	MessageCypherSpecializedCallsVectorUnmatchedParenthesis      MessageID = "cypherspecializedcalls.vector_unmatched_parenthesis"
@@ -145,6 +148,18 @@ func CypherSpecializedCallsVectorEmbedTextRequired() Message {
 
 func CypherSpecializedCallsVectorEmbedFailed(cause error) Message {
 	return cypherSpecializedCallsMessage(MessageCypherSpecializedCallsVectorEmbedFailed, "failed to embed query: "+cause.Error(), map[string]any{"Cause": cause.Error()})
+}
+
+func CypherSpecializedCallsVectorEmbedContentUnsupported(model string) Message {
+	return cypherSpecializedCallsMessage(MessageCypherSpecializedCallsVectorEmbedContentUnsupported, "the embedding model '"+model+"' of this database takes text only; a list of content parts needs a multimodal model", map[string]any{"Model": model})
+}
+
+func CypherSpecializedCallsVectorEmbedInputTypeUnknown(inputType string) Message {
+	return cypherSpecializedCallsMessage(MessageCypherSpecializedCallsVectorEmbedInputTypeUnknown, "db.index.vector.embed: unknown inputType '"+inputType+"', use 'query' or 'document'", map[string]any{"InputType": inputType})
+}
+
+func CypherSpecializedCallsVectorEmbedOptionUnknown(option string) Message {
+	return cypherSpecializedCallsMessage(MessageCypherSpecializedCallsVectorEmbedOptionUnknown, "db.index.vector.embed: unknown option '"+option+"', the only option is inputType", map[string]any{"Option": option})
 }
 
 func CypherSpecializedCallsVectorProcedureNotFound() Message {

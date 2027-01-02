@@ -12,11 +12,11 @@ func TestL9IndexedORPlannerOwner(t *testing.T) {
 	pattern := nodePatternInfo{variable: "n", labels: []string{"O"}}
 	const orOnly = "n.k=1 OR n.id='n00002'"
 	const nested = "(" + orOnly + ") AND n.status='common'"
-	_, planned, err := executor.planPropertyIndexOrEquality(ctx, pattern, nested)
+	_, planned, err := executor.orEqualitySeekOfText(ctx, pattern, nested)
 	require.NoError(t, err)
 	require.False(t, planned)
 	var current nodeIndexSeekSet
-	require.NoError(t, executor.addPropertyIndexEqualityCompoundSeeks(ctx, pattern, nested, &current))
+	require.NoError(t, executor.equalitySeeksOfText(ctx, pattern, nested, &current))
 	currentIndex, err := bestNodeIndexSeek(ctx, &current)
 	require.NoError(t, err)
 	currentSeek := current.at(currentIndex)
@@ -25,7 +25,7 @@ func TestL9IndexedORPlannerOwner(t *testing.T) {
 	full, err := currentSeek.estimate(ctx, 10000)
 	require.NoError(t, err)
 
-	alternative, planned, err := executor.planPropertyIndexOrEquality(ctx, pattern, orOnly)
+	alternative, planned, err := executor.orEqualitySeekOfText(ctx, pattern, orOnly)
 	require.NoError(t, err)
 	require.True(t, planned)
 	current.add(alternative)

@@ -399,31 +399,24 @@ func (e *StorageExecutor) pipelineWriteGuardsFor(ctx context.Context, store stor
 		switch clause.kind {
 		case pipelineClauseMatch:
 			// The clause's patterns and its WHERE admit the rows it produces.
-			body := pipelineClauseBody(clause.text, "MATCH")
-			where := ""
-			if index := topLevelKeywordIndex(ctx, body, "WHERE"); index >= 0 {
-				where = strings.TrimSpace(body[index+len("WHERE"):])
-				body = body[:index]
-			}
+			texts := matchTextsFor(ctx, clause.text, "MATCH")
 			_, patterns := pipelineCriterionSyntax(clause)
-			parts := splitTopLevelComma(body)
-			for index, part := range parts {
-				part = strings.TrimSpace(part)
-				if part == "" || containsRelationshipPattern(part) {
+			for index, part := range texts.parts {
+				if part.text == "" || part.relationship {
 					// A relationship pattern's node criteria are not read
 					// here; its WHERE is, below.
 					continue
 				}
-				template := e.pipelineNodeMatchTemplateFor(ctx, "MATCH "+part)
+				template := e.pipelineNodeMatchTemplateFor(ctx, "MATCH "+part.text)
 				if !template.usable || template.labelErr != nil || template.variable == "" {
 					continue
 				}
-				if len(template.labels) == 0 && len(template.properties) == 0 || len(patterns) != len(parts) {
+				if len(template.labels) == 0 && len(template.properties) == 0 || len(patterns) != len(texts.parts) {
 					continue
 				}
-				addPattern(template.variable, part, clause, patterns[index])
+				addPattern(template.variable, part.text, clause, patterns[index])
 			}
-			addPredicate(guards, where, clause, nil)
+			addPredicate(guards, texts.where, clause, nil)
 		case pipelineClauseWith:
 			// A WITH replaces the bindings it does not carry, so an earlier
 			// guard stops describing a dropped variable then. A direct alias

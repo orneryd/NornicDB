@@ -50,12 +50,21 @@ func (s *Session) rejectWireAdmission(admission *wireAdmissionError) error {
 	}
 }
 
-func messageDecodesPayload(kind byte) bool {
+// smallMessage is the size up to which a message that begins no work reserves nothing.
+const smallMessage = 256
+
+// messageReserves reports whether a message of size bytes, its signature included, needs
+// room before it is read. The ones that begin work do. The others only go on with what
+// has been admitted or give it back: PULL, DISCARD, COMMIT, ROLLBACK, RESET, GOODBYE,
+// LOGOFF, ROUTE. Refusing one of those for want of room would keep the room used, and take
+// a complete answer from the client that was let in. They need room only when they are
+// larger than their options can make them.
+func messageReserves(kind byte, size int) bool {
 	switch kind {
-	case MsgHello, MsgLogon, MsgBegin, MsgRun, MsgPull, MsgDiscard:
+	case MsgHello, MsgLogon, MsgBegin, MsgRun:
 		return true
 	default:
-		return false
+		return size > smallMessage
 	}
 }
 
@@ -132,10 +141,7 @@ func (s *Session) readWireMessage(buffer []byte) (msg *boltMessage, wire []byte,
 		if kind >= 0xB0 && kind <= 0xBF {
 			kind = prefix[1]
 		}
-		// Empty terminal-control messages need no decoder or reservation,
-		// allowing RESET/ROLLBACK/COMMIT/GOODBYE to release existing work.
-		// Extra bytes on any message still receive the accumulation bound.
-		if s.server != nil && s.server.memoryPolicy != nil && (messageDecodesPayload(kind) || total > 2) {
+		if s.server != nil && s.server.memoryPolicy != nil && messageReserves(kind, total) {
 			err = request.Grow(int64(total), chunkHeaders)
 			if err != nil {
 				return nil, wire, &wireAdmissionError{cause: err, remainingChunk: size - take, unfinished: true}

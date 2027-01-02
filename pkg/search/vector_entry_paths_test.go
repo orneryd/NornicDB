@@ -117,7 +117,7 @@ func TestIndexNodeRejectsMismatchedEntriesBeforeMutation(t *testing.T) {
 	require.Equal(t, 1, svc.gpuEmbeddingIndex.Count())
 	require.Empty(t, svc.nodeNamedVector["n"])
 	require.Empty(t, svc.nodeChunkVectors["n"])
-	_, exists := svc.fulltext().GetDocument("n")
+	_, exists := indexedWords(svc.fulltext(), "n")
 	require.False(t, exists)
 	valid := &storage.Node{
 		ID:              "n",
@@ -141,7 +141,7 @@ func TestIndexNodeRejectsMismatchedEntriesBeforeMutation(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, expected, got, "failed updates preserve the previous vector")
 		}
-		text, ok := svc.fulltext().GetDocument("n")
+		text, ok := indexedWords(svc.fulltext(), "n")
 		require.True(t, ok)
 		assert.Equal(t, "originaltoken", text)
 		svc.indexMu.RLock()

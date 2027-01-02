@@ -167,15 +167,20 @@ func TestServicePipelineDimensionsVersusClose(t *testing.T) {
 
 type serviceLockBuildEngine struct {
 	storage.Engine
-	count func(context.Context) (int64, error)
+	beforeStamp func()
 }
 
-func (e *serviceLockBuildEngine) NodeCount(ctx context.Context) (int64, error) { return e.count(ctx) }
+func (e *serviceLockBuildEngine) IndexSourceStamp(context.Context) (string, error) {
+	if e.beforeStamp != nil {
+		e.beforeStamp()
+	}
+	return "", storage.ErrReadSnapshotUnsupported
+}
 
-// A base build keeps its source until retirement joins the build owner. The engine
-// callback stages shutdown or persistence disable during the supported node-count
-// read, before rejected population retirement; no service pointer is changed. Old retirement reached the
-// file lock directly; Close now joins the lifetime before delegated disposal.
+// A base build keeps its source until retirement joins the build owner. Stage
+// shutdown or persistence disable at the source-stamp read, before checkpoint
+// admission can retire the existing file store. The fixture supplies no source
+// certificate. Close joins the live build before delegated disposal.
 func TestServiceRebuildVersusRetirement(t *testing.T) {
 	for _, closeService := range []bool{false, true} {
 		t.Run(fmt.Sprintf("close=%t", closeService), func(t *testing.T) {
@@ -228,7 +233,7 @@ func TestServiceRebuildVersusRetirement(t *testing.T) {
 			if err := svc.IndexNode(&storage.Node{ID: "live", ChunkEmbeddings: [][]float32{{1, 0}}}); err != nil {
 				t.Fatal(err)
 			}
-			engine.count = func(ctx context.Context) (int64, error) {
+			engine.beforeStamp = func() {
 				svc.mu.RLock()
 				vfs := svc.vectorFileStore
 				svc.mu.RUnlock()
@@ -238,7 +243,7 @@ func TestServiceRebuildVersusRetirement(t *testing.T) {
 				heldMu.Lock()
 				if cleaning {
 					heldMu.Unlock()
-					return engine.Engine.NodeCount(ctx)
+					return
 				}
 				vfs.mu.Lock()
 				unlock = sync.OnceFunc(vfs.mu.Unlock)
@@ -288,7 +293,6 @@ func TestServiceRebuildVersusRetirement(t *testing.T) {
 				}
 				staged <- vfs
 				transferred = true
-				return engine.Engine.NodeCount(ctx)
 			}
 			buildStarted = true
 			go func() {

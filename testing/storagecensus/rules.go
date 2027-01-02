@@ -219,8 +219,7 @@ func (a *analysis) visibleReadTarget(c *ssa.CallCommon) string {
 // batch.
 func passesWriter(c *ssa.CallCommon) bool {
 	for _, arg := range c.Args {
-		t := types.TypeString(arg.Type(), nil)
-		if strings.HasSuffix(t, "dgraph-io/badger/v4.Txn") || strings.HasSuffix(t, "dgraph-io/badger/v4.WriteBatch") {
+		if t := hbdbPointerType(arg.Type()); t == "Txn" || t == "WriteBatch" {
 			return true
 		}
 	}

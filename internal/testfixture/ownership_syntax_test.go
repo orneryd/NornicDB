@@ -2,7 +2,6 @@ package testfixture
 
 import (
 	"go/ast"
-	"strings"
 )
 
 func fixtureUnwrap(expression ast.Expr) ast.Expr {
@@ -51,7 +50,7 @@ func fixtureFactory(path, name string) string {
 			return name
 		}
 	}
-	if strings.HasPrefix(path, "github.com/dgraph-io/badger/") && (name == "Open" || name == "OpenManaged") {
+	if path == hbdbImport && (name == "Open" || name == "OpenManaged") {
 		return "badger." + name
 	}
 	return ""

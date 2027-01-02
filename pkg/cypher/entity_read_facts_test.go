@@ -41,7 +41,7 @@ func TestScanAndReadPlanAgreeOnWhatAFunctionReads(t *testing.T) {
 		}
 		read++
 		var header nodeHeaderDemand
-		loads := parsePipelineNodePredicateProperties("n", call, nil, &header)
+		loads := parsePipelineNodePredicateProperties(t.Context(), "n", call, nil, &header)
 		plan := "nothing"
 		for _, read := range mutationReadPlanFor(clauses[0].syntax).reads {
 			switch at := read.at; {
@@ -85,7 +85,7 @@ func syntaxCallNames(node cypherantlr.SyntaxNode) (names []string) {
 func TestScanAndReadPlanAgreeOnTheKeyInBrackets(t *testing.T) {
 	for key, want := range map[string][]string{"'x'": {"x"}, `"x"`: {"x"}, " 'x' ": {"x"}, "'a b'": {"a b"}, `'it\'s'`: {"it's"}, "$key": nil, "'x' + 'y'": nil} {
 		text := "n[" + key + "]"
-		require.Equal(t, want, parsePipelineNodePredicateProperties("n", text, nil), text)
+		require.Equal(t, want, parsePipelineNodePredicateProperties(t.Context(), "n", text, nil), text)
 		clauses, ok := splitPipelineClausesAllowingProcedureCalls(t.Context(), "MATCH (n) CREATE (:C {v: "+text+"})")
 		require.True(t, ok, text)
 		var got []string
