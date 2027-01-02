@@ -34,6 +34,16 @@ func (c *countingStreamingEngine) StreamNodes(ctx context.Context, fn func(node 
 	return fmt.Errorf("inner engine does not implement StreamingEngine")
 }
 
+// StreamNodesWithOptions reads one label, or all nodes, as the calls above and below do.
+func (c *countingStreamingEngine) StreamNodesWithOptions(ctx context.Context, options storage.StreamNodesOptions, fn func(node *storage.Node) error) error {
+	if options.Label != "" {
+		c.labelCalls++
+	} else {
+		c.streamNodesCalls++
+	}
+	return c.Engine.StreamNodesWithOptions(ctx, options, fn)
+}
+
 func (c *countingStreamingEngine) StreamEdges(ctx context.Context, fn func(edge *storage.Edge) error) error {
 	if streamer, ok := c.Engine.(storage.StreamingEngine); ok {
 		return streamer.StreamEdges(ctx, fn)
@@ -56,6 +66,12 @@ func (c *countingStreamingEngine) AllNodes(ctx context.Context) ([]*storage.Node
 func (c *countingStreamingEngine) AllEdges(ctx context.Context) ([]*storage.Edge, error) {
 	c.allEdgesCalls++
 	return c.Engine.AllEdges(ctx)
+}
+
+// GetEdgesByType reads the relationships of one type, or all.
+func (c *countingStreamingEngine) GetEdgesByType(ctx context.Context, edgeType string) ([]*storage.Edge, error) {
+	c.allEdgesCalls++
+	return c.Engine.GetEdgesByType(ctx, edgeType)
 }
 
 func (c *countingStreamingEngine) GetNodesByLabel(ctx context.Context, label string) ([]*storage.Node, error) {

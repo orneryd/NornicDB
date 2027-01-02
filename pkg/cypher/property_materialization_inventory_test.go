@@ -159,16 +159,16 @@ func TestPropertyMaterializationSharedReaders(t *testing.T) {
 	}
 	for _, expr := range []string{"[1.0,2.0]", "$vector"} {
 		evalCtx := withExpressionFailureSlot(withParams(ctx, map[string]interface{}{"vector": []float32{1, 2}}))
-		vector, ok := e.resolveCosineQueryVector(evalCtx, expr)
+		_, vector, ok := e.resolveCosineQueryVector(evalCtx, expr)
 		require.True(t, ok)
 		require.Equal(t, []float32{1, 2}, vector)
 		require.NoError(t, getExpressionFailure(evalCtx))
 	}
 	for _, expr := range []string{"unknown_vector()", "unbound.value", "properties(1)"} {
 		evalCtx := withExpressionFailureSlot(ctx)
-		_, ok := e.resolveCosineQueryVector(evalCtx, expr)
+		_, _, ok := e.resolveCosineQueryVector(evalCtx, expr)
 		require.False(t, ok)
-		require.Error(t, getExpressionFailure(evalCtx), expr)
+		require.NoError(t, getExpressionFailure(evalCtx), expr)
 	}
 	inner := newTestMemoryEngine(t)
 	manager, err := multidb.NewDatabaseManager(t.Context(), inner, nil)

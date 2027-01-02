@@ -52,28 +52,32 @@ import (
 	"github.com/orneryd/nornicdb/internal/contextslot"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 
-	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // applySetMapMergeToNode applies SET n += <expr>: every key of the map (or of
 // the node / relationship) is written, and a null value removes the key.
 // Row bindings from UNWIND / WITH are visible in the value scope.
-// Non-map values are an error (setSourceMap).
-func (e *StorageExecutor) applySetMapMergeToNode(ctx context.Context, node *storage.Node, varName string, rightExpr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, writes *setWrites) error {
+// Non-map values are an error (setSourceMap). shown are images that get the same.
+func (e *StorageExecutor) applySetMapMergeToNode(ctx context.Context, node *storage.Node, varName string, rightExpr expressionFragment, nodes map[string]*storage.Node, rels map[string]*storage.Edge, writes *setWrites, shown ...*storage.Node) error {
 	if node == nil {
 		return nil
 	}
-	if err := requireSetParameter(ctx, rightExpr); err != nil {
+	if err := requireSetParameter(ctx, rightExpr.text); err != nil {
 		return err
 	}
-	props, err := e.setSourceMap(ctx, rightExpr, "+=", nodes, rels)
+	props, err := e.setSourceMap(ctx, &setEntityState{node: node}, rightExpr, "+=", nodes, rels)
 	if err != nil {
 		return err
 	}
 	writes.mapEntries(node.Properties, props, false)
 	for k, v := range props {
 		setNodeProperty(node, k, v)
+		for _, image := range shown {
+			if image != node {
+				setNodeProperty(image, k, v)
+			}
+		}
 	}
 	return nil
 }
@@ -214,6 +218,19 @@ func parseSetAssignmentTarget(target string) (variable string, property string, 
 //	// Returns: ["n.embedding = [0.1, 0.2]", "n.dim = 4"]
 func splitSetAssignments(setClause string) []string {
 	return splitTopLevelCommaKeepEmpty(setClause)
+}
+
+// appendSetAssignments reads the assignments of one SET clause, list, and appends
+// them. What they evaluate keeps where it starts in the clause that list is a part of.
+func appendSetAssignments(assignments []setAssignment, list expressionFragment) []setAssignment {
+	parts, first := newTopLevelCommaIterator(list.text, true), true
+	for part, ok := parts.next(); ok; part, ok = parts.next() {
+		part.start = list.startOf(part.start)
+		assignment := readSetAssignment(part)
+		assignment.first, first = first, false
+		assignments = append(assignments, assignment)
+	}
+	return assignments
 }
 
 // hasConcatOperator checks if the expression has a + operator outside of quotes.
@@ -357,47 +374,29 @@ func (e *StorageExecutor) persistSetEntities(ctx context.Context, store storage.
 	return nil
 }
 
-// setRun is a stretch of a SET clause: its consecutive assignments that
-// name one variable (text). The per-entity appliers apply a stretch with
-// Neo4j's runs inside it (setPropertyRun); stretches apply in order.
+// setRun is what Neo4j applies at once of a SET clause: consecutive property
+// assignments to one variable, or one assignment of another kind. What an
+// assignment evaluates keeps where it starts in the clause: a reading of the
+// clause is shared by every clause with that text, and each has its own place in
+// the statement.
 type setRun struct {
-	variable string
-	text     string
+	variable    string
+	assignments []setAssignment
 }
 
-// appendSetClauseRuns appends the stretches of a SET body to runs (a
-// caller's buffer), in order. Neo4j applies a SET clause's items in order, a
-// run of property assignments to one variable at once (setPropertyRun):
-// SET n.a = 1, m.b = n.a reads the new n.a, while SET n.a = 1, n.b = n.a
-// reads the old one (#907). A chained SET clause (SET a SET b) starts new
-// stretches. A stretch's text is a slice of the body. assignments, when not nil, are body's assignments already split
-// (splitSetAssignments): they are used when body is one SET clause.
-func appendSetClauseRuns(ctx context.Context, runs []setRun, body string, assignments []string) []setRun {
-	for segment, next, ok := nextChainedSetClause(ctx, body, 0); ok; segment, next, ok = nextChainedSetClause(ctx, body, next) {
-		open := false
-		start, searchFrom := 0, 0
-		items := assignments
-		if items == nil || next < len(body) || segment != strings.TrimSpace(body) {
-			items = splitSetAssignments(segment)
+// setClauseRuns are the runs of the SET clauses that assignments are of, in order, and the
+// only place that divides them. Neo4j applies a SET clause's items in order, a run of
+// property assignments to one variable at once (setPropertyRun): SET n.a = 1, m.b = n.a
+// reads the new n.a, while SET n.a = 1, n.b = n.a reads the old one (#907). A map, a whole
+// entity and a label chain are a run each. A chained SET clause (SET a SET b) starts a new
+// one.
+func setClauseRuns(assignments []setAssignment) []setRun {
+	var runs []setRun
+	for start, end := 0, 0; start < len(assignments); start = end {
+		target, properties := assignments[start].target, assignments[start].property.text != ""
+		for end = start + 1; properties && end < len(assignments) && assignments[end].target == target && assignments[end].property.text != "" && !assignments[end].first; end++ {
 		}
-		for _, assignment := range items {
-			assignment = strings.TrimSpace(assignment)
-			if assignment == "" {
-				continue
-			}
-			at := searchFrom
-			if found := strings.Index(segment[searchFrom:], assignment); found >= 0 {
-				at = searchFrom + found
-			}
-			searchFrom = at + len(assignment)
-			target, _, _, _ := splitSetAssignment(assignment)
-			if open && runs[len(runs)-1].variable == target {
-				runs[len(runs)-1].text = segment[start:searchFrom]
-				continue
-			}
-			runs = append(runs, setRun{variable: target, text: assignment})
-			start, open = at, true
-		}
+		runs = append(runs, setRun{variable: target, assignments: assignments[start:end:end]})
 	}
 	return runs
 }
@@ -416,7 +415,7 @@ type setEntityState struct {
 	propertyWrites storage.PropertyWriteIntent
 }
 
-// applySetRuns applies a SET clause's runs (appendSetClauseRuns) in order to the
+// applySetRuns applies a SET clause's runs (setClauseRuns) in order to the
 // nodes and relationships they name, and returns the entities written,
 // first written first, appended to states (a caller's buffer). A run on a variable bound to null does nothing; a
 // run on a variable that names no entity reports ok false. On an error,
@@ -439,8 +438,7 @@ func (state *setEntityState) holds(node *storage.Node, relationship *storage.Edg
 	return false
 }
 
-func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes map[string]*storage.Node, rels map[string]*storage.Edge, isNull func(variable string) bool, states []setEntityState) ([]setEntityState, bool, error) {
-	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
+func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes map[string]*storage.Node, rels map[string]*storage.Edge, stored storedImages, isNull func(variable string) bool, states []setEntityState) ([]setEntityState, bool, error) {
 	images := statementImagesOf(ctx)
 	for _, run := range runs {
 		node, relationship := nodes[run.variable], rels[run.variable]
@@ -451,6 +449,9 @@ func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes
 			restoreSetEntities(states)
 			return nil, false, nil
 		}
+		shownNode, shownRelationship := node, relationship
+		node, relationship = stored.node(run.variable, node), stored.edge(run.variable, relationship)
+		older := node != shownNode || relationship != shownRelationship
 		target := -1
 		for index := range states {
 			// Two names can hold one entity: it is stored once, with all that the
@@ -472,16 +473,15 @@ func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes
 			states = append(states, state)
 			target = len(states) - 1
 		}
-		var observed *setEntityState
-		if fineGrained {
-			observed = &states[target]
+		if !older {
+			shownNode, shownRelationship = node, relationship
 		}
 		var written int
 		var err error
 		if node != nil {
-			written, err = e.applySetToNodeWithContext(ctx, node, run.variable, run.text, nodes, rels, observed)
+			written, err = e.applySetToNodeWithContext(ctx, shownNode, run.variable, run.assignments, nodes, rels, &states[target])
 		} else {
-			written, err = e.applySetToRelationshipWithContext(ctx, relationship, run.variable, run.text, nodes, rels, observed)
+			written, err = e.applySetToRelationshipWithContext(ctx, shownRelationship, run.variable, run.assignments, nodes, rels, &states[target])
 		}
 		states[target].written += written
 		if err != nil {

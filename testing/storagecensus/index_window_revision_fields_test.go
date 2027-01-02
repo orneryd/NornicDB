@@ -17,7 +17,7 @@ func TestIndexWindowRevisionClassificationsAreExact(t *testing.T) {
 			owners: []string{
 				"pkg/storage.CompositeIndex.fileValueLocked",
 				"pkg/storage.CompositeIndex.unfileValueLocked",
-				"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues",
+				"pkg/storage.CompositeIndex.resetForReading",
 				"pkg/storage.BadgerTransaction.StageSchemaChanges",
 			},
 			readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"},

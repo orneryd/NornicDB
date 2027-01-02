@@ -53,7 +53,7 @@ func TestWireAcceptanceSupportBranches(t *testing.T) {
 	if _, err := accept(input{kind: inputKind(255)}); err == nil {
 		t.Fatal("unknown provider representation was accepted")
 	}
-	if _, err := accept(ordered([]Required[int]{requiredValue(0)}, nil, true, 1)); err == nil {
+	if _, err := accept(ordered([]Required[int]{requiredValue(0)}, nil, true)); err == nil {
 		t.Fatal("mismatched scores were accepted")
 	}
 	if _, err := acceptEntries([]acceptanceEntry{{score: requiredValue(0.5), requireScore: true}}); err == nil {
@@ -62,9 +62,9 @@ func TestWireAcceptanceSupportBranches(t *testing.T) {
 	if _, err := acceptEntries([]acceptanceEntry{{index: requiredValue(0), requireScore: true}}); err == nil {
 		t.Fatal("missing score was accepted")
 	}
-	synthesized, err := acceptEntries([]acceptanceEntry{{index: requiredValue(0)}})
-	if err != nil || len(synthesized) != 1 || synthesized[0].Score != 1 {
-		t.Fatalf("synthesized score: %+v err=%v", synthesized, err)
+	unscored, err := acceptEntries([]acceptanceEntry{{index: requiredValue(0)}})
+	if err != nil || len(unscored) != 1 || unscored[0].ScorePresent || unscored[0].Score != 0 {
+		t.Fatalf("a result without a score: %+v err=%v", unscored, err)
 	}
 	if _, err := acceptExclusive(
 		typed([]TypedResult{{Index: 0, Score: 0.5}}),

@@ -18,43 +18,64 @@ import (
 // ctx owns key preparation and admission; cancellation leaves claims unchanged.
 // Returns error if constraint is violated.
 func (sm *SchemaManager) CheckUniqueConstraint(ctx context.Context, label, property string, value interface{}, excludeNode NodeID) error {
-	if err := sm.mu.RLockContext(ctx); err != nil {
-		return err
-	}
 	key := nodePropertyKey{label: label, property: property}
-	constraint, exists := sm.uniqueConstraints[key]
-	sm.mu.RUnlock()
+	var retired *UniqueConstraint
+	for {
+		if err := sm.mu.RLockContext(ctx); err != nil {
+			return err
+		}
+		constraint := sm.uniqueConstraints[key]
+		sm.mu.RUnlock()
+		if constraint == nil || constraint == retired {
+			return nil // No active constraint remains in this schema.
+		}
 
-	if !exists {
-		return nil // No constraint
+		view, source, err := sm.beginPendingRead(ctx)
+		if err != nil {
+			return err
+		}
+		checked, err := constraint.checkValue(ctx, value, excludeNode, view)
+		endPendingRead(source)
+		if checked || err != nil {
+			return err
+		}
+		// The selected index retired before the read. Resolve the live
+		// constraint after releasing the old write-behind read lease.
+		retired = constraint
 	}
-
-	return constraint.checkValue(ctx, value, excludeNode)
 }
 
-// checkValue owns canonical claim validation after the caller selected a constraint.
-func (constraint *UniqueConstraint) checkValue(ctx context.Context, value interface{}, excludeNode NodeID) error {
-	if err := constraint.mu.RLockContext(ctx); err != nil {
-		return err
-	}
-	defer constraint.mu.RUnlock()
-
-	// Key preparation follows the caller that is still admitting this claim.
+// checkValue reports whether the selected index could validate the claim.
+func (constraint *UniqueConstraint) checkValue(ctx context.Context, value interface{}, excludeNode NodeID, view pendingWriteView) (bool, error) {
 	valueKey, ok, err := indexValueKey(ctx, value)
-	if err != nil {
-		return err
+	if err != nil || !ok {
+		return true, err
 	}
-	if !ok {
-		return nil
+	idx := constraint.index
+	if err := idx.mu.RLockContext(ctx); err != nil {
+		return false, err
 	}
-
-	if existingNode, found := constraint.values[valueKey]; found {
-		if existingNode != excludeNode {
-			return localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
+	if idx.dropped.Load() {
+		idx.mu.RUnlock()
+		return false, nil
+	}
+	for _, existingNode := range idx.values[valueKey] {
+		if existingNode != excludeNode && view.keep(existingNode) {
+			idx.mu.RUnlock()
+			return true, localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
 		}
 	}
-
-	return nil
+	idx.mu.RUnlock()
+	pending, err := view.valueMatches(ctx, nil, constraint.Label, constraint.Property, valueKey)
+	if err != nil {
+		return false, err
+	}
+	for _, existingNode := range pending {
+		if existingNode != excludeNode {
+			return true, localizedError(localization.StorageSchemaUniqueConstraintViolation(constraint.Label, constraint.Property, value), nil)
+		}
+	}
+	return true, nil
 }
 
 // LookupUniqueConstraintValue returns the node currently registered
@@ -94,15 +115,24 @@ func (sm *SchemaManager) lookupUniqueValue(ctx context.Context, constraint *Uniq
 		return "", false, false, err
 	}
 	defer endPendingRead(source)
-	if err := constraint.mu.RLockContext(ctx); err != nil {
+	idx := constraint.index
+	if err := idx.mu.RLockContext(ctx); err != nil {
 		return "", false, false, err
 	}
-	nodeID, found = constraint.values[valueKey]
-	cacheComplete = constraint.valuesCacheComplete
-	constraint.mu.RUnlock()
-	if found && !view.keep(nodeID) {
-		nodeID, found = "", false
+	_, incomplete := idx.incompleteValues[valueKey]
+	cacheComplete = idx.uniqueValuesComplete.Load() && !incomplete && !idx.dropped.Load()
+	for _, holder := range idx.values[valueKey] {
+		if view.keep(holder) {
+			if found {
+				// Damaged or temporarily superseded physical postings must
+				// not certify a single holder. Validation can inspect storage.
+				cacheComplete = false
+				break
+			}
+			nodeID, found = holder, true
+		}
 	}
+	idx.mu.RUnlock()
 	pending, err := view.valueMatches(ctx, nil, label, property, valueKey)
 	if err != nil {
 		return "", false, false, err
@@ -110,6 +140,9 @@ func (sm *SchemaManager) lookupUniqueValue(ctx context.Context, constraint *Uniq
 	if len(pending) > 0 {
 		if err := ctxsort.Sort(ctx, pending, func(a, b NodeID) int { return strings.Compare(string(a), string(b)) }, false); err != nil {
 			return "", false, false, err
+		}
+		if len(pending) > 1 || found && nodeID != pending[0] {
+			cacheComplete = false
 		}
 		nodeID, found = pending[0], true
 	}
@@ -231,7 +264,10 @@ func relationshipConstraintLabel(relType string) string { return "\x00relationsh
 // temporal group is projected exactly as the same node group is, in the
 // relationship label domain, so no-overlap writers of one group serialize their
 // commit windows and recheck against each other's committed edges.
-func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []uniqueConstraintLockKey, nodes []*Node, edges []*Edge) ([]uniqueConstraintLockKey, error) {
+//
+// A node image that is one side of an update names no unique value its other
+// side holds too (nodeKeepsValues).
+func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []uniqueConstraintLockKey, nodes []nodeValueImage, edges []*Edge) ([]uniqueConstraintLockKey, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -240,10 +276,11 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 	}
 	var constraints []Constraint
 	var err error
-	for _, node := range nodes {
+	for _, image := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		node := image.node
 		if node == nil || len(node.Properties) == 0 {
 			continue
 		}
@@ -254,6 +291,17 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		for _, c := range constraints {
 			if c.EffectiveEntityType() != ConstraintEntityNode {
 				continue
+			}
+			// A temporal key names a group whose members change while the key
+			// does not, so it is always locked.
+			if image.other != nil && (c.Type == ConstraintUnique || c.Type == ConstraintNodeKey) {
+				kept, err := nodeKeepsValues(ctx, c.Label, image.other, node, c.Properties...)
+				if err != nil {
+					return nil, err
+				}
+				if kept {
+					continue
+				}
 			}
 			if key, ok, err := constraintPropertyLockKey(ctx, c, c.Label, node.Properties); err != nil {
 				return nil, err
@@ -315,6 +363,57 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		return nil, err
 	}
 	return keys, nil
+}
+
+// nodeValueImage is a node image whose constrained values a write takes or
+// frees. other is the image on the other side of the same update, nil for a
+// create, a delete or a write that did not read its predecessor.
+type nodeValueImage struct{ node, other *Node }
+
+// takenNodeValues are the final node images of a commit, each with the image it
+// replaces: a commit takes the values of the first that the second does not hold.
+func (states commitStates) takenNodeValues() []nodeValueImage {
+	images := make([]nodeValueImage, 0, len(states.nodes))
+	for _, pair := range states.nodes {
+		if pair.after != nil {
+			images = append(images, nodeValueImage{node: pair.after, other: pair.before})
+		}
+	}
+	return images
+}
+
+// nodeKeepsValues is the one decision that an update from before to after
+// leaves the uniquely constrained values of properties under label on its node.
+// The value locks, the publication keys and the registered claims all ask it.
+//
+// A kept value needs no lock of its own. The update holds the node's exclusive
+// identity key and validates its predecessor under it, so nobody else can take
+// the value from the node before the commit ends, and publication retires only
+// values an update frees. A peer that wants it therefore finds its committed
+// holder without waiting. That holds only for a value which validation finds
+// equal on both sides (compareValues) and which locks and claims file under one
+// key (indexValueKey). Either may be the stricter one: {k: 1} and {k: 1.0} share
+// a key and are different values for validation. Whatever is not certain is not
+// kept.
+func nodeKeepsValues(ctx context.Context, label string, before, after *Node, properties ...string) (bool, error) {
+	if before == nil || after == nil || len(properties) == 0 || !hasLabel(before.Labels, label) || !hasLabel(after.Labels, label) {
+		return false, nil
+	}
+	for _, property := range properties {
+		old, next := before.Properties[property], after.Properties[property]
+		if old == nil || next == nil || !compareValues(old, next) {
+			return false, nil
+		}
+		oldKey, keyed, err := indexValueKey(ctx, old)
+		if err != nil || !keyed || !reflexiveIndexKey(oldKey) {
+			return false, err
+		}
+		nextKey, keyed, err := indexValueKey(ctx, next)
+		if err != nil || !keyed || oldKey != nextKey {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // constraintPropertyLockKey is the canonical group key projection for a
@@ -472,12 +571,22 @@ func (sm *SchemaManager) acquireUniqueConstraintLocks(ctx context.Context, owner
 		return requests[i].lock.order < requests[j].lock.order
 	})
 
-	for i := range requests {
-		if err := sm.waitForUniqueConstraintLock(ctx, owner, requests[i], wait); err != nil {
-			sm.releaseUniqueConstraintLocks(owner, requests[:i], requests[i:])
-			recycleUniqueConstraintRequests(requestBatch, requests)
-			return nil, err
+	// Keep the registry mutex across a short run of keys instead of handing
+	// it off once per key. A blocked key still yields the mutex immediately
+	// and other writers can enter the registry between runs.
+	const requestsPerTurn = 32
+	for next := 0; next < len(requests); {
+		end := min(next+requestsPerTurn, len(requests))
+		sm.uniqueConstraintCommitLocksMu.Lock()
+		for ; next < end; next++ {
+			if err := sm.waitForUniqueConstraintLockLocked(ctx, owner, requests[next], wait); err != nil {
+				sm.uniqueConstraintCommitLocksMu.Unlock()
+				sm.releaseUniqueConstraintLocks(owner, requests[:next], requests[next:])
+				recycleUniqueConstraintRequests(requestBatch, requests)
+				return nil, err
+			}
 		}
+		sm.uniqueConstraintCommitLocksMu.Unlock()
 	}
 	var releaseOnce sync.Once
 	return func() {
@@ -606,9 +715,16 @@ func signalUniqueConstraintLock(lock *uniqueConstraintCommitLock) {
 // While another owner holds the key it waits as wait says
 // (awaitUniqueConstraintLock).
 func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner string, request uniqueConstraintLockRequest, wait *uniqueKeyLockWait) error {
+	sm.uniqueConstraintCommitLocksMu.Lock()
+	defer sm.uniqueConstraintCommitLocksMu.Unlock()
+	return sm.waitForUniqueConstraintLockLocked(ctx, owner, request, wait)
+}
+
+// waitForUniqueConstraintLockLocked enters and returns with the registry mutex
+// held. It releases the mutex while another owner blocks the requested key.
+func (sm *SchemaManager) waitForUniqueConstraintLockLocked(ctx context.Context, owner string, request uniqueConstraintLockRequest, wait *uniqueKeyLockWait) error {
 	lock := request.lock
 	var clock uniqueKeyLockClock
-	sm.uniqueConstraintCommitLocksMu.Lock()
 	var waiting *constraintWaiter
 	clearWait := func(cancelled bool) {
 		if waiting == nil {
@@ -641,7 +757,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 		}
 		if lock.recoveryPending && !ownWriter && !(request.shared && ownReader) {
 			clearWait(true)
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return ErrConflict
 		}
 		if canAcquire {
@@ -652,7 +767,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 				lock.owner = owner
 				lock.holds++
 			}
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return nil
 		}
 		if waiting == nil {
@@ -676,7 +790,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 			// contended queue superlinear while holding the registry mutex.
 			if sm.uniqueConstraintLockWaitClosesCycleLocked(owner, lock, request.shared) {
 				clearWait(true)
-				sm.uniqueConstraintCommitLocksMu.Unlock()
 				label, property := request.key.names()
 				return localizedError(localization.StorageTransactionDeadlockDetected(label, property), ErrDeadlock)
 			}
@@ -692,7 +805,6 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 		if err := sm.awaitUniqueConstraintLock(ctx, owner, request, released, wait, &clock); err != nil {
 			sm.uniqueConstraintCommitLocksMu.Lock()
 			clearWait(true)
-			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return err
 		}
 		sm.uniqueConstraintCommitLocksMu.Lock()
@@ -911,38 +1023,43 @@ func (sm *SchemaManager) ApplyUniqueValue(ctx context.Context, label, property s
 	if !exists {
 		return nil
 	}
-	return constraint.applyValue(ctx, value, nodeID, action)
+	return constraint.applyValue(ctx, sm, value, nodeID, action)
 }
 
 // applyValue owns key preparation and atomic mutation of one selected claim.
-// The caller has validated action or supplies a known canonical action.
-func (constraint *UniqueConstraint) applyValue(ctx context.Context, value any, nodeID NodeID, action UniqueValueAction) error {
+// The caller has validated action or supplies a known canonical action. What it files is put in by
+// hand: commits go through replaceNode.
+func (constraint *UniqueConstraint) applyValue(ctx context.Context, sm *SchemaManager, value any, nodeID NodeID, action UniqueValueAction) error {
 	// Prepare the complete key and acquire admission before changing a claim.
 	// Accepted publication callers explicitly supply their completion lifetime.
-	valueKey, ok, err := indexValueKey(ctx, value)
+	filing, ok, err := keyToFile(ctx, value)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	valueKey := filing.key
+	if !ok || equalToNothing(valueKey) || !reflexiveIndexKey(valueKey) {
 		return ctx.Err()
 	}
-
-	if err := constraint.mu.LockContext(ctx); err != nil {
+	idx := constraint.index
+	if err := idx.mu.LockContext(ctx); err != nil {
 		return err
 	}
+	defer idx.mu.Unlock()
 	switch action {
 	case ValidatedUniqueClaim:
-		constraint.values[valueKey] = nodeID
+		for ids := idx.values[valueKey]; len(ids) != 0 && (len(ids) != 1 || ids[0] != nodeID); ids = idx.values[valueKey] {
+			idx.unfileValueLocked(ids[0], valueKey)
+		}
 	case RecoveredUniqueClaim:
-		if holder, found := constraint.values[valueKey]; !found || holder == nodeID {
-			constraint.values[valueKey] = nodeID
+		if ids := idx.values[valueKey]; len(ids) != 0 && (len(ids) != 1 || ids[0] != nodeID) {
+			return nil
 		}
 	case RetiredUniqueClaim:
-		if holder, found := constraint.values[valueKey]; found && holder == nodeID {
-			delete(constraint.values, valueKey)
-		}
+		idx.unfileValueLocked(nodeID, valueKey)
+		return nil
 	}
-	constraint.mu.Unlock()
+	sm.putInByHandLocked(idx)
+	idx.fileValueLocked(nodeID, filing)
 	return nil
 }
 
@@ -955,13 +1072,23 @@ func (sm *SchemaManager) retireUniqueValuesByNodePrefix(prefix string) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	for _, constraint := range sm.uniqueConstraints {
-		constraint.mu.Lock()
-		for value, holder := range constraint.values {
-			if strings.HasPrefix(string(holder), prefix) {
-				delete(constraint.values, value)
+		idx := constraint.index
+		idx.mu.Lock()
+		changed := false
+		for value, holders := range idx.values {
+			for i := len(holders) - 1; i >= 0; i-- {
+				if holder := holders[i]; strings.HasPrefix(string(holder), prefix) {
+					idx.unfileValueLocked(holder, value)
+					changed = true
+				}
 			}
 		}
-		constraint.mu.Unlock()
+		if changed {
+			// Bulk prefix deletion carries no per-posting history frame.
+			// Older snapshots must read storage instead of these postings.
+			idx.filledAt.Store(nodeIndexFills.Add(1))
+		}
+		idx.mu.Unlock()
 	}
 }
 

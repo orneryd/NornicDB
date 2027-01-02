@@ -1,9 +1,9 @@
 package cypher
 
 import (
-	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -42,7 +42,7 @@ func (r *labelExpressionRewriter) repeatedRelationshipVariables(start, end int, 
 			if err := validateShortestCallBindings(r.ctx, part, scope); err != nil {
 				return nil, err
 			}
-			for _, variable := range extractRelationshipVariables(part) {
+			for _, variable := range extractDeclaredRelationshipVariables(part) {
 				scope[variable] = matchBindingUnknown
 			}
 		}
@@ -138,10 +138,37 @@ func mayRepeatRelationshipVariable(query string) bool {
 }
 
 // relationshipBracketAt reports whether the [ at query[i] opens a
-// relationship: a - comes right before it, spaces skipped.
+// connector. In [a]-[r]-[b], the two trailing brackets both follow
+// a dash. Work back across ambiguous undirected steps to a known role.
 func relationshipBracketAt(query string, start, i int) bool {
-	j := trimRightIndex(query, start, i)
-	return j > start && query[j-1] == '-'
+	flipped := false
+	for {
+		j := trimRightIndex(query, start, i)
+		if j <= start || query[j-1] != '-' {
+			return flipped
+		}
+		before := trimRightIndex(query, start, j-1)
+		if before > start && query[before-1] == '-' {
+			return flipped // An anonymous step ends in --[b].
+		}
+		if before <= start || query[before-1] != ']' {
+			return !flipped // A connector follows a node or an incoming arrow.
+		}
+		// A named endpoint has no nested delimiters. Avoid scanning the
+		// entire statement backwards on each step of an ordinary chain.
+		prev := strings.LastIndexByte(query[start:before-1], '[')
+		if prev < 0 {
+			return false
+		}
+		i = start + prev
+		if _, simple := edgeEndpointName(query[i:before]); !simple {
+			i = cyphertext.FindMatchingDelimiter(query, before-1, '[', ']', cyphertext.ClosingDelimiter)
+			if i < start {
+				return false
+			}
+		}
+		flipped = !flipped
+	}
 }
 
 // relationshipVariableAt reads the variable of the relationship bracket at

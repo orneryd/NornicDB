@@ -40,8 +40,12 @@ type PathResult struct {
 
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
+	edgeEndpoints map[storage.NodeID]*storage.Edge
+	probeFirst    bool
 	// pathYield consumes complete paths and returns false to stop expansion.
-	pathYield        func(PathResult) bool
+	pathYield func(PathResult) bool
+	// hopYield consumes one accepted endpoint of a fixed, terminal grouping hop.
+	hopYield         func(*storage.Node, *storage.Edge) bool
 	startNode        *storage.Node
 	endNode          *storage.Node
 	relTypes         []string // Allowed relationship types (empty = any)
@@ -52,6 +56,8 @@ type TraversalContext struct {
 	minHops          int
 	maxHops          int
 	usedEdges        map[storage.EntityIdentity]bool
+	edgePopulation   int
+	endpointMemo     *traversalEndpointMemo
 	nodeProperties   []string                         // nil requires full entities; otherwise only demanded fields
 	nodeCache        map[storage.NodeID]*storage.Node // Cache for batch-fetched nodes
 	limit            int                              // OPTIMIZATION: Early termination limit (0 = no limit)
@@ -186,10 +192,12 @@ func recordAdjacentPopulation(ctx context.Context, request storage.AdjacentEdgeR
 // headers are requested when the statement needs no relationship properties.
 func (e *StorageExecutor) traversalEdges(ctx *TraversalContext, nodeID storage.NodeID, direction storage.AdjacentEdgeDirection) []*storage.Edge {
 	request := storage.AdjacentEdgeRead{
-		Direction: direction,
-		Node:      nodeID,
-		Types:     ctx.relTypes,
-		Headers:   ctx.relationshipsNeedOnlyHeaders,
+		Direction:           direction,
+		Node:                nodeID,
+		Types:               ctx.relTypes,
+		Headers:             ctx.relationshipsNeedOnlyHeaders,
+		ProbeFirst:          ctx.probeFirst,
+		EstimatedPopulation: ctx.edgePopulation,
 	}
 	if ctx.maxHops == 1 && ctx.endNodeID != "" {
 		other, valid := storage.EntityIdentityFromKey(string(ctx.endNodeID)).NodeLookupID(e.getStorage(ctx.cancelCtx))
@@ -198,7 +206,7 @@ func (e *StorageExecutor) traversalEdges(ctx *TraversalContext, nodeID storage.N
 		}
 		request.Other = other
 	}
-	edges, err := e.getStorage(ctx.cancelCtx).ReadAdjacentEdges(ctx.cancelCtx, statementAdjacentRead(ctx.cancelCtx, request))
+	edges, err := readMutationAdjacentEdges(ctx.cancelCtx, e.getStorage(ctx.cancelCtx), statementAdjacentRead(ctx.cancelCtx, request))
 	if err == nil {
 		err = ctx.cancelCtx.Err()
 	}
@@ -385,17 +393,21 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// direct callers supply the RETURN items themselves.
 	if hint.readTail != nil {
 		matches.UnusedPropertyVariables = e.traversalUnusedPropertyVariablesForTail(ctx, matches, whereClause, hint.readTail)
-		if !matches.IsChained && matches.PathVariable == "" {
-			matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
+		if matches.PathVariable == "" {
+			if matches.IsChained {
+				matches.segmentProperties = traversalChainPropertyDemand(ctx, matches.Segments, whereClause, hint.readTail)
+			} else {
+				matches.endpointProperties = traversalSourceProperties(ctx, matches.EndNode, whereClause, hint.readTail, "")
+			}
 		}
 	} else {
-		matches.UnusedPropertyVariables = e.traversalUnusedPropertyVariables(ctx, matches, returnItems, whereClause)
+		matches.UnusedPropertyVariables = e.unusedPropertyVariablesFor(ctx, pattern, matches, returnItems, whereClause)
 	}
-	if hint.earlyLimit == 0 {
+	if hint.needed.none() {
 		return result, nil
 	}
-	if hint.earlyLimit > 0 && whereClause == "" {
-		matches.TraversalLimit = hint.earlyLimit
+	if hint.needed.known && whereClause == "" {
+		matches.TraversalLimit = hint.needed.rows
 	}
 
 	// A plain relationship count is answered from the counters when they can
@@ -459,6 +471,12 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// answered. An empty answer means no path starts anywhere; scanning the
 	// start label again would only find the same nothing.
 	startDecided := false
+	// Under a LIMIT the start nodes are read as they are needed. Without a WHERE
+	// and properties any start is; otherwise one with a label or properties, which
+	// no relationship type can seed.
+	streamStart := hint.needed.known && !matches.IsChained && len(seedNodes) == 0 && len(endSeedNodes) == 0 && relationship == nil &&
+		matches.pinnedRelationship == nil && matches.pinnedByStart == nil &&
+		(whereClause == "" && len(matches.StartNode.properties) == 0 || planTraversalScan(matches).access == traversalLabelScan)
 	// A bound end with an unbound start is the traversal seed when the
 	// pattern can run backwards (traverseFromEndSeeds): searching the start side first, for
 	// instance for every node whose property the WHERE requires to be non-null,
@@ -469,11 +487,12 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// posting counts can prove a zero/single candidate seek before reading it.
 	eagerInlineStart := false
 	if len(seedNodes) == 0 && !endBound && whereClause == "" && !matches.IsChained && len(matches.StartNode.properties) > 0 {
-		seek, planned, err := e.planPatternPropertySeek(ctx, matches.StartNode, e.getStorage(ctx))
+		seek, planned, err := e.planPatternPropertySeek(ctx, matches.StartNode, e.getStorage(ctx), nil)
 		if err != nil {
 			return nil, err
 		}
 		if planned {
+			streamStart = false
 			count, err := seek.estimate(ctx, 1)
 			if err != nil {
 				return nil, err
@@ -500,7 +519,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 			}
 			// An unindexed start-only predicate can still reject a seed
 			// before any adjacency read. A failed scan is not a plan miss.
-			if !usedPropertyIndex {
+			if !usedPropertyIndex && !streamStart {
 				nodes, used, err := e.tryCollectNodesFromStartPropertyScan(ctx, matches.StartNode, whereClause)
 				if err != nil {
 					return nil, err
@@ -563,26 +582,26 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 		}
 		// Still need to apply WHERE clause filter (in case there are other conditions)
 		if whereClause != "" {
-			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 		}
-	} else if matches.TraversalLimit > 0 && !matches.IsChained && len(matches.StartNode.properties) == 0 {
+	} else if streamStart {
 		viewport, _ := TemporalViewportFromContext(ctx)
 		checker, _ := e.getStorage(ctx).(temporalCurrentNodeChecker)
 		var streamed bool
 		var streamErr error
-		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, viewport, checker)
+		paths, streamed, streamErr = e.traverseGraphWithStreamingStartNodes(ctx, matches, whereClause, hint.needed.rows, viewport, checker)
 		if streamErr != nil {
 			return nil, streamErr
 		}
 		if !streamed {
-			paths = e.traverseGraph(ctx, matches)
+			paths = e.filterPathsByWhere(ctx, e.traverseGraph(ctx, matches), matches, whereClause, nil, 0)
 		}
 	} else {
 		// Normal traversal from all matching nodes
 		paths = e.traverseGraph(ctx, matches)
 		// Apply WHERE clause filter if present
 		if whereClause != "" {
-			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+			paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 		}
 	}
 	// Aggregates are the row pipeline's: its states (pipelineAggregateState)
@@ -607,7 +626,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	}
 
 	// Build result rows (non-aggregation)
-	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.earlyLimit); err != nil {
+	if err := collector.appendPathRows(e, ctx, paths, matches, returnItems, hint.needed.of(len(paths))); err != nil {
 		return nil, err
 	}
 
@@ -709,7 +728,7 @@ const (
 	traversalEndSeed
 )
 
-func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide) (*ExecuteResult, bool, error) {
+func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context, pattern string, whereClause string, returnItems []returnItem, pathVariable string, orderExpr string, limit int, seedSide traversalSeedSide, pays ...func() (bool, error)) (*ExecuteResult, bool, error) {
 	if limit <= 0 || strings.TrimSpace(orderExpr) == "" {
 		return nil, false, nil
 	}
@@ -734,13 +753,22 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 			return nil, false, nil
 		}
 		var result *ExecuteResult
-		for _, seed := range seedNodes {
+		for at, seed := range seedNodes {
 			if err := ctx.Err(); err != nil {
 				return nil, true, err
 			}
-			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+			if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+				if worth, err := pays[0](); err != nil || !worth {
+					return nil, err != nil, err
+				}
+			}
+			part, err := e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, []*storage.Node{seed}, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
+			}
+			if getExpressionFailure(ctx) != nil {
+				return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
 			}
 			if result == nil {
 				result = part
@@ -753,7 +781,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		}
 		if result == nil {
 			// Preserve the existing empty-index behavior and result columns.
-			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+			result, err = e.executeMatchWithRelationshipsWithPathSeeded(ctx, pattern, whereClause, returnItems, seedNodes, nil, nil, pathVariable, pipelineMatchPhysicalHint{})
 			if err != nil {
 				return nil, true, err
 			}
@@ -813,12 +841,21 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	paths := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes)))
-	for _, endNode := range seedNodes {
+	paths, asked := make([]PathResult, 0, util.SafePreallocCap(len(seedNodes))), askCondition(ctx, whereClause)
+	for at, endNode := range seedNodes {
+		// orderedReadCompared start nodes have not filled the page: is the rest worth it?
+		if at == orderedReadCompared && len(pays) > 0 && pays[0] != nil {
+			if worth, err := pays[0](); err != nil || !worth {
+				return nil, err != nil, err
+			}
+		}
 		reversedPaths := e.traverseFromNode(ctx, endNode, reversed)
+		if getExpressionFailure(ctx) != nil {
+			return nil, false, nil // the attempt has no answer; its caller knows why (attemptedRead)
+		}
 		for _, reversedPath := range reversedPaths {
 			path := reversePathResult(reversedPath)
-			if whereClause != "" && !e.evaluateWhereOnPath(ctx, whereClause, e.buildPathContext(path, matches)) {
+			if whereClause != "" && !asked.answered(e.evaluateWhereOnPath(asked.ctx, whereClause, e.buildPathContext(path, matches))) {
 				continue
 			}
 			paths = append(paths, path)
@@ -895,7 +932,7 @@ func (e *StorageExecutor) traverseFromEndSeeds(ctx context.Context, matches *Tra
 		}
 	}
 	if whereClause != "" {
-		paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil)
+		paths = e.filterPathsByWhere(ctx, paths, matches, whereClause, nil, 0)
 	}
 	return paths, true
 }
@@ -1010,6 +1047,8 @@ type TraversalMatch struct {
 	TraversalLimit    int                // Early traversal cap for LIMIT-only shapes (0 = disabled)
 	// boundEndNodeID filters endpoints before they count toward TraversalLimit.
 	boundEndNodeID storage.NodeID
+	// startRelationship selects a relationship descriptor rather than a node for indexed [s] starts.
+	startRelationship bool
 	// pinnedRelationship is the one relationship a WHERE id() / elementId()
 	// equality names. findPaths walks it from its own endpoints instead of
 	// listing a start node's adjacency (relationshipIDSeedEdge).
@@ -1024,7 +1063,16 @@ type TraversalMatch struct {
 	// endpointProperties is the read-only tail's projection for a single
 	// segment's cached nodes. nil preserves complete entities for unknown
 	// tails, path values, writes and intermediate chain bindings.
-	endpointProperties []string
+	// The demand is keyed by binding, so it also survives reversal of a
+	// seeded chain. A memo lives only for one materialized segment.
+	segmentProperties    map[string][]string
+	endpointMemo         *traversalEndpointMemo
+	endpointBatch        map[storage.NodeID]*storage.Node
+	streamLastSegment    bool
+	groupingTail         *chainGroupingTail
+	hopYield             func(*storage.Node, *storage.Edge) bool
+	borrowEdgeProperties bool
+	endpointProperties   []string
 	// IntermediateNode marks a chained segment whose end node is an
 	// intermediate binding of the chain rather than the pattern's final
 	// endpoint. Its properties may be read by a later segment (a zero-length
@@ -1056,8 +1104,21 @@ type TraversalSegment struct {
 // A pattern with a quantified path pattern (((x)-->(y))+) is none: only
 // the clause pipeline runs one (quantified_path_pattern.go).
 // Uses a state machine instead of regex to properly handle parentheses in property values
+//
+// A pattern without a property map or a parameter holds no value: the statement
+// reads it once, and every caller gets its own copy to complete.
 func (e *StorageExecutor) parseTraversalPattern(ctx context.Context, pattern string) *TraversalMatch {
-	return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	if strings.ContainsAny(pattern, "{$") {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	}
+	shared := clauseAnalysisFor(ctx, clauseAnalysisTraversal, pattern, func(pattern string) *TraversalMatch {
+		return e.readTraversalPattern(ctx, pattern, e.parsePropertyMap)
+	})
+	if shared == nil {
+		return nil
+	}
+	match := *shared
+	return &match
 }
 
 // Structural admission uses the same string reader without evaluating values.
@@ -1397,7 +1458,7 @@ func (e *StorageExecutor) traverseGraph(ctx context.Context, match *TraversalMat
 
 	startNodes, seeded, err := e.relationshipTypeSeedNodes(ctx, match)
 	if !seeded && err == nil {
-		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
+		startNodes, _, err = e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{})
 	}
 	if err != nil {
 		recordExpressionFailure(ctx, err)
@@ -1435,6 +1496,11 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 	// equalities before loading nodes and traversing their adjacency. The
 	// complete WHERE is still evaluated for every resulting path.
 	whereValues := match.edgeWhere
+	if err := validateEdgeCandidatePopulation(ctx, store, nil, relationship.Types, func(edge *storage.Edge) bool {
+		return len(whereValues) == 0 || e.edgeMatchesProps(edge, whereValues)
+	}); err != nil {
+		return nil, true, err
+	}
 	seen := make(map[storage.NodeID]bool)
 	add := func(id storage.NodeID) {
 		if seen[id] {
@@ -1474,71 +1540,6 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 		}
 	}
 	return nodes, true, nil
-}
-
-func (e *StorageExecutor) traverseGraphWithStreamingStartNodes(
-	ctx context.Context,
-	match *TraversalMatch,
-	viewport TemporalViewport,
-	checker temporalCurrentNodeChecker,
-) ([]PathResult, bool, error) {
-	store := e.getStorage(ctx)
-	labels := nodeScanLabels(ctx, store, match.StartNode.labels)
-	var stream func(func(*storage.Node) error) error
-	if e.queryNodeReader(ctx, store) != nil {
-		stream = func(visit func(*storage.Node) error) error {
-			return streamQueryNodes(ctx, store, labels, visit)
-		}
-	} else if len(labels) > 0 {
-		reader, ok := store.(storage.ProjectedLabelNodeReader)
-		if !ok {
-			return nil, false, nil
-		}
-		stream = func(visit func(*storage.Node) error) error {
-			return reader.StreamNodesByLabelProjected(ctx, labels[0], nil, visit)
-		}
-	} else {
-		reader, ok := storage.ResolveStreamingEngine(store)
-		if !ok {
-			return nil, false, nil
-		}
-		stream = func(visit func(*storage.Node) error) error {
-			return reader.StreamNodes(ctx, visit)
-		}
-	}
-
-	remaining := match.TraversalLimit
-	hideSystemNodes := shouldHideSystemNodes(store)
-	var paths []PathResult
-	err := stream(func(node *storage.Node) error {
-		if node == nil || (hideSystemNodes && isSystemNode(node)) {
-			return nil
-		}
-		if len(labels) > 0 && !mergeNodeHasLabels(node, labels) {
-			return nil
-		}
-		visible, err := nodeVisibleInTemporalViewport(node, viewport, checker)
-		if err != nil {
-			return err
-		}
-		if !visible {
-			return nil
-		}
-
-		limitedMatch := *match
-		limitedMatch.TraversalLimit = remaining
-		found := e.traverseGraphSequential(ctx, &limitedMatch, []*storage.Node{node}, viewport, checker)
-		paths = append(paths, found...)
-		remaining -= len(found)
-		if remaining <= 0 {
-			return storage.ErrIterationStopped
-		}
-		return nil
-	})
-	if err != nil && err != storage.ErrIterationStopped {
-		return nil, true, err
-	}
-	return paths, true, nil
 }
 
 // traverseGraphSequential performs sequential traversal from start nodes
@@ -1728,6 +1729,15 @@ func (e *StorageExecutor) traverseChainedGraphYield(ctx context.Context, match *
 		prune = e.newChainPrefixPrune(ctx, match)
 	}
 
+	if match.streamLastSegment && len(seedNodes) == 0 {
+		nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, match.StartNode, "", pipelineMatchPhysicalHint{})
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil
+		}
+		return e.extendChainedGraph(ctx, match, initialChainPaths(e.admitTraversalStartNodes(ctx, match.StartNode, nodes)), yield, repeats, prune, 0)
+	}
+
 	if yield != nil && len(seedNodes) > 0 {
 		stopped := false
 		emit := func(path PathResult) bool { stopped = !yield(path); return !stopped }
@@ -1772,84 +1782,129 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 	for segIdx := completed; segIdx < len(match.Segments); segIdx++ {
 		seg := match.Segments[segIdx]
 		var extendedPaths []PathResult
+		properties := match.segmentProperties[seg.ToNode.variable]
+		if match.segmentProperties != nil && seg.ToNode.variable == "" && len(seg.ToNode.properties) == 0 {
+			properties = []string{}
+		}
+		var endpointMemo *traversalEndpointMemo
+		if (yield == nil || match.streamLastSegment) && len(currentPaths) >= 32 && properties != nil &&
+			!containsString(properties, "has_embedding") {
+			endpointMemo = e.newTraversalEndpointMemo(ctx)
+		}
 
-		for _, path := range currentPaths {
+		segMatch := &TraversalMatch{
+			StartNode:               seg.FromNode,
+			EndNode:                 seg.ToNode,
+			Relationship:            seg.Relationship,
+			PathVariable:            match.PathVariable,
+			UnusedPropertyVariables: match.UnusedPropertyVariables,
+			endpointProperties:      properties,
+			endpointMemo:            endpointMemo,
+			borrowEdgeProperties:    match.borrowEdgeProperties && segIdx == len(match.Segments)-1,
+			// Only the final segment's end node is the pattern's endpoint;
+			// every earlier one is an intermediate binding.
+			IntermediateNode: segIdx < len(match.Segments)-1,
+		}
+
+		frontier := e.chainFrontierReader(ctx, segMatch, len(currentPaths), yield == nil || match.streamLastSegment)
+		if frontier != nil && !frontier.preload(len(currentPaths)) {
+			return nil
+		}
+		if frontier != nil && frontier.packed != nil {
+			defer frontier.closePacked()
+		}
+		windowEnd := 0
+		var windowTraversal *TraversalContext
+		tail := match.groupingTail
+		var prefix PathResult
+		stopped := false
+		if tail != nil && segIdx == len(match.Segments)-1 && repeats == nil && prune == nil && !repeatableElements(ctx) {
+			segMatch.hopYield = func(node *storage.Node, edge *storage.Edge) bool {
+				if pathResultsReuseRelationship(prefix, PathResult{Relationships: []*storage.Edge{edge}}) {
+					return true
+				}
+				stopped = !tail.emit(node, edge)
+				return !stopped
+			}
+		}
+		for index, path := range currentPaths {
+			if frontier != nil && index == windowEnd {
+				loaded, valid := frontier.load(currentPaths[index:])
+				if !valid {
+					return nil
+				}
+				windowEnd = index + loaded
+			}
 			if len(path.Nodes) == 0 {
 				continue
 			}
-
-			// The last node in current path should be the start of next segment
 			lastNode := path.Nodes[len(path.Nodes)-1]
 
-			// Create a match for this segment starting from the last node
-			segMatch := &TraversalMatch{
-				StartNode:               seg.FromNode,
-				EndNode:                 seg.ToNode,
-				Relationship:            seg.Relationship,
-				PathVariable:            match.PathVariable,
-				UnusedPropertyVariables: match.UnusedPropertyVariables,
-				// Only the final segment's end node is the pattern's endpoint;
-				// every earlier one is an intermediate binding.
-				IntermediateNode: segIdx < len(match.Segments)-1,
+			stopped = false
+			if segMatch.hopYield != nil {
+				prefix = path
+				tail.bind(path)
 			}
-
-			stopped := false
-			join := func(segPath PathResult) bool {
-				if !repeatableElements(ctx) && pathResultsReuseRelationship(path, segPath) {
-					return true
-				}
-				// Create extended path
-				extended := PathResult{
-					Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
-					Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
-					Length:         path.Length + segPath.Length,
-					SegmentLengths: make([]int, len(path.SegmentLengths)+1),
-				}
-
-				copy(extended.SegmentLengths, path.SegmentLengths)
-				extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
-
-				// Add all nodes from current path
-				extended.Nodes = append(extended.Nodes, path.Nodes...)
-
-				// Add nodes from segment path (skip first node as it's the same as last node of current)
-				if len(segPath.Nodes) > 1 {
-					extended.Nodes = append(extended.Nodes, segPath.Nodes[1:]...)
-				}
-
-				// Add all relationships
-				extended.Relationships = append(extended.Relationships, path.Relationships...)
-				extended.Relationships = append(extended.Relationships, segPath.Relationships...)
-
-				if !repeats.consistent(extended, segIdx+1) {
-					return true
-				}
-				if yield != nil && segIdx < len(match.Segments)-1 {
-					e.extendChainedGraph(ctx, match, []PathResult{extended}, func(path PathResult) bool {
-						stopped = !yield(path)
-						return !stopped
-					}, repeats, prune, segIdx+1)
-					return !stopped
-				}
-				if yield != nil {
-					if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+			var join func(PathResult) bool
+			if segMatch.hopYield == nil {
+				join = func(segPath PathResult) bool {
+					if !repeatableElements(ctx) && pathResultsReuseRelationship(path, segPath) {
 						return true
 					}
-					stopped = !yield(extended)
-					return !stopped
+					// Create extended path
+					extended := PathResult{
+						Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
+						Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
+						Length:         path.Length + segPath.Length,
+						SegmentLengths: make([]int, len(path.SegmentLengths)+1),
+					}
+
+					copy(extended.SegmentLengths, path.SegmentLengths)
+					extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
+
+					// Add all nodes from current path
+					extended.Nodes = append(extended.Nodes, path.Nodes...)
+
+					// Add nodes from segment path (skip first node as it's the same as last node of current)
+					if len(segPath.Nodes) > 1 {
+						extended.Nodes = append(extended.Nodes, segPath.Nodes[1:]...)
+					}
+
+					// Add all relationships
+					extended.Relationships = append(extended.Relationships, path.Relationships...)
+					extended.Relationships = append(extended.Relationships, segPath.Relationships...)
+
+					if !repeats.consistent(extended, segIdx+1) {
+						return true
+					}
+					if yield != nil && !match.streamLastSegment && segIdx < len(match.Segments)-1 {
+						e.extendChainedGraph(ctx, match, []PathResult{extended}, func(path PathResult) bool {
+							stopped = !yield(path)
+							return !stopped
+						}, repeats, prune, segIdx+1)
+						return !stopped
+					}
+					if yield != nil && segIdx == len(match.Segments)-1 {
+						if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+							return true
+						}
+						stopped = !yield(extended)
+						return !stopped
+					}
+					extendedPaths = append(extendedPaths, extended)
+					return true
 				}
-				extendedPaths = append(extendedPaths, extended)
-				return true
 			}
-			if yield != nil {
-				e.traverseFromNodeYield(ctx, lastNode, segMatch, join)
-				if stopped {
-					return nil
+			if segMatch.pinnedByStart != nil && segMatch.endpointBatch != nil {
+				if windowTraversal == nil {
+					windowTraversal = e.newTraversalContext(ctx, lastNode, &segMatch.Relationship)
 				}
+				e.traverseFromNodeWithContext(ctx, lastNode, segMatch, windowTraversal, join)
 			} else {
-				for _, segPath := range e.traverseFromNode(ctx, lastNode, segMatch) {
-					join(segPath)
-				}
+				e.traverseFromNodeYield(ctx, lastNode, segMatch, join)
+			}
+			if stopped {
+				return nil
 			}
 		}
 
@@ -1914,86 +1969,29 @@ func chainPositionNode(path PathResult, position int) *storage.Node {
 	return path.Nodes[offset]
 }
 
-func pathResultsReuseRelationship(left, right PathResult) bool {
-	for _, leftRelationship := range left.Relationships {
-		for _, rightRelationship := range right.Relationships {
-			if leftRelationship != nil && rightRelationship != nil && leftRelationship.Identity() == rightRelationship.Identity() {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// traverseFromNode traverses from a specific node rather than finding start nodes by label.
-// A walk may start only from a node its own pattern admits as a row, whichever
-// route bound it: a node bound by an earlier clause, an indexed end seed whose
-// walk runs reversed, or a chain segment's start. pipelineNodeMatchesPattern is
-// that one acceptance test (every required label, the inline properties and the
-// query's own node visibility), so a walk from a known node keeps exactly the
-// admission a start-side scan applies instead of a second, partial copy of it.
-// The reversed walk of an end-seeded pattern admits the original end node here,
-// which is why an indexed end seed cannot become a row the end pattern itself
-// would reject.
-func (e *StorageExecutor) traverseFromNode(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch) []PathResult {
-	return e.traverseFromNodeYield(traversalCtx, startNode, match, nil)
-}
-
-// traverseFromNodeYield shares traversal admission and expansion with collecting
-// callers while allowing a consumer to stop after an accepted complete path.
-func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch, yield func(PathResult) bool) []PathResult {
-
-	if !e.pipelineNodeMatchesPattern(traversalCtx, startNode, match.StartNode) {
-		return nil
-	}
-
-	ctx := e.newTraversalContext(traversalCtx, startNode, &match.Relationship)
-	ctx.pathYield = yield
-	ctx.edgeWhere = match.edgeWhere
-	ctx.endNodeID = walkEndNodeID(match, startNode)
-	// Single-segment traversals (including each segment of a chain) share the
-	// planner's endpoint/relationship read analysis so the header and
-	// labels-only fast paths apply to chained patterns too (#1110).
-	ctx.endpointsNeedOnlyExist = traversalEndpointsNeedOnlyExist(match)
-	ctx.nodeProperties = match.endpointProperties
-	ctx.endpointsNeedOnlyLabels = traversalEndpointsNeedOnlyLabels(match)
-	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(traversalCtx, match)
-	ctx.pinnedRelationship = match.pinnedRelationship
-	ctx.pinnedByStart = match.pinnedByStart
-	return e.findPaths(ctx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
-}
-
-// newTraversalContext is the depth-first search state for relationship
-// pattern rel from startNode: its types, properties, direction and length
-// bounds, the statement's temporal viewport, and traversalCtx for
-// cancellation.
-func (e *StorageExecutor) newTraversalContext(traversalCtx context.Context, startNode *storage.Node, rel *RelationshipPattern) *TraversalContext {
-	ctx := &TraversalContext{
-		startNode:     startNode,
-		relTypes:      rel.Types,
-		relTypeSet:    buildRelTypeSet(rel.Types),
-		relProperties: rel.Properties,
-		direction:     rel.Direction,
-		minHops:       rel.MinHops,
-		maxHops:       rel.MaxHops,
-		usedEdges:     make(map[storage.EntityIdentity]bool),
-		nodeCache:     make(map[storage.NodeID]*storage.Node),
-		cancelCtx:     traversalCtx,
-		repeatable:    repeatableElements(traversalCtx),
-	}
-	if viewport, ok := TemporalViewportFromContext(traversalCtx); ok {
-		ctx.temporalViewport = viewport
-		if checker, canCheck := e.getStorage(traversalCtx).(temporalCurrentNodeChecker); canCheck {
-			ctx.temporalChecker = checker
-		}
-	}
-	return ctx
-}
-
 // loadTraversalEndpointNode skips dangling or invisible endpoints and
 // reports unreadable endpoints through the statement's failure slot.
 func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextNodeID storage.NodeID) (*storage.Node, bool) {
-	nextNode := ctx.nodeCache[nextNodeID]
+	if ctx.edgeEndpoints != nil {
+		if id, ok := storage.ParseEdgeEndpointID(nextNodeID); ok {
+			edge := ctx.edgeEndpoints[nextNodeID]
+			if edge == nil {
+				edge = e.readEndpointRelationship(ctx.cancelCtx, id)
+				if edge == nil {
+					return nil, false
+				}
+				ctx.edgeEndpoints[nextNodeID] = edge
+			}
+			return relationshipDescriptor(edge), true
+		}
+	}
+	nextNode, cached := ctx.nodeCache[nextNodeID]
+	if cached && nextNode == nil {
+		return nil, false
+	}
+	if nextNode == nil && ctx.endpointMemo != nil {
+		nextNode = ctx.endpointMemo.get(ctx.cancelCtx, nextNodeID)
+	}
 	if nextNode == nil {
 		properties := ctx.nodeProperties
 		if ctx.temporalViewport.Enabled() {
@@ -2013,6 +2011,9 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 			return nil, false
 		}
 		ctx.nodeCache[nextNodeID] = nextNode
+		if ctx.endpointMemo != nil {
+			ctx.endpointMemo.keep(nextNodeID, nextNode)
+		}
 	}
 	visible, err := nodeVisibleInTemporalViewport(nextNode, ctx.temporalViewport, ctx.temporalChecker)
 	if err != nil {
@@ -2116,7 +2117,7 @@ func (e *StorageExecutor) findPaths(
 
 	// Traverse each edge
 	for _, edge := range edges {
-		if ctx.traversalCancelled() {
+		if ctx.traversalCancelled() || ctx.limit > 0 && ctx.resultCount >= ctx.limit {
 			return results
 		}
 		// A Cypher path may revisit a node, but it cannot reuse a relationship.
@@ -2174,6 +2175,18 @@ func (e *StorageExecutor) findPaths(
 
 		nextNode, ok := e.loadTraversalEndpointNode(ctx, nextNodeID)
 		if !ok {
+			continue
+		}
+
+		// The terminal fixed hop hands its typed values to grouping while the
+		// projected endpoint and relationship are still valid in this window.
+		if ctx.hopYield != nil {
+			if ctx.traversalCancelled() {
+				return results
+			}
+			if e.matchesEndPattern(nextNode, endPattern) && !ctx.hopYield(nextNode, edge) {
+				return results
+			}
 			continue
 		}
 
@@ -2424,14 +2437,15 @@ func (e *StorageExecutor) getRelType(ctx context.Context, relID storage.EdgeID) 
 // This evaluates conditions like "i.name = 'value'" against each path's
 // context. extra merges the row's other bindings into the context, so a
 // predicate can also reference seed-row variables beyond the path endpoints
-// (#581: WHERE length(p) > limit.n).
-func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathResult, matches *TraversalMatch, whereClause string, extra map[string]interface{}) []PathResult {
+// (#581: WHERE length(p) > limit.n). With a positive limit it stops once that many
+// paths have passed: what no row needs is not evaluated.
+func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathResult, matches *TraversalMatch, whereClause string, extra map[string]interface{}, limit int) []PathResult {
 	if whereClause == "" {
 		return paths
 	}
 
 	var filtered []PathResult
-	where := prepareRowPredicate(strings.TrimSpace(whereClause))
+	where, asked := prepareRowPredicate(strings.TrimSpace(whereClause)), askCondition(ctx, whereClause)
 	for _, path := range paths {
 		context := e.buildPathContext(path, matches)
 		for name, value := range extra {
@@ -2448,8 +2462,10 @@ func (e *StorageExecutor) filterPathsByWhere(ctx context.Context, paths []PathRe
 		}
 		values := e.pathContextValues(ctx, context)
 		bindParameterRow(ctx, values)
-		if where.holds(e, ctx, values) {
-			filtered = append(filtered, path)
+		if asked.answered(where.holds(e, asked.ctx, values)) {
+			if filtered = append(filtered, path); len(filtered) == limit {
+				break
+			}
 		}
 	}
 	return filtered

@@ -30,6 +30,14 @@ func (v *fulltextManagerCountingView) AllNodes(ctx context.Context) ([]*storage.
 	return v.Engine.AllNodes(ctx)
 }
 
+func (v *fulltextManagerCountingView) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	view, err := storage.OpenReadSnapshot(ctx, v.Engine)
+	if err != nil {
+		return nil, err
+	}
+	return &fulltextCountingSnapshot{fulltextSnapshot: view.(fulltextSnapshot), scanned: func() { v.scans.Add(1) }, visited: func() {}}, nil
+}
+
 func (v *fulltextManagerCountingView) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
 	v.scans.Add(1)
 	return v.Engine.StreamNodesWithOptions(ctx, opts, visit)

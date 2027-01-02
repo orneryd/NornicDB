@@ -279,3 +279,40 @@ func TestIndexSourceStampPhysicalPurge(t *testing.T) {
 	require.NoError(t, engine.db.DropPrefix(t.Context(), prefixDropOptions{mode: purgePrefixVersions}, []byte{prefixNode}))
 	require.NotEqual(t, before, indexSourceStamp(t, engine))
 }
+
+func TestNodeIndexSourceStampOnlyReadsItsNamespace(t *testing.T) {
+	engine := newReadSnapshotTestEngine(t, false)
+	first, second := NewNamespacedEngine(engine, "first"), NewNamespacedEngine(engine, "second")
+	stamp := func(vectors bool) string {
+		value, err := ReadNodeIndexSourceStamp(t.Context(), first, vectors)
+		require.NoError(t, err)
+		require.NotEmpty(t, value)
+		return value
+	}
+	for _, id := range []NodeID{"a", "b"} {
+		_, err := first.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "first"}})
+		require.NoError(t, err)
+	}
+	before := stamp(true)
+	_, err := second.CreateNode(t.Context(), &Node{ID: "a", Labels: []string{"Other"}, Properties: map[string]any{"foreign": "second"}})
+	require.NoError(t, err)
+	require.Equal(t, before, stamp(true), "another database cannot change this source")
+	require.NoError(t, first.CreateEdge(t.Context(), &Edge{ID: "r", Type: "LINK", StartNode: "a", EndNode: "b"}))
+	require.Equal(t, before, stamp(true), "registering a relationship type cannot change a node index")
+	require.NoError(t, first.GetSchema().AddVectorIndex("relationship_vector", "LINK", "features", 3, "cosine", ConstraintEntityRelationship))
+	require.Equal(t, before, stamp(true), "relationship vector declarations are independent")
+	require.NoError(t, first.GetSchema().AddVectorIndex("node_vector", "Doc", "coordinates", 3, "cosine", ConstraintEntityNode))
+	require.NotEqual(t, before, stamp(true), "node vector declarations participate in the source")
+	lexicalBefore, vectorBefore := stamp(false), stamp(true)
+	node, err := first.GetNode(t.Context(), "a")
+	require.NoError(t, err)
+	node.ChunkEmbeddings = [][]float32{{1, 0, 0}}
+	require.NoError(t, first.UpdateNodeEmbeddingSidecar(t.Context(), node))
+	require.Equal(t, lexicalBefore, stamp(false), "a lexical-only checkpoint does not contain sidecar vectors")
+	require.NotEqual(t, vectorBefore, stamp(true))
+	node, err = first.GetNode(t.Context(), "a")
+	require.NoError(t, err)
+	node.Properties["text"] = "changed"
+	require.NoError(t, first.UpdateNode(t.Context(), NodeUpdateRequest{After: node}))
+	require.NotEqual(t, lexicalBefore, stamp(false))
+}

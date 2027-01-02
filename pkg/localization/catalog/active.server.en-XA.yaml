@@ -64,6 +64,9 @@
 - id: server.embedding_worker_triggered
   description: Pseudo-locale embedding worker trigger confirmation.
   other: "[!! Embedding worker triggered - processing nodes in background !!]"
+- id: server.embedding_paused
+  description: Pseudo-locale paused embedding status.
+  other: "[!! Automatic embedding is paused - pending nodes are embedded after it is resumed !!]"
 - id: server.retention_policy_deleted
   description: Pseudo-locale retention policy deletion confirmation.
   other: "[!! deleted !!]"

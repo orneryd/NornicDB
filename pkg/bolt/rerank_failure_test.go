@@ -14,14 +14,14 @@ import (
 
 type boltRerankFailureProvider struct {
 	runtimeFixtureOwner.AlwaysEnabled
-	results []search.RerankResult
+	results []search.RerankAnswer
 	err     error
 }
 
 func (*boltRerankFailureProvider) Name() string                     { return "bolt_failure" }
 func (*boltRerankFailureProvider) IsAvailable(context.Context) bool { return true }
-func (p *boltRerankFailureProvider) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankResult, error) {
-	return append([]search.RerankResult(nil), p.results...), p.err
+func (p *boltRerankFailureProvider) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankAnswer, error) {
+	return append([]search.RerankAnswer(nil), p.results...), p.err
 }
 
 func TestBoltDbRerankProviderFailuresReturnFailure(t *testing.T) {
@@ -35,8 +35,8 @@ func TestBoltDbRerankProviderFailuresReturnFailure(t *testing.T) {
 
 	for name, provider := range map[string]*boltRerankFailureProvider{
 		"timeout":   {err: context.DeadlineExceeded},
-		"duplicate": {results: []search.RerankResult{{ID: "a", OriginalRank: 1, CrossScore: 0.9, FinalScore: 0.9}, {ID: "a", OriginalRank: 1, CrossScore: 0.8, FinalScore: 0.8}}},
-		"nan":       {results: []search.RerankResult{{ID: "a", OriginalRank: 1, CrossScore: math.NaN(), FinalScore: math.NaN()}}},
+		"duplicate": {results: []search.RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.9)}, {ID: "a", OriginalRank: 1, Verdict: search.RerankScored(0.8)}}},
+		"nan":       {results: []search.RerankAnswer{{ID: "a", OriginalRank: 1, Verdict: search.RerankScored(math.NaN())}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service.SetReranker(provider)

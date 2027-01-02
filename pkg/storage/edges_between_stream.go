@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -433,7 +433,9 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 	}
 	for _, edge := range matched {
 		tx.markWriteOwnedReadOriginLocked(edge)
-		tx.noteDeliveredLocked(ctx, edge, nil, policy == CurrentEdgeMatch || latest)
+		if err := tx.noteDeliveredLocked(ctx, edge, nil, policy == CurrentEdgeMatch || latest); err != nil {
+			return nil, err
+		}
 	}
 	return matched, nil
 }

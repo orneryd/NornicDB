@@ -98,60 +98,6 @@ func (e *StorageExecutor) evaluateWithWhere(ctx context.Context, whereExpr strin
 	return accepted, getExpressionFailure(ctx)
 }
 
-// aggregateFnNames lists the aggregating function names recognized
-// by isAggregateExpression / aggregateIdentity. The set matches what
-// the rest of the executor (functions.go) treats as aggregates.
-var aggregateFnNames = []string{"collect", "count", "sum", "avg", "min", "max", "stdev", "stdevp"}
-
-// isAggregateExpression reports whether expr is an aggregating Cypher
-// expression at the top level. Recognizes the canonical forms
-// `collect(...)`, `count(...)`, etc., case-insensitively.
-func isAggregateExpression(expr string) bool {
-	trimmed := lowerASCII(strings.TrimSpace(expr))
-	for _, fn := range aggregateFnNames {
-		if strings.HasPrefix(trimmed, fn+"(") || strings.HasPrefix(trimmed, fn+" (") {
-			return true
-		}
-	}
-	return false
-}
-
-// aggregateIdentity returns the value an aggregating expression
-// produces when applied to an empty row set. Cypher specifies:
-//
-//	collect(...) → []
-//	count(...)   → 0
-//	sum(...)     → 0
-//	avg(...)     → null
-//	min(...)     → null
-//	max(...)     → null
-//
-// stdev / stdevp follow the avg convention (null on empty input).
-func aggregateIdentity(expr string) interface{} {
-	trimmed := lowerASCII(strings.TrimSpace(expr))
-	switch {
-	case strings.HasPrefix(trimmed, "collect("), strings.HasPrefix(trimmed, "collect ("):
-		return []interface{}{}
-	case strings.HasPrefix(trimmed, "count("), strings.HasPrefix(trimmed, "count ("):
-		return int64(0)
-	case strings.HasPrefix(trimmed, "sum("), strings.HasPrefix(trimmed, "sum ("):
-		return int64(0)
-	}
-	return nil
-}
-
-// rowHasAggregate reports whether any return item is an aggregating
-// expression. Used to decide whether a WHERE-filtered WITH should emit
-// one row (with aggregation identity values) or zero rows.
-func rowHasAggregate(items []returnItem) bool {
-	for _, item := range items {
-		if isAggregateExpression(item.expr) {
-			return true
-		}
-	}
-	return false
-}
-
 // splitWithItems splits WITH expressions respecting nested brackets and quotes
 func (e *StorageExecutor) splitWithItems(expr string) []string {
 	return splitTopLevelComma(expr)
@@ -745,7 +691,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 			continue
 		}
 		paramName, trailing, ok := parseIdentifierToken(trimmed[pos+1:])
-		if !ok || !strings.EqualFold(paramName, unwindParamName) {
+		if !ok || paramName != unwindParamName {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -772,7 +718,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 		}
 		pos = skipSpace(pos + len("UNWIND"))
 		aliasTwo, _, ok := parseIdentifierToken(trimmed[pos:])
-		if !ok || !strings.EqualFold(aliasOne, aliasTwo) {
+		if !ok || aliasOne != aliasTwo {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -785,7 +731,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 		}
 		pos = skipSpace(pos + len("AS"))
 		stageVar, _, ok := parseIdentifierToken(trimmed[pos:])
-		if !ok || !strings.EqualFold(stageVar, unwindVar) {
+		if !ok || stageVar != unwindVar {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -1293,7 +1239,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		if !isSimpleIdentifier(relType) || !isSimpleIdentifier(toVar) {
 			return "", "", "", false
 		}
-		return lowerASCII(fromVar), relType, lowerASCII(toVar), true
+		return fromVar, relType, toVar, true
 	}
 	splitMutationClauses := func(input string) ([]string, bool) {
 		trimmed := strings.TrimSpace(input)
@@ -1349,11 +1295,11 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		}
 		rest := strings.TrimSpace(body[closeIdx+1:])
 		var out rootSpec
-		out.varName = lowerASCII(varName)
+		out.varName = varName
 		out.label = label
 		if propName != "" {
 			rowVar, rowField, ok := parseRowFieldRef(propExpr)
-			if !ok || !strings.EqualFold(rowVar, unwindVar) {
+			if !ok || rowVar != unwindVar {
 				return rootSpec{}, false
 			}
 			out.propName = propName
@@ -1376,7 +1322,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		}
 		whereVar := strings.TrimSpace(left[len("elementId(") : len(left)-1])
 		rowVar, rowField, ok := parseRowFieldRef(right)
-		if !ok || !strings.EqualFold(whereVar, varName) || !strings.EqualFold(rowVar, unwindVar) {
+		if !ok || whereVar != varName || rowVar != unwindVar {
 			return rootSpec{}, false
 		}
 		out.byID = true
@@ -1405,7 +1351,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 				return hopSpec{}, false
 			}
 			rowVar, rowField, depth, ok := parseRowFieldDepthExpr(propExpr)
-			if !ok || !strings.EqualFold(rowVar, unwindVar) {
+			if !ok || rowVar != unwindVar {
 				return hopSpec{}, false
 			}
 			if out.label == "" {
@@ -1416,11 +1362,10 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 			if out.label != label || out.propName != propName || out.rowField != rowField {
 				return hopSpec{}, false
 			}
-			lowerVar := lowerASCII(varName)
-			if prev, exists := out.depthByVar[lowerVar]; exists && prev != depth {
+			if prev, exists := out.depthByVar[varName]; exists && prev != depth {
 				return hopSpec{}, false
 			}
-			out.depthByVar[lowerVar] = depth
+			out.depthByVar[varName] = depth
 			seenDepth[depth] = true
 		}
 		if len(out.depthByVar) == 0 {
@@ -1946,10 +1891,11 @@ func normalizeMultiMatchWhereClauses(ctx context.Context, query string) string {
 // Supports both single UNION (query1 UNION query2) and chained UNIONs (query1 UNION query2 UNION query3 ...)
 // Handles UNION with flexible whitespace (spaces, newlines, tabs)
 func (e *StorageExecutor) executeUnion(ctx context.Context, cypher string, unionAll bool, runBranch func(context.Context, string) (*ExecuteResult, error)) (*ExecuteResult, error) {
-	queries, splitAll, mixed, ok := parseTopLevelUnionBranches(ctx, cypher)
+	split := unionSplitFor(ctx, cypher)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	queries, splitAll, mixed, ok := split.branches, split.all, split.mixed, split.union
 	if !ok || len(queries) < 2 {
 		// A failed product is diagnostic framing only: no branch executes.
 		if syntax, parseErr := cypherantlr.ParseSyntax(ctx, cypher, cypherantlr.StatementEntry, cypherVersionFromContext(ctx) == "25", cypherantlr.AcceptedSource); parseErr != nil && syntax.Valid() {

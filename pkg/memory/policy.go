@@ -28,6 +28,11 @@ type Sample struct {
 	// Headroom is the tightest limit-minus-usage across the cgroup hierarchy.
 	Headroom    int64
 	HasHeadroom bool
+	// Reclaimable is the part of Used that comes back when it is wanted: file cache, and
+	// garbage and free pages of this process. Requests are admitted against Used all the
+	// same, because it takes a collection to get it back. A mere look at the memory gives no
+	// copy up for it.
+	Reclaimable int64
 }
 
 // Policy is the single application admission owner. It does not poll from
@@ -97,7 +102,7 @@ func CgroupSample() (Sample, error) {
 	if ceiling > 0 && !paired {
 		return Sample{}, ErrStaleSample
 	}
-	return Sample{Used: used, Ceiling: ceiling, Headroom: headroom, HasHeadroom: paired}, nil
+	return Sample{Used: used, Ceiling: ceiling, Headroom: headroom, HasHeadroom: paired, Reclaimable: min(used, config.DetectCgroupFileCache()+collectableMemory())}, nil
 }
 
 // Run refreshes immediately and after every tick until shutdown. The caller
@@ -198,7 +203,7 @@ func (p *Policy) Reserve(bytes int64) (*Lease, error) {
 	if p == nil || p.limit <= 0 || bytes <= 0 {
 		return disabledLease, nil
 	}
-	ReleaseRetainedCaches(p, bytes)
+	p.releaseForRequest(bytes)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.reserveLocked(bytes); err != nil {
@@ -208,7 +213,8 @@ func (p *Policy) Reserve(bytes int64) (*Lease, error) {
 }
 
 // reservationCapacityLocked is the one admission arithmetic owner for new
-// requests, incremental wire growth and optional-retention observations.
+// requests, incremental wire growth and optional-retention observations. It only
+// looks: who refuses something because of it notes that (refusedLocked).
 // All callers hold p.mu.
 func (p *Policy) reservationCapacityLocked() (int64, error) {
 	if p.sampledAt.IsZero() || p.freshness <= 0 || p.now().Sub(p.sampledAt) > p.freshness {
@@ -218,7 +224,6 @@ func (p *Policy) reservationCapacityLocked() (int64, error) {
 	// Headroom is nonnegative. Reject before subtraction so a very large
 	// configured reserve cannot wrap negative capacity back into admission.
 	if available <= p.headroom {
-		p.recovery.pressure = true
 		return 0, ErrLimitExceeded
 	}
 	available -= p.headroom
@@ -231,12 +236,41 @@ func (p *Policy) reservationCapacityLocked() (int64, error) {
 func (p *Policy) reserveLocked(bytes int64) error {
 	available, err := p.reservationCapacityLocked()
 	if err != nil {
+		p.refusedLocked(err)
 		return err
 	}
 	if bytes < 0 || bytes > available {
 		return ErrLimitExceeded
 	}
 	p.reserved += bytes
+	return nil
+}
+
+// Adjust makes the lease cover by bytes more, or fewer when by is negative. A growth can
+// be refused, which leaves the lease as it is.
+func (l *Lease) Adjust(by int64) error {
+	if l == nil || l.policy == nil || by == 0 {
+		return nil
+	}
+	p := l.policy
+	if by > 0 {
+		p.releaseForRequest(by)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l.released {
+		return ErrLimitExceeded
+	}
+	if by > 0 {
+		if err := p.reserveLocked(by); err != nil {
+			return err
+		}
+	} else {
+		by = max(by, -l.bytes)
+		p.reserved += by
+		p.recovery.released++
+	}
+	l.bytes += by
 	return nil
 }
 
@@ -273,7 +307,10 @@ func (l *Lease) GrowWireRequest(wireBytes, wireLimit int64) error {
 		return nil
 	}
 	p := l.policy
-	ReleaseRetainedCaches(p, wireRequestForecast(wireBytes, wireLimit))
+	p.mu.Lock()
+	increase := wireRequestForecast(wireBytes, wireLimit) - l.bytes
+	p.mu.Unlock()
+	p.releaseForRequest(max(0, increase))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if l.released {
@@ -296,7 +333,7 @@ func (l *Lease) WireLimit() (int64, error) {
 		return 0, nil
 	}
 	p := l.policy
-	ReleaseRetainedCaches(p, 0)
+	p.releaseForRequest(0)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if l.released {
@@ -304,6 +341,7 @@ func (l *Lease) WireLimit() (int64, error) {
 	}
 	available, err := p.reservationCapacityLocked()
 	if err != nil {
+		p.refusedLocked(err)
 		return 0, err
 	}
 	return (available + l.bytes) / 4, nil

@@ -119,25 +119,6 @@ func (tx *BadgerTransaction) markWriteOwnedReadOriginLocked(value any) {
 	}
 }
 
-// IsPartialImage reports whether a statement that writes was handed this image without
-// all properties of the node.
-func (node *Node) IsPartialImage() bool {
-	return node != nil && node.runtime != nil && node.runtime.partial
-}
-
-// IsPartialImage reports the same for a relationship.
-func (edge *Edge) IsPartialImage() bool { return edge != nil && edge.partial }
-
-// MarkPartialImage tells that a view took properties out of this image.
-func (node *Node) MarkPartialImage() {
-	state := node.runtimeState()
-	state.partial = true
-	node.setRuntimeState(state)
-}
-
-// MarkPartialImage does so for a relationship.
-func (edge *Edge) MarkPartialImage() { edge.partial = true }
-
 // TakeImage gives node the state of current, another image of the same node. What the
 // statement has read of node before still counts, unless the transaction owns the state.
 func (node *Node) TakeImage(current *Node) {

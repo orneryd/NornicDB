@@ -89,6 +89,13 @@ func (c *visibleCorpusCache) put(key visibleCorpusKey, entry *visibleFieldCorpus
 	c.bytes += bytes
 }
 
+// reset gives up every entry, for a word index that is emptied.
+func (c *visibleCorpusCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries, c.order, c.bytes = nil, nil, 0
+}
+
 func (v *visibleFieldCorpus) retainedBytes() int64 {
 	// Reserve the cache's fixed byte budget so the corpus cache never retains
 	// more visible statistics than the shared budget allows.
@@ -150,7 +157,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 			}
 			var err error
-			nodes, err = ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
+			nodes, err = scope.readNodes(ctx, nodeIDs, false)
 			if err != nil {
 				return nil, err
 			}
@@ -176,18 +183,17 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 				properties = node.Properties
 			}
-			index.mu.RLock()
-			provenance, exists := index.fieldDocuments[id]
-			index.mu.RUnlock()
-			if !exists {
+			document, exists := index.document(id)
+			if !exists || document.whole() {
 				return nil, errMissingFieldProvenance
 			}
 			docNum := uint32(start + offset)
 			var length uint32
-			for field, part := range provenance.Fields {
-				allowed := strings.HasPrefix(part.Name, "\x00label:")
-				if strings.HasPrefix(part.Name, "\x01property:") {
-					_, allowed = properties[strings.TrimPrefix(part.Name, "\x01property:")]
+			for field, part := range document {
+				name := part.name.Value()
+				allowed := strings.HasPrefix(name, "\x00label:")
+				if strings.HasPrefix(name, "\x01property:") {
+					_, allowed = properties[strings.TrimPrefix(name, "\x01property:")]
 				}
 				if !allowed {
 					continue
@@ -208,7 +214,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 					}
 					words[word] |= uint64(1) << uint(field%64)
 				}
-				length += part.Length
+				length += part.length
 			}
 			if length > 0 {
 				view.docCount++

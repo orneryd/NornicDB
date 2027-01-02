@@ -13,8 +13,12 @@ import (
 type topLevelUnwindPlan struct {
 	variable      string
 	parameterName string
-	items         []interface{}
-	remainder     string
+	expression    string
+	// expressionStart is where the list's expression starts in the statement source.
+	expressionStart int
+	// items are the values of the list once it has been evaluated, nil before.
+	items     []interface{}
+	remainder string
 	// aliasStart and aliasEnd span the UNWIND alias in the statement source
 	// and bodyOffset is where the trimmed remainder starts there. The
 	// set-based rewrite proves the binding dead against the admitted statement
@@ -24,9 +28,23 @@ type topLevelUnwindPlan struct {
 	bodyOffset int
 }
 
-// prepareTopLevelUnwind parses and evaluates the leading UNWIND exactly once
-// for both optimized physical operators and the general row pipeline.
+// prepareTopLevelUnwind parses the leading UNWIND. Where a batch operator may take what
+// follows, its list is evaluated, exactly once for that operator and the general row
+// pipeline. Otherwise nothing is worked out: the row pipeline makes the values as they
+// are asked for.
 func (e *StorageExecutor) prepareTopLevelUnwind(ctx context.Context, cypher string) (topLevelUnwindPlan, error) {
+	plan, err := e.readTopLevelUnwind(ctx, cypher)
+	if err == nil && unwindMayRunInBatch(plan.remainder) {
+		err = e.evaluateTopLevelUnwind(ctx, &plan)
+	}
+	if err != nil {
+		return topLevelUnwindPlan{}, err
+	}
+	return plan, nil
+}
+
+// readTopLevelUnwind parses the leading UNWIND.
+func (e *StorageExecutor) readTopLevelUnwind(ctx context.Context, cypher string) (topLevelUnwindPlan, error) {
 	head := queryGapEnd(cypher, 0)
 	if !startsWithKeywordFold(cypher[head:], "UNWIND") {
 		return topLevelUnwindPlan{}, localizedError(localization.CypherResidualUnwindClauseNotFound(truncateQuery(cypher, 80)), nil)
@@ -35,26 +53,30 @@ func (e *StorageExecutor) prepareTopLevelUnwind(ctx context.Context, cypher stri
 	if !ok {
 		return topLevelUnwindPlan{}, localizedError(localization.CypherMutationsUnwindASRequired(), nil)
 	}
-	listExpr := product.expression
-	plan := topLevelUnwindPlan{variable: product.variableWritten, remainder: product.remainder, bodyOffset: -1}
+	plan := topLevelUnwindPlan{variable: product.variableWritten, expression: product.expression, expressionStart: product.expressionStart, remainder: product.remainder, bodyOffset: -1}
 	if aliasStart, aliasEnd, bodyOffset, located := unwindBodySpans(cypher, plan.remainder, plan.variable); located {
 		plan.aliasStart, plan.aliasEnd, plan.bodyOffset = aliasStart, aliasEnd, bodyOffset
 	}
+	return plan, nil
+}
 
+// evaluateTopLevelUnwind works out the values of the list, once.
+func (e *StorageExecutor) evaluateTopLevelUnwind(ctx context.Context, plan *topLevelUnwindPlan) error {
+	listExpr := plan.expression
 	params := getParamsFromContext(ctx)
 	var list interface{}
 	if strings.HasPrefix(strings.TrimSpace(listExpr), "$") {
 		plan.parameterName = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(listExpr), "$"))
 		if plan.parameterName == "" {
-			return topLevelUnwindPlan{}, localizedError(localization.CypherMutationsUnwindParameterNameRequired(), nil)
+			return localizedError(localization.CypherMutationsUnwindParameterNameRequired(), nil)
 		}
 		if params == nil {
-			return topLevelUnwindPlan{}, localizedError(localization.CypherMutationsUnwindParametersRequired(plan.parameterName), nil)
+			return localizedError(localization.CypherMutationsUnwindParametersRequired(plan.parameterName), nil)
 		}
 		var exists bool
 		list, exists = params[plan.parameterName]
 		if !exists {
-			return topLevelUnwindPlan{}, localizedError(localization.CypherMutationsUnwindParameterNotFound(plan.parameterName), nil)
+			return localizedError(localization.CypherMutationsUnwindParameterNotFound(plan.parameterName), nil)
 		}
 	} else {
 		// The same checked row owner evaluates both prepared and ordinary
@@ -64,12 +86,12 @@ func (e *StorageExecutor) prepareTopLevelUnwind(ctx context.Context, cypher stri
 			if row == nil {
 				row = make(pipelineRow)
 			}
-			bindRowExpressionOrigin(row, product.expressionStart)
+			bindRowExpressionOrigin(row, plan.expressionStart)
 		}
 		var err error
 		list, err = e.checkedPropertyExpression(ctx, listExpr, row)
 		if err != nil {
-			return topLevelUnwindPlan{}, err
+			return err
 		}
 	}
 
@@ -79,7 +101,7 @@ func (e *StorageExecutor) prepareTopLevelUnwind(ctx context.Context, cypher stri
 	if plan.items == nil {
 		plan.items = []interface{}{}
 	}
-	return plan, nil
+	return nil
 }
 
 // unwindBodySpans locates the UNWIND alias token and the trimmed body after it
@@ -181,11 +203,24 @@ func profileUnwindRouteOperator(ctx context.Context, rows int) context.Context {
 	return ctx
 }
 
+// unwindMayRunInBatch reports whether a batch operator may take what follows the leading
+// UNWIND: it begins with a read or a write of the graph. Only those need all the values
+// beforehand.
+func unwindMayRunInBatch(remainder string) bool {
+	remainder = strings.TrimSpace(remainder)
+	for _, keyword := range []string{"MATCH", "OPTIONAL", "MERGE", "CREATE"} {
+		if startsWithKeywordFold(remainder, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
 // executeUnwindBatchOperator chooses an optimized physical operator without
 // changing clause semantics. Unsupported shapes return handled=false and are
 // executed by the same pipeline's general row operators.
 func (e *StorageExecutor) executeUnwindBatchOperator(ctx context.Context, plan topLevelUnwindPlan, source string) (*ExecuteResult, bool, error) {
-	if plan.remainder == "" {
+	if plan.remainder == "" || plan.items == nil {
 		return nil, false, nil
 	}
 	// PROFILE: the routes below run the leading UNWIND's rows themselves, so

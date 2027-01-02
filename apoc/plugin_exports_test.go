@@ -46,7 +46,7 @@ func TestPluginFunctionNames(t *testing.T) {
 	require.True(t, IsBuiltInFunction("APOC.MAP.REMOVEKEYS"))
 	require.False(t, IsBuiltInFunction("apoc.text.camelCase"))
 	require.Contains(t, BuiltInFunctionNames(), "apoc.map.removekeys")
-	require.Len(t, BuiltInFunctionNames(), 52)
+	require.Len(t, BuiltInFunctionNames(), 53)
 }
 
 // Capture effective admission, not source declaration annotations. This does

@@ -41,6 +41,34 @@ import "context"
 // second reader behind a writer that is waiting for the first, and neither
 // would return.
 func (sm *SchemaManager) CompositeIndexLookup(ctx context.Context, idx *CompositeIndex, values []interface{}, full bool) ([]NodeID, error) {
+	ids, _, err := sm.CompositeIndexLookupAvailable(ctx, idx, values, full)
+	return ids, err
+}
+
+// CompositeIndexLookupAvailable is CompositeIndexLookup that distinguishes, as
+// PropertyIndexLookupAvailable does, an empty posting from a lookup the index
+// cannot answer: if the supplied index was retired, or with a value that no
+// entry can hold, such as a byte array. A seek must fall back to the label.
+func (sm *SchemaManager) CompositeIndexLookupAvailable(ctx context.Context, idx *CompositeIndex, values []interface{}, full bool) ([]NodeID, bool, error) {
+	ids, err := sm.lookupCompositeIndex(ctx, idx, values, full)
+	if err != nil {
+		return nil, false, err
+	}
+	if idx != nil && idx.dropped.Load() {
+		return nil, false, nil
+	}
+	if len(ids) > 0 {
+		return ids, true, nil
+	}
+	for _, value := range values {
+		if _, keyed, err := indexValueKey(ctx, value); err != nil || !keyed {
+			return nil, false, err
+		}
+	}
+	return ids, true, nil
+}
+
+func (sm *SchemaManager) lookupCompositeIndex(ctx context.Context, idx *CompositeIndex, values []interface{}, full bool) ([]NodeID, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

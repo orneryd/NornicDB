@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // ReadSnapshotter opens one consistent view of storage. Every read through
@@ -30,6 +31,14 @@ type ReadSnapshotView interface {
 // reporting unreadable record bodies separately from scan failures.
 type SearchNodeSnapshot interface {
 	IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (skipped int, err error)
+}
+
+// SkippedNodeSnapshot is a SearchNodeSnapshot that also tells which nodes it leaves out:
+// skip is called with the ID of each. It returns ErrNotImplemented, before it visits any
+// node, when the snapshot below it cannot tell; IterateSearchNodes is then the way.
+type SkippedNodeSnapshot interface {
+	SearchNodeSnapshot
+	IterateSearchNodesSkipping(ctx context.Context, fn func(*Node) bool, skip func(NodeID)) error
 }
 
 // storedBodyDecodeError identifies a structural error in one stored body.
@@ -136,24 +145,29 @@ func (b *BadgerEngine) OpenReadSnapshot(ctx context.Context) (ReadSnapshotView, 
 func (s *badgerReadSnapshot) IterateNodes(fn func(*Node) bool) error {
 	// IterateNodes has no caller context; this synchronous public boundary
 	// owns the scan's non-cancellable completion lifetime.
-	_, err := s.iterateNodes(context.Background(), fn, false)
-	return err
+	return s.iterateNodes(context.Background(), fn, nil)
 }
 
-func (s *badgerReadSnapshot) IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (int, error) {
-	return s.iterateNodes(ctx, fn, true)
+func (s *badgerReadSnapshot) IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (skipped int, err error) {
+	err = s.IterateSearchNodesSkipping(ctx, fn, func(NodeID) { skipped++ })
+	return skipped, err
 }
 
-func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bool, searchPopulation bool) (int, error) {
+func (s *badgerReadSnapshot) IterateSearchNodesSkipping(ctx context.Context, fn func(*Node) bool, skip func(NodeID)) error {
+	return s.iterateNodes(ctx, fn, skip)
+}
+
+// iterateNodes visits the nodes of the snapshot. With skip it reads them for a search
+// population, and leaves out those whose body cannot be decoded.
+func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bool, skip func(NodeID)) error {
 	opts := StreamNodesOptions{WithEmbeddings: true}
 	admission := nodeBodyCacheAdmit
-	if searchPopulation {
+	if skip != nil {
 		// Population visits each body once. Reuse matching snapshots but do
 		// not duplicate the decoded batch or evict hot point reads on a miss.
 		admission = nodeBodyCacheNoAdmit
 	}
 	stopped := false
-	skipped := 0
 	err := s.view.withView(ctx, func(txn *badger.Txn) error {
 		prefix := append([]byte{prefixNode}, s.prefix...)
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
@@ -169,10 +183,10 @@ func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bo
 			}
 			node, err := s.b.readStreamNodeItem(ctx, txn, it.Item(), opts, admission, nil, 0, false)
 			if err != nil {
-				if searchPopulation {
+				if skip != nil {
 					var decodeErr *storedBodyDecodeError
 					if errors.As(err, &decodeErr) {
-						skipped++
+						skip(nodeID)
 						continue
 					}
 				}
@@ -189,17 +203,17 @@ func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bo
 		return nil
 	})
 	if err != nil || stopped {
-		return skipped, err
+		return err
 	}
 	for _, node := range s.overlayNodes {
 		if err := ctx.Err(); err != nil {
-			return skipped, err
+			return err
 		}
 		if !fn(copyNode(node)) {
-			return skipped, nil
+			return nil
 		}
 	}
-	return skipped, ctx.Err()
+	return ctx.Err()
 }
 
 // StreamEdges is BadgerEngine.StreamEdges at the snapshot, with the
@@ -346,6 +360,23 @@ func (s *namespacedReadSnapshot) IterateSearchNodes(ctx context.Context, fn func
 			return true
 		}
 		return fn(s.n.toUserNode(node, nodeUserView{}))
+	})
+}
+
+func (s *namespacedReadSnapshot) IterateSearchNodesSkipping(ctx context.Context, fn func(*Node) bool, skip func(NodeID)) error {
+	iterator, ok := s.inner.(SkippedNodeSnapshot)
+	if !ok {
+		return ErrNotImplemented
+	}
+	return iterator.IterateSearchNodesSkipping(ctx, func(node *Node) bool {
+		if node == nil || !s.n.hasNodePrefix(node.ID) {
+			return true
+		}
+		return fn(s.n.toUserNode(node, nodeUserView{}))
+	}, func(id NodeID) {
+		if s.n.hasNodePrefix(id) {
+			skip(NodeID(strings.TrimPrefix(string(id), s.n.scope)))
+		}
 	})
 }
 

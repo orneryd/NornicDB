@@ -66,6 +66,4 @@ func TestRecordChunkSpans(t *testing.T) {
 	RecordChunkSpans(single, source, chunks)
 	_, ok = StoredChunkSpans(single.EmbedMeta)
 	require.False(t, ok)
-	require.Equal(t, -1, ChunkCount(single.EmbedMeta))
-	require.Equal(t, 2, ChunkCount(map[string]any{"chunk_count": uint8(2)}))
 }

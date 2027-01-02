@@ -191,20 +191,23 @@ func (e *StorageExecutor) parseCreateRelPatternWithVars(pattern string) (string,
 
 func (e *StorageExecutor) scanCreateRelPatternWithVars(pattern string) (string, string, string, bool, string, error) {
 	pattern = strings.TrimSpace(pattern)
-	findNodeEnd := findMatchingParen
 
 	// Find the first node: (varA)
-	if !strings.HasPrefix(pattern, "(") {
+	first := strings.HasPrefix(pattern, "[")
+	if !first && !strings.HasPrefix(pattern, "(") {
 		return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternMustStartNode(), nil)
 	}
 
 	// Find end of first node
-	firstNodeEnd := findNodeEnd(pattern, 0)
+	firstNodeEnd := patternEndpointEnd(pattern, 0)
 	if firstNodeEnd < 0 {
 		return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternUnmatchedParen(), nil)
 	}
 
 	sourceVar := strings.TrimSpace(pattern[1:firstNodeEnd])
+	if first {
+		sourceVar = pattern[:firstNodeEnd+1]
+	}
 	rest := pattern[firstNodeEnd+1:]
 	rest = strings.TrimSpace(rest) // Remove any whitespace before -[ or <-[
 
@@ -231,26 +234,32 @@ func (e *StorageExecutor) scanCreateRelPatternWithVars(pattern string) (string, 
 	afterRel := strings.TrimSpace(rest[relEnd+1:])
 
 	// Now find the second node
-	var secondNodeStart int
+	connector := "->"
 	if isReverse {
-		if !strings.HasPrefix(afterRel, "-(") {
+		connector = "-"
+	}
+	if !strings.HasPrefix(afterRel, connector) {
+		return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternArrowExpected(), nil)
+	}
+	afterRel = strings.TrimSpace(afterRel[len(connector):])
+	second := strings.HasPrefix(afterRel, "[")
+	if !second && !strings.HasPrefix(afterRel, "(") {
+		if isReverse {
 			return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternForwardExpected(), nil)
 		}
-		secondNodeStart = 2
-	} else {
-		if !strings.HasPrefix(afterRel, "->(") {
-			return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternArrowExpected(), nil)
-		}
-		secondNodeStart = 3
+		return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternArrowExpected(), nil)
 	}
 
 	// Find end of second node
-	secondNodeEnd := findNodeEnd(afterRel, secondNodeStart-1)
+	secondNodeEnd := patternEndpointEnd(afterRel, 0)
 	if secondNodeEnd < 0 {
 		return "", "", "", false, "", localizedError(localization.CypherMutationsRelationshipPatternSecondUnmatched(), nil)
 	}
 
-	targetVar := strings.TrimSpace(afterRel[secondNodeStart:secondNodeEnd])
+	targetVar := strings.TrimSpace(afterRel[1:secondNodeEnd])
+	if second {
+		targetVar = afterRel[:secondNodeEnd+1]
+	}
 	remainder := strings.TrimSpace(afterRel[secondNodeEnd+1:])
 
 	return sourceVar, relContent, targetVar, isReverse, remainder, nil

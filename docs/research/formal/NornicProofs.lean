@@ -6,3 +6,4 @@ import NornicProofs.FieldFrequencyReuse
 import NornicProofs.WALPrefixReuse
 import NornicProofs.ObservablePrefix
 import NornicProofs.HNSWSeeding
+import NornicProofs.HBDBObservedPaths

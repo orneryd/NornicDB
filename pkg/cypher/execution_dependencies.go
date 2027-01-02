@@ -22,6 +22,9 @@ type ProcedureResultCache struct {
 	RetrievalRequest bool
 	Continuation     bool
 	CypherInputs     []ProcedureCypherInput
+	// ContentArgument is the one-based argument that can be a list of content parts, zero
+	// for none. The answer of such a call is not kept.
+	ContentArgument int
 }
 
 type functionCacheVolatility uint8
@@ -36,22 +39,25 @@ const (
 
 // These are registry declarations for the supported text interpreters. Read
 // mode alone is not a determinism declaration: live/opaque handlers are omitted.
+// Deterministic says that the rows come from nothing but the arguments, the graph,
+// the schema and the search of the database, whose changes databaseStateOf tells, or
+// from a provider that the key names. db.index.stats, for one, is not: no revision
+// names the memory of the indexes.
 var builtinProcedureResultCache = map[string]ProcedureResultCache{
 	"db.temporal.asOf":                     {CypherInputs: []ProcedureCypherInput{{Argument: 1, ParametersArgument: 3, MaxArguments: 3}}},
 	"db.labels":                            {Deterministic: true},
 	"db.relationshipTypes":                 {Deterministic: true},
 	"db.propertyKeys":                      {Deterministic: true},
 	"db.indexes":                           {Deterministic: true},
-	"db.index.stats":                       {Deterministic: true},
 	"db.constraints":                       {Deterministic: true},
 	"db.schema.nodeTypeProperties":         {Deterministic: true},
 	"db.schema.relTypeProperties":          {Deterministic: true},
 	"db.schema.visualization":              {Deterministic: true},
 	"nornicdb.version":                     {Deterministic: true},
 	"db.rerank":                            {Deterministic: true},
-	"db.index.vector.embed":                {Deterministic: true},
-	"db.index.vector.queryNodes":           {Deterministic: true},
-	"db.index.vector.queryRelationships":   {Deterministic: true},
+	"db.index.vector.embed":                {Deterministic: true, ContentArgument: 1},
+	"db.index.vector.queryNodes":           {Deterministic: true, ContentArgument: 3},
+	"db.index.vector.queryRelationships":   {Deterministic: true, ContentArgument: 3},
 	"db.index.fulltext.queryNodes":         {Deterministic: true},
 	"db.index.fulltext.queryRelationships": {Deterministic: true},
 	"db.retrieve":                          {RetrievalRequest: true, Continuation: true, CypherInputs: []ProcedureCypherInput{{Argument: 0, Field: "where"}}},

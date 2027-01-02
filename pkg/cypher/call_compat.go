@@ -208,42 +208,13 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	opts = fulltextOptionsForResultPage(ctx, opts)
+	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts = opts.paged(demand.page)
 	if query == "" {
 		return result, nil
 	}
 
-	// Look up the index's declared scope. A missing index fails as for
-	// queryNodes (requireFulltextIndex); a built-in name, or a node-only index
-	// (no relationship_types declared), falls through to the unscoped scan.
-	var targetTypes []string
-	var targetProperties []string
-	declared := false
-	if ftIdx, exists := readFulltextIndexDefinition(ctx, e.storage.GetSchema(), indexName); exists {
-		targetTypes = ftIdx.RelationshipTypes
-		targetProperties = ftIdx.Properties
-		declared = true
-	}
-	if err := requireFulltextIndex(indexName, declared); err != nil {
-		return nil, err
-	}
-
-	wildcard := isFulltextWildcard(query)
-	presenceProp, isPresenceQuery := fulltextFieldPresenceQuery(query)
-
-	// If the query asks for `<prop>:*` against a field the index didn't
-	// declare, mirror Neo4j-Lucene: empty result set (no postings list).
-	if fulltextPresenceOutsideIndex(isPresenceQuery, presenceProp, targetProperties) {
-		return result, nil
-	}
-
-	if wildcard || isPresenceQuery {
-		if err := e.fulltextUnrankedRows(ctx, indexName, targetTypes, targetProperties, true, wildcard, presenceProp, opts, result); err != nil {
-			return nil, err
-		}
-		return result, nil
-	}
-	hits, err := e.fulltextHits(ctx, indexName, query, targetTypes, targetProperties, true, opts)
+	hits, err := e.askFulltextIndex(ctx, indexName, query, true, opts, result)
 	if err != nil {
 		return nil, err
 	}
@@ -293,34 +264,6 @@ func matchesRelationshipTypes(edge *storage.Edge, targetTypes []string) bool {
 	for _, t := range targetTypes {
 		if edge.Type == t {
 			return true
-		}
-	}
-	return false
-}
-
-// edgePropertiesContain reports whether any of the edge's declared
-// properties (or every property, when targetProperties is empty)
-// contains lowerQuery as a case-insensitive substring.
-func edgePropertiesContain(edge *storage.Edge, targetProperties []string, lowerQuery string) bool {
-	if len(targetProperties) > 0 {
-		for _, prop := range targetProperties {
-			val, ok := edge.Properties[prop]
-			if !ok {
-				continue
-			}
-			if str, ok := val.(string); ok {
-				if strings.Contains(lowerASCII(str), lowerQuery) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, val := range edge.Properties {
-		if str, ok := val.(string); ok {
-			if strings.Contains(lowerASCII(str), lowerQuery) {
-				return true
-			}
 		}
 	}
 	return false
@@ -499,9 +442,8 @@ func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx cont
 		return nil, err
 	}
 
-	// Sort by score descending
 	sort.Slice(scoredEdges, func(i, j int) bool {
-		return scoredEdges[i].score > scoredEdges[j].score
+		return search.HitBefore(scoredEdges[i].score, string(scoredEdges[i].edge.ID), scoredEdges[j].score, string(scoredEdges[j].edge.ID))
 	})
 
 	// Limit to k results
@@ -659,6 +601,9 @@ func (e *StorageExecutor) callDbIndexFulltextCreateIndex(ctx context.Context, ar
 		}
 		return nil, localizedError(failure, err)
 	}
+	if err := e.followFulltextIndexes(ctx); err != nil {
+		return nil, err
+	}
 
 	return &ExecuteResult{
 		Columns: legacyProcedureColumns(procedure.name),
@@ -779,14 +724,16 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 	// It is locked like the target of a SET. The call has no condition of its own to
 	// check again: what chose the row counts at the commit.
 	target := pipelineRow{vectorPropertyTarget: entity}
-	if _, err := e.lockRowForWrite(ctx, store, target, []string{vectorPropertyTarget}, nil, false, nil); err != nil {
+	written, _, err := e.lockRowForWrite(ctx, store, target, []string{vectorPropertyTarget}, nil, false, nil)
+	if err != nil {
 		return nil, err
 	}
 	// The images that a statement holds of an entity share their map of properties, and
 	// change in step. Outside of one somebody else can have kept the map.
 	alone := statementImagesOf(ctx) == nil
 	if relationship {
-		edge := target[vectorPropertyTarget].(*storage.Edge)
+		shown := target[vectorPropertyTarget].(*storage.Edge)
+		edge := written.edge(vectorPropertyTarget, shown)
 		if alone {
 			edge.Properties = cloneStringAnyMap(edge.Properties)
 		}
@@ -798,6 +745,9 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		}
 		// The row returns the typed vector also when nothing is to be stored.
 		edge.Properties[propertyKey] = vector
+		if shown != edge {
+			setRelationshipProperty(shown, propertyKey, vector)
+		}
 		if stored && slices.Equal(current, vector) {
 			return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 		}
@@ -808,7 +758,8 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		e.notifyEdgeMutated(ctx, string(edge.ID))
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}
-	node := target[vectorPropertyTarget].(*storage.Node)
+	shown := target[vectorPropertyTarget].(*storage.Node)
+	node := written.node(vectorPropertyTarget, shown)
 	if alone {
 		node.Properties = cloneStringAnyMap(node.Properties)
 	}
@@ -819,6 +770,9 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		node.Properties = make(map[string]interface{}, 1)
 	}
 	node.Properties[propertyKey] = vector
+	if shown != node {
+		setNodeProperty(shown, propertyKey, vector)
+	}
 	if stored && slices.Equal(current, vector) {
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}

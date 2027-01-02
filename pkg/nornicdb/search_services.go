@@ -12,6 +12,7 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/collection"
 	featureflags "github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
@@ -152,16 +153,29 @@ type DatabaseSearchStatus struct {
 	LazyTriggerNeeded bool `json:"lazy_trigger_needed,omitempty"`
 }
 
+// subscribeSearchEvents tells the search and the embed queue of every write and deletion of
+// a store.
 func (db *DB) subscribeSearchEvents(engine storage.Engine) error {
 	// The debounced refresh reads from the authoritative store. Each commit
 	// only needs to queue the fully qualified entity ID.
 	if err := storage.SubscribeEvents(engine, storage.EventHandlers{
-		NodeWritten: db.indexNodeWriteNotice,
-		NodeDeleted: func(id storage.NodeID) { db.queueSearchRefreshEvent(searchNodeDelete, string(id)) },
+		NodeWritten: func(notice storage.NodeWriteNotice) {
+			db.indexNodeWriteNotice(notice)
+			if queue := db.GetEmbedQueue(); queue != nil && !notice.EmbeddingOutcome {
+				queue.nodeWritten(string(notice.ID))
+			}
+		},
+		NodeDeleted: func(id storage.NodeID) {
+			db.queueSearchRefreshEvent(searchNodeDelete, string(id))
+			db.embeddingNodesGone(string(id), false)
+		},
 		// Relationship vectors are indexed whether or not relationship search (#1065) is on.
-		EdgeWritten:    func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
-		EdgeDeleted:    func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
-		NamespaceReset: db.dropSearchForPrefix,
+		EdgeWritten: func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
+		EdgeDeleted: func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
+		NamespaceReset: func(prefix string) {
+			db.dropSearchForPrefix(prefix)
+			db.embeddingNodesGone(prefix, true)
+		},
 	}); err != nil {
 		return fmt.Errorf("subscribing search to storage events: %w", err)
 	}
@@ -461,6 +475,7 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	if db.config != nil && db.config.Memory.SearchRelationshipsEnabled {
 		svc.EnableRelationshipSearch(db.relationshipEmbedFunc(dbName))
 		svc.SetRelationshipModel(func(load bool) (string, error) { return db.relationshipVectorIdentity(dbName, load) })
+		svc.SetRelationshipEmbeddingAdmission(func() bool { return db.decideEmbedding(dbName, nil) == embeddingSend })
 		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.embedWorkerConfig), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
 	}
 
@@ -791,6 +806,7 @@ func (db *DB) startSearchIndexBuild(entry *dbSearchService, ctx context.Context)
 // returns its outcome to the build completion, records clustering state and
 // flushes writes queued while it ran. It runs only inside entry.build.
 func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Context) error {
+	cypher.ExpectFulltextIndexes(entry.svc)
 	err := entry.svc.BuildIndexes(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("search index build failed for database %s: %v", entry.dbName, err)
@@ -805,7 +821,20 @@ func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Con
 	if err == nil {
 		db.ensurePendingFlushAfterSuccessfulBuild(entry)
 	}
+	// The full-text indexes do not need the others, also when their build failed.
+	db.prepareFulltextIndexes(entry)
 	return err
+}
+
+// prepareFulltextIndexes reads the corpora of the declared full-text indexes once the
+// other indexes are built, so that no client's first question has to. The build does
+// not wait for it.
+func (db *DB) prepareFulltextIndexes(entry *dbSearchService) {
+	db.RunBackgroundTask(func(ctx context.Context) {
+		if err := cypher.PrepareFulltextIndexes(ctx, entry.svc); err != nil && !db.searchRefreshStopped(entry, ctx) {
+			log.Printf("full-text indexes of database %s were not prepared, their first search will do it: %v", entry.dbName, err)
+		}
+	})
 }
 
 // searchRefreshStopped reports whether queued search work must stop instead of

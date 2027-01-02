@@ -34,6 +34,27 @@ In server configuration, `database.badger_node_cache_max_entries` controls the e
 
 Direct Go callers can set `storage.BadgerOptions.NodeCacheMaxBytes` to apply the same limit independently to each of the first three budgets. Use `NodeBodyCacheMaxBytes` for decoded MVCC bodies. Zero selects the default for either option.
 
+### Process-wide SST read cache
+
+Badger shares one pool for SST block and encrypted table index reads across the
+process. Shared logical databases, isolated databases and Qdrant collections
+all draw from this pool. Store identity keeps their cached data separate.
+
+Set `NORNICDB_BADGER_READ_CACHE_BYTES` to a whole number of bytes before starting
+NornicDB. The pool assigns two thirds to blocks and one third to encrypted table
+indexes. For example, `NORNICDB_BADGER_READ_CACHE_BYTES=100663296` budgets 64 MiB
+for blocks and 32 MiB for indexes. With the setting unset, the first engine
+selects the process budget from its profile. Normal server startup uses 384 MiB
+and low-memory startup uses 12 MiB. Embedded callers opening engines with mixed
+profiles can set the environment variable to choose the budget independently of
+open order. Restart to apply a different budget.
+
+These capacities cover admitted SST read cache entries. Graph image caches,
+memtables, search indexes and temporary read buffers have separate costs. The
+pool releases its retained entries when the last engine closes. If a workload
+benefits from multiple large active stores, tune the process budget against its
+combined working set.
+
 ## Go runtime target
 
 The canonical settings accept a non-negative **integer number of bytes**:
@@ -92,6 +113,7 @@ After pressure rejection, the sampler can collect and return idle Go heap pages.
 - Keep async writes off unless buffered throughput is needed. The generation operation cap is not a byte cap; large properties/vectors can dominate memory. Application admission reserves forecasts for retained buffered commits when enabled.
 - Accepted-WAL recovery targets 8 MiB of retained payload per application batch. An oversized commit is processed alone; decoding and other state can exceed that target.
 - Lazy search warming defers load/build until first use. It does not unload indexes after requests or reduce the eventual warmed working set.
+- A full-text index of `db.index.fulltext` keeps a copy of its texts in memory. The copy stays while searches use it, however short memory is: without it every search would need one of its own. When the memory that a garbage collection cannot give back passes 95% of the runtime target, or the application headroom is used up, every copy goes that no search uses at that moment. Only the one that was used last in each database is spared for a while, a second at least. Several indexes that do not fit into memory together are therefore read again and again when they are searched in turn. No collection is forced for this. Under the application limit garbage and file cache alone cost no copy, but before a request is refused, which all memory in use decides, unused copies go. The one that was used last goes too if the request has its room by that; otherwise it stays. The next search reads the index again. Searches that come meanwhile share that reading, unless it fails: then each reads for itself. A user who may not read all of the indexed data needs a copy of their own; up to four of these are kept, and only where all memory in use, garbage included, leaves room for them. While memory is short none is: each ends with its search. Where there is no room for one more, all copies that no search uses at that moment go before it is made. Many such users searching at once still need a copy each.
 - Streaming snapshots/backups avoid whole-corpus materialization, but buffers, dictionaries, indexes, and concurrent queries still need headroom.
 - Native model weights, inference contexts, GPU offload, and drivers need separate budgets. Use external inference or smaller models when needed.
 

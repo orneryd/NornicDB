@@ -864,13 +864,15 @@ func valueToNode(v interface{}) (*Node, error) {
 			}
 		}
 	}
-	return &Node{
+	node := &Node{
 		ID:         NodeID(id),
 		Labels:     labels,
 		Properties: props,
 		CreatedAt:  time.Now(),
 		UpdatedAt:  time.Now(),
-	}, nil
+	}
+	node.DeclareWhole()
+	return node, nil
 }
 
 func valueToEdge(v interface{}) (*Edge, error) {
@@ -899,14 +901,16 @@ func valueToEdge(v interface{}) (*Edge, error) {
 		endNode = s
 	}
 	typ, _ := m["type"].(string)
-	return &Edge{
+	edge := &Edge{
 		ID:         EdgeID(id),
 		StartNode:  NodeID(startNode),
 		EndNode:    NodeID(endNode),
 		Type:       typ,
 		Properties: props,
 		CreatedAt:  time.Now(),
-	}, nil
+	}
+	edge.DeclareWhole()
+	return edge, nil
 }
 
 // remoteToInt64 converts a numeric value to int64.
@@ -1334,7 +1338,7 @@ func (r *RemoteEngine) StreamNodesWithOptions(ctx context.Context, opts StreamNo
 		case opts.Projection != nil:
 			out = projectCachedNodeForRead(node, opts.Projection, true)
 		case opts.StripEmbeddings || (!opts.WithEmbeddings && !opts.ApplyDecayFilter):
-			out = copyNodeWithoutEmbeddings(node)
+			out = copyNodeForStrippedRead(node, nil)
 		}
 		if err := fn(out); err != nil {
 			if err == ErrIterationStopped {

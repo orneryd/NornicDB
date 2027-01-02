@@ -2,7 +2,7 @@ package cypher
 
 import (
 	"context"
-	"sync"
+	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -36,6 +36,11 @@ func (e *StorageExecutor) bindFineGrainedGraph(ctx context.Context, query string
 			if !deny && (execute || request.AllowsDatabase(action, database, selector)) {
 				continue
 			}
+		} else if strings.HasPrefix(action, "embedding.") {
+			// The one worker embeds every database, wherever the call is made.
+			if request.Access.AllowsAllDatabases(action) {
+				continue
+			}
 		} else if request.AllowsDatabase(action, database, selector) {
 			continue
 		}
@@ -53,8 +58,6 @@ func (e *StorageExecutor) throughRightsView(request *auth.FineGrainedRequest, en
 	scoped := e.cloneWithStorage(request.Graph(engine, database))
 	scoped.fineGrainedGraph = request
 	scoped.fineGrainedSource = engine
-	scoped.nodeLookupCache = make(map[string]*storage.Node)
-	scoped.nodeLookupCacheMu = &sync.RWMutex{}
 	return scoped
 }
 
@@ -89,6 +92,12 @@ func fineGrainedProcedureAction(procedure string) (string, string) {
 		return "database.history.read", ""
 	case "db.cdc.current", "db.cdc.earliest", "db.cdc.query":
 		return "database.cdc.read", ""
+	case "apoc.embedding.pause":
+		return "embedding.pause", ""
+	case "apoc.embedding.resume":
+		return "embedding.resume", ""
+	case "apoc.embedding.status":
+		return "embedding.status.read", ""
 	default:
 		return "database.procedure.execute", procedure
 	}
@@ -111,8 +120,6 @@ func (e *StorageExecutor) bindBoostedFineGrainedProcedure(ctx context.Context, p
 	}
 	scoped := e.cloneWithStorage(boosted.Graph(e.fineGrainedSource, database))
 	scoped.fineGrainedGraph = boosted
-	scoped.nodeLookupCache = make(map[string]*storage.Node)
-	scoped.nodeLookupCacheMu = &sync.RWMutex{}
 	return auth.WithFineGrainedRequest(ctx, boosted), scoped
 }
 

@@ -20,7 +20,7 @@ import (
 // an unquoted name the label rules reject: only SET and REMOVE take them
 // (setLabelChainItems).
 func eachChainLabel(chain string, visit func(name string, quoted bool)) bool {
-	return eachChainItem(chain, func(text string, quoted, dynamic bool) {
+	return eachChainItem(chain, func(text string, _ int, quoted, dynamic bool) {
 		if dynamic {
 			visit("$("+text+")", false)
 			return
@@ -36,8 +36,8 @@ func eachChainLabel(chain string, visit func(name string, quoted bool)) bool {
 // is malformed: a backtick or $( left open, or text other than spaces between
 // a quoted label or a $(expr) and the next ':'. Names are slices of chain
 // unless a doubled backtick has to be unescaped, so scanning allocates
-// nothing for ordinary labels.
-func eachChainItem(chain string, visit func(text string, quoted, dynamic bool)) bool {
+// nothing for ordinary labels. start is where an expression starts in chain.
+func eachChainItem(chain string, visit func(text string, start int, quoted, dynamic bool)) bool {
 	for start := 0; ; {
 		index := start
 		for index < len(chain) && cyphertext.IsWhitespaceAt(chain, index) {
@@ -55,7 +55,8 @@ func eachChainItem(chain string, visit func(text string, quoted, dynamic bool)) 
 			if end < len(chain) && chain[end] != ':' {
 				return false
 			}
-			visit(strings.TrimSpace(chain[index+2:closing]), false, true)
+			expression := chain[index+2 : closing]
+			visit(strings.TrimSpace(expression), index+2+leadingExpressionSpace(expression), false, true)
 			if end >= len(chain) {
 				return true
 			}
@@ -73,7 +74,7 @@ func eachChainItem(chain string, visit func(text string, quoted, dynamic bool)) 
 			if end < len(chain) && chain[end] != ':' {
 				return false
 			}
-			visit(name, true, false)
+			visit(name, index, true, false)
 			if end >= len(chain) {
 				return true
 			}
@@ -90,7 +91,7 @@ func eachChainItem(chain string, visit func(text string, quoted, dynamic bool)) 
 		if strings.IndexByte(segment, '`') >= 0 {
 			return false
 		}
-		visit(strings.TrimSpace(segment), false, false)
+		visit(strings.TrimSpace(segment), index, false, false)
 		if end >= len(chain) {
 			return true
 		}
@@ -135,22 +136,24 @@ func parseLabelChain(chain string) ([]string, error) {
 
 // labelChainItem is one item of a SET or REMOVE label chain: a label name,
 // or the expression of a dynamic label $(expr) (dynamicLabelNames reads its
-// value).
+// value) with where it starts in the clause.
 type labelChainItem struct {
 	name       string
 	expression string
+	start      int
 }
 
 // setLabelChainItems parses and validates the label part of a SET
 // n:L1:`L 2`:$(expr) or REMOVE n:L1:$(expr) item into its items, in order.
 // An empty chain, an empty $(), or an invalid unquoted label is an error.
-func setLabelChainItems(chain string) ([]labelChainItem, error) {
+func setLabelChainItems(part expressionFragment) ([]labelChainItem, error) {
+	chain := part.text
 	items := make([]labelChainItem, 0, strings.Count(chain, ":")+1)
 	var labelErr error
-	wellFormed := eachChainItem(chain, func(text string, quoted, dynamic bool) {
+	wellFormed := eachChainItem(chain, func(text string, start int, quoted, dynamic bool) {
 		switch {
 		case dynamic:
-			items = append(items, labelChainItem{expression: text})
+			items = append(items, labelChainItem{expression: text, start: part.startOf(start)})
 			if text == "" && labelErr == nil {
 				labelErr = localizedError(localization.CypherMutationsInvalidLabelName("$()"), nil)
 			}

@@ -17,7 +17,7 @@ import (
 // runs on its own or as a clause of a larger query, and whatever rows reach
 // it.
 func validateProcedureCallArguments(ctx context.Context, callCypher string) error {
-	if procedureCallContainsAggregation(ctx, callCypher) {
+	if procedureCallContainsAggregation(callCypher) {
 		return newSemanticError(
 			"Neo.ClientError.Statement.SyntaxError",
 			"InvalidAggregation",
@@ -410,7 +410,7 @@ func isFloatProcedureValue(value interface{}) bool {
 	return ok
 }
 
-func procedureCallContainsAggregation(ctx context.Context, callCypher string) bool {
+func procedureCallContainsAggregation(callCypher string) bool {
 	open := strings.Index(callCypher, "(")
 	if open < 0 {
 		return false
@@ -419,13 +419,7 @@ func procedureCallContainsAggregation(ctx context.Context, callCypher string) bo
 	if close < 0 {
 		return false
 	}
-	body := callCypher[open+1 : close]
-	for _, name := range []string{"count", "sum", "avg", "min", "max", "collect", "stdev", "stdevp", "percentilecont", "percentiledisc"} {
-		if findKeywordIndexInContext(ctx, body, name) >= 0 && strings.Contains(lowerASCII(body), name+"(") {
-			return true
-		}
-	}
-	return false
+	return len(findAggregateSpans(callCypher[open+1:close])) > 0
 }
 
 // unknownProcedureError is the shared planning/execution terminal for a missing procedure.

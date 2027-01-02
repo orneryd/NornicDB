@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dgraph-io/badger/v4"
+	"sync/atomic"
+
+	"github.com/orneryd/hbdb"
 )
 
 // Recovery retains one batch plus the record currently being decoded, rather
@@ -29,23 +31,24 @@ const bufferedRecoveryBatchBytes int64 = 8 << 20
 // deltas: crash recovery is rare, and the authoritative rebuild is the same
 // recovery boundary the sync path uses.
 func RecoverBufferedCommits(engine Engine, wal *WAL) (int, error) {
-	return recoverAcceptedCommits(engine, wal, walForeignImport, 0)
+	return recoverAcceptedCommits(engine, wal, walForeignImport, nil)
 }
 
 // RecoverBufferedCommitsAtOpen replays both accepted record kinds and is exclusively the constructor's recovery of a
 // store's own configured WAL directory, before traffic. That structural authority
 // preserves unstamped historical upgrades; a foreign-populated store cannot use it.
 func RecoverBufferedCommitsAtOpen(engine Engine, wal *WAL) (int, error) {
-	return RecoverBufferedCommitsAtOpenAfter(engine, wal, 0)
+	return RecoverBufferedCommitsAtOpenAfter(engine, wal, nil)
 }
 
 // RecoverBufferedCommitsAtOpenAfter replays accepted records newer than a
 // durable storage replacement boundary. A native restore replaces the physical
 // receipts that older WAL records refer to; those records belong to the prior
 // store and must not be submitted against the restored image. Later accepted
-// records still receive normal crash recovery.
-func RecoverBufferedCommitsAtOpenAfter(engine Engine, wal *WAL, afterSeq uint64) (int, error) {
-	return recoverAcceptedCommits(engine, wal, walOwnDirectoryAtOpen, afterSeq)
+// records still receive normal crash recovery. A nil restore means that none has
+// replaced the store.
+func RecoverBufferedCommitsAtOpenAfter(engine Engine, wal *WAL, restore *NativeRestore) (int, error) {
+	return recoverAcceptedCommits(engine, wal, walOwnDirectoryAtOpen, restore)
 }
 
 // recoverAcceptedCommits runs every phase step on the engine's own work
@@ -54,10 +57,22 @@ func RecoverBufferedCommitsAtOpenAfter(engine Engine, wal *WAL, afterSeq uint64)
 // cancels it. A stopping engine therefore ends recovery visibly instead of
 // letting it outlive its owner on an unowned root, while ordinary open-time
 // recovery keeps the same unbounded completion it always had.
-func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthority, afterSeq uint64) (int, error) {
+func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthority, restore *NativeRestore) (int, error) {
 	b, ok := engine.(*BadgerEngine)
 	if !ok || b == nil || wal == nil {
 		return 0, nil
+	}
+	var afterSeq uint64
+	if restore != nil {
+		afterSeq = restore.Through
+	}
+	if authority == walOwnDirectoryAtOpen {
+		// The store was flushed and synced at the cut of the snapshot before its
+		// journal was retired. Without retention those records are gone; what
+		// retention keeps is history, and the store does not need it.
+		wal.mu.Lock()
+		afterSeq = max(afterSeq, wal.snapshotCut)
+		wal.mu.Unlock()
 	}
 	// NewWAL has already selected the frame cipher. Keep validation, torn-tail
 	// handling, and replay on that same authenticated read path.
@@ -72,8 +87,8 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 		return 0, err
 	}
 	defer b.work.Leave()
-	if authority == walOwnDirectoryAtOpen && afterSeq > 0 {
-		wal.RecordNativeRestoreBoundary(afterSeq)
+	if restore != nil {
+		wal.RecordNativeRestore(*restore)
 	}
 	// The acknowledged writes this recovery must complete keep the engine
 	// owner's context without its cancellation: an accepted write is drained
@@ -93,6 +108,12 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 	var historicalNumericAliases map[walNumericToken]string
 	var pendingBytes int64
 	replayed := 0
+	var visited atomic.Int64
+	if authority == walOwnDirectoryAtOpen {
+		step := BeginStartStep(wal.walLog, "looking for commits of the journal that the store lacks",
+			func() []any { return []any{"records", visited.Load()} }, walFolderSize(wal.config.Dir)...)
+		defer step.End()
+	}
 	var schemaImages map[string]SnapshotSchema
 	rememberSchema := func(schema SnapshotSchema) {
 		if schemaImages == nil {
@@ -114,6 +135,7 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 		return nil
 	}
 	err = visitWALEntriesAfterFromDir(b.work.Context(), wal.config.Dir, afterSeq, frameReader, func(entry WALEntry) error {
+		visited.Add(1)
 		if authority == walOwnDirectoryAtOpen {
 			switch entry.Operation {
 			case OpSchemaDefinition:
@@ -280,10 +302,14 @@ func (b *BadgerEngine) completeRecoveredCounts(ctx context.Context, recoveryErr 
 	// observe committed entities without their counts.
 	// Completed batches remain durable if a later record fails. Repair their
 	// counts as well, while preserving the original recovery failure.
-	if countErr := b.ensureLabelCounts(ctx); countErr != nil {
+	read, readErr := b.checkStore(ctx, storeChecks{labels: true, types: true})
+	if readErr != nil {
+		return errors.Join(recoveryErr, fmt.Errorf("wal: recount after recovery: %w", readErr))
+	}
+	if countErr := b.ensureStartupLabelCounts(ctx, false, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild label counts after recovery: %w", countErr))
 	}
-	if countErr := b.ensureEdgeTypeCounts(ctx); countErr != nil {
+	if countErr := b.ensureEdgeTypeCountsOnOpen(ctx, false, read); countErr != nil {
 		recoveryErr = errors.Join(recoveryErr, fmt.Errorf("wal: rebuild edge-type counts after recovery: %w", countErr))
 	}
 	return recoveryErr

@@ -292,14 +292,8 @@ func zonedDateTimeIdentityParts(value time.Time, zoneID string, contract cypherC
 }
 
 func durationEqualityParts(value *CypherDuration, contract cypherComparisonContract) (temporalValueKey, bool) {
-	seconds := value.Hours*3_600 + value.Minutes*60 + value.Seconds + value.Nanos/1_000_000_000
-	nanos := value.Nanos % 1_000_000_000
-	if nanos < 0 {
-		seconds--
-		nanos += 1_000_000_000
-	}
-	// Months, days and seconds remain independent groups: a day is not 24h.
-	return temporalValueKey{kind: 'u', parts: [7]int64{value.Years*12 + value.Months, value.Days, seconds, nanos}}, true
+	parts, ok := value.DurationIdentity()
+	return temporalValueKey{kind: 'u', parts: [7]int64{parts[0], parts[1], parts[2], parts[3]}}, ok
 }
 
 // evaluateTemporalProperty reads a Cypher temporal field from its typed value.

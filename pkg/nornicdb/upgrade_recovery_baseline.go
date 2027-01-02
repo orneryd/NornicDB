@@ -30,51 +30,38 @@ func needsSchemaRecoveryBaseline(ctx context.Context, dataDir string, key []byte
 	}
 	// Use the same sequence-based selection as the rebuild. File times can
 	// change when a store is copied, so they cannot establish this boundary.
-	selected, err := newestRecoverySnapshotPath(ctx, snapshotDir, key)
-	if err != nil {
+	point, err := recoverySource(dataDir, key).RecoveryPoint(ctx)
+	if err != nil || point.Path == "" {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 		return true, nil // no eligible complete snapshot
 	}
-	current, err := storage.SnapshotCarriesSchemaFormat(selected, key)
+	current, err := storage.SnapshotCarriesSchemaFormat(point.Path, key)
 	return err != nil || !current, nil
-}
-
-type schemaSnapshotDiscardVisitor struct{}
-
-func (schemaSnapshotDiscardVisitor) VisitNode(ctx context.Context, _ *storage.Node) error {
-	return ctx.Err()
-}
-func (schemaSnapshotDiscardVisitor) VisitEdge(ctx context.Context, _ *storage.Edge) error {
-	return ctx.Err()
-}
-func (schemaSnapshotDiscardVisitor) VisitSchema(ctx context.Context, _ storage.SnapshotSchema) error {
-	return ctx.Err()
 }
 
 // requireSchemaRecoverySnapshot authenticates the exact candidate that the
 // automatic rebuild will use. An older or incomplete file cannot silently
 // restore entities without their schema even if another v3 header exists.
 func requireSchemaRecoverySnapshot(ctx context.Context, dataDir string, key []byte) error {
-	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dataDir, "snapshots"), key)
+	point, err := recoverySource(dataDir, key).RebuildPoint(ctx)
+	if err == nil {
+		err = point.Refused
+	}
+	if err == nil && point.Path == "" {
+		err = fmt.Errorf("no snapshots found in %s", filepath.Join(dataDir, "snapshots"))
+	}
 	if err != nil {
 		return fmt.Errorf("schema-capable recovery snapshot unavailable: %w", err)
 	}
+	path := point.Path
 	current, err := storage.SnapshotCarriesSchemaFormat(path, key)
 	if err != nil {
 		return fmt.Errorf("schema-capable recovery snapshot %s unreadable: %w", path, err)
 	}
 	if !current {
 		return fmt.Errorf("schema-capable recovery snapshot unavailable: %s is not NDS2 v3", path)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if _, err := storage.ReadSnapshotWithKey(ctx, file, schemaSnapshotDiscardVisitor{}, key); err != nil {
-		return fmt.Errorf("schema-capable recovery snapshot unavailable: %w", err)
 	}
 	return nil
 }
@@ -90,14 +77,14 @@ func requireRecoverySchemaSource(ctx context.Context, dataDir string, key []byte
 	if snapshotErr == nil {
 		return nil
 	}
-	entries, err := recoverySnapshotEntries(filepath.Join(dataDir, "snapshots"))
+	files, err := storage.RecoverySnapshotFiles(filepath.Join(dataDir, "snapshots"))
 	if errors.Is(err, os.ErrNotExist) {
-		entries, err = nil, nil
+		files, err = nil, nil
 	}
 	if err != nil {
 		return errors.Join(snapshotErr, fmt.Errorf("inspect recovery snapshots: %w", err))
 	}
-	if len(entries) != 0 {
+	if len(files) != 0 {
 		return snapshotErr
 	}
 	if journalErr := checkInitialJournal(ctx, filepath.Join(dataDir, "wal"), key); journalErr != nil {
@@ -186,11 +173,11 @@ func hasLegacyRecoverySource(ctx context.Context, dir string, key []byte) bool {
 	if errors.Is(storage.ValidateWALFormatWithKey(filepath.Join(dir, "wal"), storage.WALValidateCurrent, key), storage.ErrWALUnsupportedVersion) {
 		return true
 	}
-	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dir, "snapshots"), key)
-	if err != nil {
+	point, err := recoverySource(dir, key).RecoveryPoint(ctx)
+	if err != nil || point.Path == "" {
 		return false
 	}
-	current, err := storage.SnapshotCarriesSchemaFormat(path, key)
+	current, err := storage.SnapshotCarriesSchemaFormat(point.Path, key)
 	return err == nil && !current
 }
 

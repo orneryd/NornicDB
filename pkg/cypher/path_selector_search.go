@@ -96,6 +96,13 @@ func parsePathPatternItemsContext(ctx context.Context, pattern string, nested bo
 			return nil, false
 		}
 		switch c := pattern[at]; {
+		case c == '[':
+			name, close := edgeEndpointAt(pattern, at)
+			if close < 0 || len(items) > 0 && items[len(items)-1].kind == pathPatternNode {
+				return nil, false
+			}
+			items = append(items, pathPatternItem{kind: pathPatternNode, variable: name, text: pattern[at : close+1]})
+			at = close + 1
 		case c == '(':
 			close := findMatchingParen(pattern, at)
 			if close < 0 {
@@ -128,7 +135,7 @@ func parsePathPatternItemsContext(ctx context.Context, pattern string, nested bo
 		case c == '-' || c == '<':
 			end := arrowRunEnd(pattern, at, len(pattern))
 			text := pattern[at:end]
-			if end < len(pattern) && pattern[end] == '[' {
+			if end < len(pattern) && pattern[end] == '[' && relationshipBracketAt(pattern, at, end) {
 				close := findMatchingBracket(pattern, end)
 				if close < 0 {
 					return nil, false
@@ -275,6 +282,8 @@ func propertyMapPredicates(variable, properties string) []string {
 // pathSearchSlot is a state of a selected pattern's automaton: a node
 // position of the (unrolled) pattern.
 type pathSearchSlot struct {
+	// Synthetic slots between repetitions carry either endpoint kind.
+	explicit, relationship                 bool
 	counterEnter, counterStep, counterExit int
 	variable                               string
 	// list marks a variable inside a group, which binds a list.
@@ -319,6 +328,7 @@ type pathSearchMove struct {
 type pathSearchCounter struct{ min, max int }
 
 type pathSearchAutomaton struct {
+	edgeEndpoints  bool
 	ctx            context.Context
 	counters       []pathSearchCounter
 	repetitions    int
@@ -422,7 +432,9 @@ func (a *pathSearchAutomaton) sequence(items []pathPatternItem, group int) (int,
 		item := &items[index]
 		switch {
 		case item.kind == pathPatternNode:
-			slot := a.addSlot(pathSearchSlot{variable: item.variable, list: group >= 0, labels: item.labels, predicates: item.predicates, group: group})
+			relationship := strings.HasPrefix(item.text, "[")
+			a.edgeEndpoints = a.edgeEndpoints || relationship
+			slot := a.addSlot(pathSearchSlot{explicit: item.text != "", relationship: relationship, variable: item.variable, list: group >= 0, labels: item.labels, predicates: item.predicates, group: group})
 			if pending != nil {
 				a.slots[last].transitions = append(a.slots[last].transitions, a.transition(*pending, slot, group))
 				pending = nil
@@ -675,6 +687,22 @@ func buildSelectedPathPlanContext(ctx context.Context, pattern, pathVariable, pr
 	name := func() string {
 		generated++
 		return generatedVariablePrefix + "ps" + strconv.Itoa(generated)
+	}
+	// A quantified path can omit its outer bindings. Give the search
+	// a scalar endpoint of the right kind, distinct from the group lists.
+	boundary := func(inner pathPatternItem) pathPatternItem {
+		variable := name()
+		text := "(" + variable + ")"
+		if inner.endpoint().relationship {
+			text = "[" + variable + "]"
+		}
+		return pathPatternItem{kind: pathPatternNode, variable: variable, text: text}
+	}
+	if first := items[0]; first.kind == pathPatternGroup {
+		items = append([]pathPatternItem{boundary(first.items[0])}, items...)
+	}
+	if last := items[len(items)-1]; last.kind == pathPatternGroup {
+		items = append(items, boundary(last.items[len(last.items)-1]))
 	}
 	// Every node element gets a variable, so its predicates can read it.
 	singles := map[string]bool{}
@@ -961,14 +989,26 @@ func (e *StorageExecutor) selectPaths(ctx context.Context, m *shortestPathMatch,
 	if !ok {
 		return nil, getExpressionFailure(ctx)
 	}
-	start, startBound, startOK := boundSelectedEndpoint(row, plan.start.variable)
-	end, endBound, endOK := boundSelectedEndpoint(row, plan.end.variable)
-	if !startOK || !endOK {
+	start, startBound, err := plan.start.endpoint().bound(row)
+	if err != nil {
+		return nil, err
+	}
+	end, endBound, err := plan.end.endpoint().bound(row)
+	if err != nil {
+		return nil, err
+	}
+	if startBound && start == nil || endBound && end == nil {
 		return nil, nil
+	}
+	groups := m.findAll
+	if m.selector != nil {
+		groups = m.selector.groups
+	} else if startBound && endBound && start.ID == end.ID && m.traversal.Relationship.MinHops > 0 {
+		return nil, errShortestCommonEndpoints()
 	}
 	var rows []pipelineRow
 	search := func(a *pathSearchAutomaton, reversed bool, source, target *storage.Node, ends []*storage.Node) {
-		rows = append(rows, e.searchSelectedPaths(ctx, plan, a, reversed, row, maxLength, source, target, ends, count, m.selector.groups)...)
+		rows = append(rows, e.searchSelectedPaths(ctx, plan, a, reversed, row, maxLength, source, target, ends, count, groups)...)
 	}
 	switch {
 	case startBound && endBound:
@@ -983,7 +1023,12 @@ func (e *StorageExecutor) selectPaths(ctx context.Context, m *shortestPathMatch,
 		var starts, ends []*storage.Node
 		var err error
 		if selectedEndpointConstrained(plan.start) || !selectedEndpointConstrained(plan.end) {
-			if starts, err = e.selectedPathEndpoints(ctx, row, plan.start); err != nil {
+			if m.selector == nil && plan.start.endpoint().relationship {
+				starts, err = e.endpointSeeds(ctx, plan.start.endpoint(), &m.traversal.Relationship, row)
+			} else {
+				starts, err = e.selectedPathEndpoints(ctx, row, plan.start)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -1117,19 +1162,9 @@ func pathLengthLimit(value interface{}, strict bool) (int, bool) {
 	return valueconvert.ToInt(limit, valueconvert.IntegerFloat)
 }
 
-// boundSelectedEndpoint returns the node a row binds to an endpoint's
-// variable; ok is false when the row binds it to something else (null
-// included), which selects nothing.
-func boundSelectedEndpoint(row pipelineRow, variable string) (*storage.Node, bool, bool) {
-	value, exists := row[variable]
-	if !exists {
-		return nil, false, true
-	}
-	node, isNode := value.(*storage.Node)
-	if !isNode || node == nil {
-		return nil, false, false
-	}
-	return node, true, true
+// endpoint keeps an explicit slot's entity kind when resolving row bindings.
+func (item pathPatternItem) endpoint() patternEndpoint {
+	return patternEndpoint{nodePatternInfo: nodePatternInfo{variable: item.variable}, relationship: strings.HasPrefix(item.text, "[")}
 }
 
 // selectedEndpointConstrained reports whether an endpoint's node pattern
@@ -1141,6 +1176,11 @@ func selectedEndpointConstrained(item pathPatternItem) bool {
 // selectedPathEndpoints returns the nodes an endpoint's node pattern
 // matches for row, with its predicates.
 func (e *StorageExecutor) selectedPathEndpoints(ctx context.Context, row pipelineRow, item pathPatternItem) ([]*storage.Node, error) {
+	if endpoint := item.endpoint(); endpoint.relationship {
+		// Predicates run on the actual edge at its slot. An unbound end
+		// is discovered by the same search, never by a Cartesian join.
+		return e.endpointSeeds(ctx, endpoint, &RelationshipPattern{}, row)
+	}
 	clause := "MATCH " + item.text
 	if len(item.predicates) > 0 {
 		clause += " WHERE " + strings.Join(item.predicates, " AND ")
@@ -1199,6 +1239,19 @@ func (e *StorageExecutor) bindSelectedPath(ctx context.Context, plan *selectedPa
 			held := &a.slots[slot]
 			if held.iterationStart {
 				iterations[held.group] = append(iterations[held.group], pipelineRow{})
+			}
+			if isRelationshipDescriptor(node) && held.variable != "" {
+				if rel, ok := row[held.variable].(*storage.Edge); ok && storage.EdgeEndpointID(rel.ID) == node.ID {
+					bind(held.variable, held.list, held.group, rel)
+					continue
+				}
+				rel := e.selectedRelationship(ctx, node)
+				if rel == nil {
+					consistent = false
+					return
+				}
+				bind(held.variable, held.list, held.group, rel)
+				continue
 			}
 			bind(held.variable, held.list, held.group, node)
 		}

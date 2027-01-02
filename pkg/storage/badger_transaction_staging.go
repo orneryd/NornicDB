@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"maps"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -19,6 +19,7 @@ type kvWriter interface {
 	Set(key, value []byte) error
 	Delete(key []byte) error
 	NewIterator(opt badger.IteratorOptions) *badger.Iterator
+	ReadTs() uint64
 }
 
 // stagedKV is a BadgerTransaction seen as a kvWriter. Its writes join the
@@ -33,40 +34,41 @@ type stagedKV BadgerTransaction
 func (tx *BadgerTransaction) staged() *stagedKV { return (*stagedKV)(tx) }
 
 // stageEdgeBodyLocked transfers a newly encoded record directly to the
-// transaction. Adjacency entries only need its detached header.
-func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) ([]byte, error) {
+// transaction and returns it for index maintenance.
+func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) (encodedEdgeFrame, error) {
 	staged := tx.staged()
-	record, err := tx.engine.encodeEdgeInTxn(staged, namespaceForEdgeID(edge.ID), edge)
+	frame, err := tx.engine.edgeFrameInTxn(staged, namespaceForEdgeID(edge.ID), edge, false)
 	if err != nil {
-		return nil, localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
+		return encodedEdgeFrame{}, localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
 	}
-	if err = staged.Set(edgeKey(edge.ID), record); err != nil {
-		return nil, err
+	if err = staged.Set(edgeKey(edge.ID), frame.data); err != nil {
+		return encodedEdgeFrame{}, err
 	}
-	return adjacencyValueFromRecord(record), nil
+	return frame, nil
 }
 
 func (tx *BadgerTransaction) bufferEdgePhysicalWritesLocked(edge *Edge) error {
-	header, err := tx.stageEdgeBodyLocked(edge)
+	frame, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
 		return err
 	}
-	outKey, err := tx.engine.outgoingIndexKeyString(tx.staged(), edge.StartNode, edge.ID)
+	staged := tx.staged()
+	edgeNum, err := resolveOrAllocateNumericIDInTxn(tx.engine.idDict, staged, edge.ID)
 	if err != nil {
 		return fmt.Errorf("outgoing index: %w", err)
 	}
-	tx.bufferSet(outKey, header)
-	inKey, err := tx.engine.incomingIndexKeyString(tx.staged(), edge.EndNode, edge.ID)
-	if err != nil {
-		return fmt.Errorf("incoming index: %w", err)
+	// Detach the header so neither adjacency value retains the properties.
+	header := append([]byte(nil), frame.data[:frame.headerEnd]...)
+	if err := staged.Set(outgoingIndexKey(frame.startNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(inKey, header)
-	typeKey, err := tx.engine.edgeTypeIndexKeyString(tx.staged(), edge.Type, edge.ID)
-	if err != nil {
-		return fmt.Errorf("edge type index: %w", err)
+	if err := staged.Set(incomingIndexKey(frame.endNum, edgeNum), header); err != nil {
+		return err
 	}
-	tx.bufferSet(typeKey, []byte{})
-	if err := tx.bufferSetEdgeBetweenIndexes(edge); err != nil {
+	if err := staged.Set(edgeTypeIndexKey(edge.Type, edgeNum), []byte{}); err != nil {
+		return err
+	}
+	if err := writeEdgeBetweenIndexesByNumber(staged, edge, frame.startNum, frame.endNum, edgeNum); err != nil {
 		return fmt.Errorf("edge-between index: %w", err)
 	}
 	return nil
@@ -83,10 +85,23 @@ func (tx *BadgerTransaction) materializeDeferredEdgeLocked(identifier EdgeID) er
 	return nil
 }
 
+// reserveEdgeWrites anticipates the known shape of a relationship batch.
+// New edges ordinarily add the body, five index entries and two dictionary
+// entries. Cap the reservation and copy only when the existing map is small.
+func (tx *BadgerTransaction) reserveEdgeWrites(edges int) {
+	if edges < 128 || len(tx.pendingWrites) > edges {
+		return
+	}
+	staged := make(map[string][]byte, len(tx.pendingWrites)+8*min(edges, 16*1024))
+	maps.Copy(staged, tx.pendingWrites)
+	tx.pendingWrites = staged
+}
+
 func (tx *BadgerTransaction) materializeDeferredEdgesLocked(ctx context.Context) error {
 	if len(tx.deferredEdgeWrites) == 0 {
 		return nil
 	}
+	tx.reserveEdgeWrites(len(tx.deferredEdgeWrites))
 	for _, operation := range tx.operations {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -116,6 +131,42 @@ func (tx *BadgerTransaction) physicalOperationsLocked() []Operation {
 	return operations
 }
 
+// readWriteTargetLocked reads the stored node an update or a delete replaces.
+// The image stays private to the transaction, so it may refer to the body
+// cache's values (readNodeItemInTxn).
+func (tx *BadgerTransaction) readWriteTargetLocked(ctx context.Context, id NodeID) (*Node, error) {
+	tx.readingWriteTarget = true
+	defer func() { tx.readingWriteTarget = false }()
+	return tx.getCommittedNodeLocked(ctx, id)
+}
+
+// snapshotNodeCopyLocked copies a node the transaction keeps from its snapshot
+// for the read in progress. A write target stays private, so it refers to the
+// texts, lists and chunk vectors of the kept node.
+func (tx *BadgerTransaction) snapshotNodeCopyLocked(node *Node) *Node {
+	if !tx.readingWriteTarget {
+		return copyNode(node)
+	}
+	return privateImage(node, node.ChunkEmbeddings, node.Properties)
+}
+
+// releaseStagedImagesLocked lets go of every image and operation the ended
+// transaction staged. Publication, the write-behind buffer and listeners hold
+// what they need themselves, while a session, a statement's result or a cursor
+// may keep the ended transaction for as long as it likes.
+func (tx *BadgerTransaction) releaseStagedImagesLocked() {
+	tx.endedOperations = tx.operationCountLocked()
+	tx.operations, tx.pendingCreatePositions, tx.createsIndexedThrough = nil, nil, 0
+	tx.pendingNodes, tx.pendingEdges = nil, nil
+	tx.pendingIndex, tx.pendingAdjacency, tx.pendingBetween = nil, nil, nil
+	tx.edgeCreateNoOps, tx.deferredEdgeWrites, tx.cancelledEdgeWrites = nil, nil, nil
+	tx.deletedNodes, tx.deletedEdges, tx.connectedDeletes = nil, nil, nil
+	tx.droppedEmbeddings, tx.nodeHeadCache = nil, nil
+	tx.pendingWrites, tx.pendingDeletes = nil, nil
+	tx.reusedNumericIDs = nil
+	tx.commitReleaseAcceptedAuthority = nil
+}
+
 // Set stages key = value. Like Badger's Txn.Set, it keeps value without
 // copying it; the caller must not modify it afterwards.
 func (s *stagedKV) Set(key, value []byte) error {
@@ -133,12 +184,13 @@ func (s *stagedKV) Delete(key []byte) error {
 }
 
 // NewIterator iterates the transaction's Badger transaction. Staged writes
-// are not visible to it; the only staged-write-aware iteration is the
-// numeric-ID freelist pop, which skips entries this transaction already
-// popped (kvStagedDeleted).
+// are not visible to it.
 func (s *stagedKV) NewIterator(opt badger.IteratorOptions) *badger.Iterator {
 	return (*BadgerTransaction)(s).badgerTx.NewIterator(opt)
 }
+
+// ReadTs is the read timestamp of the transaction's Badger transaction.
+func (s *stagedKV) ReadTs() uint64 { return (*BadgerTransaction)(s).badgerTx.ReadTs() }
 
 // kvWriterTxn returns the Badger transaction w belongs to: the key under
 // which the ID and property-key dictionaries stage counters for it.
@@ -188,10 +240,9 @@ func kvHas(w kvWriter, key []byte) (bool, error) {
 // edgeTypeCountWriteMu across the follow-up transaction.
 //
 // The engine's write barrier is taken earlier, at the start of Commit
-// (commitReleaseWrite). An ordinary commit takes the count locks just before
-// its Badger commit; a large commit before its first batch, ahead of the
-// exclusive commit gate (lock order: write barrier, count locks, commit
-// gate). Idempotent.
+// (commitReleaseWrite). A commit takes the count locks just before its Badger
+// commit, a large one before its last batch (lock order: write barrier, turn of
+// large commits, count locks, commit gate). Idempotent.
 func (tx *BadgerTransaction) acquireCommitPublicationLocked(ctx context.Context) error {
 	if tx.commitCountsHeld {
 		return nil
@@ -271,9 +322,8 @@ func (tx *BadgerTransaction) takeWALMutationAdmission() *nativeWALAdmission {
 	return admission
 }
 
-// abortCommitLocked ends a commit that failed: a large commit's written
-// batches are rolled back, the count locks are released, and the
-// transaction is closed as rolled back. It is the one place a Badger write
+// abortCommitLocked ends a commit that failed (closeLocked) and reports it, with
+// the failure to roll back a large commit if there was one. It is the one place a Badger write
 // conflict found while committing (a peer committed between the snapshot
 // validation and the write, whether on an ordinary commit or a large
 // commit's first batch) becomes the commit-conflict error.
@@ -281,19 +331,8 @@ func (tx *BadgerTransaction) abortCommitLocked(err error) error {
 	if errors.Is(err, badger.ErrConflict) && !errors.Is(err, ErrConflict) {
 		err = commitConflictError(err)
 	}
-	if tx.commitW != nil {
-		if abortErr := tx.commitW.abort(); abortErr != nil {
-			tx.engine.log.Error("rolling back a failed large commit failed; storage refuses writes until restart",
-				"subsystem", "transaction",
-				"transaction_id", tx.ID,
-				slog.Any("commit_error", err),
-				slog.Any("rollback_error", abortErr),
-			)
-			err = fmt.Errorf("%w (%w)", err, abortErr)
-		}
-		tx.commitW = nil
+	if abortErr := tx.closeLocked(TxStatusRolledBack, true, nil); abortErr != nil {
+		err = fmt.Errorf("%w (%w)", err, abortErr)
 	}
-	tx.releaseEdgeTypeCountLockLocked()
-	tx.closeLocked(TxStatusRolledBack, true, nil)
 	return err
 }

@@ -354,7 +354,7 @@ func (v *deletedEntityViews) viewPath(ctx context.Context, path PathResult) map[
 		}
 	}
 	path.Nodes, path.Relationships = nodes, relationships
-	return v.executor.pathToMapContext(ctx, path)
+	return v.executor.pathToMapWithViews(ctx, path, v)
 }
 
 func (v *deletedEntityViews) node(node *storage.Node) *storage.Node {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/observability"
 )
@@ -234,9 +234,7 @@ func (b *BadgerEngine) filterEntityByDecay(v readVisibility, entity any, nowNano
 
 // getScorerForNamespace builds a Scorer from the namespace's BindingTable.
 func (b *BadgerEngine) getScorerForNamespace(namespace string) *knowledgepolicy.Scorer {
-	b.schemasMu.RLock()
-	sm := b.schemas[namespace]
-	b.schemasMu.RUnlock()
+	sm := b.lookupNamespaceSchema(namespace)
 
 	if sm == nil {
 		return nil

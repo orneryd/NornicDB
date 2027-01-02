@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -16,21 +15,6 @@ type Candidate struct {
 	ID      string
 	Content string
 	Score   float64
-}
-
-// RankedCandidate is a candidate with its provider-assigned rank and score.
-type RankedCandidate struct {
-	ID           string
-	Content      string
-	OriginalRank int
-	NewRank      int
-	BiScore      float64
-	CrossScore   float64
-	FinalScore   float64
-	// Filtered preserves provider output until search.Service has validated the
-	// complete batch. It is exported only because the Voyage adapter and the
-	// search owner are separate packages; no protocol projects it.
-	Filtered bool `json:"-"`
 }
 
 // RerankerConfig configures Voyage's native rerank provider.
@@ -99,6 +83,9 @@ func (r *Reranker) Enabled() bool {
 	return r != nil && r.config != nil && r.config.Enabled && r.client != nil
 }
 
+// MinimumScore is the configured minimum, which search.Service applies.
+func (r *Reranker) MinimumScore() float64 { return r.config.MinScore }
+
 // IsAvailable performs the cheap local availability check required by search.
 func (r *Reranker) IsAvailable(context.Context) bool { return r.Enabled() }
 
@@ -143,26 +130,24 @@ type rerankWindowUsage struct {
 	totalTokens int
 }
 
-// Rerank applies Voyage's native reranking. It preserves the provider's raw
-// indexed result set so search.Service can validate the batch before filtering.
+// Rerank asks Voyage for the candidates' scores and passes on what it answered.
 //
 // The provider bounds one rerank request by a document count and by an
 // aggregate budget in which the query is counted once per document. A window
 // larger than that budget is split into consecutive requests that each stay
-// inside the model's own published limits, and the answers are merged by score.
-// A single request keeps the provider's own order.
+// inside the model's own published limits, and the window's answer is all of theirs.
 //
 // Each request the provider completes reports its own token accounting at
 // debug level ("rerank provider usage", with provider, model, inputs and
 // total_tokens), including a completed response whose payload is later
 // rejected as unusable. The window reports the combined provider totals,
 // even if a later request fails and no ranking can be returned.
-func (r *Reranker) Rerank(ctx context.Context, query string, candidates []Candidate) ([]RankedCandidate, error) {
+func (r *Reranker) Rerank(ctx context.Context, query string, candidates []Candidate) ([]RerankAnswer, error) {
 	if !r.Enabled() {
 		return PassThrough(candidates), nil
 	}
 	if len(candidates) == 0 {
-		return []RankedCandidate{}, nil
+		return []RerankAnswer{}, nil
 	}
 	topK := len(candidates)
 	if r.config.TopK > 0 && r.config.TopK < topK {
@@ -187,7 +172,7 @@ func (r *Reranker) Rerank(ctx context.Context, query string, candidates []Candid
 		}
 		return size
 	}
-	var results []RankedCandidate
+	var answers []RerankAnswer
 	var usage rerankWindowUsage
 	err := providerbatch.ForBatches(ctx, "rerank documents", len(head), limits.documentsPerRequest, limits.requestBudget, cost, func(start, end int) error {
 		documents := make([]string, end-start)
@@ -203,10 +188,8 @@ func (r *Reranker) Rerank(ctx context.Context, query string, candidates []Candid
 		if err != nil {
 			return err
 		}
-		for rank, item := range resp.Data {
-			result := rankedCandidateForIndex(head, start, end-start, item.Index, rank+1, item.RelevanceScore)
-			result.Filtered = r.config.MinScore > 0 && item.RelevanceScore < r.config.MinScore
-			results = append(results, result)
+		for _, item := range resp.Data {
+			answers = append(answers, answerForIndex(head, start, end-start, item.Index, item.RelevanceScore))
 		}
 		return nil
 	})
@@ -217,55 +200,20 @@ func (r *Reranker) Rerank(ctx context.Context, query string, candidates []Candid
 	if err != nil {
 		return nil, err
 	}
-	if usage.requests > 1 {
-		// Separate requests return separate provider orders, so the merged
-		// answer is ordered by provider score. Equal scores keep the order the
-		// requests produced them in, which is the candidate window's own order.
-		sort.SliceStable(results, func(i, j int) bool { return results[i].CrossScore > results[j].CrossScore })
-		for index := range results {
-			results[index].NewRank = index + 1
-		}
-	}
-	return results, nil
+	return answers, nil
 }
 
-// rankedCandidateForIndex maps one provider result of the request that started
-// at offset onto the candidate window. The provider's index is local to that
-// request, so a valid index is remapped to the candidate's position in the
-// window before any merge.
+// answerForIndex maps one provider result of the request that started at offset onto the
+// candidate window. The provider's index is local to that request, so a valid index is
+// remapped to the candidate's position in the window before any merge.
 //
 // An index the request could not have produced keeps an unmappable rank instead
 // of being offset onto another request's candidate: search.Service is the single
 // owner that validates the complete provider batch, and a provider error must
 // stay visible there.
-func rankedCandidateForIndex(candidates []Candidate, offset, count, index, newRank int, score float64) RankedCandidate {
-	result := RankedCandidate{
-		OriginalRank: len(candidates) + 1,
-		NewRank:      newRank,
-		CrossScore:   score,
-		FinalScore:   score,
-	}
+func answerForIndex(candidates []Candidate, offset, count, index int, score float64) RerankAnswer {
 	if index < 0 || index >= count {
-		return result
+		return RerankAnswer{OriginalRank: len(candidates) + 1, Verdict: Scored(score)}
 	}
-	candidate := candidates[offset+index]
-	result.OriginalRank = offset + index + 1
-	result.ID = candidate.ID
-	result.Content = candidate.Content
-	result.BiScore = candidate.Score
-	return result
-}
-
-// PassThrough ranks candidates in their given order with their given scores:
-// the ranking when nothing reranked them.
-func PassThrough(candidates []Candidate) []RankedCandidate {
-	results := make([]RankedCandidate, len(candidates))
-	for i, candidate := range candidates {
-		results[i] = RankedCandidate{
-			ID: candidate.ID, Content: candidate.Content,
-			OriginalRank: i + 1, NewRank: i + 1,
-			BiScore: candidate.Score, CrossScore: candidate.Score, FinalScore: candidate.Score,
-		}
-	}
-	return results
+	return RerankAnswer{ID: candidates[offset+index].ID, OriginalRank: offset + index + 1, Verdict: Scored(score)}
 }

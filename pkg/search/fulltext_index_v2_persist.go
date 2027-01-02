@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"sort"
+	"unique"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -16,23 +19,22 @@ import (
 )
 
 type bm25V2Snapshot struct {
-	Version        string                    `msgpack:"v"`
-	Documents      map[string]string         `msgpack:"docs"`
-	DocIDToNum     map[string]uint32         `msgpack:"doc_id_to_num"`
-	DocNumToID     []string                  `msgpack:"doc_num_to_id"`
-	DocLengths     []uint32                  `msgpack:"doc_lengths"`
-	TermIndex      map[string]*bm25TermState `msgpack:"terms"`
-	Lexicon        []string                  `msgpack:"lexicon"`
-	AvgDocLength   float64                   `msgpack:"avg_doc_len"`
-	DocCount       int                       `msgpack:"doc_count"`
-	TotalDocLength int64                     `msgpack:"total_doc_len"`
-	// FieldDocuments is the opt-in per-document field provenance IndexFields
-	// stores. A corpus indexed only through Index has none, and omitempty keeps
-	// such a snapshot a documents-only one.
-	FieldDocuments map[string]bm25FieldDocument `msgpack:"fields,omitempty"`
+	Version        string            `msgpack:"v"`
+	DocIDToNum     map[string]uint32 `msgpack:"doc_id_to_num"`
+	DocNumToID     []string          `msgpack:"doc_num_to_id"`
+	DocLengths     []uint32          `msgpack:"doc_lengths"`
+	AvgDocLength   float64           `msgpack:"avg_doc_len"`
+	DocCount       int               `msgpack:"doc_count"`
+	TotalDocLength int64             `msgpack:"total_doc_len"`
+	// Vocabulary has each term at its number, and nil at one that is free.
+	Vocabulary []*bm25TermState `msgpack:"vocabulary"`
+	// Records names the terms by these numbers.
+	Records map[string]bm25Document `msgpack:"records"`
 
 	// digest is the integrity trailer, known once the snapshot is written or read.
 	digest uint64
+	// termIndex has the terms of Vocabulary by their words, once it is admitted.
+	termIndex map[string]*bm25TermState
 }
 
 // EncodeMsgpack streams the snapshot and then its integrity trailer through
@@ -59,19 +61,12 @@ func (s *bm25V2Snapshot) EncodeMsgpack(encoder *msgpack.Encoder) error {
 }
 
 func (f *FulltextIndexV2) Save(path string) error {
-	f.lockWithCurrentLexicon()
-	docs := make(map[string]string, len(f.documents))
-	for k := range f.documents {
-		docs[k], _ = f.documentTextLocked(k)
-	}
-	docIDToNum := make(map[string]uint32, len(f.docIDToNum))
-	for k, v := range f.docIDToNum {
-		docIDToNum[k] = v
-	}
-	docNumToID := append([]string(nil), f.docNumToID...)
-	docLens := append([]uint32(nil), f.docLengths...)
-	termIndex := make(map[string]*bm25TermState, len(f.termIndex))
-	for term, st := range f.termIndex {
+	f.mu.RLock()
+	vocabulary := make([]*bm25TermState, len(f.vocabulary))
+	for number, st := range f.vocabulary {
+		if st == nil {
+			continue
+		}
 		// Live postings only: a removed document's postings (docLengths 0)
 		// are not persisted (#826).
 		postings := make([]bm25Posting, 0, st.liveDocumentFrequency())
@@ -80,32 +75,21 @@ func (f *FulltextIndexV2) Save(path string) error {
 				postings = append(postings, posting)
 			}
 		}
-		termIndex[term] = &bm25TermState{
-			Postings: postings,
-			IDF:      st.IDF,
-		}
+		vocabulary[number] = &bm25TermState{Word: st.Word, Postings: postings, IDF: st.IDF}
 	}
-	fieldDocuments := copyBM25FieldDocuments(f.fieldDocuments)
-	lexicon := append([]string(nil), f.lexicon...)
-	avg := f.avgDocLength
-	docCount := f.docCount
-	total := f.totalDocLength
-	version := f.version
-	f.mu.RUnlock()
-
 	snapshot := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
-		Documents:      docs,
-		DocIDToNum:     docIDToNum,
-		DocNumToID:     docNumToID,
-		DocLengths:     docLens,
-		TermIndex:      termIndex,
-		Lexicon:        lexicon,
-		AvgDocLength:   avg,
-		DocCount:       docCount,
-		TotalDocLength: total,
-		FieldDocuments: fieldDocuments,
+		DocIDToNum:     maps.Clone(f.docIDToNum),
+		DocNumToID:     slices.Clone(f.docNumToID),
+		DocLengths:     slices.Clone(f.docLengths),
+		AvgDocLength:   f.avgDocLength,
+		DocCount:       f.docCount,
+		TotalDocLength: f.totalDocLength,
+		Vocabulary:     vocabulary,
+		Records:        maps.Clone(f.documents), // a record never changes
 	}
+	version := f.version
+	f.mu.RUnlock()
 	if err := f.savedFiles.save(path, &snapshot); err != nil {
 		return err
 	}
@@ -132,21 +116,19 @@ type bm25BorrowedSnapshot struct {
 
 func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
 	f := s.index
-	release := f.lockBorrowedDocuments()
-	defer release()
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	s.version = f.version
 	snap := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
-		Documents:      f.documents,
 		DocIDToNum:     f.docIDToNum,
 		DocNumToID:     f.docNumToID,
 		DocLengths:     f.docLengths,
-		TermIndex:      f.termIndex,
-		Lexicon:        f.lexicon,
 		AvgDocLength:   f.avgDocLength,
 		DocCount:       f.docCount,
 		TotalDocLength: f.totalDocLength,
-		FieldDocuments: f.fieldDocuments,
+		Vocabulary:     f.vocabulary,
+		Records:        f.documents,
 	}
 	err := snap.EncodeMsgpack(enc)
 	s.digest = snap.digest
@@ -156,21 +138,26 @@ func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
 // Load replaces the fulltext index with the one stored at path (msgpack format).
 // A missing file leaves the index as it is and no error is returned; a file
 // that is not a compatible BM25 snapshot empties the index so the caller
-// rebuilds it from graph storage. A checkpoint written before field provenance
-// (format 2.2.0) is such an incompatible file: the rebuild re-indexes the
-// corpus, and only IndexFields restores provenance. Only
-// unexpected I/O (e.g. permission denied) returns an error.
+// rebuilds it from graph storage. A checkpoint of another format is such an
+// incompatible file. Only unexpected I/O (e.g. permission denied) returns an error.
 func (f *FulltextIndexV2) Load(path string) error {
 	return f.load(path, nil)
 }
 
 func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
+	_, err := f.loadCheckpoint(path, logger)
+	return err
+}
+
+// loadCheckpoint distinguishes a validated empty checkpoint from a missing
+// or invalid file. Load retains its standalone API and rebuild behavior.
+func (f *FulltextIndexV2) loadCheckpoint(path string, logger *slog.Logger) (bool, error) {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	defer file.Close()
 
@@ -178,19 +165,19 @@ func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 	if !f.readBM25Checkpoint(file.File, path, &snap) {
 		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
-		return nil
+		return false, nil
 	}
 	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25", logger) {
 		f.Clear()
-		return nil
+		return false, nil
 	}
-	if !f.validV2Snapshot(snap) {
+	if !f.validV2Snapshot(&snap) {
 		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
 		f.Clear()
-		return nil
+		return false, nil
 	}
-	f.applyV2Snapshot(snap)
-	return nil
+	f.applyV2Snapshot(&snap)
+	return true, nil
 }
 
 // validV2Snapshot is the structural admission owner. The integrity trailer
@@ -198,8 +185,8 @@ func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 // re-analyzes stored text. One postings pass accumulates lengths and duplicate
 // stamps in a preallocated document-number array. SaveNoCopy's dead postings
 // and the writer's uint16 frequency cap remain valid.
-func (f *FulltextIndexV2) validV2Snapshot(s bm25V2Snapshot) bool {
-	if s.DocCount != len(s.Documents) || s.DocCount != len(s.DocIDToNum) ||
+func (f *FulltextIndexV2) validV2Snapshot(s *bm25V2Snapshot) bool {
+	if s.DocCount != len(s.Records) || s.DocCount != len(s.DocIDToNum) ||
 		len(s.DocNumToID) != len(s.DocLengths) {
 		return false
 	}
@@ -217,7 +204,7 @@ func (f *FulltextIndexV2) validV2Snapshot(s bm25V2Snapshot) bool {
 		if !ok || uint64(mapped) != uint64(number) || length == 0 {
 			return false
 		}
-		if _, ok := s.Documents[id]; !ok {
+		if !s.Records[id].valid(s.Vocabulary, length) {
 			return false
 		}
 		live++
@@ -238,28 +225,21 @@ func (f *FulltextIndexV2) validV2Snapshot(s bm25V2Snapshot) bool {
 			return false
 		}
 	}
-	if len(s.Lexicon) != len(s.TermIndex) {
-		return false
-	}
-	// Writers already sort the lexicon. Preserve equivalent reordered input
-	// without copying it; only that exceptional ordering needs normalization.
-	if !sort.StringsAreSorted(s.Lexicon) {
-		sort.Strings(s.Lexicon)
-	}
 	type documentCheck struct {
 		tokens uint64
 		term   int
 	}
 	checks := make([]documentCheck, len(s.DocLengths))
 	const capped = uint64(1) << 63
-	for termNumber, term := range s.Lexicon {
-		state := s.TermIndex[term]
+	s.termIndex = make(map[string]*bm25TermState, len(s.Vocabulary))
+	for termNumber, state := range s.Vocabulary {
 		if state == nil {
+			continue
+		}
+		if s.termIndex[state.Word] != nil {
 			return false
 		}
-		if termNumber > 0 && s.Lexicon[termNumber-1] == term {
-			return false
-		}
+		s.termIndex[state.Word] = state
 		ordered := true
 		for position, posting := range state.Postings {
 			if position > 0 && state.Postings[position-1].DocNum > posting.DocNum {
@@ -297,56 +277,41 @@ func (f *FulltextIndexV2) validV2Snapshot(s bm25V2Snapshot) bool {
 			}
 		}
 	}
-	return validBM25FieldDocuments(s)
+	return true
 }
 
 // applyV2Snapshot installs admitted content. Load is its sole production caller.
-func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
-	if s.Documents == nil {
-		s.Documents = make(map[string]string)
+func (f *FulltextIndexV2) applyV2Snapshot(s *bm25V2Snapshot) {
+	if s.Records == nil {
+		s.Records = make(map[string]bm25Document)
 	}
 	if s.DocIDToNum == nil {
 		s.DocIDToNum = make(map[string]uint32)
 	}
-	if s.TermIndex == nil {
-		s.TermIndex = make(map[string]*bm25TermState)
-	}
-	if s.DocNumToID == nil {
-		s.DocNumToID = []string{}
-	}
-	if s.DocLengths == nil {
-		s.DocLengths = []uint32{}
-	}
-	if s.Lexicon == nil {
-		s.Lexicon = []string{}
-	}
-	if s.FieldDocuments == nil {
-		s.FieldDocuments = make(map[string]bm25FieldDocument)
-	}
 
 	f.mu.Lock()
-	f.edits = nil
-	f.documents = s.Documents
+	f.documents = s.Records
 	f.docIDToNum = s.DocIDToNum
 	f.docNumToID = s.DocNumToID
 	f.docLengths = s.DocLengths
 	f.slotGeneration++
 	f.docIDsLexicalByNum = docIDsAreLexicalByNumber(s.DocNumToID)
-	f.termIndex = s.TermIndex
-	// SaveNoCopy writes the term index as it is, with the postings of
-	// removed documents, and dead counts are not persisted: drop those
-	// postings, and terms left without any (#826).
-	for term, st := range f.termIndex {
+	f.termIndex, f.vocabulary, f.freeNumbers = s.termIndex, s.Vocabulary, nil
+	f.lexicon, f.lexiconDirty = nil, len(f.termIndex) != 0
+	// SaveNoCopy writes the postings as they are, with those of removed
+	// documents, and dead counts are not persisted: drop those postings, and
+	// terms left without any (#826).
+	for number, st := range f.vocabulary {
 		if st != nil {
-			st.compactLocked(f.docLengths)
+			st.number = uint32(number)
+			if st.compactLocked(f.docLengths); len(st.Postings) != 0 {
+				continue
+			}
+			delete(f.termIndex, st.Word)
+			f.vocabulary[number] = nil
 		}
-		if st == nil || len(st.Postings) == 0 {
-			delete(f.termIndex, term)
-		}
+		f.freeNumbers = append(f.freeNumbers, uint32(number))
 	}
-	f.fieldDocuments = s.FieldDocuments
-	f.lexicon = s.Lexicon
-	f.lexiconDirty = len(f.lexicon) != len(f.termIndex) || !sort.StringsAreSorted(f.lexicon)
 	f.avgDocLength = s.AvgDocLength
 	f.docCount = s.DocCount
 	f.totalDocLength = s.TotalDocLength
@@ -378,94 +343,21 @@ func docIDsAreLexicalByNumber(docIDs []string) bool {
 	return true
 }
 
-// copyBM25FieldDocuments copies stored provenance for a snapshot that outlives
-// the index lock. Stored values are immutable, so only the map and the term
-// slices need copying.
-func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25FieldDocument {
-	if len(stored) == 0 {
-		return nil
-	}
-	copied := make(map[string]bm25FieldDocument, len(stored))
-	for id, document := range stored {
-		fields := make([]bm25Field, len(document.Fields))
-		for fieldIndex, field := range document.Fields {
-			fields[fieldIndex] = field
-			if field.Terms.entries() != nil {
-				fields[fieldIndex].Terms = plainTerms(append([]bm25FieldFrequency(nil), field.Terms.entries()...))
-			}
-		}
-		copied[id] = bm25FieldDocument{Fields: fields}
-	}
-	return copied
-}
-
-// validBM25FieldDocuments is the admission owner for stored field provenance:
-// it may describe only a live document, its field names must be unique and
-// non-empty, and its fields must account for the document's analyzed length,
-// which is what makes composing them with the document's postings sound.
-func validBM25FieldDocuments(s bm25V2Snapshot) bool {
-	for id, document := range s.FieldDocuments {
-		number, mapped := s.DocIDToNum[id]
-		if id == "" || !mapped || uint64(number) >= uint64(len(s.DocLengths)) {
-			return false
-		}
-		documentLength := s.DocLengths[number]
-		if documentLength == 0 {
-			return false
-		}
-		if _, live := s.Documents[id]; !live {
-			return false
-		}
-		if len(document.Fields) == 0 {
-			return false
-		}
-		names := make(map[string]struct{}, len(document.Fields))
-		var total uint64
-		for _, field := range document.Fields {
-			if field.Name == "" {
-				return false
-			}
-			if _, duplicate := names[field.Name]; duplicate {
-				return false
-			}
-			names[field.Name] = struct{}{}
-			if !validBM25Field(field) {
-				return false
-			}
-			total += uint64(field.Length)
-		}
-		if total != uint64(documentLength) {
-			return false
-		}
-	}
-	return true
-}
-
-// validBM25Field admits one field's stored frequencies: sorted distinct
-// non-empty terms with a positive frequency each, and a length their saturated
-// sum accounts for.
-func validBM25Field(field bm25Field) bool {
+// valid is the admission of a saved record of a document of length words: its parts
+// have their own names, or it is one part without a name, they name words of the
+// vocabulary, and together they have as many words as the document.
+func (d bm25Document) valid(vocabulary []*bm25TermState, length uint32) bool {
+	names := make(map[unique.Handle[string]]struct{}, len(d))
 	var total uint64
-	saturated := false
-	var previous string
-	for position := range field.Terms.count() {
-		term := field.Terms.at(position)
-		if term.Term == "" || term.Frequency == 0 {
-			return false
-		}
-		if previous >= term.Term {
-			return false
-		}
-		previous = term.Term
-		total += uint64(term.Frequency)
-		if term.Frequency == ^uint16(0) {
-			saturated = true
-		}
-		if total > uint64(field.Length) {
+	for _, part := range d {
+		names[part.name] = struct{}{}
+		total += uint64(part.length)
+		if !part.words.valid(vocabulary, part.length) {
 			return false
 		}
 	}
-	return saturated || total == uint64(field.Length)
+	_, unnamed := names[bm25NoName]
+	return len(names) == len(d) && (!unnamed || len(d) == 1) && total == uint64(length)
 }
 
 const bm25ReadBufferBytes = 64 << 10

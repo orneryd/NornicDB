@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // cacheWriteScope projects immutable affected facts and physical-key aliases.
@@ -302,9 +302,17 @@ func (state *durableCacheState) collectIndexChangesLocked(cut uint64, namespace 
 // commitDurableWrite is the retained managed writer's physical action. Cache
 // revocation belongs inside the action, after successful durability and before
 // oracle completion. Preparation/replay pass a context with no semantic owner.
-func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
+func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter, written func()) error {
 	txn.EnableOrderedWrites()
-	return m.durableAction(ts, scope, ctx, journal, func() error { return txn.CommitAt(ts, nil) })
+	return m.durableAction(ts, scope, ctx, journal, func() error {
+		if err := txn.CommitAt(ts, nil); err != nil {
+			return err
+		}
+		if written != nil {
+			written()
+		}
+		return nil
+	})
 }
 
 // durableAction also encloses Badger's raw restore/reset actions. Those APIs
@@ -473,4 +481,40 @@ func setDurableCacheHook(run func(uint64)) func() {
 		durableCacheHook.run = previous
 		durableCacheHook.Unlock()
 	}
+}
+
+// bodyCandidatesAfterCut limits the prepared writer's point checks to bodies
+// whose physical version may have moved. The writer has already acquired its
+// identity authority and opened the reading view. Unclassified writes and
+// retained-scope loss leave every key eligible for the ordinary version check.
+func (state *durableCacheState) bodyCandidatesAfterCut(ctx context.Context, keys []uniqueConstraintLockKey, cut uint64) ([]uniqueConstraintLockKey, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if cut < max(state.indexUncertainThrough, state.indexPrunedThrough) {
+		return keys, ctx.Err()
+	}
+	if max(state.indexNodesLatest, state.indexEdgesLatest) <= cut {
+		return nil, ctx.Err()
+	}
+	var candidates []uniqueConstraintLockKey
+	var cancellation bulkReadCancellation
+	for _, key := range keys {
+		if err := cancellation.check(ctx); err != nil {
+			return nil, err
+		}
+		if key.shared {
+			continue
+		}
+		var version uint64
+		switch key.entityKind {
+		case 1:
+			version = state.indexNodes[NodeID(key.entityID)]
+		case 2:
+			version = state.indexEdges[EdgeID(key.entityID)]
+		}
+		if version > cut {
+			candidates = append(candidates, key)
+		}
+	}
+	return candidates, ctx.Err()
 }

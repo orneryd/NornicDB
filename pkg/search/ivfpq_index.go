@@ -3,10 +3,10 @@ package search
 import (
 	"context"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/math/vector"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // SearchApprox searches compressed IVF/PQ lists and returns approximate candidates.
@@ -43,7 +43,10 @@ func (i *IVFPQIndex) SearchApprox(ctx context.Context, query []float32, k int, m
 			probedCount += len(i.lists[lid].IDs)
 		}
 	}
-	totalLimit = min(totalLimit, probedCount)
+	// A vector of the overflow is in its list too, with a rough score that its exact one
+	// replaces below. So many more are kept: the first ones by their final scores are among
+	// them, whichever of them the overflow changes.
+	totalLimit = min(util.SaturatingAdd(totalLimit, len(i.overflow)), probedCount)
 	if totalLimit == 0 {
 		if len(i.overflow) == 0 {
 			return []Candidate{}, nil
@@ -92,18 +95,15 @@ func (i *IVFPQIndex) SearchApprox(ctx context.Context, query []float32, k int, m
 			score := float64(vector.DotProduct(queryNorm, overflow.Vector))
 			if score >= minSimilarity {
 				merged[overflow.ID] = Candidate{ID: overflow.ID, Score: score}
+			} else {
+				delete(merged, overflow.ID)
 			}
 		}
 		candidates = candidates[:0]
 		for _, candidate := range merged {
 			candidates = append(candidates, candidate)
 		}
-		sort.Slice(candidates, func(a, b int) bool {
-			if candidates[a].Score == candidates[b].Score {
-				return candidates[a].ID < candidates[b].ID
-			}
-			return candidates[a].Score > candidates[b].Score
-		})
+		slices.SortFunc(candidates, compareVectors)
 	}
 	if len(candidates) > boundCandidateLimit(k) {
 		candidates = candidates[:boundCandidateLimit(k)]
@@ -207,8 +207,8 @@ func (h *candidateMinHeap) push(c Candidate) {
 		h.up(len(h.data) - 1)
 		return
 	}
-	// Heap root is the smallest score currently kept.
-	if c.Score <= h.data[0].Score {
+	// The root is the last one of those kept, in the order of the hits (vectorBefore).
+	if !vectorBefore(c, h.data[0]) {
 		return
 	}
 	h.data[0] = c
@@ -218,7 +218,7 @@ func (h *candidateMinHeap) push(c Candidate) {
 func (h *candidateMinHeap) up(i int) {
 	for i > 0 {
 		p := (i - 1) / 2
-		if h.data[p].Score <= h.data[i].Score {
+		if !vectorBefore(h.data[p], h.data[i]) {
 			break
 		}
 		h.data[p], h.data[i] = h.data[i], h.data[p]
@@ -232,10 +232,10 @@ func (h *candidateMinHeap) down(i int) {
 		l := 2*i + 1
 		r := l + 1
 		s := i
-		if l < n && h.data[l].Score < h.data[s].Score {
+		if l < n && vectorBefore(h.data[s], h.data[l]) {
 			s = l
 		}
-		if r < n && h.data[r].Score < h.data[s].Score {
+		if r < n && vectorBefore(h.data[s], h.data[r]) {
 			s = r
 		}
 		if s == i {
@@ -247,7 +247,7 @@ func (h *candidateMinHeap) down(i int) {
 }
 
 func (h *candidateMinHeap) toSortedDescending() []Candidate {
-	sort.Slice(h.data, func(i, j int) bool { return h.data[i].Score > h.data[j].Score })
+	slices.SortFunc(h.data, compareVectors)
 	return h.data
 }
 

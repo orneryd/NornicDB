@@ -588,7 +588,7 @@ func isNumericLiteral(s string) bool {
 //   - properties: Optional property filters
 //   - whereVariable: The variable whereClause filters
 //   - whereClause: Optional residual predicate, evaluated per node
-//   - limit: Maximum number of nodes to collect (-1 for unlimited)
+//   - needed: how many nodes are asked for
 //   - projection: The user properties the label scan reads (nil: whole nodes)
 //
 // The label scan reads only the projection's user properties; nil reads whole
@@ -601,16 +601,25 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	properties map[string]interface{},
 	whereVariable string,
 	whereClause string,
-	limit int,
+	needed rowBound,
 	projection []string,
 	keysOnly ...bool,
 ) ([]*storage.Node, error) {
-	capacity := 0
-	if limit > 0 {
-		capacity = limit
-	}
-	collected := make([]*storage.Node, 0, capacity)
-	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, &collected, nil, len(keysOnly) > 0 && keysOnly[0]); err != nil {
+	return e.collectWindowNodes(ctx, nil, nil, labels, properties, whereVariable, whereClause, needed, projection, keysOnly...)
+}
+
+// collectWindowNodes is collectNodesWithStreamingProjection for nodes that become
+// the answer: those that window, unless nil, leaves out at the beginning are not kept,
+// nor are those that fail keep, unless nil.
+func (e *StorageExecutor) collectWindowNodes(ctx context.Context, window *rowWindow, keep func(*storage.Node) bool, labels []string, properties map[string]interface{}, whereVariable, whereClause string, needed rowBound, projection []string, keysOnly ...bool) ([]*storage.Node, error) {
+	collected := make([]*storage.Node, 0, util.LimitCap(needed.rows))
+	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, needed, projection, func(node *storage.Node) error {
+		if keep != nil && !keep(node) || window != nil && window.leaveOut() {
+			return nil
+		}
+		collected = append(collected, node)
+		return nil
+	}, len(keysOnly) > 0 && keysOnly[0]); err != nil {
 		return nil, err
 	}
 	return collected, nil
@@ -626,8 +635,7 @@ const (
 )
 
 // visitNodesWithStreamingProjection is collectNodesWithStreamingProjection
-// appending each node to *collected, or handing it to visit when visit is
-// set, as the scan reads it, in the same order. visit returning
+// handing each node to visit as the scan reads it, in the same order. visit returning
 // storage.ErrIterationStopped ends the scan without error; any other error
 // ends it with that error.
 func (e *StorageExecutor) visitNodesWithStreamingProjection(
@@ -636,12 +644,14 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	properties map[string]interface{},
 	whereVariable string,
 	whereClause string,
-	limit int,
+	needed rowBound,
 	projection []string,
-	collected *[]*storage.Node,
 	visit func(*storage.Node) error,
 	keysOnly bool,
 ) error {
+	if needed.none() {
+		return nil
+	}
 	store := e.getStorage(ctx)
 	// Every label scan below reads labels[0], the pattern label with the
 	// fewest nodes, and checks the others on each node (nodeScanLabels).
@@ -658,10 +668,8 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// read and one row each, before the residual label, property, WHERE,
 	// visibility and viewport decisions, so the record says what the scan read
 	// rather than what it admitted: the label scan of five nodes that this
-	// clause admits one of has read five. A read that narrows the population
-	// with a pushed-down property equality or a projection can reject an entity
-	// before this visitor sees it, and then the rows are only the entities the
-	// storage admitted; the record never claims an entity it did not receive.
+	// clause admits one of has read five. The pushed-down predicate reports
+	// its own rejected candidates through the same access record.
 	kind, detail := profileKindAllNodesScan, ""
 	if len(labels) > 0 {
 		kind, detail = profileKindNodeByLabelScan, labels[0]
@@ -699,13 +707,11 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 				return nil
 			}
 		}
-		if visit == nil {
-			*collected = append(*collected, node)
-		} else if err := visit(node); err != nil {
+		if err := visit(node); err != nil {
 			return err
 		}
 		visited++
-		if limit > 0 && visited >= limit {
+		if needed.metBy(visited) {
 			return storage.ErrIterationStopped
 		}
 		return nil
@@ -715,10 +721,6 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	visitAll := func(nodes []*storage.Node) error {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if visit == nil {
-			*collected = append(*collected, nodes...)
-			return nil
 		}
 		return visitNodeList(nodes, func(node *storage.Node) error {
 			if err := ctx.Err(); err != nil {
@@ -732,7 +734,11 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// pinned transactions. Stores may ignore the label hint; collect retains
 	// every residual label and property check.
 	queryReader := e.queryNodeReader(ctx, store)
-	if projection == nil && queryReader != nil && len(labels) > 0 {
+	var predicateKeys []string
+	if len(labels) == 1 && !hasViewport && e.canPushNodePredicate(ctx, store) {
+		predicateKeys = labelScanPredicateKeys(ctx, whereVariable, whereClause)
+	}
+	if projection == nil && queryReader != nil && len(labels) > 0 && len(predicateKeys) == 0 {
 		err := streamQueryNodes(ctx, store, labels, collect, keysOnly)
 		if err == storage.ErrIterationStopped {
 			return nil
@@ -752,36 +758,18 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// satisfies. Without a projection the scan decodes every property, so the
 	// row carries the whole node.
 	required := e.scanRequiredProperties(ctx, properties, whereVariable, whereClause)
-	if len(required) > 0 {
-		keys := make([]string, 0, len(required))
-		var stringEquals map[string]string
-		for key, value := range required {
-			keys = append(keys, key)
-			if text, ok := value.(string); ok {
-				if stringEquals == nil {
-					stringEquals = make(map[string]string, len(required))
-				}
-				stringEquals[key] = text
-			}
-		}
-		opts := storage.StreamNodesOptions{
-			ApplyDecayFilter: true,
-			PropertyFilter: func(props map[string]interface{}) bool {
-				return nodePropertiesMatch(&storage.Node{Properties: props}, required)
-			},
-			PropertyStringEquals: stringEquals,
-		}
-		if projection != nil {
-			opts.Projection = scanProjectionWithRequired(projection, keys)
-		} else {
-			// The row is the whole node, so name the properties the filter
-			// reads: the scan settles it on those and skips a node it rejects
-			// before decoding the rest of that node's body (#1682). A store may
-			// ignore the hint; collect still tests every node it receives.
-			opts.PropertyFilterProjection = keys
-		}
+	if len(required) > 0 || len(predicateKeys) > 0 {
+		opts := e.candidateFilterOptions(ctx, whereVariable, whereClause, projection, predicateKeys, required)
+		opts.ParallelPropertyFilter = opts.ParallelPropertyFilter && !needed.known
 		if len(labels) > 0 {
 			opts.Label = labels[0]
+		}
+		if scanCounter != nil && len(predicateKeys) > 0 {
+			opts.ObservePredicateRejection = func(candidateLabels []string) {
+				if slices.Contains(candidateLabels, detail) {
+					scanCounter.Add(1, 1)
+				}
+			}
 		}
 		// A query row keeps its embedding metadata. The scan settles it from
 		// the same snapshot as the body it decoded, so the row costs no second
@@ -813,39 +801,40 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 
 	// Compatibility path for stores that expose label IDs but not label-node
 	// streaming. This still avoids a full graph scan for bounded simple reads.
-	if limit > 0 && len(labels) == 1 && len(properties) == 0 && strings.TrimSpace(whereClause) == "" {
-		ids, err := storage.NodeIDsByLabel(ctx, store, labels[0], limit)
-		if err != nil {
-			return err
-		}
-		scanCounter.Add(int64(len(ids)), int64(len(ids)))
-		filtered := make([]*storage.Node, 0, util.SafePreallocCap(len(ids)))
-		for _, id := range ids {
-			node, getErr := e.getQueryNode(ctx, store, id)
-			if getErr != nil {
-				return getErr
+	// The IDs are candidates (storage.LabelNodeIDLookupEngine): each node is read and
+	// goes through collect, as a streamed one does, so LIMIT counts those that match
+	// when they are read. More IDs are asked for when some give none. A write between
+	// two lists can move an ID, so those read are known by ID, not by place.
+	if needed.known && len(labels) == 1 && len(properties) == 0 && strings.TrimSpace(whereClause) == "" {
+		read := make(map[storage.NodeID]struct{})
+		for asked := needed.rows; ; asked = util.SaturatingAdd(asked, asked) {
+			ids, err := storage.NodeIDsByLabel(ctx, store, labels[0], asked)
+			if err != nil {
+				return err
 			}
-			if node == nil {
-				continue
-			}
-			if hideSystemNodes && isSystemNode(node) {
-				continue
-			}
-			if hasViewport && canCheckViewport {
-				visible, err := checker.IsCurrentTemporalNode(node, viewport.AsOf)
+			for _, id := range ids {
+				if _, known := read[id]; known {
+					continue
+				}
+				read[id] = struct{}{}
+				node, err := e.getQueryNode(ctx, store, id)
+				if errors.Is(err, storage.ErrNotFound) {
+					continue
+				}
 				if err != nil {
 					return err
 				}
-				if !visible {
-					continue
+				if err := collect(node); err != nil {
+					if err == storage.ErrIterationStopped {
+						return nil
+					}
+					return err
 				}
 			}
-			filtered = append(filtered, node)
-			if len(filtered) >= limit {
-				break
+			if len(ids) < asked {
+				return ctx.Err()
 			}
 		}
-		return visitAll(filtered)
 	}
 
 	var nodes []*storage.Node
@@ -916,9 +905,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	if strings.TrimSpace(whereClause) != "" {
 		nodes = e.filterNodes(ctx, nodes, whereVariable, whereClause)
 	}
-	if limit > 0 && len(nodes) > limit {
-		nodes = nodes[:limit]
-	}
+	nodes = nodes[:needed.of(len(nodes))]
 
 	return visitAll(nodes)
 }
@@ -953,7 +940,7 @@ func scanProjectionWithRequired(projection, required []string) []string {
 // scanRequiredProperties returns the property values every node a node scan
 // may match must have: the pattern's properties and the WHERE's top-level
 // equalities between variable.property and a constant (parameter, literal or
-// bound value; parseSimpleIndexedEquality). It serves a labelled and a
+// bound value; requiredStoredValue). It serves a labelled and a
 // label-less scan alike: the label is only an engine hint, so both forms carry
 // the same required values. Over-approximating the WHERE is safe because the
 // caller still evaluates it on every node the scan returns.
@@ -967,7 +954,7 @@ func (e *StorageExecutor) scanRequiredProperties(ctx context.Context, properties
 		required[key] = value
 	}
 	for _, conjunct := range splitTopLevelAndConjuncts(ctx, clause) {
-		property, value, ok := e.parseSimpleIndexedEquality(ctx, variable, unwrapOuterParens(strings.TrimSpace(conjunct)))
+		property, value, ok := e.requiredStoredValue(ctx, variable, strings.TrimSpace(conjunct))
 		if !ok {
 			continue
 		}
@@ -1525,14 +1512,18 @@ func (e *StorageExecutor) evaluateRowRelationshipPattern(ctx context.Context, cl
 		recordExpressionFailure(ctx, err)
 		return false, true
 	}
-	match, recognized := e.parseBoundRelationshipPattern(rowCtx, pattern)
-	if !recognized {
-		return false, false
+	var match *TraversalMatch
+	if len(edgeEndpointVariables(pattern)) == 0 {
+		var recognized bool
+		match, recognized = e.parseBoundRelationshipPattern(rowCtx, pattern)
+		if !recognized {
+			return false, false
+		}
 	}
 	// A node-only traversal cannot enforce relationship identity or seed a
 	// row carrying just an edge. Use the correlated EXISTS owner for those
 	// patterns, preserving the direct path for anonymous relationships.
-	if match.hasRelationshipBinding(values) {
+	if match == nil || match.hasRelationshipBinding(values) {
 		value, _ := e.evaluateRowSubqueryValue(rowCtx, "EXISTS", pattern, values)
 		matched, _ := value.(bool)
 		return matched, true
@@ -1665,7 +1656,7 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 		request := storage.AdjacentEdgeRead{
 			Node: start.ID, Direction: direction, Types: match.Relationship.Types, Headers: true,
 		}
-		edges, err := store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, request))
+		edges, err := readMutationAdjacentEdges(ctx, store, statementAdjacentRead(ctx, request))
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return false

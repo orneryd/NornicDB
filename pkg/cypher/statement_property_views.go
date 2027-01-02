@@ -96,7 +96,7 @@ func (v *statementPropertyViews) node(source *storage.Node) *storage.Node {
 	cache := v.reserve(bytes)
 	if !cache {
 		out := *source
-		out.Properties = v.projection.NodeProperties(source)
+		out.ShowProperties(v.projection.NodeProperties(source))
 		return storage.CopyNode(&out)
 	}
 	if v.nodes == nil {
@@ -119,7 +119,8 @@ func (v *statementPropertyViews) node(source *storage.Node) *storage.Node {
 	image := *source
 	image.Properties, image.Labels = nil, nil
 	out := storage.CopyNode(&image)
-	out.Properties, out.Labels = body.properties, body.source.Labels
+	out.Properties, out.Labels = source.Properties, body.source.Labels
+	out.ShowProperties(body.properties)
 	v.nodes[source] = out
 	v.nodes[out] = out
 	return out
@@ -137,7 +138,7 @@ func (v *statementPropertyViews) edge(source *storage.Edge) *storage.Edge {
 	bytes := int64(512+len(source.ID)+len(source.StartNode)+len(source.EndNode)+len(source.Type)) + 3*util.EstimateValueBytes(source.Properties)
 	if !v.reserve(bytes) {
 		out := *source
-		out.Properties = v.projection.EdgeProperties(source)
+		out.ShowProperties(v.projection.EdgeProperties(source))
 		return storage.CopyEdge(&out)
 	}
 	if v.edges == nil {
@@ -152,7 +153,7 @@ func (v *statementPropertyViews) edge(source *storage.Edge) *storage.Edge {
 		v.edgeBodies[identity] = body
 	}
 	out := *source
-	out.Properties = body.properties
+	out.ShowProperties(body.properties)
 	v.edges[source] = &out
 	v.edges[&out] = &out
 	return &out

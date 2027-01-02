@@ -39,9 +39,9 @@ func TestUniqueIndexCanceledConstraintLockWaiter(t *testing.T) {
 	require.NoError(t, schema.AddUniqueConstraint("wait_unique", "Item", "uid"))
 	schema.ApplyUniqueValue(context.Background(), "Item", "uid", "kept", "target:kept", ValidatedUniqueClaim)
 	constraint := schema.uniqueConstraints[nodePropertyKey{label: "Item", property: "uid"}]
-	constraint.mu.Lock()
+	constraint.index.mu.Lock()
 	var release sync.Once
-	defer release.Do(constraint.mu.Unlock)
+	defer release.Do(constraint.index.mu.Unlock)
 	base, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ctx := &indexWaitContext{Context: base, entered: make(chan struct{})}
@@ -56,7 +56,7 @@ func TestUniqueIndexCanceledConstraintLockWaiter(t *testing.T) {
 		done <- result{id, found, err}
 	}()
 	joinAfterRelease := func() {
-		release.Do(constraint.mu.Unlock)
+		release.Do(constraint.index.mu.Unlock)
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -80,7 +80,7 @@ func TestUniqueIndexCanceledConstraintLockWaiter(t *testing.T) {
 		joinAfterRelease()
 		t.Fatal("canceled unique lookup waited for writer release")
 	}
-	release.Do(constraint.mu.Unlock)
+	release.Do(constraint.index.mu.Unlock)
 	id, found, exists, _, err := schema.LookupUniqueConstraintValue(t.Context(), "Item", "uid", "kept")
 	require.NoError(t, err)
 	require.True(t, exists)

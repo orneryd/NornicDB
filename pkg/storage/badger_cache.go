@@ -2,6 +2,7 @@ package storage
 
 import (
 	"container/list"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,7 +91,7 @@ func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 		state := cached.runtimeState()
 		state.currentReadOrigin = false
 		state.writeOwnedReadOrigin = false
-		state.handed, state.partial = nil, false
+		state.handed = nil
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
 		state.embeddingRevision, state.embeddingAttempt = EmbeddingBodyRevision{}, nil
 		cached.setRuntimeState(state)
@@ -196,12 +197,13 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 // caller holds nodeCacheMu. A full read may coexist with a lightweight query
 // image; a write invalidates that image before entering this owner.
 func (b *BadgerEngine) putNodeLocked(copied *Node, mode nodeReadCacheMode) {
-	b.deleteNodeReadCacheLocked(copied.ID, mode)
 	bytes := EstimateNodeReadCacheBytes(copied)
 	limit := b.nodeReadCacheLimit()
 	if bytes > limit {
+		b.deleteNodeReadCacheLocked(copied.ID, mode)
 		return
 	}
+	b.removeNodeReadCacheImageLocked(copied.ID, mode)
 	// Evict individual immutable images instead of clearing every hot node
 	// when one large vector payload reaches the budget.
 	// Starting a map iterator can scan a large, sparsely populated cache even
@@ -212,29 +214,33 @@ func (b *BadgerEngine) putNodeLocked(copied *Node, mode nodeReadCacheMode) {
 			if b.nodeCacheBytes+bytes <= limit && (b.nodeCacheMaxEntries <= 0 || len(b.nodeCache) < b.nodeCacheMaxEntries || mode == nodeReadCacheQuery) {
 				break
 			}
-			b.deleteNodeReadCacheLocked(id, nodeReadCacheFull)
+			b.removeNodeReadCacheImageLocked(id, nodeReadCacheFull)
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheFull)
 	}
 	if b.nodeCacheBytes+bytes > limit || (b.nodeCacheMaxEntries > 0 && len(b.queryNodeCache) >= b.nodeCacheMaxEntries && mode == nodeReadCacheQuery) {
 		for id := range b.queryNodeCache {
 			if b.nodeCacheBytes+bytes <= limit && (b.nodeCacheMaxEntries <= 0 || len(b.queryNodeCache) < b.nodeCacheMaxEntries || mode != nodeReadCacheQuery) {
 				break
 			}
-			b.deleteNodeReadCacheLocked(id, nodeReadCacheQuery)
+			b.removeNodeReadCacheImageLocked(id, nodeReadCacheQuery)
 		}
+		b.shrinkNodeReadCacheLocked(nodeReadCacheQuery)
 	}
 	if mode == nodeReadCacheQuery {
 		if b.queryNodeCache == nil {
 			b.queryNodeCache = make(map[NodeID]*Node)
 		}
 		b.queryNodeCache[copied.ID] = copied
+		b.queryNodeCachePeak = max(b.queryNodeCachePeak, len(b.queryNodeCache))
 		b.nodeCacheBytes += bytes
 		return
 	}
 	if b.nodeCache == nil {
-		b.nodeCache = make(map[NodeID]*Node, b.nodeCacheMaxEntries)
+		b.nodeCache = make(map[NodeID]*Node)
 	}
 	b.nodeCache[copied.ID] = copied
+	b.nodeCachePeak = max(b.nodeCachePeak, len(b.nodeCache))
 	b.nodeCacheBytes += bytes
 }
 
@@ -250,10 +256,15 @@ func (b *BadgerEngine) nodeReadCacheLimit() int64 {
 // and scan batches retaining complete rows, e.g. batchBytes +=
 // storage.EstimateNodeReadCacheBytes(node).
 func EstimateNodeReadCacheBytes(node *Node) int64 {
+	return EstimateNodeBytes(node, util.EstimateCacheValueBytes)
+}
+
+// EstimateNodeBytes is that formula with size for the values of the properties.
+func EstimateNodeBytes(node *Node, size func(any) int64) int64 {
 	if node == nil {
 		return 0
 	}
-	bytes := estimateNodeBodyCacheBytes(node)
+	bytes := estimateNodeBodyBytes(node, size)
 	for _, chunk := range node.ChunkEmbeddings {
 		bytes += 24 + int64(len(chunk))*4
 	}
@@ -263,21 +274,43 @@ func EstimateNodeReadCacheBytes(node *Node) int64 {
 	return bytes
 }
 
-// deleteNodeReadCacheLocked is the sole per-image removal/accounting owner.
+// deleteNodeReadCacheLocked completes a standalone removal under nodeCacheMu.
 func (b *BadgerEngine) deleteNodeReadCacheLocked(id NodeID, mode nodeReadCacheMode) {
+	if b.removeNodeReadCacheImageLocked(id, mode) {
+		b.shrinkNodeReadCacheLocked(mode)
+	}
+}
+
+// removeNodeReadCacheImageLocked accounts for an eviction or replacement.
+// Batched callers shrink the affected table once after the removals.
+func (b *BadgerEngine) removeNodeReadCacheImageLocked(id NodeID, mode nodeReadCacheMode) bool {
 	cache := b.nodeCache
 	if mode == nodeReadCacheQuery {
 		cache = b.queryNodeCache
 	}
-	if node := cache[id]; node != nil {
+	node, present := cache[id]
+	if !present {
+		return false
+	}
+	if node != nil {
 		b.nodeCacheBytes -= EstimateNodeReadCacheBytes(node)
 	}
 	delete(cache, id)
+	return true
+}
+
+func (b *BadgerEngine) shrinkNodeReadCacheLocked(mode nodeReadCacheMode) {
+	if mode == nodeReadCacheQuery {
+		shrinkCacheMap(&b.queryNodeCache, &b.queryNodeCachePeak)
+		return
+	}
+	shrinkCacheMap(&b.nodeCache, &b.nodeCachePeak)
 }
 
 func (b *BadgerEngine) resetNodeReadCachesLocked() {
-	b.nodeCache = make(map[NodeID]*Node)
+	b.nodeCache = nil
 	b.queryNodeCache = nil
+	b.nodeCachePeak, b.queryNodeCachePeak = 0, 0
 	b.nodeCacheBytes = 0
 }
 
@@ -344,7 +377,7 @@ func (b *BadgerEngine) readNodeBodyCache(id NodeID, itemVersion uint64, properti
 		if ok && !currentOnly {
 			b.nodeBodyCacheMu.Lock()
 			if current := b.nodeBodyCache[id]; current == entry {
-				b.removeNodeBodyCacheEntryLocked(id, entry)
+				b.deleteNodeBodyCacheEntryLocked(id, entry)
 			}
 			b.nodeBodyCacheMu.Unlock()
 		}
@@ -412,10 +445,11 @@ func (b *BadgerEngine) projectedLabelBodyAdmission(labelled int64) bool {
 	return labelled < 0 || b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)
 }
 
-// pinnedBodyAtCut returns a detached complete body only when the same
+// pinnedBodyAtCut returns a detached complete body, or for a private image one
+// that refers to the cached texts and lists, only when the same
 // physical snapshot supplied it. A different cut must establish the item
 // version again, even if no invalidation has been observed.
-func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
+func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64, private bool) *Node {
 	b.nodeBodyCacheMu.RLock()
 	entry := b.nodeBodyCache[id]
 	if entry == nil || readTs == 0 || entry.readTs != readTs || entry.coverage != nil || entry.itemVersion == 0 || entry.itemVersion > readTs || entry.node == nil || entry.node.RuntimeMetadata().EmbeddingsStoredSeparately {
@@ -425,7 +459,12 @@ func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
 	entry.referenced.Store(true)
 	node, version := entry.node, entry.itemVersion
 	b.nodeBodyCacheMu.RUnlock()
-	result := projectCachedNodeForRead(node, nil, true)
+	var result *Node
+	if private {
+		result = privateBody(node)
+	} else {
+		result = projectCachedNodeForRead(node, nil, true)
+	}
 	b.bindNodeReadSource(result, id, version)
 	return result
 }
@@ -459,6 +498,12 @@ func (b *BadgerEngine) giveBodySecondChanceLocked() bool {
 }
 
 func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, projection ...[]string) {
+	b.keepNodeBody(id, itemVersion, node, source, false, projection...)
+}
+
+// keepNodeBody is cacheStoreNodeBody; with private, node is a private image,
+// whose texts and lists the entry refers to instead of copying them.
+func (b *BadgerEngine) keepNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, private bool, projection ...[]string) {
 	if id == "" || node == nil {
 		return
 	}
@@ -470,7 +515,12 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 	if !nodeBodyCacheable(node) {
 		return
 	}
-	cached := copyNodeWithoutEmbeddings(node)
+	var cached *Node
+	if private {
+		cached = privateBody(node)
+	} else {
+		cached = copyNodeWithoutEmbeddings(node)
+	}
 	var coverage map[string]struct{}
 	if len(projection) > 0 && projection[0] != nil {
 		// The physical identity belongs to the immutable cached image. Bind it
@@ -522,7 +572,11 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 	}
 	entry.referenced.Store(true)
 	entry.lruElement = b.nodeBodyCacheLRU.PushFront(id)
+	if b.nodeBodyCache == nil {
+		b.nodeBodyCache = make(map[NodeID]*nodeBodyCacheEntry)
+	}
 	b.nodeBodyCache[id] = entry
+	b.nodeBodyCachePeak = max(b.nodeBodyCachePeak, len(b.nodeBodyCache))
 	b.nodeBodyCacheBytes += retainedBytes
 	for (b.nodeCacheMaxEntries > 0 && len(b.nodeBodyCache) > b.nodeCacheMaxEntries) ||
 		(b.nodeBodyCacheMaxBytes > 0 && b.nodeBodyCacheBytes > b.nodeBodyCacheMaxBytes) {
@@ -537,7 +591,16 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 		}
 		b.removeNodeBodyCacheEntryLocked(oldestID, oldestEntry)
 	}
+	shrinkCacheMap(&b.nodeBodyCache, &b.nodeBodyCachePeak)
 	b.nodeBodyCacheMu.Unlock()
+}
+
+// deleteNodeBodyCacheEntryLocked completes a standalone removal under
+// nodeBodyCacheMu. Admission uses the removal owner directly and shrinks
+// after replacing the entry and evicting to the budget.
+func (b *BadgerEngine) deleteNodeBodyCacheEntryLocked(id NodeID, entry *nodeBodyCacheEntry) {
+	b.removeNodeBodyCacheEntryLocked(id, entry)
+	shrinkCacheMap(&b.nodeBodyCache, &b.nodeBodyCachePeak)
 }
 
 func (b *BadgerEngine) removeNodeBodyCacheEntryLocked(id NodeID, entry *nodeBodyCacheEntry) {
@@ -567,6 +630,13 @@ func estimateNodeBodyBytes(node *Node, size func(any) int64) int64 {
 		bytes += int64(16 + len(label))
 	}
 	return bytes + estimateEntityPropertyBytes(node.Properties, size) + estimateEntityPropertyBytes(node.EmbedMeta, size)
+}
+
+// EstimateEdgeReadCacheBytes estimates a decoded relationship's resident body,
+// including typed property lists. Like EstimateNodeReadCacheBytes, it is used
+// by an owner retaining an image through a cache, batch or read callback.
+func EstimateEdgeReadCacheBytes(edge *Edge) int64 {
+	return estimateEdgeBodyBytes(edge, util.EstimateCacheValueBytes)
 }
 
 func estimateEdgeBodyBytes(edge *Edge, size func(any) int64) int64 {
@@ -697,6 +767,9 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 		return
 	}
 	makeRelationshipCacheRoom(b.edgeCache, b.edgeCacheMaxItems, &b.edgeCacheBytes, limit-cost, b.deleteEdgeLocked)
+	if b.edgeCache == nil {
+		b.edgeCache = make(map[EdgeID]*Edge)
+	}
 	if b.edgeCacheSources == nil {
 		b.edgeCacheSources = make(map[EdgeID]edgeCacheSource)
 	}
@@ -707,6 +780,17 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 	b.edgeCache[edge.ID] = cached
 	b.edgeCacheSources[edge.ID] = edgeCacheSource{version: version, readTs: source, bytes: cost}
 	b.edgeCacheBytes += cost
+	b.edgeCachePeak = max(b.edgeCachePeak, len(b.edgeCache))
+	b.shrinkEdgeCacheLocked()
+}
+
+// Shrink the body and provenance maps together under edgeCacheMu.
+func (b *BadgerEngine) shrinkEdgeCacheLocked() {
+	if cacheMapNeedsShrink(b.edgeCachePeak, len(b.edgeCache)) {
+		b.edgeCachePeak = len(b.edgeCache)
+		b.edgeCache = compactCacheMap(b.edgeCache)
+		b.edgeCacheSources = compactCacheMap(b.edgeCacheSources)
+	}
 }
 
 func (b *BadgerEngine) deleteEdgeLocked(id EdgeID) {
@@ -730,6 +814,7 @@ func (b *BadgerEngine) cacheDeleteEdge(id EdgeID) {
 	}
 	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
 	b.deleteEdgeLocked(id)
+	b.shrinkEdgeCacheLocked()
 	b.edgeCacheMu.Unlock()
 }
 
@@ -737,9 +822,9 @@ func (b *BadgerEngine) cacheDeleteEdge(id EdgeID) {
 // delete and other callers that can't enumerate affected IDs cheaply.
 func (b *BadgerEngine) cacheInvalidateEdges() {
 	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
-	clear(b.edgeCache)
-	clear(b.edgeCacheSources)
-	b.edgeCacheBytes = 0
+	b.edgeCache = nil
+	b.edgeCacheSources = nil
+	b.edgeCachePeak, b.edgeCacheBytes = 0, 0
 	b.edgeCacheMu.Unlock()
 }
 
@@ -771,12 +856,25 @@ func (b *BadgerEngine) edgeTypeCacheFill(gen uint64, edgeType string, edges []*E
 	}
 	b.deleteEdgeTypeLocked(edgeType)
 	makeRelationshipCacheRoom(b.edgeTypeCache, b.edgeTypeCacheMaxTypes, &b.edgeTypeCacheBytes, limit-cost, b.deleteEdgeTypeLocked)
+	if b.edgeTypeCache == nil {
+		b.edgeTypeCache = make(map[string][]*Edge)
+	}
 	if b.edgeTypeCacheCosts == nil {
 		b.edgeTypeCacheCosts = make(map[string]int64)
 	}
 	b.edgeTypeCacheCosts[edgeType] = cost
 	b.edgeTypeCacheBytes += cost
 	b.edgeTypeCache[edgeType] = edges
+	b.edgeTypeCachePeak = max(b.edgeTypeCachePeak, len(b.edgeTypeCache))
+	b.shrinkEdgeTypeCacheLocked()
+}
+
+func (b *BadgerEngine) shrinkEdgeTypeCacheLocked() {
+	if cacheMapNeedsShrink(b.edgeTypeCachePeak, len(b.edgeTypeCache)) {
+		b.edgeTypeCachePeak = len(b.edgeTypeCache)
+		b.edgeTypeCache = compactCacheMap(b.edgeTypeCache)
+		b.edgeTypeCacheCosts = compactCacheMap(b.edgeTypeCacheCosts)
+	}
 }
 
 func (b *BadgerEngine) deleteEdgeTypeLocked(edgeType string) {
@@ -803,15 +901,16 @@ func (b *BadgerEngine) InvalidateEdgeTypeCache(edgeTypes ...string) {
 	}
 	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
 	if len(edgeTypes) == 0 {
-		clear(b.edgeTypeCache)
-		clear(b.edgeTypeCacheCosts)
-		b.edgeTypeCacheBytes = 0
+		b.edgeTypeCache = nil
+		b.edgeTypeCacheCosts = nil
+		b.edgeTypeCachePeak, b.edgeTypeCacheBytes = 0, 0
 	} else {
 		for _, edgeType := range edgeTypes {
 			if edgeType != "" {
 				b.deleteEdgeTypeLocked(edgeType)
 			}
 		}
+		b.shrinkEdgeTypeCacheLocked()
 	}
 	b.edgeTypeCacheMu.Unlock()
 }
@@ -831,6 +930,7 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 			}
 		}
 	}
+	b.shrinkEdgeTypeCacheLocked()
 }
 
 // Single-type traversals retain only complete committed ID postings.
@@ -912,6 +1012,8 @@ func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, so
 	entry := typedAdjacencyIDs{kind: strings.Clone(key.kind), ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
 	b.typedAdjCache[direction] = append(b.typedAdjCache[direction], entry)
 	b.typedAdjBytes += cost
+	b.adjCachePeaks.typed = max(b.adjCachePeaks.typed, len(b.typedAdjCache))
+	shrinkCacheMap(&b.typedAdjCache, &b.adjCachePeaks.typed)
 }
 
 // adjCacheLoad returns one direction's cached IDs. A small complete posting
@@ -954,16 +1056,53 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ids, source)
 		return
 	}
-	cache := &b.incomingAdjCache
+	cache, peak := &b.incomingAdjCache, &b.adjCachePeaks.incoming
 	if outgoing {
-		cache = &b.outgoingAdjCache
+		cache, peak = &b.outgoingAdjCache, &b.adjCachePeaks.outgoing
 	}
-	if b.adjCacheMaxNodes > 0 && len(*cache) > b.adjCacheMaxNodes {
-		*cache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
+	if b.adjCacheMaxNodes > 0 && len(*cache) >= b.adjCacheMaxNodes {
+		if _, exists := (*cache)[nodeID]; !exists {
+			*cache = nil
+		}
+	}
+	if *cache == nil {
+		*cache = make(map[NodeID][]EdgeID)
+		*peak = 0
 	}
 	cached := make([]EdgeID, len(ids))
 	copy(cached, ids)
 	(*cache)[nodeID] = cached
+	*peak = max(*peak, len(*cache))
+}
+
+// Targeted invalidation removes postings, but Go maps retain their backing
+// tables. Rebuild a substantially drained table from live entries, preserving
+// small maps for frequently mutated nodes and amortizing the copy over deletes.
+func cacheMapNeedsShrink(peak, live int) bool {
+	const minPeak = 1024
+	return peak >= minPeak && live <= peak/8
+}
+
+func compactCacheMap[K comparable, V any](cache map[K]V) map[K]V {
+	if len(cache) == 0 {
+		return nil
+	}
+	next := make(map[K]V, len(cache))
+	maps.Copy(next, cache)
+	return next
+}
+
+func shrinkCacheMap[K comparable, V any](cache *map[K]V, peak *int) {
+	if cacheMapNeedsShrink(*peak, len(*cache)) {
+		*peak = len(*cache)
+		*cache = compactCacheMap(*cache)
+	}
+}
+
+func (b *BadgerEngine) shrinkAdjacencyCachesLocked() {
+	shrinkCacheMap(&b.outgoingAdjCache, &b.adjCachePeaks.outgoing)
+	shrinkCacheMap(&b.incomingAdjCache, &b.adjCachePeaks.incoming)
+	shrinkCacheMap(&b.typedAdjCache, &b.adjCachePeaks.typed)
 }
 
 // adjCacheInvalidateForEdge drops only start's outgoing and end's incoming
@@ -975,6 +1114,7 @@ func (b *BadgerEngine) adjCacheInvalidateForEdge(start, end NodeID) {
 	delete(b.incomingAdjCache, end)
 	b.deleteTypedAdjLocked(typedAdjacencyDirection{start, true})
 	b.deleteTypedAdjLocked(typedAdjacencyDirection{end, false})
+	b.shrinkAdjacencyCachesLocked()
 	b.adjCacheMu.Unlock()
 }
 
@@ -997,10 +1137,8 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	if len(ids) == 0 {
 		b.typedAdjCache, b.typedAdjBytes = nil, 0
-		if len(b.outgoingAdjCache) != 0 || len(b.incomingAdjCache) != 0 {
-			b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-			b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
-		}
+		b.outgoingAdjCache, b.incomingAdjCache = nil, nil
+		b.adjCachePeaks.outgoing, b.adjCachePeaks.incoming, b.adjCachePeaks.typed = 0, 0, 0
 	} else {
 		for _, id := range ids {
 			if id != "" {
@@ -1010,6 +1148,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, false})
 			}
 		}
+		b.shrinkAdjacencyCachesLocked()
 	}
 	b.adjCacheMu.Unlock()
 }
@@ -1040,10 +1179,17 @@ func (b *BadgerEngine) labelCacheSetFirst(gen uint64, label string, id NodeID, s
 	if b.labelFirstCacheGen.current() != gen {
 		return
 	}
-	if b.labelFirstCacheMax > 0 && len(b.labelFirstNodeCache) > b.labelFirstCacheMax {
-		b.labelFirstNodeCache = make(map[string]NodeID, b.labelFirstCacheMax)
+	if b.labelFirstCacheMax > 0 && len(b.labelFirstNodeCache) >= b.labelFirstCacheMax {
+		if _, exists := b.labelFirstNodeCache[label]; !exists {
+			b.labelFirstNodeCache = nil
+		}
+	}
+	if b.labelFirstNodeCache == nil {
+		b.labelFirstNodeCache = make(map[string]NodeID)
+		b.labelFirstCachePeak = 0
 	}
 	b.labelFirstNodeCache[label] = id
+	b.labelFirstCachePeak = max(b.labelFirstCachePeak, len(b.labelFirstNodeCache))
 }
 
 // labelCacheDropStaleFirst drops label's cached first node id, which a read
@@ -1055,6 +1201,7 @@ func (b *BadgerEngine) labelCacheDropStaleFirst(gen uint64, label string, id Nod
 	defer b.labelFirstNodeCacheMu.Unlock()
 	if cached, ok := b.labelFirstNodeCache[label]; ok && cached == id {
 		delete(b.labelFirstNodeCache, label)
+		shrinkCacheMap(&b.labelFirstNodeCache, &b.labelFirstCachePeak)
 	}
 	unchanged := b.labelFirstCacheGen.current() == gen
 	b.labelFirstCacheGen.advance()
@@ -1075,6 +1222,7 @@ func (b *BadgerEngine) labelCacheInvalidateForNodeLabels(labels []string, nodeID
 			delete(b.labelFirstNodeCache, label)
 		}
 	}
+	shrinkCacheMap(&b.labelFirstNodeCache, &b.labelFirstCachePeak)
 	b.labelFirstNodeCacheMu.Unlock()
 }
 
@@ -1102,6 +1250,7 @@ func (b *BadgerEngine) labelCacheInvalidateForRemovedLabels(oldLabels, newLabels
 			delete(b.labelFirstNodeCache, label)
 		}
 	}
+	shrinkCacheMap(&b.labelFirstNodeCache, &b.labelFirstCachePeak)
 	b.labelFirstNodeCacheMu.Unlock()
 }
 
@@ -1126,7 +1275,7 @@ func (b *BadgerEngine) cacheDeleteNode(id NodeID, selection nodeCacheSelection) 
 	}
 	b.nodeBodyCacheMu.Lock()
 	if entry, ok := b.nodeBodyCache[id]; ok {
-		b.removeNodeBodyCacheEntryLocked(id, entry)
+		b.deleteNodeBodyCacheEntryLocked(id, entry)
 	}
 	b.nodeBodyCacheMu.Unlock()
 }
@@ -1186,4 +1335,9 @@ func (b *BadgerEngine) addNamespaceEdgeCount(id EdgeID, delta int64) {
 	b.namespaceCountsMu.Lock()
 	b.namespaceEdgeCounts[prefix] += delta
 	b.namespaceCountsMu.Unlock()
+}
+
+// EstimateEdgeBytes is EstimateNodeBytes for a relationship.
+func EstimateEdgeBytes(edge *Edge, size func(any) int64) int64 {
+	return estimateEdgeBodyBytes(edge, size)
 }

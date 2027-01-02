@@ -265,24 +265,27 @@ type MultimodalOptions struct {
 // EmbedMultimodal embeds text/image multimodal inputs. Inputs are intentionally
 // represented as JSON-compatible values so callers can supply the Voyage wire shape.
 func (c *Client) EmbedMultimodal(ctx context.Context, inputs []any, opts MultimodalOptions) (*EmbeddingResponse, error) {
-	if err := validateMultimodalInputs(inputs); err != nil {
+	typed, limited, err := validateMultimodalInputs(inputs)
+	if err != nil {
 		return nil, err
 	}
 	model := strings.TrimSpace(opts.Model)
 	if model == "" {
 		model = DefaultMultimodalModel
 	}
-	req := map[string]any{
-		"inputs":     inputs,
-		"model":      model,
-		"input_type": normalizeInputType(opts.InputType),
-		"truncation": opts.Truncation,
+	request := multimodalRequest{
+		inputs: typed, inputType: normalizeInputType(opts.InputType), model: model,
+		outputDimension: opts.OutputDimension, truncation: opts.Truncation,
 	}
-	if opts.OutputDimension > 0 {
-		req["output_dimension"] = opts.OutputDimension
+	if limited {
+		request.maximumSize = MultimodalMaxBytes
+	}
+	body, err := request.body()
+	if err != nil {
+		return nil, err
 	}
 	var wire embeddingResponseWire
-	if err := c.postJSON(ctx, pathMultimodalEmbeddings, req, &wire); err != nil {
+	if err := c.postBody(ctx, pathMultimodalEmbeddings, body, &wire, func(text string) string { return withoutImageData(ctx, text, typed) }); err != nil {
 		return nil, err
 	}
 	return &EmbeddingResponse{Data: wire.Data, Model: wire.Model, Usage: wire.Usage}, nil
@@ -383,6 +386,12 @@ func (c *Client) postJSON(ctx context.Context, path string, request any, respons
 	if err != nil {
 		return fmt.Errorf("marshal voyage request: %w", err)
 	}
+	return c.postBody(ctx, path, body, response, nil)
+}
+
+// postBody sends a request, again while that can help. clean, if given, is applied to the
+// text of a refusal.
+func (c *Client) postBody(ctx context.Context, path string, body []byte, response any, clean func(string) string) error {
 	var lastErr error
 	attempts := c.maxRetries + 1
 	for attempt := 0; attempt < attempts; attempt++ {
@@ -395,13 +404,17 @@ func (c *Client) postJSON(ctx context.Context, path string, request any, respons
 			case <-timer.C:
 			}
 		}
-		err = c.postOnce(ctx, path, body, response)
+		err := c.postOnce(ctx, path, body, response, clean)
 		if err == nil {
 			return nil
 		}
 		lastErr = err
 		if !isRetryable(err) {
 			break
+		}
+		var refused apiError
+		if providerbatch.Asks(ctx) && errors.As(err, &refused) && refused.RetryAfter > c.retryBackoff*time.Duration(attempt+1) {
+			break // the queue keeps the wait that the answer asks for
 		}
 	}
 	return lastErr
@@ -427,12 +440,15 @@ func (e apiError) Retryable() bool {
 	return e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500
 }
 
+// HTTPStatus is for embed.FaultOf.
+func (e apiError) HTTPStatus() int { return e.StatusCode }
+
 // RetryDelay returns the server-requested cooldown, when Voyage supplied a
 // Retry-After header. Queue-level retry coordination uses this after the
-// client's bounded in-request retries are exhausted.
+// client's bounded in-request retries are exhausted, or at once if this is longer than their pause.
 func (e apiError) RetryDelay() time.Duration { return e.RetryAfter }
 
-func (c *Client) postOnce(ctx context.Context, path string, body []byte, response any) (err error) {
+func (c *Client) postOnce(ctx context.Context, path string, body []byte, response any, clean func(string) string) (err error) {
 	defer func() {
 		err = observability.RedactClientError(err, c.baseURL, c.apiKey)
 	}()
@@ -447,7 +463,10 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	resp, err := c.httpClient.Do(req)
+	resp, err := providerbatch.Do(ctx, c.httpClient, req)
+	if errors.Is(err, providerbatch.ErrNotSent) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("send voyage request: %w", observability.RedactError(err, credentials...))
 	}
@@ -462,6 +481,9 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 			if len(display) > maxErrorBodyBytes {
 				display = display[:maxErrorBodyBytes]
 			}
+			if clean != nil {
+				display = clean(display)
+			}
 		}
 		return apiError{
 			StatusCode: resp.StatusCode,
@@ -469,7 +491,7 @@ func (c *Client) postOnce(ctx context.Context, path string, body []byte, respons
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		}
 	}
-	if err := rerankwire.DecodeResponse(resp.Body, response); err != nil {
+	if err := providerbatch.ReadAnswer(resp.Body, response, rerankwire.Decode); err != nil {
 		return fmt.Errorf("decode voyage response: %w", observability.RedactError(err, observability.ClientCredentials(c.baseURL, c.apiKey)...))
 	}
 	return nil

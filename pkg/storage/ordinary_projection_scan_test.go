@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	fixture "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
@@ -124,14 +124,14 @@ func TestOrdinaryProjectionScanErrorsMatchPointReader(t *testing.T) {
 		} {
 			_, want := b.decodeTokenizedPropertiesProjected(txn, "x", body, include)
 			require.Error(t, want, name)
-			_, got := b.decodeStoredPropertySelection(txn, "x", body, include, nil, nil, nil, scan)
+			_, _, got := b.decodeStoredPropertySelection(txn, "x", body, include, nil, nil, nil, scan)
 			require.EqualError(t, got, want.Error(), name)
 			var stored *storedBodyDecodeError
 			require.ErrorAs(t, got, &stored, name)
 			require.Zero(t, scan.reader.Len())
 		}
 		body := append(appendUvarint([]byte{1}, wanted), 0x07)
-		got, err := b.decodeStoredPropertySelection(txn, "x", body, include, nil, nil, nil, scan)
+		got, _, err := b.decodeStoredPropertySelection(txn, "x", body, include, nil, nil, nil, scan)
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{"wanted": int64(7)}, got)
 		return nil

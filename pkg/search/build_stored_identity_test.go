@@ -186,7 +186,7 @@ func TestStoredBuildRefreshDeleteRecreateUsesNewestImage(t *testing.T) {
 	require.Equal(t, []float32{0, 1, 0}, value)
 	rs := svc.relationshipSearch()
 	rs.mu.Lock()
-	text, exists := rs.fulltext.GetDocument(string(edge.ID))
+	text, exists := indexedWords(rs.fulltext, string(edge.ID))
 	rs.mu.Unlock()
 	require.True(t, exists)
 	require.Contains(t, text, "newrelationshipterm")

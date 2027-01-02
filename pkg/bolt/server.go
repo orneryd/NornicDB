@@ -403,6 +403,17 @@ type TransactionalExecutor interface {
 	RollbackTransaction(ctx context.Context) error
 }
 
+// transactionTerminationReporter is a TransactionalExecutor whose transaction
+// can be ended from outside the session (TERMINATE TRANSACTIONS, the server's
+// transaction timeout). The lifecycle takes the signal once, as part of BEGIN.
+type transactionTerminationReporter interface {
+	TransactionTermination() *cypher.TransactionTermination
+	// ClientActive restarts the transaction's idle time: its client takes rows of
+	// one of its answers. It is also called while a statement runs, not while the
+	// transaction ends.
+	ClientActive()
+}
+
 // FlushableExecutor extends QueryExecutor with deferred commit support.
 // This enables Neo4j-style optimization where writes are buffered until PULL.
 type FlushableExecutor interface {
@@ -437,6 +448,8 @@ type resultStream struct {
 	// lazy produces the rows after result's when the statement is still
 	// running (#939); nil once it has finished.
 	lazy *lazyResult
+	// own is whether result and its list of rows are this session's (giveBackTaken).
+	own bool
 }
 
 // QueryStats holds write counters emitted in the Bolt PULL completion metadata.
@@ -1889,35 +1902,86 @@ func (s *Session) handleQueuedMessage() error {
 // helper handed back (pendingMessage) or the next from the reader; or the
 // error that ends the connection (pendingErr, a read error, or io.EOF).
 func (s *Session) nextQueuedMessage() (*boltMessage, error) {
+	for {
+		msg, reason, err := s.awaitMessage(nil)
+		if reason != waitTransactionEnded {
+			return msg, err
+		}
+		s.releaseEndedTransaction()
+	}
+}
+
+// waitReason is what ended awaitMessage.
+type waitReason uint8
+
+const (
+	waitMessage waitReason = iota // a message, or the error that ends the connection
+	waitStatementFinished
+	waitTransactionEnded
+)
+
+// awaitMessage waits for the next message. It also ends when statement, if
+// any, is closed, and when the explicit transaction that open answers belong
+// to has ended without the client: by its timeout, or from outside.
+func (s *Session) awaitMessage(statement <-chan struct{}) (*boltMessage, waitReason, error) {
 	if err := s.pendingErr; err != nil {
 		s.pendingErr = nil
-		return nil, err
+		return nil, waitMessage, err
 	}
 	if msg := s.pendingMessage; msg != nil {
 		s.pendingMessage = nil
-		return msg, nil
+		return msg, waitMessage, nil
+	}
+	var timedOut, terminated <-chan struct{}
+	if s.inTransaction && len(s.resultStreams) > 0 {
+		timedOut, terminated = s.txLifecycle.canceled(), s.txLifecycle.termination().Done()
 	}
 	select {
 	case msg := <-s.messageQueue:
 		if msg == nil {
-			return nil, io.EOF
+			return nil, waitMessage, io.EOF
 		}
-		return msg, nil
+		return msg, waitMessage, nil
 	case err := <-s.readErrQueue:
-		return nil, err
+		return nil, waitMessage, err
+	case <-statement:
+		return nil, waitStatementFinished, nil
+	case <-timedOut:
+		return nil, waitTransactionEnded, nil
+	case <-terminated:
+		return nil, waitTransactionEnded, nil
 	case <-s.messageReaderDone:
 		// The reader has actually exited, for example after its connection
 		// was canceled at shutdown. Deliver what it queued, then end.
 		select {
 		case msg := <-s.messageQueue:
 			if msg != nil {
-				return msg, nil
+				return msg, waitMessage, nil
 			}
 		case err := <-s.readErrQueue:
-			return nil, err
+			return nil, waitMessage, err
 		default:
 		}
-		return nil, io.EOF
+		return nil, waitMessage, io.EOF
+	}
+}
+
+// releaseEndedTransaction gives back what the session holds for the open
+// answers of a transaction that has ended without the client. The client's
+// next message is answered with the reason.
+func (s *Session) releaseEndedTransaction() {
+	s.closeLazyResult()
+	s.abandonContinuationResults()
+	s.resultStreams = nil
+	s.lastResult = nil
+	if s.pendingResultFailure != nil || s.txLifecycle.isTimedOut() {
+		return
+	}
+	termination := s.txLifecycle.termination()
+	select {
+	case <-termination.Done():
+		s.pendingResultFailure = &lazyStatementError{err: termination.Err()}
+	default: // the connection ends
 	}
 }
 
@@ -2026,7 +2090,7 @@ func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*me
 	if len(reservations) > 0 {
 		lease = reservations[0]
 	}
-	if lease == nil && messageDecodesPayload(msgType) && s.server != nil {
+	if lease == nil && messageReserves(msgType, len(data)+2) && s.server != nil {
 		lease = memory.NewWireRequest(s.server.memoryPolicy)
 	}
 	return lease.Run(func() error { return s.dispatchInner(msgType, data, op, lease) })
@@ -2056,7 +2120,9 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	}
 	if failure := s.pendingResultFailure; failure != nil && msgType != MsgReset && msgType != MsgGoodbye {
 		s.pendingResultFailure = nil
-		return s.sendRunQueryFailure(failure.err, failure.query)
+		if msgType != MsgRollback || nornicerrors.HasStatusDiagnostic(failure.err) {
+			return s.sendLazyFailure(failure)
+		}
 	}
 	if s.failedUntilReset && msgType != MsgReset && msgType != MsgGoodbye {
 		return s.sendIgnored()
@@ -2066,7 +2132,7 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	}
 	// Framed messages already carry their accumulation reservation. Synthetic
 	// dispatchers still pass through the same pre-decode admission owner.
-	if lease != nil && messageDecodesPayload(msgType) {
+	if lease != nil && messageReserves(msgType, len(data)+2) {
 		if err := lease.Grow(int64(len(data))); err != nil {
 			return s.sendApplicationAdmissionFailure(err)
 		}
@@ -2099,8 +2165,10 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	case MsgRun:
 		err = s.handleRun(data)
 	case MsgPull:
+		s.noteClientActive()
 		err = s.handlePull(data)
 	case MsgDiscard:
+		s.noteClientActive()
 		err = s.handleDiscard(data)
 	case MsgReset:
 		err = s.handleReset(data)

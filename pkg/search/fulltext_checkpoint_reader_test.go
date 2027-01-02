@@ -3,6 +3,7 @@ package search
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unique"
 
 	"bufio"
 
@@ -17,27 +19,19 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// DecodeMsgpack lets the general decoder read a whole snapshot, as releases before
-// bm25SnapshotReader did: what that reader is compared with here.
-func (t *bm25Terms) DecodeMsgpack(dec *msgpack.Decoder) error {
-	var entries []bm25FieldFrequency
-	if err := dec.Decode(&entries); err != nil {
+// DecodeMsgpack lets the general decoder read a whole snapshot: what
+// bm25SnapshotReader is compared with here.
+func (p *bm25Part) DecodeMsgpack(dec *msgpack.Decoder) error {
+	var name, words string
+	var digest []byte
+	if n, err := dec.DecodeArrayLen(); err != nil || n != 5 {
+		return errors.Join(err, errBM25Encoding)
+	}
+	if err := dec.DecodeMulti(&name, &p.length, &p.quick, &digest, &words); err != nil {
 		return err
 	}
-	size := 0
-	for _, entry := range entries {
-		size += len(entry.Term)
-	}
-	if compactTermsFit(len(entries), size) {
-		var b fieldTermBuilder
-		b.init(len(entries), size)
-		for _, entry := range entries {
-			b.add(entry.Term, int(entry.Frequency))
-		}
-		*t = b.finish()
-	} else {
-		*t = plainTerms(entries)
-	}
+	p.name, p.words = unique.Make(name), partWords(words)
+	copy(p.digest[:], digest)
 	return nil
 }
 
@@ -139,11 +133,10 @@ func TestBM25SnapshotReaderReadsWhatTheGeneralDecoderReads(t *testing.T) {
 	}
 	for name, value := range map[string]any{
 		"nothing": map[string]any{},
-		"nil values": map[string]any{"v": nil, "docs": nil, "doc_id_to_num": nil, "doc_num_to_id": nil, "doc_lengths": nil, "terms": nil,
-			"lexicon": nil, "doc_count": nil, "total_doc_len": nil, "fields": nil},
+		"nil values": map[string]any{"v": nil, "records": nil, "doc_id_to_num": nil, "doc_num_to_id": nil, "doc_lengths": nil, "vocabulary": nil,
+			"doc_count": nil, "total_doc_len": nil},
 		"members of a later version": map[string]any{"v": "2.9.0", "later": map[string]any{"x": append([]any{1, "y", 2.5, float32(2.5), true, nil, map[string]any{"z": false}}, laterKinds...)}, "doc_count": 3,
-			"terms":  map[string]any{"word": map[string]any{"p": []any{map[string]any{"d": 70000, "t": 3, "later": "x"}}, "i": 1.5, "z": []string{"y"}}, "none": nil},
-			"fields": map[string]any{"doc": map[string]any{"f": []any{map[string]any{"n": "body", "l": 300, "t": []any{map[string]any{"t": "word", "f": 2, "q": nil}}, "more": 1}}, "g": 7}}},
+			"vocabulary": []any{map[string]any{"w": "word", "p": []any{map[string]any{"d": 70000, "t": 3, "later": "x"}}, "i": 1.5, "z": []string{"y"}}, nil}},
 		"numbers of every width": map[string]any{"doc_lengths": []any{int8(5), uint8(200), int16(300), uint16(60000), int32(70000), uint32(4000000000), int64(9), uint64(10)},
 			"total_doc_len": int64(1) << 40, "doc_count": int64(-1)},
 	} {
@@ -212,7 +205,7 @@ func TestBM25SnapshotReaderOnDamagedFiles(t *testing.T) {
 		}
 	}
 	changedLengths(t, data)
-	for name, header := range map[string]string{"list": "81a7" + hex.EncodeToString([]byte("lexicon")) + "ddffffffff", "map": "81a4" + hex.EncodeToString([]byte("docs")) + "dfffffffff",
+	for name, header := range map[string]string{"list": "81aa" + hex.EncodeToString([]byte("vocabulary")) + "ddffffffff", "map": "81a7" + hex.EncodeToString([]byte("records")) + "dfffffffff",
 		"string": "81a176dbffffffff", "nested": "81a178" + strings.Repeat("91", 100_000) + "c0", "code": "81a176c1", "binary": "81a178c6ffffffff", "extension": "81a178c9ffffffff05", "cut": "81a178d805"} {
 		raw, err := hex.DecodeString(header)
 		require.NoError(t, err)
@@ -242,26 +235,16 @@ func changedLengths(t *testing.T, data []byte) {
 	}
 }
 
-// TestBM25FilesOfEarlierVersionsLoad: saved by release v1.5.5 and by a23a6130dd, the
-// last commit before bm25SnapshotReader.
-func TestBM25FilesOfEarlierVersionsLoad(t *testing.T) {
+// TestBM25FilesOfEarlierVersionsAreGivenUp: saved by release v1.5.5 and by a23a6130dd,
+// with the text and the spelled words of each document. The start builds them anew.
+func TestBM25FilesOfEarlierVersionsAreGivenUp(t *testing.T) {
 	for _, name := range []string{"bm25-v155", "bm25-a23a6130"} {
-		t.Run(name, func(t *testing.T) { earlierBM25FileLoads(t, filepath.Join("testdata", name)) })
+		t.Run(name, func(t *testing.T) {
+			index := NewFulltextIndexV2WithAnalyzer(nil)
+			index.Index("sentinel", "sentinel", nil, nil, false)
+			require.NoError(t, index.Load(filepath.Join("testdata", name)))
+			require.Zero(t, index.Count())
+			require.Empty(t, index.Search("item3", 10))
+		})
 	}
-}
-
-func earlierBM25FileLoads(t *testing.T, path string) {
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	want, err := generalBM25Decode(data)
-	require.NoError(t, err)
-	got, err := directBM25Decode(data)
-	require.NoError(t, err)
-	requireSameBM25(t, want, got)
-	index := NewFulltextIndexV2WithAnalyzer(nil)
-	require.NoError(t, index.Load(path))
-	require.Equal(t, 12, index.Count())
-	require.Len(t, index.Search("item3", 10), 1)
-	_, found := index.FieldProvenance("doc-03")
-	require.True(t, found)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,39 @@ func TestAdaptiveVectorSearchCompletesOnceRequestCoversPopulation(t *testing.T) 
 	require.Equal(t, []string{"doc-1", "doc-2", "doc-3"}, vectorQueryHitIDs(hits))
 	// One request covers the three vectors; a wider one couldn't reach more.
 	require.Equal(t, 1, generator.calls)
+}
+
+// The nodes with a vector at the property supplement every batch of the completion. Each of
+// them is one hit all the same, also when a filter leaves fewer than asked for.
+func TestCompletionGivesEachNodeOnce(t *testing.T) {
+	t.Setenv("NORNICDB_VECTOR_GPU_ENABLED", "false")
+	engine := storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "exact")
+	service := ownVectorService(t, engine, exactFileDims)
+	const count = 60
+	for i := range count {
+		node := &storage.Node{ID: storage.NodeID(fmt.Sprintf("n%02d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"number": i, "vec": towards(1-.01*float64(i), 2)}}
+		_, err := engine.CreateNode(t.Context(), node)
+		require.NoError(t, err)
+	}
+	require.NoError(t, service.BuildIndexes(t.Context()))
+	generator := &shortApproximateCandidateGenerator{candidates: []Candidate{{ID: nodePropertyVectorKey("n00", "vec"), Score: 1}}, population: count}
+	service.pipelineMu.Lock()
+	service.vectorPipeline = NewVectorSearchPipeline(generator, NewCPUExactScorer(service.vectorIndex))
+	service.pipelineMu.Unlock()
+	for _, share := range []int{5, 20} {
+		var want []string
+		for i := 0; i < count; i += share {
+			want = append(want, fmt.Sprintf("n%02d", i))
+		}
+		for _, limit := range []int{2, 5, 10, 20, 100} {
+			hits, err := service.VectorQueryNodesWithOptions(t.Context(), towards(1, 1), VectorQuerySpec{Property: "vec", Label: "Doc", Limit: limit}, &SearchOptions{Where: func(_ context.Context, node *storage.Node) (bool, error) {
+				number, err := strconv.Atoi(strings.TrimPrefix(string(node.ID), "n"))
+				return number%share == 0, err
+			}})
+			require.NoError(t, err)
+			require.Equal(t, want[:min(limit, len(want))], vectorQueryHitIDs(hits), "1 of %d, best %d", share, limit)
+		}
+	}
 }
 
 func TestNextCandidateLimitSaturatesAtCeiling(t *testing.T) {

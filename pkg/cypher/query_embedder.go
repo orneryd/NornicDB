@@ -24,7 +24,8 @@ type QueryEmbedderBinding struct {
 	beginUse func(context.Context) (context.Context, func(), error) // the host's admission, when bound
 	work     lifecycle.WorkLifetime                                 // the binding's own owner otherwise
 
-	databaseEmbedder DatabaseEmbedder // the host's choice for each database, when bound
+	automatic        AutomaticEmbedding // the host's, when bound
+	databaseEmbedder DatabaseEmbedder   // the host's choice for each database, when bound
 	ownMu            sync.Mutex
 	own              map[string]*queryEmbedderState // by database, for those with a provider of their own
 }
@@ -44,6 +45,12 @@ func (b *QueryEmbedderBinding) SetLifetime(begin func(context.Context) (context.
 // database's texts. Configure it during construction, like SetLifetime.
 func (b *QueryEmbedderBinding) SetDatabaseEmbedder(choose DatabaseEmbedder) {
 	b.databaseEmbedder = choose
+}
+
+// SetAutomaticEmbedding binds what apoc.embedding.pause, resume and status act on.
+// Configure it during construction, like SetLifetime.
+func (b *QueryEmbedderBinding) SetAutomaticEmbedding(automatic AutomaticEmbedding) {
+	b.automatic = automatic
 }
 
 // LoadForDatabase returns the provider that embeds the database's texts, or nil
@@ -185,6 +192,28 @@ type statementEmbedders struct {
 	published *queryEmbedderState
 	mu        sync.Mutex
 	states    map[string]*queryEmbedderState
+	unkept    bool // the statement embedded content parts
+}
+
+// doNotKeepResult keeps the statement's answer out of the result cache, because it has
+// embedded content parts. The cache's key holds the parameters, so it would hold an image
+// that somebody only searches with.
+func doNotKeepResult(ctx context.Context) {
+	if statement, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok && statement.embedders != nil {
+		statement.embedders.mu.Lock()
+		defer statement.embedders.mu.Unlock()
+		statement.embedders.unkept = true
+	}
+}
+
+// keepsResult reports whether the result cache may keep the statement's answer.
+func (s *statementEmbedders) keepsResult() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.unkept
 }
 
 func (s *statementEmbedders) get(database string) *queryEmbedderState {

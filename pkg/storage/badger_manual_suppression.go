@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -213,6 +213,9 @@ func (b *BadgerEngine) SetManualSuppression(ctx context.Context, entityKind Stor
 	b.suppressionWriteMu.Unlock()
 	if err != nil {
 		return err
+	}
+	if !suppressed && kind == manualSuppressionNode {
+		b.nodeShown(NodeID(id))
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"unsafe"
 )
 
 // PROFILE-scoped source provenance.
@@ -125,30 +126,119 @@ type profileProgramCache[T any] struct {
 	programs map[string]T
 }
 
+// profileProgramOwnership is opt-in retained publication accounting. The
+// compiler's temporary candidate is not published until retain succeeds.
+// Callbacks must not acquire the cache mutex or hold an inverse owner lock.
+type profileProgramOwnership[T any] struct {
+	prepare func(context.Context, string) (string, int64, error)
+	retain  func(context.Context, string, T) (T, int64, error)
+	reserve func(int64) error
+	release func(int64)
+	valid   func() error
+	failed  func(error) T
+}
+
 func (c *profileProgramCache[T]) program(ctx context.Context, expression string, compile func(context.Context, string) T) T {
+	return c.programOwned(ctx, expression, compile, nil)
+}
+
+func (c *profileProgramCache[T]) programOwned(ctx context.Context, expression string, compile func(context.Context, string) T, ownership *profileProgramOwnership[T]) T {
 	var zero T
-	if ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		if ownership != nil {
+			return ownership.failed(err)
+		}
 		return zero
 	}
 	c.mu.Lock()
+	if ownership != nil {
+		err := ownership.valid()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			c.mu.Unlock()
+			return ownership.failed(err)
+		}
+	}
 	program, cached := c.programs[expression]
 	c.mu.Unlock()
 	if cached {
 		return program
 	}
-	program = compile(ctx, expression)
-	if ctx.Err() != nil {
+	owned, charged := expression, int64(0)
+	fail := func(err error) T {
+		// Unpublished candidate references retire before their successful charges.
+		program = zero
+		owned = ""
+		if ownership != nil {
+			ownership.release(charged)
+			return ownership.failed(err)
+		}
 		return zero
 	}
+	if ownership != nil {
+		prepared, bytes, err := ownership.prepare(ctx, expression)
+		if err != nil {
+			return fail(err)
+		}
+		owned, charged = prepared, bytes
+	}
+	program = compile(ctx, owned)
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if ownership != nil {
+		retained, bytes, err := ownership.retain(ctx, owned, program)
+		if err != nil {
+			return fail(err)
+		}
+		program = retained
+		retained = zero
+		charged += bytes
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if ownership != nil {
+		err := ownership.valid()
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			c.mu.Unlock()
+			return fail(err)
+		}
+	}
 	if existing, cached := c.programs[expression]; cached {
+		c.mu.Unlock()
+		program = zero
+		owned = ""
+		if ownership != nil {
+			ownership.release(charged)
+		}
 		return existing
+	}
+	if ownership != nil {
+		// Key/value slots plus the canonical map backing estimate. This does not
+		// change the ordinary cache's allocation or eviction policy.
+		bytes := int64(mapEntryBytes+stringHeaderBytes) + int64(unsafe.Sizeof(zero))
+		if c.programs == nil {
+			bytes += mapHeaderBytes
+		}
+		if err := ownership.reserve(bytes); err != nil {
+			c.mu.Unlock()
+			return fail(err)
+		}
+		charged += bytes
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return fail(err)
+		}
 	}
 	if c.programs == nil {
 		c.programs = make(map[string]T)
 	}
-	c.programs[expression] = program
+	c.programs[owned] = program
+	c.mu.Unlock()
 	return program
 }
 

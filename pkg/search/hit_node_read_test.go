@@ -168,7 +168,7 @@ func TestSearchIdentityHitsExistInStorage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			service, spy := newHitReadService(t)
 			require.NoError(t, spy.DeleteNode(t.Context(), "n04"))
-			_, indexed := service.fulltext().GetDocument("n04")
+			_, indexed := indexedWords(service.fulltext(), "n04")
 			require.True(t, indexed, "the index has not heard of the deletion")
 			response, err := service.Search(t.Context(), "common", nil, hitReadOptions(func(o *SearchOptions) { o.HitNodes = read }))
 			require.NoError(t, err)
@@ -177,7 +177,7 @@ func TestSearchIdentityHitsExistInStorage(t *testing.T) {
 				require.NotEqual(t, storage.NodeID("n04"), result.NodeID)
 				require.Equal(t, index+1, result.BM25Rank)
 			}
-			_, indexed = service.fulltext().GetDocument("n04")
+			_, indexed = indexedWords(service.fulltext(), "n04")
 			require.False(t, indexed)
 		})
 	}
@@ -496,6 +496,9 @@ func TestCanceledFulltextRowsAreNoRows(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes)
 	nodes, err = FulltextDocuments{}.RowNodes(canceled, rows, []string{"title"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, nodes)
+	nodes, err = FulltextDocuments{}.RowWholeNodes(canceled, rows, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, nodes)
 }

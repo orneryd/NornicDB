@@ -727,9 +727,12 @@ func TestLevenshtein(t *testing.T) {
 		{"kitten", "sitting", 3},
 		{"cloudtrail", "cloudtale", 3},
 		{"cloudtrail", "cloudtrail", 0},
+		{"кот", "лес", 3},
+		{"Рот", "рот", 1},
+		{"à", "a", 1},
 	}
 	for _, tc := range cases {
-		got := levenshtein(tc.a, tc.b)
+		got := levenshtein(tc.a, []rune(tc.b))
 		assert.Equalf(t, tc.want, got, "levenshtein(%q,%q)", tc.a, tc.b)
 	}
 }

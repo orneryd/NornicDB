@@ -170,7 +170,12 @@ func (e *StorageExecutor) validateMergeClause(ctx context.Context, scope *semant
 	}
 
 	relationshipPattern := patternHasRelationship(pattern)
-	relationshipVariables := extractRelationshipVariables(pattern)
+	for _, variable := range edgeEndpointVariables(pattern) {
+		if !scope.contains(variable) {
+			return createUndefinedVariableError(variable)
+		}
+	}
+	relationshipVariables := extractDeclaredRelationshipVariables(pattern)
 	for _, variable := range relationshipVariables {
 		if scope.contains(variable) {
 			return mergeVariableAlreadyBoundError(variable)
@@ -223,7 +228,7 @@ func (e *StorageExecutor) validateMergeClause(ctx context.Context, scope *semant
 }
 
 func (e *StorageExecutor) validateMergeActionScopes(ctx context.Context, scope *semanticBindingScope, clause string) error {
-	parts := splitMergeClauseActions(ctx, pipelineClauseBody(clause, "MERGE"), nil)
+	parts := mergeActionsFor(ctx, clause)
 	for _, clauses := range [...]mergeActionClauses{parts.onCreate, parts.onMatch} {
 		for index := 0; index < clauses.len(); index++ {
 			if err := e.validateSetClauseScope(ctx, scope, inlineOverflowAt(clauses.inline[:], clauses.overflow, index)); err != nil {
@@ -235,7 +240,7 @@ func (e *StorageExecutor) validateMergeActionScopes(ctx context.Context, scope *
 }
 
 func mergeClausePattern(ctx context.Context, clause string) string {
-	return splitMergeClauseActions(ctx, pipelineClauseBody(clause, "MERGE"), nil).pattern
+	return mergeActionsFor(ctx, clause).pattern
 }
 
 func mergePatternUsesParameterPredicate(pattern string) bool {

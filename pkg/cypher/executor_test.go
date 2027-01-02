@@ -4,7 +4,6 @@ package cypher
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"testing"
 	"time"
 
@@ -59,9 +58,9 @@ func TestStorageExecutorQueryCacheTTLIsDatabaseScoped(t *testing.T) {
 				query := "MATCH (n) RETURN n"
 				_, err := exec.Execute(context.Background(), query, nil)
 				require.NoError(t, err)
-				version, supported := exec.storage.(storage.GraphMutationVersionProvider).GraphMutationVersion()
-				require.True(t, supported)
-				key := resultCacheEntryKey(t.Context(), query, nil) + ":graph:" + strconv.FormatUint(version, 10)
+				state, known := databaseStateOf(exec.storage, exec.search())
+				require.True(t, known)
+				key := resultCacheEntryKey(t.Context(), query, nil) + state.key()
 				exec.cache.mu.RLock()
 				entry := exec.cache.cache[key]
 				exec.cache.mu.RUnlock()
@@ -77,44 +76,11 @@ func TestInvalidateCommittedWriteCaches(t *testing.T) {
 	exec := NewStorageExecutor(newTestMemoryEngine(t))
 	query := "MATCH (n:Repository) RETURN n"
 	exec.cache.Put(query, nil, &ExecuteResult{Rows: [][]interface{}{{"stale"}}}, time.Minute)
-	exec.nodeLookupCache["Repository:id=repository"] = &storage.Node{ID: "repository"}
 
 	exec.InvalidateCommittedWriteCaches()
 
 	_, found := exec.cache.Get(query, nil)
 	assert.False(t, found)
-	assert.Empty(t, exec.nodeLookupCache)
-}
-
-func TestCloneWithStorageSharesNodeLookupCacheLock(t *testing.T) {
-	baseStore := newTestMemoryEngine(t)
-	store := storage.NewNamespacedEngine(baseStore, "test")
-	exec := NewStorageExecutor(store)
-	clone := exec.cloneWithStorage(store)
-
-	exec.nodeLookupCacheMu.Lock()
-	defer exec.nodeLookupCacheMu.Unlock()
-
-	locked := make(chan struct{})
-	go func() {
-		clone.nodeLookupCacheMu.Lock()
-		defer clone.nodeLookupCacheMu.Unlock()
-		close(locked)
-	}()
-
-	select {
-	case <-locked:
-		t.Fatal("clone acquired node lookup cache lock while original held it")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	exec.nodeLookupCacheMu.Unlock()
-	select {
-	case <-locked:
-	case <-time.After(time.Second):
-		t.Fatal("clone did not acquire node lookup cache lock after original released it")
-	}
-	exec.nodeLookupCacheMu.Lock()
 }
 
 func TestExecuteEmptyQuery(t *testing.T) {

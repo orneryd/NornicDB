@@ -85,6 +85,39 @@ class NorthwindReportTests(unittest.TestCase):
         self.assertIn("Seed nodes/sec (total incl. setup, legacy)", legacy)
         self.assertNotIn("| Ingestion nodes/sec |", legacy)
 
+    def test_write_rates_exclude_client_and_index_work(self):
+        nornic = make_run([make_query("shared")], 2, 100.0)
+        neo4j = make_run([make_query("shared")], 2, 100.0)
+        for run, milliseconds in ((nornic, 500), (neo4j, 250)):
+            run["results"].update(
+                seed_duration_ms=1200, seed_wipe_ms=100,
+                seed_index_ms=200, seed_ingestion_ms=800,
+                seed_nodes=100, seed_relationships=200,
+                seed_write_timing=dict(
+                    preparation_ms=100, index_wait_ms=100,
+                    payload_accounting_ms=200, write_ms=milliseconds,
+                    phases=[dict(name="order-lines", rows=200, write_ms=milliseconds)],
+                ),
+            )
+        nornic["label"] = "nornicdb"
+        nornic["storage"]["files"] = {"raw_data": []}
+        args = dict(iterations=2, warmup=1, batch_size=500, parallel=4, products=10, orders=10)
+        single = render_single_report(nornic, **args)
+        comparison = render_comparison({"nornicdb": nornic, "neo4j": neo4j}, **args)
+
+        self.assertIn("Acknowledged writes: **500.00 ms**", single)
+        self.assertIn("Write nodes/sec: **200.00**", single)
+        self.assertIn("| order-lines | 200 | 500.00 |", single)
+        self.assertIn("| Wait for indexes online (ms) | 100.00 | 100.00 |", comparison)
+        self.assertIn("| Write nodes/sec | 200.00 | 400.00 |", comparison)
+        self.assertIn("| Write relationships/sec | 400.00 | 800.00 |", comparison)
+        self.assertIn("| order-lines | 200 | 200 | 500.00 | 250.00 |", comparison)
+
+        del neo4j["results"]["seed_write_timing"]
+        mixed = render_comparison({"nornicdb": nornic, "neo4j": neo4j}, **args)
+        self.assertNotIn("| Write nodes/sec |", mixed)
+        self.assertIn("Legacy ingestion timings include client preparation", mixed)
+
     def test_throughput_uses_measured_suite_duration(self):
         per_operation_ms = 1000.0 / 10.56
         result = {

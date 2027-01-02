@@ -312,6 +312,9 @@ func temporalNodesByLabel(ctx context.Context, engine storage.Engine, label stri
 		if err != nil {
 			return nodes, err
 		}
+		for _, node := range nodes {
+			node.DeclareHistoric()
+		}
 		queryprofile.EntityPopulation(ctx, profileKindNodeByLabelVisibleAtScan, label, nodes)
 		return nodes, nil
 	}

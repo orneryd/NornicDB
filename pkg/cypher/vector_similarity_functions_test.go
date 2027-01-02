@@ -3,6 +3,8 @@ package cypher
 import (
 	"context"
 	"errors"
+	"math"
+	"runtime"
 	"testing"
 
 	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
@@ -60,16 +62,16 @@ func TestVectorSimilarityFunctionsMatchNeo4j(t *testing.T) {
 		}
 		return []interface{}{1.0, 2.0}, nil
 	}}
-	cosine := fnVectorSimilarity("cosine", vector.Neo4jCosineVectorValid[float64], vector.Neo4jCosineSimilarity[float64])
+	cosine := fnVectorSimilarity("cosine")
 	_, err = cosine(context.Background(), call, []string{"a"})
 	require.Error(t, err, "one argument")
 	_, err = cosine(context.Background(), call, []string{"fail", "b"})
 	require.ErrorIs(t, err, failed)
 	// Stored coordinates of other Go widths read as numbers.
-	coordinates, err := similarityVectorArgument("cosine", "a", []interface{}{float32(1.5), 2, int32(3)}, vector.Neo4jCosineVectorValid[float64])
+	coordinates, err := similarityVectorArgument(t.Context(), "cosine", "a", "n.e", []interface{}{float32(1.5), 2, int32(3)})
 	require.NoError(t, err)
-	require.Equal(t, []float64{1.5, 2, 3}, coordinates)
-	_, err = similarityVectorArgument("cosine", "a", []interface{}{true}, vector.Neo4jCosineVectorValid[float64])
+	require.Equal(t, []float64{1.5, 2, 3}, coordinates.double)
+	_, err = similarityVectorArgument(t.Context(), "cosine", "a", "n.e", []interface{}{true})
 	require.ErrorContains(t, err, "Argument a is not a valid vector")
 
 	// The fast paths and the index procedure score as the function does.
@@ -107,4 +109,90 @@ func TestVectorSimilarityFunctionsMatchNeo4j(t *testing.T) {
 		require.Equal(t, want[i][0], row[0])
 		require.InDelta(t, want[i][1], row[1], 1e-6, "an index score is on Neo4j's scale")
 	}
+}
+
+// A comparison makes no copy of a stored vector, and turns the list of a parameter into
+// numbers once for a statement. The refusals are the same whatever holds the numbers.
+func TestVectorSimilarityMakesNoCopyForEachRow(t *testing.T) {
+	const width = 1024
+	single, double, boxed := make([]float32, width), make([]float64, width), make([]interface{}, width)
+	for i := range single {
+		single[i] = float32(i%7) - 2.5
+		double[i], boxed[i] = float64(single[i]), float64(single[i])
+	}
+	holders := map[string]interface{}{"single": single, "double": double, "$list": boxed, "VECTOR": CypherVector{Type: VectorFloat32, Floats: double}}
+	for _, function := range []string{"cosine", "euclidean"} {
+		compare := fnVectorSimilarity(function)
+		want, _ := vector.Neo4jCosineSimilarity(double, double) // a little above 1, by rounding
+		if function == "euclidean" {
+			want = 1
+		}
+		for a, first := range holders {
+			for b, second := range holders {
+				statement := &statementContext{parent: t.Context()}
+				call := cypherfn.Context{Eval: func(expr string) (interface{}, error) {
+					if expr == a {
+						return first, nil
+					}
+					return second, nil
+				}}
+				arguments := []string{a, b}
+				bytes := func(rows int) uint64 {
+					var before, after runtime.MemStats
+					runtime.ReadMemStats(&before)
+					for range rows {
+						score, err := compare(statement, call, arguments)
+						if err != nil || score != want {
+							t.Fatalf("%s(%s, %s): %v %v", function, a, b, score, err)
+						}
+					}
+					runtime.ReadMemStats(&after)
+					return after.TotalAlloc - before.TotalAlloc
+				}
+				bytes(1)
+				require.Less(t, bytes(1000)/1000, uint64(512), "%s(%s, %s): bytes for each row", function, a, b)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		a, b []float32
+		want string
+	}{
+		"a is zero":               {[]float32{0, 0}, []float32{1, 2}, "Argument a is not a valid vector"},
+		"b is zero":               {[]float32{1, 2}, []float32{0, 0}, "Argument b is not a valid vector"},
+		"both are, of two widths": {[]float32{0}, []float32{0, 0}, "Argument a is not a valid vector"},
+		"a is empty":              {[]float32{}, []float32{1}, "Argument a is not a valid vector"},
+		"b is not finite":         {[]float32{1}, []float32{float32(math.Inf(1))}, "Argument b is not a valid vector"},
+		"two widths":              {[]float32{1}, []float32{1, 2}, "do not have the same number of dimensions"},
+	} {
+		wide := func(single []float32) interface{} {
+			out := make([]float64, len(single))
+			for i, x := range single {
+				out[i] = float64(x)
+			}
+			return out
+		}
+		for _, pair := range [][2]interface{}{{tc.a, tc.b}, {wide(tc.a), tc.b}, {tc.a, wide(tc.b)}, {wide(tc.a), wide(tc.b)}} {
+			call := cypherfn.Context{Eval: func(expr string) (interface{}, error) {
+				return map[string]interface{}{"a": pair[0], "b": pair[1]}[expr], nil
+			}}
+			_, err := fnVectorSimilarity("cosine")(t.Context(), call, []string{"a", "b"})
+			require.ErrorContains(t, err, tc.want, name)
+		}
+	}
+	// A list that is no vector is refused behind an a that is none either.
+	call := cypherfn.Context{Eval: func(expr string) (interface{}, error) {
+		return map[string]interface{}{"zero": []float32{0}, "one": []float32{1}, "text": "x"}[expr], nil
+	}}
+	_, err := fnVectorSimilarity("cosine")(t.Context(), call, []string{"zero", "text"})
+	require.ErrorContains(t, err, "Argument a is not a valid vector")
+	_, err = fnVectorSimilarity("cosine")(t.Context(), call, []string{"one", "text"})
+	requireStatusCode(t, err, "Neo.ClientError.Statement.TypeError")
+
+	// Two parameters in one statement are not taken for each other.
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "vector_similarity"))
+	result, err := exec.Execute(t.Context(), "UNWIND [1, 2, 3] AS i RETURN vector.similarity.cosine([1, 0], $p) AS p, vector.similarity.cosine([1, 0], $q) AS q, vector.similarity.cosine([1, 0], $all[i % 2]) AS r",
+		map[string]interface{}{"p": []interface{}{1.0, 0.0}, "q": []interface{}{-1.0, 0.0}, "all": []interface{}{[]interface{}{1.0, 0.0}, []interface{}{-1.0, 0.0}}})
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{1.0, 0.0, 0.0}, {1.0, 0.0, 1.0}, {1.0, 0.0, 0.0}}, result.Rows)
 }

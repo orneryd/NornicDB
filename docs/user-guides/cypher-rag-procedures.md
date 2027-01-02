@@ -24,21 +24,22 @@ These procedures are read-only and designed to map directly to internal contract
 
 - `db.rretrieve`
   - Shorthand retrieve path for simple usage.
-  - Automatically enables rerank only when a reranker is configured and available.
+  - Reranks when a reranker is configured. A part of the search whose rerank fails keeps its fused order, and `fallback_reason` is `rerank_failed`, unless a failed embedding or search says more (see below).
   - Useful when you want one-call behavior while keeping `db.retrieve` + `db.rerank` available for explicit before/after comparisons.
 
 - `db.rretrieveGraph`
-  - `db.retrieveGraph` with the same automatic rerank as `db.rretrieve`: when a reranker is configured and available, a one-page call reranks the fused node/relationship pool in one call; a cursor reranks stable candidate windows as it pages (`search_method` ends in `+rerank`; a failed rerank keeps the fused order and reports `fallback_reason: 'rerank_failed'`).
+  - `db.retrieveGraph` with the same automatic rerank as `db.rretrieve`: when a reranker is configured, a one-page call reranks the fused node/relationship pool, in one call for each query chunk whose candidates have text to score, until one can't reach the reranker; a cursor reranks stable candidate windows as it pages. `search_method` ends in `+rerank` only if the reranker's answer was used; a failed rerank is reported as for `db.rretrieve`.
   - Takes `db.retrieveGraph`'s request and returns its rows, or with `n` / `maxResults` its page (see [Nodes and relationships in one ranking](#nodes-and-relationships-in-one-ranking)).
 
 - `db.rerank`
   - Matches Stage-2 rerank API directly (does not run retrieval).
   - Requires caller-provided candidate rows (for example from `db.retrieve`).
-  - Becomes pass-through ranking when no reranker is configured/available.
+  - Becomes pass-through ranking when no reranker is configured. If the call of a configured one fails, the procedure fails.
   - Use `rerankTopK` / `rerankMinScore` to tune rerank behavior.
 
 - `db.index.vector.embed`
-  - Embeds a text string using the configured embedding service for the current database.
+  - Embeds a text string using the configured embedding service for the current database, or with a multimodal model a list of text and image parts: see [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+  - Makes the vector for a question, or for a document with `{inputType: 'document'}` as the second argument.
   - Returns a vector array via `YIELD embedding`.
   - This is useful for fully manual Cypher search pipelines.
 
@@ -81,7 +82,7 @@ CALL db.retrieve({
     artifact: ['source', 'summary']
   }
 })
-YIELD node, score, rrf_score, vector_rank, bm25_rank, search_method, fallback_triggered, fallback_reason
+YIELD node, score, rrf_score, rerank_score, vector_rank, bm25_rank, search_method, fallback_triggered, fallback_reason
 RETURN node, score, rrf_score
 ```
 
@@ -133,22 +134,48 @@ cached. A failed or unavailable embedding is reported over a later, benign
 reason, and a chunk that wasn't searched with its embedding doesn't count in
 `query_chunks_searched`.
 
-`search_method` ends in `+rerank` only when the reranker ordered the results.
-When a requested rerank didn't, the results keep their fused order,
-`fallback_triggered` is `true`, and `fallback_reason` is `rerank_failed` (the
-provider failed; such a result isn't cached), `rerank_scores_flat` (it scored
-every candidate nearly the same) or `rerank_no_candidates` (no candidate had
-content to score). `db.rerank`, which has no fallback to report, fails with
-`rerank failed (<reranker>)` instead.
+`search_method` and `fallback_reason` are those of the whole search, not of one
+hit. `search_method` ends in `+rerank` when the reranker ordered the results; of a
+search in several parts (query chunks, the steps of a continued search), when it
+ordered one of them. When a requested rerank didn't order its part, that part keeps
+its fused order, `fallback_triggered` is `true`, and `fallback_reason` is `rerank_failed` (the
+provider failed or can't be reached), `rerank_scores_flat` (it scored
+several candidates less than 0.05 apart, none was below its configured minimum, and the
+fused order tells more) or `rerank_no_candidates` (no candidate had content to score, or
+the provider judged none), unless another reason says more. `db.rerank` always
+returns the reranker's order, however close the scores are, and fails with
+`rerank failed (<reranker>)` when the reranker does. Of several reasons in one search the
+one that says most is given: a failed embedding or search, `rerank_failed`,
+a missing embedding, `rerank_min_score_not_applied`, `rerank_no_candidates`, then the others.
+An answer that rests on a failure is kept by no cache: the same statement asks again. A kept
+answer that was reranked is given again also while the reranker is down.
 
-A positive `rerankMinScore` is an inclusive floor that applies to rerank
-output and to `db.rerank` candidates. When the reranker ordered the results,
-rows below it aren't returned, even when that leaves none; a candidate the
-reranker didn't score is compared on its own score. `db.rerank` applies it on
-every path, comparing a candidate's `score` when no rerank score is used.
-Search fallbacks without rerank output (`rerank_failed`, `rerank_scores_flat`,
-`rerank_no_candidates`, or no reranker configured) are returned unfiltered,
-with their `fallback_reason`. The default minimum, 0, filters nothing.
+Every hit shows three scores. `rerank_score` is the reranker's, also when the
+fused order was kept, and null when no reranker scored the hit. `rrf_score` is
+the score of the fusion. `score` is `rerank_score` where the reranker's scores
+ordered the hit's part, else the score of the fusion, or the index's own in a search
+that wasn't fused. The rows come in the right order; don't sort them again by a
+score: a hit that the reranker left out comes after those it judged, whatever its
+score, unless the fused order was kept.
+`db.rerank` shows the reranker's score as `cross_score`, or null. `new_rank` is
+the order, and `final_score_source` says whose score `final_score` is:
+`reranker`, or `candidate` for the score you gave (no reranker is configured, or
+it left this candidate out). A language model may answer with an order and no
+scores. Its order is used, `cross_score` and `rerank_score` are null, and
+`final_score_source` is `reranker_order`: the place is the reranker's,
+`final_score` the score you gave.
+
+A positive `rerankMinScore` is an inclusive floor. It is compared with the
+reranker's score wherever there is one, whichever order is used, also when that
+leaves no row. A candidate that the reranker left out is compared on its own
+score. **A search whose reranker failed or had no text to judge
+(`rerank_failed`, `rerank_no_candidates`), that has no reranker, or whose
+reranker gave only an order (`rerank_min_score_not_applied`) is returned
+unfiltered: its hits were not checked against the minimum.** `failClosed` doesn't
+cover the reranker. A `rerank_score` says that the reranker scored the hit; null
+doesn't say whether the hit was checked. Without a configured reranker all of them are null,
+and the rerank gives no reason. `db.rerank` without a
+reranker's scores compares the scores you gave. The default minimum, 0, filters nothing.
 
 A long query is split into chunks of 512 characters, and each chunk is
 embedded and searched. At most `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` chunks are
@@ -164,7 +191,13 @@ when `results` is empty. With `NORNICDB_SEARCH_QUERY_CHUNK_OVERFLOW=error`, such
 a query fails instead (`search query has N chunks; at most M are searched`).
 
 The chunks' results are fused into one ranking: `score` and `rrf_score` are
-that fusion's score. A row's `vector_rank` and `bm25_rank` are the best rank
+that fusion's score, also with a reranker, which judges each chunk's results
+before the fusion; `rerank_score` is the best it gave the row for any chunk, and
+`rerankMinScore` is compared with that. A
+continued search is fused first and reranked then: there `score` is the reranker's
+where its scores ordered the hit,
+and as soon as its answer to one chunk is only an order, the best place in any
+chunk's answer decides instead of the best score. A row's `vector_rank` and `bm25_rank` are the best rank
 any searched chunk gave it by that method, and 0 means no searched chunk found
 it that way, as for a query searched whole.
 

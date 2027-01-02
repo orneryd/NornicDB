@@ -69,7 +69,7 @@ type failingQueryChunkReranker struct{}
 func (failingQueryChunkReranker) Name() string                     { return "failing" }
 func (failingQueryChunkReranker) Enabled() bool                    { return true }
 func (failingQueryChunkReranker) IsAvailable(context.Context) bool { return true }
-func (failingQueryChunkReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankResult, error) {
+func (failingQueryChunkReranker) Rerank(context.Context, string, []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	return nil, errors.New("rerank unavailable")
 }
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	forkcodec "github.com/dgraph-io/badger/v4/experimental/nornic"
+	forkcodec "github.com/orneryd/hbdb/experimental/nornic"
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )

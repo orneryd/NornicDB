@@ -33,6 +33,19 @@ func estimateValueBytes(value interface{}) int64 {
 }
 
 func estimateValueBytesAt(value interface{}, depth int) int64 {
+	return estimateRetainedValueBytes(value, depth, nil, false)
+}
+
+func estimateOwnedValueBytes(value interface{}, depth int, borrowed *listBorrowedValues) int64 {
+	return estimateRetainedValueBytes(value, depth, borrowed, true)
+}
+
+// boxed includes the range/list-loop allowance for retained element boxes at
+// every nested list level. Ordinary row estimation keeps its existing layout.
+func estimateRetainedValueBytes(value interface{}, depth int, borrowed *listBorrowedValues, boxed bool) int64 {
+	if headers, ok := borrowed.valueBytes(value); ok {
+		return headers
+	}
 	if depth > maxEstimateDepth {
 		return unknownValueBytes
 	}
@@ -45,8 +58,11 @@ func estimateValueBytesAt(value interface{}, depth int) int64 {
 		return valueSlotBytes + sliceHeaderBytes + int64(cap(v))
 	case []interface{}:
 		total := valueSlotBytes + sliceHeaderBytes + int64(cap(v)-len(v))*valueSlotBytes
+		if boxed {
+			total += int64(len(v)) * 8
+		}
 		for _, element := range v {
-			total += estimateValueBytesAt(element, depth+1)
+			total += estimateRetainedValueBytes(element, depth+1, borrowed, boxed)
 		}
 		return total
 	case []string:
@@ -64,7 +80,7 @@ func estimateValueBytesAt(value interface{}, depth int) int64 {
 	case map[string]interface{}:
 		total := int64(valueSlotBytes + mapHeaderBytes)
 		for key, element := range v {
-			total += mapEntryBytes + stringHeaderBytes + int64(len(key)) + estimateValueBytesAt(element, depth+1)
+			total += mapEntryBytes + stringHeaderBytes + int64(len(key)) + estimateRetainedValueBytes(element, depth+1, borrowed, boxed)
 		}
 		return total
 	case *storage.Node, *storage.Edge, storage.Node, storage.Edge:

@@ -75,6 +75,24 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	if ok := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); ok {
 		name, inner := callFacts1.name, callFacts1.inner
 
+		if equalFoldASCII(name, "size") || equalFoldASCII(name, "head") || equalFoldASCII(name, "last") {
+			if _, _, directRange := rangeOperandCall(inner); directRange {
+				value := e.evaluateContextRangeOperand(ctx, inner, func(part string) interface{} {
+					return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+				})
+				if sequence, lazy := value.(cypherRange); lazy {
+					result, err := sequence.scalar(lowerASCII(name))
+					if err != nil {
+						recordExpressionFailure(ctx, err)
+					}
+					return result
+				}
+				if getExpressionFailure(ctx) != nil {
+					return nil
+				}
+			}
+		}
+
 		args := e.splitFunctionArgs(inner)
 		fnCtx := e.registryFunctionContext(ctx, func(argExpr string) (interface{}, error) {
 			return e.checkedPropertyExpression(ctx, argExpr, e.entityRowWithPaths(ctx, nodes, rels, paths))
@@ -176,11 +194,9 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	// the pattern matches, as EXISTS { pattern } (#907)
 	if matchFuncStartAndSuffix(expr, "exists") {
 		inner := extractFuncArgs(expr, "exists")
-		if trimmed := strings.TrimSpace(inner); strings.HasPrefix(trimmed, "(") {
-			if chainEnd, chain := relationshipChainEnd(trimmed, 0, len(trimmed)); chain && chainEnd == len(trimmed) {
-				value, _ := e.evaluateRowSubqueryValue(ctx, "EXISTS", trimmed, entityRow(ctx, nodes, rels))
-				return value
-			}
+		if isRelationshipPatternOperand(inner) {
+			value, _ := e.evaluateRowSubqueryValue(ctx, "EXISTS", inner, entityRow(ctx, nodes, rels))
+			return value
 		}
 		// Check for property access
 		if dotIdx := strings.Index(inner, "."); dotIdx > 0 {
@@ -250,6 +266,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		}
 		result, err := evaluateCypherRange(ctx, arguments)
 		if err != nil {
+			recordExpressionFailure(ctx, err)
 			return nil
 		}
 		return result
@@ -467,64 +484,19 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		return nil
 	}
 
-	// lpad(string, length, padString) - left-pad string to specified length
-	if matchFuncStartAndSuffix(expr, "lpad") {
-		inner := extractFuncArgs(expr, "lpad")
-		args := e.splitFunctionArgs(inner)
-		if len(args) >= 2 {
-			str := fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[0]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-			length, err := strconv.Atoi(strings.TrimSpace(args[1]))
-			if err != nil {
-				return nil
-			}
-			padStr := " " // default pad character is space
-			if len(args) >= 3 {
-				padStr = fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[2]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-				// Remove quotes if present
-				padStr = strings.Trim(padStr, "'\"")
-			}
-			if len(str) >= length {
-				return str[:length]
-			}
-			// Pad to the left
-			padLen := length - len(str)
-			padding := ""
-			for len(padding) < padLen {
-				padding += padStr
-			}
-			return padding[:padLen] + str
+	// lpad and rpad(string, length, padString): fill a string to a length
+	for _, name := range []string{"lpad", "rpad"} {
+		if !matchFuncStartAndSuffix(expr, name) {
+			continue
 		}
-		return nil
-	}
-
-	// rpad(string, length, padString) - right-pad string to specified length
-	if matchFuncStartAndSuffix(expr, "rpad") {
-		inner := extractFuncArgs(expr, "rpad")
-		args := e.splitFunctionArgs(inner)
-		if len(args) >= 2 {
-			str := fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[0]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-			length, err := strconv.Atoi(strings.TrimSpace(args[1]))
-			if err != nil {
-				return nil
-			}
-			padStr := " " // default pad character is space
-			if len(args) >= 3 {
-				padStr = fmt.Sprintf("%v", e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(args[2]), nodes, rels, paths, allPathEdges, allPathNodes, pathLength))
-				// Remove quotes if present
-				padStr = strings.Trim(padStr, "'\"")
-			}
-			if len(str) >= length {
-				return str[:length]
-			}
-			// Pad to the right
-			padLen := length - len(str)
-			padding := ""
-			for len(padding) < padLen {
-				padding += padStr
-			}
-			return str + padding[:padLen]
+		parts := e.splitFunctionArgs(extractFuncArgs(expr, name))
+		arguments := make([]interface{}, len(parts))
+		for i, part := range parts {
+			arguments[i] = e.evaluateExpressionWithContextFull(ctx, strings.TrimSpace(part), nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
 		}
-		return nil
+		value, _, err := padFunction(ctx, name, arguments)
+		recordExpressionFailure(ctx, err)
+		return value
 	}
 
 	// ========================================

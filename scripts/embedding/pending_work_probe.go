@@ -11,11 +11,19 @@ import (
 )
 
 func main() {
-	out, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	const engineModule = "github.com/orneryd/hbdb"
+	if output, err := exec.Command("go", "mod", "download", engineModule).CombinedOutput(); err != nil {
+		panic(fmt.Errorf("download HBDB: %w: %s", err, output))
+	}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", engineModule).Output()
 	if err != nil {
 		panic(err)
 	}
-	srcPath := filepath.Join(strings.TrimSpace(string(out)), "github.com/dgraph-io/badger/v4@v4.9.6/iterator.go")
+	moduleDirName := strings.TrimSpace(string(out))
+	if moduleDirName == "" {
+		panic("Go did not report the installed HBDB source directory")
+	}
+	srcPath := filepath.Join(moduleDirName, "iterator.go")
 	src, err := os.ReadFile(srcPath)
 	if err != nil {
 		panic(err)
@@ -54,7 +62,7 @@ func main() {
 		panic(err)
 	}
 	mod, _ := os.ReadFile("go.mod")
-	mod = append(mod, []byte("\nreplace github.com/dgraph-io/badger/v4 => "+moduleDir+"\n")...)
+	mod = append(mod, []byte("\nreplace "+engineModule+" => "+moduleDir+"\n")...)
 	modPath := filepath.Join(dir, "go.mod")
 	if err := os.WriteFile(modPath, mod, 0600); err != nil {
 		panic(err)

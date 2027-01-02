@@ -217,6 +217,18 @@ func TestMatchMergeSetHonorsWithWindow(t *testing.T) {
 // once per text; a result's columns are its own (changing them doesn't
 // change the cached plan), and the cache is cleared at its limit.
 func TestReturnProjectionPlanIsParsedOncePerText(t *testing.T) {
+	// This serial test owns the cache population, including its eviction key.
+	// Keep the production mutex in place and restore the suite's prior cache.
+	returnProjectionPlans.Lock()
+	previousPlans := returnProjectionPlans.plans
+	returnProjectionPlans.plans = make(map[string]*returnProjectionPlan)
+	returnProjectionPlans.Unlock()
+	t.Cleanup(func() {
+		returnProjectionPlans.Lock()
+		returnProjectionPlans.plans = previousPlans
+		returnProjectionPlans.Unlock()
+	})
+
 	exec, ctx := newMergeReturnRouteExecutor(t)
 	clause := "RETURN 1 AS one, 'x' AS two ORDER BY one LIMIT 1"
 	first, ok := exec.pipelineApplyReturn(ctx, []pipelineRow{{}}, clause)

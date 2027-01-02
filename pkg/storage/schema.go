@@ -78,6 +78,7 @@ func (c Constraint) EffectiveEntityType() ConstraintEntityType {
 type SchemaManager struct {
 	mu         contextRWMutex
 	tokenOrder schemaTokenOrder
+	revision   atomic.Uint64 // see ReadSchemaRevision
 	// Names are added to the snapshot only after successful registration; a
 	// schema replacement publishes a fresh snapshot.
 	tokenSnapshot atomic.Pointer[schemaTokenSnapshot]
@@ -238,7 +239,7 @@ type SchemaManager struct {
 //
 //	All methods are thread-safe for concurrent access.
 func NewSchemaManager() *SchemaManager {
-	return &SchemaManager{
+	sm := &SchemaManager{
 		uniqueConstraints:       make(map[nodePropertyKey]*UniqueConstraint),
 		constraints:             make(map[string]Constraint),
 		constraintContracts:     make(map[string]ConstraintContract),
@@ -249,6 +250,8 @@ func NewSchemaManager() *SchemaManager {
 		rangeIndexes:            make(map[string]*RangeIndex),
 		lookupIndexes:           defaultLookupIndexes(),
 	}
+	sm.schemaChangedLocked()
+	return sm
 }
 
 // addConstraintLocked admits c (admitConstraintLocked) and applies it when
@@ -373,16 +376,8 @@ func (sm *SchemaManager) applyConstraintLocked(ctx context.Context, c Constraint
 		panic(fmt.Sprintf("storage: non-cancellable DDL constraint-index discovery failed: %v", err))
 	}
 
-	if c.Type == ConstraintUnique && c.EffectiveEntityType() == ConstraintEntityNode && len(c.Properties) == 1 {
-		uniqueKey := nodePropertyKey{label: c.Label, property: c.Properties[0]}
-		if _, exists := sm.uniqueConstraints[uniqueKey]; !exists {
-			sm.uniqueConstraints[uniqueKey] = &UniqueConstraint{
-				Name:     c.Name,
-				Label:    c.Label,
-				Property: c.Properties[0],
-				values:   make(map[interface{}]NodeID),
-			}
-		}
+	if err := sm.bindSingleUniqueIndexLocked(ctx, c); err != nil {
+		panic(fmt.Sprintf("storage: non-cancellable UNIQUE backing-index discovery failed: %v", err))
 	}
 }
 
@@ -562,9 +557,10 @@ func (sm *SchemaManager) beginSchemaMutation(ctx context.Context) (schemaMutatio
 	return lease, nil
 }
 
-// release abandons a mutation that published nothing: the schema lock and then
-// the publication gate, the reverse of the order they were taken.
+// release ends the mutation, whether it published something or not: the schema lock
+// and then the publication gate, the reverse of the order they were taken.
 func (lease schemaMutationLease) release() {
+	lease.schema.schemaChangedLocked()
 	lease.schema.persistAdmission = nil
 	lease.schema.mu.Unlock()
 	lease.schema.publicationGate.Unlock()
@@ -650,10 +646,7 @@ type UniqueConstraint struct {
 	Name     string
 	Label    string
 	Property string
-	values   map[interface{}]NodeID // Track unique values
-	// valuesCacheComplete is true once the values cache has been rebuilt from storage.
-	valuesCacheComplete bool
-	mu                  contextRWMutex
+	index    *PropertyIndex
 }
 
 // PropertyIndex is the arity-1 form of a CompositeIndex. It is a type alias
@@ -687,8 +680,9 @@ type CompositeIndex struct {
 	// fill (BackfillPropertyIndex / BackfillCompositeIndex, the startup
 	// rebuild or MarkPropertyIndexesFilled) clears it; until then they scan,
 	// as they did before the index existed.
-	unfilled atomic.Bool
-	filledAt atomic.Uint64 // the fill that made it complete (nodeIndexFills)
+	unfilled             atomic.Bool
+	filledAt             atomic.Uint64 // the fill that made it complete (nodeIndexFills)
+	uniqueValuesComplete atomic.Bool
 	// history holds what the index no longer says, once there is any, for
 	// older transactions. dropped is set when the index leaves the schema.
 	history atomic.Pointer[nodeIndexHistory]
@@ -699,8 +693,12 @@ type CompositeIndex struct {
 	// property value to node IDs; the sorted key list is built by the first
 	// ordered read and follows the changed keys from then on.
 	values map[interface{}][]NodeID
-	// Only large single-property postings need a membership set.
-	sharedValues     map[any]map[NodeID]struct{}
+	// fractions is set once a number that is no integer type was filed (storedValueLocked).
+	fractions bool
+	// besideCommits is set once entries were put in by hand (putInByHandLocked).
+	besideCommits bool
+	// Only large single-property postings need a membership table.
+	sharedValues     map[any]*postingPositions
 	sortedNonNilKeys []interface{}
 	keysDirty        bool   // sortedNonNilKeys must be built from values
 	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
@@ -723,9 +721,13 @@ type CompositeIndex struct {
 	// Key format: "prop1Value|prop2Value|..." -> node IDs
 	prefixIndex map[string][]NodeID
 
-	// Membership sets of the large postings of fullIndex and prefixIndex, as
-	// sharedValues holds them for values.
-	sharedFull, sharedPrefixes map[string]map[NodeID]struct{}
+	// Membership offsets into the large fullIndex and prefixIndex postings.
+	sharedFull, sharedPrefixes map[string]*postingPositions
+
+	// A single bounded ordered group is created on demand and maintained
+	// alongside its equality postings.
+	compositeOrder         *compositeOrderGroup
+	buildingCompositeOrder bool
 
 	mu contextRWMutex
 }
@@ -781,6 +783,7 @@ type RangeIndex struct {
 // Stores in both uniqueConstraints (for value tracking) and constraints (for lookup by label).
 // Pass ifNotExists=true for IF NOT EXISTS semantics (duplicate is no-op).
 func (sm *SchemaManager) AddUniqueConstraint(name, label, property string, ifNotExists ...bool) error {
+	sm.preparePendingConstraints([]Constraint{{Type: ConstraintUnique, Label: label, Properties: []string{property}}})
 	defer sm.trackPendingPairs()
 	ctx := context.Background() // this context-free mutation owns accepted completion
 	lease, admitErr := sm.beginSchemaMutation(ctx)
@@ -1048,25 +1051,36 @@ func (sm *SchemaManager) GetCompositeIndexesForLabel(label string) []*CompositeI
 // cancellation reports that error and no candidates rather than the indexes it
 // had already collected.
 func (sm *SchemaManager) SeekableCompositeIndexesForLabel(ctx context.Context, label string) ([]*CompositeIndex, error) {
+	return sm.seekableCompositeIndexAppend(ctx, label, 1, nil)
+}
+
+// AppendSeekableMultiPropertyIndexes appends the filled indexes of label
+// that have at least two properties. Scalar index planning owns arity-one
+// indexes. A caller may supply scratch space to avoid allocating for the
+// usual small number of composite indexes. Cancellation returns no result.
+func (sm *SchemaManager) AppendSeekableMultiPropertyIndexes(ctx context.Context, label string, out []*CompositeIndex) ([]*CompositeIndex, error) {
+	return sm.seekableCompositeIndexAppend(ctx, label, 2, out)
+}
+
+func (sm *SchemaManager) seekableCompositeIndexAppend(ctx context.Context, label string, minArity int, out []*CompositeIndex) ([]*CompositeIndex, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return nil, err
 	}
 	defer sm.mu.RUnlock()
 
-	var indexes []*CompositeIndex
 	var cancellation bulkReadCancellation
 	for _, idx := range sm.compositeIndexes {
 		if err := cancellation.check(ctx); err != nil {
 			return nil, err
 		}
-		if idx != nil && idx.Label == label && !idx.unfilled.Load() {
-			indexes = append(indexes, idx)
+		if idx != nil && idx.Label == label && len(idx.Properties) >= minArity && !idx.unfilled.Load() {
+			out = append(out, idx)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return indexes, nil
+	return out, nil
 }
 
 // BackfillCompositeIndex fills a newly created composite index from the
@@ -1078,6 +1092,17 @@ func (sm *SchemaManager) SeekableCompositeIndexesForLabel(ctx context.Context, l
 // fill never marks an unfilled index ready; the DDL owner discards a canceled
 // staged declaration before it becomes visible.
 func (sm *SchemaManager) BackfillCompositeIndex(ctx context.Context, name string, entries map[NodeID]map[string]interface{}) error {
+	return sm.backfillCompositeIndex(ctx, name, func(_ *CompositeIndex, visit func(NodeID, map[string]interface{}) error) error {
+		for nodeID, props := range entries {
+			if err := visit(nodeID, props); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (sm *SchemaManager) backfillCompositeIndex(ctx context.Context, name string, stream func(*CompositeIndex, func(NodeID, map[string]interface{}) error) error) error {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return err
 	}
@@ -1102,16 +1127,16 @@ func (sm *SchemaManager) BackfillCompositeIndex(ctx context.Context, name string
 		return err
 	}
 	defer endPendingRead(source)
-	for nodeID, props := range entries {
+	if err := stream(idx, func(nodeID NodeID, props map[string]interface{}) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !view.keep(nodeID) {
-			continue
+			return nil
 		}
-		if err := idx.IndexNode(ctx, nodeID, props); err != nil {
-			return err
-		}
+		return idx.indexNode(ctx, nodeID, props, sm)
+	}); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1774,6 +1799,7 @@ func (sm *SchemaManager) ConstraintCreationRequired(ctx context.Context, c Const
 //
 // Pass ifNotExists=true when the DDL includes IF NOT EXISTS; duplicate-schema is then a no-op.
 func (sm *SchemaManager) AddConstraint(c Constraint, ifNotExists ...bool) error {
+	sm.preparePendingConstraints([]Constraint{c})
 	defer sm.trackPendingPairs()
 	ctx := context.Background() // this context-free mutation owns accepted completion
 	lease, admitErr := sm.beginSchemaMutation(ctx)
@@ -1847,10 +1873,12 @@ func (sm *SchemaManager) DropIndex(name string) error {
 	var oldVector *VectorIndex
 	var oldRange *RangeIndex
 
+	var promotedFrom, promotedTo *UniqueConstraint
 	switch d.kind {
 	case "composite":
 		oldComposite = sm.compositeIndexes[d.key]
 		delete(sm.compositeIndexes, d.key)
+		promotedFrom, promotedTo = sm.replaceDroppedSharedUniqueIndexLocked(oldComposite)
 	case "fulltext":
 		oldFulltext = sm.fulltextIndexes[d.key]
 		delete(sm.fulltextIndexes, d.key)
@@ -1871,6 +1899,10 @@ func (sm *SchemaManager) DropIndex(name string) error {
 			// Rollback in-memory delete.
 			switch d.kind {
 			case "composite":
+				if promotedFrom != nil {
+					delete(sm.compositeIndexes, promotedTo.index.Name)
+					sm.uniqueConstraints[nodePropertyKey{label: promotedFrom.Label, property: promotedFrom.Property}] = promotedFrom
+				}
 				sm.compositeIndexes[d.key] = oldComposite
 			case "fulltext":
 				sm.fulltextIndexes[d.key] = oldFulltext
@@ -1883,6 +1915,9 @@ func (sm *SchemaManager) DropIndex(name string) error {
 		}
 	}
 
+	if promotedFrom != nil {
+		moveUniqueIndexPopulation(promotedFrom.index, promotedTo.index)
+	}
 	oldComposite.leaveSchema()
 	return nil
 }
@@ -2036,7 +2071,17 @@ func (sm *SchemaManager) GetVectorIndex(name string) (*VectorIndex, bool) {
 	return idx, exists
 }
 
-// GetFulltextIndex returns a fulltext index by name.
+// FulltextIndexNames returns the names of the declared full-text indexes, in order.
+func (sm *SchemaManager) FulltextIndexNames() []string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return slices.Sorted(maps.Keys(sm.fulltextIndexes))
+}
+
+// GetFulltextIndex returns a fulltext index by name. The pointer is the identity of the
+// declaration: it stays the same while the index is declared, whatever else changes in
+// the schema, and it is another one after the index was dropped and created again, even
+// with the same definition. The index must not be changed.
 func (sm *SchemaManager) GetFulltextIndex(name string) (*FulltextIndex, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -2073,7 +2118,7 @@ func (sm *SchemaManager) PropertyIndexInsert(label, property string, nodeID Node
 
 	// An insert files the value of a write the engine already accepted, so the
 	// key has that write's lifetime: it cannot cancel.
-	valueKey, ok, err := indexNonNilMembershipKey(context.Background(), value)
+	valueKey, ok, err := keyToFile(context.Background(), value)
 	if err != nil {
 		return err
 	}
@@ -2082,6 +2127,7 @@ func (sm *SchemaManager) PropertyIndexInsert(label, property string, nodeID Node
 		return nil
 	}
 	idx.mu.Lock()
+	sm.putInByHandLocked(idx)
 	idx.fileValueLocked(nodeID, valueKey)
 	idx.mu.Unlock()
 	return nil
@@ -2174,51 +2220,63 @@ func (sm *SchemaManager) PropertyIndexDelete(label, property string, nodeID Node
 // the value indexed or it doesn't) and the executor still applies the rest
 // of the pattern's filter on the returned candidates.
 func (sm *SchemaManager) PropertyIndexLookupAnyLabel(ctx context.Context, property string, value interface{}) ([]NodeID, error) {
+	ids, _, err := sm.PropertyIndexLookupAnyLabelAvailable(ctx, property, value)
+	return ids, err
+}
+
+// PropertyIndexLookupAnyLabelAvailable distinguishes a complete union (including
+// an empty one) from unavailable postings. If any selected index is retired or
+// incomplete, callers must scan their graph view instead of using a partial union.
+func (sm *SchemaManager) PropertyIndexLookupAnyLabelAvailable(ctx context.Context, property string, value interface{}) ([]NodeID, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	valueKey, ok, err := indexValueKey(ctx, value)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !ok {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 	if err := sm.mu.RLockContext(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	indexes := make([]*PropertyIndex, 0, 2)
 	for _, idx := range sm.compositeIndexes {
 		if err := ctx.Err(); err != nil {
 			sm.mu.RUnlock()
-			return nil, err
+			return nil, false, err
 		}
 		if idx == nil || len(idx.Properties) != 1 || idx.Properties[0] != property {
 			continue
 		}
 		if idx.unfilled.Load() {
 			sm.mu.RUnlock()
-			return nil, nil
+			return nil, false, nil
 		}
 		indexes = append(indexes, idx)
 	}
 	sm.mu.RUnlock()
 	view, source, err := sm.beginPendingRead(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer endPendingRead(source)
 	var ids []NodeID
 	for _, idx := range indexes {
-		ids, _, err = idx.lookupLocked(ctx, view, ids, property, valueKey, false)
+		var answered bool
+		ids, answered, err = idx.lookupLocked(ctx, view, ids, property, valueKey, true)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if !answered {
+			return nil, false, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return ids, nil
+	return ids, len(indexes) > 0, nil
 }
 
 // lookupLocked appends the index's node IDs for valueKey to out, merged with
@@ -2227,6 +2285,10 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 	pending := view.valueMatchSet(idx.Label, property, valueKey)
 	if err := idx.mu.RLockContext(ctx); err != nil {
 		return nil, false, err
+	}
+	if idx.dropped.Load() {
+		idx.mu.RUnlock()
+		return nil, false, nil
 	}
 	if requireComplete && idx.incompleteValues != nil {
 		if _, incomplete := idx.incompleteValues[valueKey]; incomplete {
@@ -2269,7 +2331,7 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 // merged with an attached AsyncEngine's pending writes (#719).
 // Returns nil if no index exists for the label/property.
 func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, property string, value interface{}) ([]NodeID, error) {
-	ids, _, err := sm.lookupPropertyIndex(ctx, label, property, value, false)
+	ids, _, err := sm.lookupPropertyIndex(ctx, label, property, value, false, nil)
 	return ids, err
 }
 
@@ -2277,14 +2339,30 @@ func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, propert
 // whose completeness cannot be relied on. A seek must fall back if the
 // index is dropped, rebuilding, or has a known missing posting for this value.
 func (sm *SchemaManager) PropertyIndexLookupAvailable(ctx context.Context, label, property string, value interface{}) ([]NodeID, bool, error) {
-	return sm.lookupPropertyIndex(ctx, label, property, value, true)
+	return sm.lookupPropertyIndex(ctx, label, property, value, true, nil)
 }
 
-func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, property string, value interface{}, requireComplete bool) ([]NodeID, bool, error) {
+// PropertyIndexLookupAvailableWithHint looks up a scalar using a filled index
+// previously resolved by GetPropertyIndex. A retired or replaced hint is
+// resolved again in the current schema. Pending writes and incomplete postings
+// use the same rules as PropertyIndexLookupAvailable.
+func (sm *SchemaManager) PropertyIndexLookupAvailableWithHint(ctx context.Context, label, property string, value interface{}, hint *PropertyIndex) ([]NodeID, bool, error) {
+	return sm.lookupPropertyIndex(ctx, label, property, value, true, hint)
+}
+
+func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, property string, value interface{}, requireComplete bool, hint *PropertyIndex) ([]NodeID, bool, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return nil, false, err
 	}
-	idx, exists, lookupErr := sm.seekablePropertyIndexLocked(ctx, label, property)
+	var idx *PropertyIndex
+	var exists bool
+	var lookupErr error
+	if hint != nil && sm.compositeIndexes[hint.Name] == hint && hint.Label == label &&
+		len(hint.Properties) == 1 && hint.Properties[0] == property && !hint.unfilled.Load() {
+		idx, exists = hint, true
+	} else {
+		idx, exists, lookupErr = sm.seekablePropertyIndexLocked(ctx, label, property)
+	}
 	sm.mu.RUnlock()
 	if lookupErr != nil || !exists {
 		return nil, false, lookupErr
@@ -2306,13 +2384,18 @@ func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, propert
 // ErrPropertyIndexValueOrderUnavailable reports nonnull memberships the index
 // cannot value-order; callers must order the actual property values instead.
 func (sm *SchemaManager) PropertyIndexTopK(ctx context.Context, label, property string, limit int, descending bool) ([]NodeID, error) {
+	return sm.PropertyIndexes().TopK(ctx, label, property, limit, descending)
+}
+
+// TopK is PropertyIndexTopK for the view.
+func (v PropertyIndexView) TopK(ctx context.Context, label, property string, limit int, descending bool) ([]NodeID, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		return nil, nil
 	}
-	snapshot, _, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{descending: descending, limit: limit, exactBounds: true})
+	snapshot, _, err := v.read(ctx, label, property, propertyIndexRead{descending: descending, limit: limit, exactBounds: true})
 	return snapshot.ids, err
 }
 

@@ -482,8 +482,8 @@ func TestRetrieveRetainedWhereErrorIsNotReplacedByFallback(t *testing.T) {
 // A search no Cypher statement asks for (a page pulled through another
 // adapter) evaluates a retained where through the compiling executor's view
 // of committed storage: a where compiled in an explicit transaction keeps
-// deciding candidates after COMMIT, through neither the committed
-// transaction's storage nor its node lookup cache.
+// deciding candidates after COMMIT, not through the committed
+// transaction's storage.
 func TestRetainedWhereOutsideStatementReadsCommittedStorage(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
 		exec := newRetainedWhereFixture(t)

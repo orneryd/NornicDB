@@ -212,6 +212,20 @@ func InputImageOf(name string) (image InputImage, found bool) {
 	return entry.image, true
 }
 
+// ContextOwnerKey is the key under which a context answers with the owner of what it
+// holds, when that is used again after the call the context was made for.
+type ContextOwnerKey struct{}
+
+// HandOut tells the owner of ctx, if it has one, that code outside the query engine
+// gets ctx: it may keep it, and use it again at any time. Every call of such code with
+// the context of a row comes with it: of a procedure, a plugin's function, and a
+// registered function whose reads are its own.
+func HandOut(ctx context.Context) {
+	if owner, ok := ctx.Value(ContextOwnerKey{}).(interface{ HandedOut() }); ok {
+		owner.HandedOut()
+	}
+}
+
 // EvaluateFunction evaluates a function by name.
 //
 // workCtx is the caller's statement context; it is the context the registered
@@ -239,6 +253,7 @@ func EvaluateFunction(workCtx context.Context, name string, args []string, ctx C
 	// Only an opaque registration reports the opaque-callback hook; a
 	// canonical one carries its own complete observation.
 	if entry.reads == OpaqueReads {
+		HandOut(workCtx)
 		queryprofile.Callback(workCtx, "registered function callback", key)
 	}
 	val, err := entry.implementation(workCtx, ctx, args)

@@ -430,6 +430,18 @@ func (tx *runningTransaction) startQuery(query string, statement *statementConte
 	}
 }
 
+// runningStatementText is the statement that ctx belongs to, as the client sent
+// it; "" when none is registered.
+func runningStatementText(ctx context.Context) string {
+	tx, _ := ctx.Value(ctxKeyRunningTransaction{}).(*runningTransaction)
+	if tx == nil {
+		return ""
+	}
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.query
+}
+
 func (tx *runningTransaction) endQuery() {
 	tx.mu.Lock()
 	tx.query, tx.queryNumber, tx.statement = "", 0, nil
@@ -479,15 +491,10 @@ func (r *runningTransactionRegistry) terminate(ctx context.Context, id string) (
 	statement := target.statement
 	target.mu.Unlock()
 	r.mu.RUnlock()
-	if statement != nil {
-		statement.cancel(context.Canceled)
-	}
 	// An idle explicit transaction has no statement to notice: it is ended
 	// here, so its keys and write admission are free when TERMINATE returns
 	// (NOR-284).
-	if claimed {
-		target.endIdle(context.WithoutCancel(ctx))
-	}
+	target.carryOutTermination(context.WithoutCancel(ctx), claimed, statement)
 	return tx, true
 }
 
@@ -562,8 +569,9 @@ type statementContext struct {
 	// Value once withExpressionFailureSlot activates it (the point where
 	// Execute starts collecting expression errors), so a statement needs
 	// no allocation of its own for it.
-	failure       expressionFailure
-	failureActive atomic.Bool
+	failure expressionFailure
+
+	parameterVector atomic.Pointer[parameterVector]
 
 	mu   sync.Mutex
 	done chan struct{} // made by Done
@@ -580,7 +588,7 @@ func (c *statementContext) Value(key any) any {
 	case statementContextKey:
 		return c
 	case expressionFailureKey:
-		if c.failureActive.Load() {
+		if c.failure.active.Load() {
 			return &c.failure
 		}
 	case memoryScopeKey:
@@ -881,7 +889,7 @@ func (e *StorageExecutor) executeShowTransactions(ctx context.Context, cypher st
 				// The statement's estimate while a memory limit is
 				// configured (#1343); unknown (null) otherwise.
 				if tracker := tx.memory.Load(); tracker != nil {
-					row[i] = tracker.used.Load()
+					row[i] = tracker.total()
 				}
 			}
 		}

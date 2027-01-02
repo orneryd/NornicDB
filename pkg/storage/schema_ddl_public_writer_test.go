@@ -1,27 +1,9 @@
 package storage_test
 
-// B21 public transport regression: an autocommit CREATE INDEX and an unrelated
-// data writer, both issued through a real Bolt or HTTP client.
-//
-// The native begin admits an autocommit schema statement exclusively before its
-// snapshot (storage.AutocommitSchemaBegin), so the statement's window holds no
-// entity commit. A data writer that arrives inside that window is admitted only
-// after the statement publishes, and the index it publishes therefore never
-// rejects the statement with "schema snapshot changed before commit". The
-// in-package schedule test (schema_ddl_data_writer_test.go) pins that mechanism
-// at the fill's entry point; this file proves both public routes reach it,
-// including the write-behind configuration whose acknowledged commits the begin
-// applies before it takes its exclusive hold.
-//
-// Ordering is exact: the DDL's fill hook (storage.SetSchemaIndexFillHookForTesting)
-// signals the statement's entry into its window, and the writer is launched from
-// there. The one bounded wait that is not a join guard observes that the writer
-// does not complete while the window is open; a positive requirement is never
-// satisfied by waiting.
-//
-// The Cypher parser is process-wide (config.init), so both parsers run these
-// identical statements in separate NORNICDB_PARSER=nornic and
-// NORNICDB_PARSER=antlr runs of this test.
+// Public transport regression for autocommit index creation. The fill
+// hook parks a private build while ordinary writes complete. Publication must
+// then reconcile all changed postings before exposing the declaration.
+// Both public routes and both write-behind modes use the same native owner.
 
 import (
 	"context"
@@ -34,14 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	// publicDDLJoinBudget bounds a wait for a launched public statement.
-	publicDDLJoinBudget = 60 * time.Second
-	// publicDDLWindowBudget bounds the observation that no data commit lands
-	// inside the schema statement's window. It never satisfies a positive
-	// requirement: the statements' own outcomes are asserted by their joins.
-	publicDDLWindowBudget = time.Second
-)
+// publicDDLJoinBudget bounds a wait for a launched public statement.
+const publicDDLJoinBudget = 60 * time.Second
 
 // publicDDLStatement is one statement launched through a public client.
 type publicDDLStatement struct {
@@ -83,7 +59,7 @@ func TestPublicDDLCommitSurvivesConcurrentDataWriter(t *testing.T) {
 		for _, route := range []string{"Bolt", "HTTP"} {
 			t.Run(fmt.Sprintf("writeBehind=%v/%s", writeBehind, route), func(t *testing.T) {
 				fixture := openProtocolServerFixture(t, protocolServerOptions{writeBehind: writeBehind})
-				fixture.seed(t, "CREATE (:W {v:'seed'})")
+				fixture.seed(t, "CREATE (:W {v:'seed'}), (:W {v:'change'}), (:W {v:'retire'}), (:Other {v:'other'})")
 				ddl := pr1655OpenPublicClient(t, fixture.server, route)
 				writer := pr1655OpenPublicClient(t, fixture.server, route)
 
@@ -114,32 +90,45 @@ func TestPublicDDLCommitSurvivesConcurrentDataWriter(t *testing.T) {
 					t.Fatalf("the DDL never entered its index fill within %s", publicDDLJoinBudget)
 				}
 
-				// The statement is inside its window; an unrelated autocommit
-				// data write arrives there and must wait for publication.
 				data := launchPublicStatement(func() ([][]interface{}, error) {
 					return writer.run("CREATE (:W {v:'peer'})")
 				})
 				select {
 				case <-data.done:
-					t.Fatalf("a data commit completed inside the schema statement's window: %v", data.join(t, "the data writer"))
-				case <-time.After(publicDDLWindowBudget):
+					require.NoError(t, data.join(t, "the data writer"))
+				case <-time.After(3 * time.Second):
+					t.Fatal("the data writer cannot complete while the index fill is parked")
 				}
+				schema := fixture.engine.GetSchemaForNamespace("nornic")
+				_, published := schema.GetCompositeIndex("w_v")
+				require.False(t, published, "the partial index must remain private")
 
+				for _, query := range []string{
+					"MATCH (n:W {v:'change'}) SET n.v='replaced'",
+					"MATCH (n:W {v:'retire'}) REMOVE n:W",
+					"MATCH (n:Other {v:'other'}) SET n:W",
+				} {
+					_, err := writer.run(query)
+					require.NoError(t, err)
+				}
 				unpark()
-				require.NoError(t, staged.join(t, "the DDL statement"), "the DDL must commit while a data writer waits for it")
-				require.NoError(t, data.join(t, "the data writer"), "the data write must commit after the DDL published")
+				require.NoError(t, staged.join(t, "the DDL statement"))
 
 				// A write-behind acknowledgement may complete the data write
 				// before its replay applies it: drain through the existing public
 				// flush, then assert the published index holds both nodes.
 				require.NoError(t, fixture.engine.FlushWriteBehind(context.Background()))
-				schema := fixture.engine.GetSchemaForNamespace("nornic")
-				_, published := schema.GetCompositeIndex("w_v")
+				_, published = schema.GetCompositeIndex("w_v")
 				require.True(t, published, "the DDL must publish its index")
-				for _, value := range []string{"seed", "peer"} {
+				for _, value := range []string{"seed", "peer", "replaced", "other"} {
 					ids, err := schema.PropertyIndexLookup(context.Background(), "W", "v", value)
 					require.NoError(t, err)
 					require.Lenf(t, ids, 1, "the published index must hold the %q node", value)
+				}
+				for _, value := range []string{"change", "retire"} {
+					ids, err := schema.PropertyIndexLookup(context.Background(), "W", "v", value)
+					require.NoError(t, err)
+					require.Emptyf(t, ids, "the index must retire the %q posting", value)
 				}
 			})
 		}

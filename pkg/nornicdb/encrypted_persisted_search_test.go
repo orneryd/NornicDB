@@ -187,6 +187,7 @@ func TestEncryptedSearchIsolatedUpgrade(t *testing.T) {
 		filepath.Join(old, "bm25.v2.tmp"),
 		filepath.Join(old, "vectors.meta"),
 		filepath.Join(old, "vectors.vec"),
+		filepath.Join(old, "vectors.vec.codes"),
 	}
 	keep := []string{ordinary, filepath.Join(old, "unrelated")}
 	for _, path := range append(legacy, keep...) {

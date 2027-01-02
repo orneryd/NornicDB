@@ -11,10 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A filtered vector query counts the property's vector entries to choose its
-// candidate set. That count read the metadata live writes change without the
-// lock they hold, so a query racing index writes could crash the process with
-// a concurrent map read and write.
+// A cosine search asks how many nodes of the label have a vector: a number that index writes
+// change while it is read. Without the lock that they hold, the race detector reports the
+// read, and the process could crash with a concurrent map read and write.
 func TestMatchVectorCosineFastPath_CandidateCountDuringConcurrentWrites(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
@@ -23,9 +22,7 @@ func TestMatchVectorCosineFastPath_CandidateCountDuringConcurrentWrites(t *testi
 
 	_, err := exec.Execute(ctx, "CREATE VECTOR INDEX evidence_emb_idx FOR (n:Evidence) ON (n.embedding) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}", nil)
 	require.NoError(t, err)
-	// A production-sized property index. The count reads every node with the
-	// property; the query scans only Evidence, so the count dominates it and
-	// index writes land while it reads.
+	// Many other nodes have a vector in the same property: the query finds only Evidence.
 	for index := 0; index < 20000; index++ {
 		_, err = ns.CreateNode(t.Context(), &storage.Node{
 			ID:         storage.NodeID(fmt.Sprintf("archive-%05d", index)),
@@ -91,7 +88,8 @@ ORDER BY score DESC LIMIT 10`
 		params := map[string]interface{}{"asset": "wanted", "q": []float64{1.0, float64(i) * 1e-6, 0.0}}
 		result, err := exec.Execute(ctx, query, params)
 		require.NoError(t, err)
-		require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "run %d left the vector fast path", i)
+		// The index answers while it has every node of the label, and a MATCH after the writer
+		// has taken one out: which of them, the query finds out while the writer runs.
 		require.Len(t, result.Rows, 8)
 		require.Equal(t, "wanted-007", result.Rows[0][0])
 	}

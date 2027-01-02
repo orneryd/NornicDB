@@ -61,14 +61,14 @@ func TestFulltextCheckpointWithConcurrentReplacements(t *testing.T) {
 		require.NoError(t, save(path))
 		opened := NewFulltextIndexV2WithAnalyzer(nil)
 		require.NoError(t, opened.Load(path))
-		text, ok := opened.GetDocument("one")
+		text, ok := indexedWords(opened, "one")
 		require.True(t, ok)
 		rev := "light"
 		other := "dark"
-		if text == head+" dark "+tail {
+		if text == sortedWords(head+" dark "+tail) {
 			rev, other = other, rev
 		}
-		require.Equal(t, head+" "+rev+" "+tail, text)
+		require.Equal(t, sortedWords(head+" "+rev+" "+tail), text)
 		require.Len(t, opened.Search(rev, 1), 1)
 		require.Empty(t, opened.Search(other, 1))
 		require.NoError(t, ctx.Err())

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -207,7 +207,7 @@ func TestPreparedCommitFrameServesMaterializationAndPublication(t *testing.T) {
 	// materialization read: the cache images hold the very maps the frame's
 	// owner prepared.
 	var images commitCacheImages
-	engine.publishCommitOperations(namespaceForNodeID(written.ID), nil, frame, false, false, &images)
+	engine.publishCommitOperations(frame, false, false, &images)
 	require.Equal(t, reflect.ValueOf(frame.states.nodes).Pointer(), reflect.ValueOf(images.first.nodes).Pointer(), "publication reads the frame's states instead of folding its operations again")
 
 	updated, err := engine.GetNodeCurrentHead(context.Background(), "test:frame")

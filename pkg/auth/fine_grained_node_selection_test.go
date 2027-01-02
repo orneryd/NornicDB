@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
@@ -13,8 +14,19 @@ import (
 // read shows it, and reports no node it may not see, also when only the
 // presence is asked.
 func TestFineGrainedNodeSelectionAnswersAsTheBatchRead(t *testing.T) {
-	engine := storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "work")
+	// The cache holds fewer nodes than are asked for: kept bodies would answer before an index.
+	base, err := fixtureowner.TrackResult[*storage.MemoryEngine](t, storage.ErrStorageClosed)(storage.NewMemoryEngineWithOptions(storage.BadgerOptions{NodeCacheMaxEntries: 100}))
+	require.NoError(t, err)
+	engine := storage.NewNamespacedEngine(fixtureowner.Own(t, base), "work")
+	require.NoError(t, engine.GetSchema().AddPropertyIndex("article_title", "Article", []string{"title"}))
 	ids := []storage.NodeID{"open", "archived", "note", "secret", "absent"}
+	// Enough hidden nodes for a read to take titles from the index, which has no labels.
+	for index := range 2000 {
+		id := storage.NodeID(fmt.Sprint("hidden", index))
+		_, err := engine.CreateNode(t.Context(), &storage.Node{ID: id, Labels: []string{"Article", "Archived"}, Properties: map[string]any{"title": "h", "level": "public"}})
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
 	for id, node := range map[storage.NodeID]*storage.Node{
 		"open":     {Labels: []string{"Article"}, Properties: map[string]any{"title": "a", "draft": true, "level": "public"}},
 		"archived": {Labels: []string{"Article", "Archived"}, Properties: map[string]any{"title": "b", "level": "public"}},
@@ -62,6 +74,23 @@ func TestFineGrainedNodeSelectionAnswersAsTheBatchRead(t *testing.T) {
 				nodes[ids[position]] = node
 				return nil
 			}))
+			walks := 0
+			walking := storage.WithReadMemory(t.Context(), func(bytes int64) error {
+				if bytes > 0 {
+					walks++
+				}
+				return nil
+			})
+			titles := storage.NodeSelection{IDs: ids, Properties: []string{"title"}, ValuesOnly: true}
+			require.NoError(t, storage.ReadNodeSelectionThrough(walking, engine, titles, func(int, *storage.Node) error { return nil }))
+			require.Equal(t, 1, walks, "without rights the index answers")
+			values := map[storage.NodeID]any{}
+			require.NoError(t, storage.ReadNodeSelectionThrough(walking, graph, titles, func(position int, node *storage.Node) error {
+				values[ids[position]] = node.Properties["title"]
+				return nil
+			}))
+			require.Equal(t, 1, walks, "with rights it does not")
+			require.Len(t, values, len(visible.ids), "the rights look at the labels also when the caller does not")
 			for _, selection := range []storage.NodeSelection{{IDs: ids, Presence: true}, {IDs: ids, Properties: []string{"title"}}} {
 				canceled, cancel := context.WithCancel(t.Context())
 				require.ErrorIs(t, storage.ReadNodeSelectionThrough(canceled, graph, selection, func(int, *storage.Node) error { cancel(); return nil }), context.Canceled)
@@ -70,6 +99,7 @@ func TestFineGrainedNodeSelectionAnswersAsTheBatchRead(t *testing.T) {
 			require.Len(t, nodes, len(visible.ids))
 			for _, id := range visible.ids {
 				require.True(t, present[id])
+				require.Equal(t, batch[id].Properties["title"], values[id])
 				require.Equal(t, batch[id].Properties, nodes[id].Properties, "draft is not readable, so it is not returned")
 				require.Equal(t, batch[id].Labels, nodes[id].Labels)
 			}

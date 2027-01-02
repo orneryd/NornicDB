@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -333,12 +333,9 @@ func TestBadgerEngine_RebuildAndPruneMVCC(t *testing.T) {
 	require.NoError(t, engine.RebuildMVCCHeads(context.Background()))
 	afterHead, err := engine.GetNodeCurrentHead(context.Background(), nodeID)
 	require.NoError(t, err)
-	// Post head-only refactor the head key stores the current version
-	// stamp; when that key is deleted, rebuild can recover a version
-	// that's <= the original (the last version that left a trace in
-	// the version keyspace). The critical invariant is that reads
-	// still resolve to the current live body via the primary key.
-	require.LessOrEqual(t, afterHead.Version.Compare(beforeHead.Version), 0)
+	// The newest version record is the difference from the version that is
+	// stored and names it, so the lost head comes back as it was.
+	require.Equal(t, beforeHead, afterHead)
 	require.EqualValues(t, 3, mustReadNode(t, engine.GetNodeLatestVisible, nodeID).Properties["version"])
 
 	_, err = engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 1})
@@ -358,7 +355,7 @@ func TestBadgerEngine_RebuildAndPruneMVCC(t *testing.T) {
 
 func TestBadgerEngine_RebuildMVCCHeads_BatchesLargeDataset(t *testing.T) {
 	engine := createMVCCBadgerEngine(t)
-	const total = 650 // Crosses mvccRebuildScanBatchSize (512) to exercise chunked rebuild.
+	const total = 650 // More than one headRepairBatch (512).
 
 	for i := 0; i < total; i++ {
 		id := NodeID(prefixTestID(fmt.Sprintf("mvcc-batch-node-%d", i)))
@@ -597,13 +594,12 @@ func TestBadgerEngine_PruneMVCCVersions_TombstoneCompactionHonorsActiveReaders(t
 
 	deleted, err := engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 100})
 	require.NoError(t, err)
-	require.Equal(t, int64(2), deleted)
-	require.Equal(t, 1, countNodeMVCCVersions(t, engine, nodeID))
+	require.Equal(t, int64(3), deleted)
+	require.Zero(t, countNodeMVCCVersions(t, engine, nodeID))
 	_, err = engine.GetNodeLatestVisible(t.Context(), nodeID)
 	require.ErrorIs(t, err, ErrNotFound)
-	remainingHead, err := engine.GetNodeCurrentHead(context.Background(), nodeID)
-	require.NoError(t, err)
-	require.True(t, remainingHead.Tombstoned)
+	_, err = engine.GetNodeCurrentHead(context.Background(), nodeID)
+	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestBadgerEngine_PruneMVCCVersions_NoDeletionPreservesFloor(t *testing.T) {
@@ -1061,8 +1057,8 @@ func TestBadgerEngine_PruneMVCCVersions_PrunesDirectionalAdjacencyHistory(t *tes
 	deleted, err := engine.PruneMVCCVersions(context.Background(), MVCCPruneOptions{MaxVersionsPerKey: 1})
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, deleted, int64(2))
-	require.Equal(t, 1, countAdjacencyMVCCVersions(t, engine, outPrefix))
-	require.Equal(t, 1, countAdjacencyMVCCVersions(t, engine, inPrefix))
+	require.Zero(t, countAdjacencyMVCCVersions(t, engine, outPrefix))
+	require.Zero(t, countAdjacencyMVCCVersions(t, engine, inPrefix))
 
 	outNow, err := engine.ReadAdjacentEdgesVisibleAt(context.Background(), AdjacentEdgeRead{Direction: AdjacentOutgoing, Node: start}, maxMVCCVersion())
 	require.NoError(t, err)

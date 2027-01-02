@@ -48,13 +48,17 @@ func relationshipMergeIdentityKey(
 // comparison and hashing without changing the property representation stored
 // on the edge. Badger restores homogeneous arrays as typed slices, so treating
 // the concrete Go slice type as identity would make MERGE non-idempotent after
-// a restart.
+// a restart. A temporal value holds a Go time zone that is another one after a read
+// than in a statement, so it goes by the parts that Cypher's equality compares.
 func normalizeRelationshipMergeIdentityValue(value interface{}) interface{} {
 	normalized := normalizePropValue(value)
 	if number, ok := normalized.(float64); ok &&
 		!math.IsNaN(number) && !math.IsInf(number, 0) &&
 		math.Trunc(number) == number && number >= -(1<<63) && number < (1<<63) {
 		return int64(number)
+	}
+	if key, ok := temporalIdentityParts(normalized, cypherValueEqualityContract); ok {
+		return key
 	}
 	if props, ok := normalized.(map[string]interface{}); ok {
 		out := make(map[string]interface{}, len(props))

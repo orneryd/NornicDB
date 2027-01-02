@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/providerbatch"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
@@ -106,6 +107,10 @@ type relationshipSearch struct {
 	// Tests can hold or fail this boundary without replacing file writes.
 	syncDirectory func(string) error
 
+	// changed advances the service's IndexRevision. It is called under mu by whoever
+	// changes what a search finds: a search that sees the new revision waits for mu.
+	changed func()
+
 	mu       sync.RWMutex
 	fulltext bm25Index
 	entries  map[string]*relationshipEntry
@@ -127,6 +132,7 @@ type relationshipSearch struct {
 	workingModel func(load bool) (string, error)
 	model        uint64
 	unconfirmed  map[string]*relationshipEntry
+	admits       func() bool // SetRelationshipEmbeddingAdmission
 	wake         chan struct{}
 	loaded       lifecycle.OnceCompletion // the startup load has completed
 	start        sync.Once
@@ -153,6 +159,7 @@ func (s *Service) EnableRelationshipSearch(embed RelationshipEmbedFunc) {
 	}
 	fulltext := NewFulltextIndexV2WithAnalyzer(s.bm25Analyzer)
 	s.relationships.Store(&relationshipSearch{
+		changed:  s.indexChanged,
 		fulltext: fulltext,
 		entries:  make(map[string]*relationshipEntry),
 		embed:    embed,
@@ -291,16 +298,11 @@ func (s *Service) indexRelationship(rs *relationshipSearch, edge *storage.Edge, 
 	} else if rs.loading {
 		rs.live[id] = struct{}{}
 	}
+	rs.changed()
 	if text == "" {
 		rs.fulltext.Remove(id)
 	} else {
-		if fieldIndex, ok := rs.fulltext.(interface {
-			IndexFields(string, string, []FulltextField)
-		}); ok {
-			fieldIndex.IndexFields(id, text, s.relationshipSearchableFieldTexts(edge))
-		} else {
-			rs.fulltext.Index(id, text, nil, nil, false)
-		}
+		rs.fulltext.IndexFields(id, text, s.relationshipSearchableFieldTexts(edge))
 	}
 	entry := rs.entries[id]
 	if entry == nil && persisted != nil {
@@ -353,6 +355,7 @@ func (s *Service) RemoveRelationship(id storage.EdgeID) {
 
 func (s *Service) removeRelationship(rs *relationshipSearch, id storage.EdgeID) {
 	rs.mu.Lock()
+	rs.changed()
 	if rs.loading {
 		rs.live[string(id)] = struct{}{}
 	}
@@ -378,6 +381,29 @@ func (s *Service) SetRelationshipModel(working func(load bool) (string, error)) 
 		rs.workingModel = working
 		rs.mu.Unlock()
 	})
+}
+
+// SetRelationshipEmbeddingAdmission sets admits, which reports whether the relationships
+// of this database are embedded now. While they are not, they stay pending; what was
+// embedded before is saved and found. Whoever turns the answer to yes calls
+// WakeRelationshipEmbedding. Set it before the relationship index starts.
+func (s *Service) SetRelationshipEmbeddingAdmission(admits func() bool) {
+	rs := s.relationshipSearch()
+	if rs == nil {
+		return
+	}
+	s.orderWithBuild(func() {
+		rs.mu.Lock()
+		rs.admits = admits
+		rs.mu.Unlock()
+	})
+}
+
+func (rs *relationshipSearch) admitsEmbedding() bool {
+	rs.mu.RLock()
+	admits := rs.admits
+	rs.mu.RUnlock()
+	return admits == nil || admits()
 }
 
 func relationshipModelHash(name string) uint64 {
@@ -508,6 +534,9 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 		return false, true
 	}
 	rs.dropStagedOfOthers()
+	if !rs.admitsEmbedding() {
+		return false, false // every write wakes the worker: collect no batch for each
+	}
 	// A batch must finish even while writes keep arriving, otherwise its
 	// staged results would never reach persistence or become searchable.
 	// New writes leave a wake queued for the next batch.
@@ -516,7 +545,7 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 	rs.mu.RUnlock()
 	again := false
 	for _, id := range batch {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !rs.admitsEmbedding() {
 			break
 		}
 		rs.mu.Lock()
@@ -533,7 +562,7 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 			continue // it waits for a save only
 		}
 		// The copy the index took is the version its entry stands for: it
-		// is embedded even when a read of storage would still give an older
+		// is taken even when a read of storage would still give an older
 		// version (the write not visible yet, or a stale cached copy), whose
 		// vectors the entry would refuse. Storage is read only without a
 		// copy that matches; a delete removed the entry and its copy, so a
@@ -551,8 +580,23 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 				continue
 			}
 		}
-		embedding, err := rs.embed(ctx, edge)
+		// Before each request it is compared with what is stored: it can be deleted or written
+		// meanwhile. Its source can't tell: it leaves out dates, for example, and how a list is split.
+		superseded := false
+		asking := providerbatch.WithQuestion(ctx, func() error {
+			if err := storage.EmbeddingEdgeNow(ctx, s.engine, edge, selection); err != nil {
+				superseded = true
+				return errors.Join(providerbatch.ErrNotSent, err)
+			}
+			return nil
+		})
+		embedding, err := rs.embed(asking, edge)
 		vectors := embedding.Vectors
+		if superseded {
+			rs.dropReported(id, reported)
+			again = true // the entry or the read is behind the other
+			continue
+		}
 		if err != nil {
 			return changed, true
 		}
@@ -609,6 +653,7 @@ func (rs *relationshipSearch) useWorkingModel(load bool) error {
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.changed()
 	rs.model = model
 	for id, saved := range rs.unconfirmed {
 		if entry := rs.entries[id]; entry != nil && !entry.embedded {
@@ -658,10 +703,14 @@ func (rs *relationshipSearch) completeLocked(entry *relationshipEntry) bool {
 // between two steps. reported is the copy to embed, nil to read it from storage. Caller
 // holds mu for writing.
 func (rs *relationshipSearch) setLocked(id string, entry *relationshipEntry, reported *storage.Edge) {
-	rs.entries[id] = entry
 	if rs.embed == nil {
+		// Nobody will ask what its vectors were made from: only vectors are worth keeping.
+		if delete(rs.entries, id); len(rs.vectorsOf(entry)) != 0 {
+			rs.entries[id] = entry
+		}
 		return
 	}
+	rs.entries[id] = entry
 	if rs.completeLocked(entry) {
 		delete(rs.pending, id)
 		return
@@ -670,11 +719,30 @@ func (rs *relationshipSearch) setLocked(id string, entry *relationshipEntry, rep
 	rs.wakeWorker()
 }
 
+// dropReported gives up the copy that a write has reported, unless a later write has brought
+// another one: the relationship is read from storage at the next attempt.
+func (rs *relationshipSearch) dropReported(id string, reported *storage.Edge) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if now, waits := rs.pending[id]; waits && now == reported {
+		rs.pending[id] = nil
+	}
+}
+
 func (rs *relationshipSearch) wakeWorker() {
 	select {
 	case rs.wake <- struct{}{}:
 	default:
 	}
+}
+
+// populationLocked is at least the number of relationships that a search can find.
+// Caller holds mu.
+func (rs *relationshipSearch) populationLocked() int {
+	if rs.embed != nil {
+		return len(rs.entries) // one for each
+	}
+	return rs.fulltext.Count() + len(rs.entries)
 }
 
 // installStaged publishes embedded vectors that are saved. Whether they are of the model
@@ -687,6 +755,9 @@ func (rs *relationshipSearch) installStaged() (changed bool) {
 	for id, embedded := range rs.staged {
 		if current := rs.entries[id]; current != nil && current.Source == embedded.Source {
 			if rs.completeLocked(&embedded) {
+				if !changed {
+					rs.changed()
+				}
 				rs.setLocked(id, &embedded, nil)
 				changed = true
 			} else {
@@ -827,12 +898,12 @@ type authorizedRelationshipHit struct {
 // embedding, vector similarity, fused by reciprocal rank as node search is.
 // Each result names the relationship, its type and both endpoints, with its
 // properties. Types filters by relationship type.
-func (s *Service) SearchRelationships(ctx context.Context, query string, embedding []float32, opts *SearchOptions) (response *SearchResponse, err error) {
-	ctx, scope, err := s.withIndexedSearchScope(ctx)
+func (s *Service) SearchRelationships(requestCtx context.Context, query string, embedding []float32, opts *SearchOptions) (response *SearchResponse, err error) {
+	scopedCtx, scope, err := s.withIndexedSearchScope(requestCtx)
 	if err != nil {
 		return nil, err
 	}
-	ctx, finishRead, err := s.beginRead(ctx)
+	ctx, finishRead, err := s.beginRead(scopedCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -869,12 +940,12 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	if limit <= 0 {
 		limit = 10
 	}
-	depth := max(limit*5, 50)
-	if opts.RelationshipWhere != nil {
+	depth := max(scaledCandidateLimit(limit, 5, math.MaxInt), 50)
+	if opts.hasRelationshipWhere() {
 		// A filter can reject any number of the best candidates: rank every
 		// relationship, so the admitted ones aren't cut behind them.
 		rs.mu.RLock()
-		depth = max(depth, len(rs.entries))
+		depth = max(depth, rs.populationLocked())
 		rs.mu.RUnlock()
 	}
 	rrfK := opts.RRFK
@@ -929,11 +1000,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	}
 	rs.mu.RLock()
 	bm25 := fulltext.Search(query, depth)
-	var indexedDocuments map[string]string
+	var indexedDocuments map[string]bm25Document
 	if scope != nil && !scopedScoring {
-		indexedDocuments = make(map[string]string, len(bm25))
+		indexedDocuments = make(map[string]bm25Document, len(bm25))
 		for _, hit := range bm25 {
-			if document, ok := rs.fulltext.GetDocument(hit.ID); ok {
+			if document, ok := rs.fulltext.document(hit.ID); ok {
 				indexedDocuments[hit.ID] = document
 			}
 		}
@@ -1012,7 +1083,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 				return nil, err
 			}
 			document, ok := indexedDocuments[candidate.ID]
-			if hit.edge != nil && (scopedScoring || (ok && document == s.relationshipSearchableText(hit.edge))) {
+			if hit.edge != nil && (scopedScoring || (ok && document.readsAs(s.relationshipSearchableFieldTexts(hit.edge)))) {
 				keywords = append(keywords, candidate)
 			}
 		}
@@ -1094,7 +1165,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	// predicate, which may read the vectors a node carries outside its
 	// properties, so it is never narrowed to an embedding-metadata image.
 	var endpointCounter *queryprofile.ReadCounter
-	if opts.RelationshipWhere != nil && len(ordered) > 0 {
+	if opts.hasRelationshipWhere() && len(ordered) > 0 {
 		endpointCounter = queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
 	}
 	admitted := make([]admittedRelationship, 0, min(limit, len(ordered)))
@@ -1118,14 +1189,12 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		if len(types) > 0 && !types[edge.Type] {
 			continue
 		}
-		if opts.RelationshipWhere != nil {
-			start, err := ReadHit(ctx, edge.StartNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, start, err)
-			if err != nil {
-				return nil, err
-			}
-			end, err := ReadHit(ctx, edge.EndNode, readEngine.GetNode)
-			queryprofile.EntityReadResult(endpointCounter, end, err)
+		if opts.hasRelationshipWhere() {
+			start, end, err := ReadHitEndpoints(ctx, edge, readEngine, func(id storage.NodeID) (*storage.Node, error) {
+				node, err := ReadHit(ctx, id, readEngine.GetNode)
+				queryprofile.EntityReadResult(endpointCounter, node, err)
+				return node, err
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -1139,7 +1208,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		}
 		admitted = append(admitted, admittedRelationship{edge, c})
 	}
-	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, readEngine)
+	projectionCtx, visible, release := storage.BeginQueryResultProjectionContext(ctx, readEngine)
 	defer release()
 	results := make([]SearchResult, 0, len(admitted))
 	for _, hit := range admitted {
@@ -1172,7 +1241,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			result.Matches = relationshipChunkMatches(chunkScores[c.id], chunkSpans[c.id], minSimilarity)
 		}
 		if c.bm25Rank > 0 && len(terms) > 0 {
-			result.Matches = append(result.Matches, termMatches(&storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)...)
+			matches, err := termMatches(projectionCtx, &storage.Node{Properties: edge.Properties}, s.RelationshipFulltextProperties(), analyzer, terms)
+			if err != nil {
+				return nil, err
+			}
+			result.Matches = append(result.Matches, matches...)
 		}
 		if scope != nil || visible.Enabled() {
 			result.Matches = visibleSearchMatches(result.Matches, edge.Properties)
@@ -1196,6 +1269,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 	}, nil
 }
 
+// projectedSearchEdge is the relationship of a hit with the properties that the result
+// shows. As SearchResult.MaterializedNode, it is never a whole image.
 func projectedSearchEdge(edge *storage.Edge, properties map[string]any) *storage.Edge {
-	return &storage.Edge{ID: edge.ID, Database: edge.Database, Type: edge.Type, StartNode: edge.StartNode, EndNode: edge.EndNode, Properties: properties}
+	projected := *edge
+	projected.Properties = properties
+	projected.DeclareCut()
+	return &projected
 }

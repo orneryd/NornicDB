@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
+
+// Bound the hint independently of the workload or Badger's batch limit.
+const maxStagedWriteReservation = 32 * 1024
 
 // commitWriter writes one atomic commit of any size. The engine's own writes
 // (withUpdate, commitEngineWrite repeatable units) and a transaction's commit
@@ -24,12 +27,15 @@ import (
 // Bookkeeping that is keyed by the Badger transaction moves with the
 // batches: numeric-ID counter high-water marks follow the open batch, and
 // property-key tokens are made durable before the first batch that can
-// reference them (ordinary commit: one separate commit before it; large
-// commit: a batch of their own ahead of each batch).
+// reference them, in a separate commit ahead of the batch. That holds for a
+// large commit too: another commit may use the token before it is published,
+// and keep it when it fails.
 type commitWriter struct {
 	positionalCountsHeld  bool
 	ctx                   context.Context
 	entityOperations      []Operation
+	embeddingRule         *embeddingLabelPolicies // that the marks of these operations follow (compareMarks)
+	replayed              []bufferedCommit        // that a replay of the write-behind buffer writes
 	entityLogicalID       string
 	entityMode            EntityCommitMode
 	entityCapture         changeCaptureDecision
@@ -42,6 +48,7 @@ type commitWriter struct {
 	cacheImages           commitCacheImages
 	rawCache              physicalCacheProjection
 	metadata              bool
+	written               func()
 	declaredCache         *cacheWriteScope
 	publish               func(*commitCacheImages)
 	stored                *storedEntityCommit
@@ -62,15 +69,28 @@ type commitWriter struct {
 	// prev is the batch most recently written, whose counters the next
 	// batch takes over.
 	prev *badger.Txn
-	// beforeLarge, when set, runs once before the commit becomes large,
-	// i.e. before the exclusive commit gate is taken.
-	beforeLarge func(context.Context) error
+	// besideLarge: see commitPublication.besideLarge.
+	besideLarge bool
+	// hasLargeTurn: the writer took the turn of large commits itself, ahead of a
+	// count lock (takeLargeTurn). It keeps it until releaseLargeTurn.
+	hasLargeTurn bool
+	// beforeLarge, when set, runs once before the commit waits for the turn of
+	// large commits, afterLarge once it is one. A large commit takes the count
+	// lock at its end, so nobody may wait for the turn while holding that lock.
+	beforeLarge, afterLarge func(context.Context) error
 	// onBatch, when set, is told about every batch the writer opens.
 	onBatch func(next *badger.Txn)
+
+	// published is set the moment the commit can no longer be taken back, before
+	// any code of its publication runs: an ordinary commit once it is written, a
+	// large one once its block has landed. From then on abort does
+	// nothing, and the owner completes the commit instead of giving it back.
+	published bool
+	completed bool // the owner has begun to complete the published commit
 }
 
 func (b *BadgerEngine) newCommitWriter(ctx context.Context, db *managedBadgerDB, txn *badger.Txn) *commitWriter {
-	cw := &commitWriter{ctx: ctx, engine: b, db: db, entityMode: CommitModeDirect}
+	cw := &commitWriter{ctx: ctx, engine: b, db: db, entityMode: CommitModeDirect, embeddingRule: b.embeddingPolicies()}
 	cw.batchWriter = batchWriter{txn: txn, to: cw}
 	return cw
 }
@@ -85,13 +105,18 @@ func (cw *commitWriter) commitBatch(ctx context.Context, txn *badger.Txn) error 
 				return err
 			}
 		}
-		lc, err := cw.db.beginLargeCommitContext(ctx, cw.reserveNotification)
+		lc, err := cw.db.beginLargeCommitContext(ctx, largeCommitOptions{hasTurn: cw.hasLargeTurn, onLand: cw.reserveNotification})
 		if err != nil {
 			return err
 		}
 		lc.originalReadTs = txn.ReadTs()
 		lc.cacheScope = cw.cacheScope
 		cw.large = lc
+		if cw.afterLarge != nil {
+			if err := cw.afterLarge(cw.ctx); err != nil {
+				return err
+			}
+		}
 	}
 	if err := cw.commitTokens(ctx, txn); err != nil {
 		return err
@@ -110,12 +135,31 @@ func (cw *commitWriter) openBatch() *badger.Txn {
 	return next
 }
 
-// commitTokens writes the property-key tokens staged against txn as
-// batches of the large commit, ahead of txn. They are never rolled back
-// (rollbackSince).
+// takeLargeTurn is for a writer that is about to take a count lock and may
+// still become large.
+func (cw *commitWriter) takeLargeTurn(ctx context.Context) error {
+	if cw.hasLargeTurn || cw.large != nil {
+		return nil
+	}
+	if err := cw.db.largeTurn.LockContext(ctx); err != nil {
+		return err
+	}
+	cw.hasLargeTurn = true
+	return nil
+}
+
+func (cw *commitWriter) releaseLargeTurn() {
+	if cw.hasLargeTurn {
+		cw.hasLargeTurn = false
+		cw.db.largeTurn.Unlock()
+	}
+}
+
+// commitTokens makes the property-key tokens staged against txn durable ahead
+// of it, in a commit of their own. They are never rolled back.
 func (cw *commitWriter) commitTokens(ctx context.Context, txn *badger.Txn) error {
 	dict := cw.engine.propKeyDict
-	if err := dict.persistTxnCounters(ctx, cw.large, dict.flushTxnCounters(txn)); err != nil {
+	if err := dict.persistTxnCounters(ctx, cw.db, dict.flushTxnCounters(txn)); err != nil {
 		return fmt.Errorf("%w: %w", errPersistingTokens, err)
 	}
 	return nil
@@ -123,9 +167,15 @@ func (cw *commitWriter) commitTokens(ctx context.Context, txn *badger.Txn) error
 
 // finish commits: an ordinary commit after persisting its property-key
 // tokens, or a large commit's last batch, publishing it. On error the
-// caller must abort.
+// caller must abort. The listeners are told nothing then, even if the commit
+// is written and stands: it is not visible (waitPublished).
 func (cw *commitWriter) finish() (err error) {
 	defer func() {
+		if err != nil {
+			cw.cancelNotification()
+		} else {
+			cw.compareMarks()
+		}
 		if err != nil && cw.entityJournalAccepted {
 			err = cw.acceptedNativeWALError(err)
 		}
@@ -142,9 +192,8 @@ func (cw *commitWriter) finish() (err error) {
 	}
 	cw.collectPendingEmbeddingAdds(cw.txn)
 	if cw.large == nil {
-		dict := cw.engine.propKeyDict
-		if err := dict.persistTxnCounters(cw.ctx, cw.db, dict.flushTxnCounters(cw.txn)); err != nil {
-			return fmt.Errorf("%w: %w", errPersistingTokens, err)
+		if err := cw.commitTokens(cw.ctx, cw.txn); err != nil {
+			return err
 		}
 		if err := cw.commitOutcome(); err != nil {
 			return err
@@ -153,15 +202,19 @@ func (cw *commitWriter) finish() (err error) {
 	}
 	err = cw.commitTokens(cw.ctx, cw.txn)
 	if err == nil {
-		err = cw.large.finish(&cw.batchWriter, cw.publication())
+		err = cw.large.finish(&cw.batchWriter, cw.publication(), cw.markPublished)
 	}
 	return err
 }
 
 // abort rolls back the batches a large commit already wrote. The open batch
 // belongs to the caller, which discards it. An error means the rollback
-// failed and the engine refuses writes until restart (commitOracle.fail).
+// failed and the engine refuses writes until restart (commitOracle.fail). A
+// published commit stands.
 func (cw *commitWriter) abort() error {
+	if cw.published {
+		return nil
+	}
 	cw.cancelNotification()
 	cw.engine.pendingEmbeddingAdds.Delete(cw.txn)
 	if cw.large == nil {
@@ -181,12 +234,19 @@ func (cw *commitWriter) abort() error {
 var errPersistingTokens = errors.New("persisting property key dictionary")
 
 func (cw *commitWriter) commitOutcomeBatch() (uint64, error) {
-	return cw.db.commitShared(cw.ctx, cw.txn, cw.publication())
+	return cw.db.commitShared(cw.ctx, cw.txn, cw.publication(), cw.markPublished)
+}
+
+func (cw *commitWriter) markPublished() {
+	cw.published = true
+	if cw.written != nil {
+		cw.written()
+	}
 }
 
 // publication is the memory-only delta associated with this physical commit.
 func (cw *commitWriter) publication() *commitPublication {
-	if cw.schemaJournal == nil && cw.publish == nil && cw.notification == nil && cw.declaredCache == nil && !cw.metadata && len(cw.rawCache.facts) == 0 && len(cw.pendingEmbeddingIDs)+len(cw.publishKeys) == 0 {
+	if !cw.besideLarge && cw.schemaJournal == nil && cw.publish == nil && cw.notification == nil && cw.declaredCache == nil && !cw.metadata && len(cw.rawCache.facts) == 0 && len(cw.pendingEmbeddingIDs)+len(cw.publishKeys) == 0 {
 		return nil
 	}
 	keys := cw.publishKeys
@@ -197,7 +257,7 @@ func (cw *commitWriter) publication() *commitPublication {
 	// reopen. Use the same exclusive file and directory sync as sequence
 	// reservations, including for implicit statements. Keep ordinary data
 	// writes on the shared gate and preserve schema journal publication.
-	return &commitPublication{keys: keys, owner: cw, run: cw.runPublication, metadata: cw.metadata, syncMetadata: cw.schemaJournal != nil}
+	return &commitPublication{keys: keys, owner: cw, run: cw.runPublication, metadata: cw.metadata, syncMetadata: cw.schemaJournal != nil, besideLarge: cw.besideLarge}
 }
 
 func (cw *commitWriter) cacheScope() cacheWriteScope {
@@ -218,10 +278,17 @@ func (facts writerCacheFacts) VisitAffectedFacts(visit func(AffectedFact)) {
 	}
 }
 
+// runPublication applies the published commit to the derived state in memory.
+// The accounting's callback is foreign code: if it panics, the engine's own
+// state still follows the commit, and the panic surfaces afterwards.
 func (cw *commitWriter) runPublication() {
+	defer cw.publishDerivedState()
 	if cw.stored != nil && cw.stored.publish != nil {
 		cw.stored.publish()
 	}
+}
+
+func (cw *commitWriter) publishDerivedState() {
 	cw.publishPendingEmbeddingAdds()
 	if cw.publish != nil {
 		cw.cacheImages.version = cw.durableVersion

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // Schema returns the transaction's isolated schema for purpose. Ordinary DDL
@@ -50,6 +50,10 @@ func (tx *BadgerTransaction) Schema(purpose SchemaPurpose) (*SchemaManager, erro
 	if err := view.ReplaceFromDefinition(context.Background(), definition); err != nil {
 		return nil, err
 	}
+	committed := tx.engine.GetSchemaForNamespace(tx.namespace)
+	committed.mu.RLock()
+	view.keepFulltextDeclarations(committed.fulltextIndexes)
+	committed.mu.RUnlock()
 	view.SetPersister(func(updated *SchemaDefinition) error {
 		tx.mu.Lock()
 		defer tx.mu.Unlock()
@@ -100,6 +104,12 @@ func (tx *BadgerTransaction) publishKnowledgePolicySchemaLocked() func() {
 		return nil
 	}
 	committed := tx.engine.GetSchemaForNamespace(tx.namespace)
+	// Prepare the pending population before publishing the new constraints.
+	// The source lock must not be taken while holding committed.mu.
+	if tx.schemaRuntime != nil {
+		snapshot.pendingWrites.Store(committed.pendingWrites.Load())
+		snapshot.trackPendingPairs()
+	}
 	committed.mu.Lock()
 	if tx.schemaRuntime != nil {
 		committed.installSchemaLocked(tx.schemaRuntime, transactionSchemaInstallation)
@@ -109,15 +119,8 @@ func (tx *BadgerTransaction) publishKnowledgePolicySchemaLocked() func() {
 	committed.promotionProfiles = snapshot.promotionProfiles
 	committed.promotionPolicies = snapshot.promotionPolicies
 	committed.bindingTable = snapshot.bindingTable
+	committed.schemaChangedLocked()
 	onChanged := committed.knowledgePolicyChanged
 	committed.mu.Unlock()
-	if tx.schemaRuntime != nil {
-		return func() {
-			committed.trackPendingPairs()
-			if onChanged != nil {
-				onChanged()
-			}
-		}
-	}
 	return onChanged
 }

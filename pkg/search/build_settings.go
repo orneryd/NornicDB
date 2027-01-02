@@ -158,7 +158,7 @@ func (s *Service) composeBM25BuildSettings() string {
 	analyzer := analyzerFingerprint(s.bm25Analyzer).BuildSettings()
 	settings := fmt.Sprintf("schema=%s;format=%s;%s;props=%s",
 		bm25SettingsSchemaVersion,
-		bm25V2FormatVersion,
+		bm25TextVersion,
 		analyzer,
 		properties)
 	// The label allowlist joins the fingerprint only when set, so existing

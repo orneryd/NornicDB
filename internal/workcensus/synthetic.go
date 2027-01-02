@@ -1,10 +1,8 @@
 package workcensus
 
 import (
-	"fmt"
 	"go/token"
 	"go/types"
-	"slices"
 	"sort"
 
 	"golang.org/x/tools/go/callgraph"
@@ -132,37 +130,68 @@ type CallPath struct {
 	Via  []*ssa.Function
 }
 
-// SourceCallPaths lists every path SourceCallSites follows, each with its
-// wrappers, in stable order. A wrapper repeated on one path ends that path.
+// SourceCallPaths lists the paths SourceCallSites follows, in stable order: one for each
+// source call, by whether it reaches fn directly and by the method value it goes through
+// (BoundReceiver), with the wrappers of a shortest such path. It does not list every path:
+// types that embed one interface can call each other in any order, and the number of those
+// paths grows with the factorial of the number of types.
 func (p *Program) SourceCallPaths(fn *ssa.Function) []CallPath {
 	if p.CallGraph == nil {
 		return nil
 	}
+	// step is all that tells one path to a function from another: whether a wrapper is on it,
+	// and the method value nearest the call.
+	type step struct {
+		at      *ssa.Function
+		wrapped bool
+		bound   *ssa.Function
+	}
+	type call struct {
+		site ssa.CallInstruction
+		step
+	}
 	var out []CallPath
-	done := map[string]bool{}
-	var visit func(fn *ssa.Function, via []*ssa.Function)
-	visit = func(fn *ssa.Function, via []*ssa.Function) {
-		node := p.CallGraph.Nodes[fn]
+	done := map[call]bool{}
+	via := map[step][]*ssa.Function{}
+	var queue []step
+	for _, variant := range p.sourceInstances(fn) {
+		start := step{at: variant}
+		via[start] = nil
+		queue = append(queue, start)
+	}
+	for len(queue) > 0 {
+		from := queue[0]
+		queue = queue[1:]
+		node := p.CallGraph.Nodes[from.at]
 		if node == nil {
-			return
+			continue
 		}
 		for _, edge := range node.In {
 			if edge.Site != nil && realSourceInstruction(edge.Site) {
-				key := fmt.Sprintf("%p %v", edge.Site, via)
+				key := call{edge.Site, step{wrapped: from.wrapped, bound: from.bound}}
 				if !done[key] {
 					done[key] = true
-					out = append(out, CallPath{Site: edge.Site, Via: append([]*ssa.Function(nil), via...)})
+					out = append(out, CallPath{Site: edge.Site, Via: via[from]})
 				}
-			} else if caller := edge.Caller.Func; caller != nil && caller.Synthetic != "" && !slices.Contains(via, caller) {
-				visit(caller, append([]*ssa.Function{caller}, via...))
+			} else if caller := edge.Caller.Func; caller != nil && caller.Synthetic != "" {
+				next := step{at: caller, wrapped: true, bound: from.bound}
+				if boundMethod(caller, fn.Name()) {
+					next.bound = caller
+				}
+				if _, seen := via[next]; !seen {
+					via[next] = append([]*ssa.Function{caller}, via[from]...)
+					queue = append(queue, next)
+				}
 			}
 		}
 	}
-	for _, variant := range p.sourceInstances(fn) {
-		visit(variant, nil)
-	}
 	sort.SliceStable(out, func(i, j int) bool { return instructionLess(out[i].Site, out[j].Site) })
 	return out
+}
+
+// boundMethod reports that wrapper is the function of a method value x.name.
+func boundMethod(wrapper *ssa.Function, name string) bool {
+	return wrapper.Name() == name+"$bound" && len(wrapper.FreeVars) == 1
 }
 
 // BoundReceiver returns the receiver of the method value on this path: the
@@ -170,7 +199,7 @@ func (p *Program) SourceCallPaths(fn *ssa.Function) []CallPath {
 // one.
 func (c CallPath) BoundReceiver(name string) (types.Type, bool) {
 	for _, wrapper := range c.Via {
-		if wrapper.Name() == name+"$bound" && len(wrapper.FreeVars) == 1 {
+		if boundMethod(wrapper, name) {
 			return wrapper.FreeVars[0].Type(), true
 		}
 	}

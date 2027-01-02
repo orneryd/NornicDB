@@ -94,6 +94,11 @@ func (e *StorageExecutor) evaluateContextExpressionResult(ctx context.Context, e
 }
 
 func (e *StorageExecutor) evaluateExpressionWithContextFull(ctx context.Context, expr string, nodes map[string]*storage.Node, rels map[string]*storage.Edge, paths map[string]*PathResult, allPathEdges []*storage.Edge, allPathNodes []*storage.Node, pathLength int) (result interface{}) {
+	var release func()
+	ctx, release = beginListExpression(ctx)
+	if release != nil {
+		defer release()
+	}
 	defer func() { result = cypherfn.RuntimeValue(result) }()
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
@@ -113,7 +118,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFull(ctx context.Context,
 				(strings.EqualFold(callFacts1.name, "shortestPath") || strings.EqualFold(callFacts1.name, "allShortestPaths")) {
 				name, inner := callFacts1.name, callFacts1.inner
 
-				if value, handled, err := e.evaluateShortestPathValue(ctx, name, inner, nodes); handled {
+				if value, handled, err := e.evaluateShortestPathValue(ctx, name, inner, entityRow(ctx, nodes, rels)); handled {
 					if err != nil {
 						recordExpressionFailure(ctx, err)
 					}
@@ -142,8 +147,21 @@ func (e *StorageExecutor) evaluateExpressionWithContextFull(ctx context.Context,
 		return e.evaluatePatternComprehension(ctx, pattern, projection, nodes, rels)
 	}
 	if open := rowSubscriptStart(expr); open > 0 {
-		value, _, err := e.evaluateCypherSubscript(ctx, expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1]), func(part string) (interface{}, bool, error) {
-			value := e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		subscript := strings.TrimSpace(expr[open+1 : len(expr)-1])
+		_, _, slice := staticSliceBounds(subscript)
+		evaluate := func(part string) interface{} {
+			return e.evaluateExpressionWithContextFull(ctx, part, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		}
+		receiver := true
+		value, _, err := e.evaluateCypherSubscript(ctx, expr[:open], subscript, func(part string) (interface{}, bool, error) {
+			if receiver {
+				receiver = false
+				if !slice {
+					value := e.evaluateContextRangeOperand(ctx, part, evaluate)
+					return value, true, getExpressionFailure(ctx)
+				}
+			}
+			value := evaluate(part)
 			return value, true, getExpressionFailure(ctx)
 		})
 		if err != nil {

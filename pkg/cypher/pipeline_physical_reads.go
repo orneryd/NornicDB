@@ -31,7 +31,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	}
 	// This counter plan owns a relationship pattern, never a path assignment
 	// or shortestPath call. Decline their syntax before reading any values.
-	if !strings.HasPrefix(matchBody, "(") || !containsRelationshipPattern(matchBody) {
+	if !strings.HasPrefix(matchBody, "(") || !containsRelationshipPattern(matchBody) || len(edgeEndpointVariables(matchBody)) > 0 {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	if len(splitTopLevelComma(matchBody)) != 1 {
@@ -40,7 +40,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	// A counter owns one projected item. Decline other projections before
 	// reading a traversal that this plan cannot consume.
 	items := e.parseReturnItems(ctx, strings.TrimSpace(clauses[1].text[len("RETURN"):]))
-	if len(items) != 1 {
+	if len(items) != 1 || !e.keepsItsOnlyRow(ctx, clauses[1].text) {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	if !patternMapsAreConstant(matchBody) {
@@ -61,12 +61,23 @@ func (e *StorageExecutor) tryExecutePipelineSimpleRelationshipCountPlan(ctx cont
 	return newCountReductionOutcome(count, column, ok)
 }
 
+// keepsItsOnlyRow reports whether the SKIP and LIMIT of clause, a RETURN that gives one
+// row, let that row through. A count that is read from a counter, or made while the nodes
+// are read, asks it first: it has no rows to cut, so any other window is the ordinary way's.
+func (e *StorageExecutor) keepsItsOnlyRow(ctx context.Context, clause string) bool {
+	if !stableWindow(ctx, clause) {
+		return false
+	}
+	window, ok := e.clauseWindow(ctx, clause, nil)
+	return ok && window.skip == 0 && window.limit != 0
+}
+
 // tryExecutePipelineSimpleNodeReadPlan applies cardinality and property-index
 // operators before row materialization for a single node MATCH. The result is
 // still projected by the pipeline, so indexed and scanned inputs share the
 // same expression semantics.
 func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Context, clauses []pipelineClause, params map[string]interface{}) pipelineDispatchOutcome {
-	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
+	stream := armedResultStream(ctx)
 	if len(clauses) != 2 || clauses[0].kind != pipelineClauseMatch || clauses[1].kind != pipelineClauseReturn {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
@@ -81,7 +92,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	if !e.isSingleNodePattern(matchBody) || extractPathAssignmentVariable(matchBody) != "" {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
-	if !patternMapsAreConstant(matchBody) || !patternMapsAreConstant(whereClause) || stream.forClause(ctx, &clauses[1]) != nil {
+	if !patternMapsAreConstant(matchBody) || !patternMapsAreConstant(whereClause) {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	nodePattern, parseErr := e.parseNodePattern(ctx, matchBody)
@@ -98,9 +109,14 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	hint := e.pipelineMatchHint(ctx, clauses[1:])
-	boundedSimpleProjection := whereClause == "" && hint.earlyLimit > 0 && pipelineSimpleNodeProjections(items, nodePattern.variable)
+	hint.single = true
+	if hint.needed.none() {
+		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
+	}
+	boundedSimpleProjection := whereClause == "" && hint.needed.known && pipelineSimpleNodeProjections(items, nodePattern.variable)
 	countColumn, countProperty, filteredCount := pipelineSingleNodeCountProjection(items, nodePattern.variable)
-	if whereClause == "" && len(items) == 1 {
+	counts := len(items) == 1 && pipelineExpressionContainsAggregate(items[0].expr) && e.keepsItsOnlyRow(ctx, clauses[1].text)
+	if whereClause == "" && counts {
 		if count, ok, err := e.nodeCountFromStore(ctx, nodePattern, items[0]); ok.available() {
 			if err != nil {
 				return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
@@ -109,16 +125,20 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 		}
 	}
 
+	if outcome := e.tryIndexedNodeGroupCounts(ctx, nodePattern, whereClause, clauses[1], items); outcome.terminal() {
+		return outcome
+	}
+
 	// A WHERE that is an OR of indexed IN lists is read here, as the shortcut
 	// for batched key lookups. Its shape admits the statement to this read;
 	// which index seeds it is the one node-pattern access decision's
 	// (collectPipelineIndexedNodeCandidates, NOR-414), which may prefer the
 	// pattern's own unique lookup. Every candidate is held to the whole
 	// pattern and to the WHERE.
-	if _, orIn, err := e.planPropertyIndexInOrParam(ctx, nodePattern, whereClause, params); err != nil {
+	if _, orIn, err := e.planPropertyIndexInOrParam(ctx, nodePattern, nodeSeekPlanFor(ctx, whereClause, nodePattern.variable), params); err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	} else if orIn {
-		candidates, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{})
+		candidates, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 		if err != nil {
 			return newPipelineDispatchOutcome(nil, true, err)
 		}
@@ -147,27 +167,27 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// reduction also serves a plain labeled count: it counts the label's
 	// stream through the same admission and WHERE test as the rows, and
 	// never materializes them. It seeds from the same access decision.
-	if filteredCount {
+	if filteredCount && counts {
 		if outcome := e.tryStreamPipelineFilteredNodeCount(ctx, nodePattern, whereClause, countColumn, countProperty); outcome.terminal() {
 			return outcome
 		}
 	}
-	if !boundedSimpleProjection {
+	if !boundedSimpleProjection || stream.forClause(&clauses[1]) != nil {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
 	}
 	// boundedSimpleProjection requires an empty WHERE, so no seek can
 	// have applied one here.
 	var projection *profileRuntimeRecord
 	ctx, projection = profileRuntimeInvocation(ctx, "NodeProjection", clauses[1].text, 0)
+	window := rowWindow{skip: hint.skip, limit: hint.needed.rows - hint.skip}
+	hint.window = &window
 	candidates, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
-	// The read bound includes the skipped prefix. This fused projection
-	// returns directly, so apply the window here before projecting.
-	start := min(len(candidates), hint.earlyLimit-hint.limit)
-	end := min(len(candidates), hint.earlyLimit)
-	candidates = candidates[start:end]
+	// The read bound includes the rows that SKIP leaves out. This fused projection
+	// returns directly, so what the read has left of the window is applied here.
+	candidates = sliceRows(candidates, window.skip, window.limit)
 	result := e.projectVisiblePipelineNodeRead(candidates, items, nodePattern.variable)
 	projection.invocationRows(len(result.Rows))
 	return pipelineDispatchOutcome{state: pipelineDispatchHandledObserved, result: result}
@@ -200,7 +220,7 @@ func pipelineSingleNodeCountProjection(items []returnItem, variable string) (str
 	var call functionCallFacts
 	if inspectFunctionCall(item.expr, namedFunctionCall, "count", &call) {
 		op, ok := parseRowOperand(call.inner, rowOperandSimple)
-		if ok && op.directProperty && op.variable == variable && op.chain != "has_embedding" {
+		if ok && op.directProperty && op.variable == variable && !computedNodeProperty(op.chain) {
 			return item.column(), op.chain, true
 		}
 	}
@@ -225,6 +245,12 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	reader, ok := store.(storage.ProjectedLabelNodeReader)
 	if !ok {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
+	}
+
+	if count, answered, err := e.tryIndexedNodeCount(ctx, nodePattern, whereClause, property); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	} else if answered {
+		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
 
 	var reduction *profileRuntimeRecord
@@ -278,24 +304,38 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		count++
 		return nil
 	}
-	// A lookup an index can narrow is counted from the same seed the row
-	// read uses (#820); only otherwise is the label streamed.
-	candidates, whereApplied, indexed, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{})
+	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
+	if safe && property != "" {
+		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
+	}
+	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
+		return newPipelineDispatchOutcome(nil, true, err)
+	}
+	plan, indexed, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{single: true})
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
 	if indexed {
-		for _, node := range candidates {
-			if err := countNode(node, whereApplied); err != nil {
-				return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
-			}
+		if safe && !hasViewport {
+			plan.projection = projectedProperties
+		}
+		if _, _, _, err := e.consumeNodeIndexCandidatePlan(ctx, plan, countNode); err != nil {
+			return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
 		}
 		reduction.invocationRows(1)
 		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
-	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
-	if safe && property != "" {
-		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
+	if len(nodePattern.labels) == 1 && !hasViewport &&
+		e.canPushNodePredicate(ctx, store) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
+		err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, nodePattern.properties, nodePattern.variable,
+			whereClause, rowBound{}, projectedProperties, func(node *storage.Node) error {
+				return countNode(node, true)
+			}, false)
+		if err != nil {
+			return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
+		}
+		reduction.invocationRows(1)
+		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
 	label := nodeScanLabels(ctx, store, nodePattern.labels)[0]
 	visit := queryprofile.EntityVisitor(ctx, profileKindNodeByLabelScan, label, func(node *storage.Node) error {
@@ -442,7 +482,9 @@ var pipelineStructuralReads = map[string]pipelineStructuralRead{
 func pipelineCallInputOf(name string) pipelineCallInput {
 	// Aggregates own their arguments independently of scalar registrations.
 	// count(entity) consumes existence/identity, not the entity's property body.
-	if name == "count" {
+	// So does gds.graph.project(…) of its nodes; what its other arguments read
+	// they name themselves.
+	if name == "count" || name == gdsProjectAggregate {
 		return pipelineCallHeader
 	}
 	if image, registered := cypherfn.InputImageOf(name); registered {
@@ -471,7 +513,7 @@ func pipelineHeaderRead(name string, everyRow bool) pipelineNodeObservation {
 			return pipelineNodeExistence
 		}
 		return pipelineNodeIdentity
-	case "id", "elementid":
+	case "id", "elementid", gdsProjectAggregate:
 		return pipelineNodeIdentity
 	case "type":
 		return pipelineNodeType
@@ -523,7 +565,7 @@ func pipelineConsumersReadWholeVisibleScope(ctx context.Context, expressions []s
 	return false
 }
 
-func parsePipelineNodePredicateProperties(variable, expression string, inline map[string]interface{}, header ...*nodeHeaderDemand) []string {
+func parsePipelineNodePredicateProperties(ctx context.Context, variable, expression string, inline map[string]interface{}, header ...*nodeHeaderDemand) []string {
 	properties := make([]string, 0, len(inline)+2)
 	seen := make(map[string]struct{}, len(inline)+2)
 	for property := range inline {
@@ -540,7 +582,7 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		properties = append(properties, property)
 	}
 	conservative := func(text string) {
-		forEachSemanticExpressionReference(text, func(base, property string, hasProperty bool, _ int) bool {
+		forEachSemanticReferenceBeside(text, variable, func(base, property string, hasProperty bool, _ int) bool {
 			if base != variable {
 				return true
 			}
@@ -562,6 +604,22 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		return pipelineNodeHeader
 	}
 	var observe func(expression string, read pipelineNodeRead)
+	// observeLoop observes x IN list WHERE test | value, the body of a list
+	// comprehension or the argument of any, all, none and single.
+	observeLoop := func(body string) bool {
+		bound, list, test, value, ok := parseListComprehension(body, nil)
+		if !ok {
+			return false
+		}
+		if normalizeProjectionColumnName(bound) == variable {
+			conservative(body) // another value has the name
+			return true
+		}
+		for _, part := range [...]string{list, test, value} {
+			observe(part, pipelineNodeRead{level: pipelineNodeBody})
+		}
+		return true
+	}
 	observe = func(expression string, read pipelineNodeRead) {
 		if wholeNode || (read.element == nil && read.member == "" && read.level == pipelineNodeUnobserved) {
 			return
@@ -577,12 +635,32 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		if expression == "" || expression == "*" {
 			return
 		}
-		// n IS NULL reads whether the value exists, never its properties.
-		for _, suffix := range [...]string{" is not null", " is null"} {
-			if hasSuffixFoldASCII(expression, suffix) {
-				observe(strings.TrimSpace(expression[:len(expression)-len(suffix)]), pipelineNodeRead{level: pipelineNodeExistence})
-				return
+		// An operator reads the value of each operand, and a null test only whether there
+		// is one. The arrows of a relationship pattern are no operators.
+		switch operation := splitRowOperation(ctx, expression, nil); {
+		case operation.kind == rowNullTestOperation:
+			observe(operation.left, pipelineNodeRead{level: pipelineNodeExistence})
+			return
+		case operation.kind == rowLogicalOperation:
+			for _, operand := range operation.logical.operands {
+				observe(operand, pipelineNodeRead{level: pipelineNodeBody})
 			}
+			return
+		case containsRelationshipPattern(expression):
+		case operation.kind == rowComparisonOperation:
+			for index := range operation.comparison.count + 1 {
+				observe(operation.comparison.operand(expression, index), pipelineNodeRead{level: pipelineNodeBody})
+			}
+			return
+		case operation.kind == rowMembershipOperation, operation.kind == rowStringOperation, operation.kind == rowArithmeticOperation:
+			observe(operation.left, pipelineNodeRead{level: pipelineNodeBody})
+			observe(operation.right, pipelineNodeRead{level: pipelineNodeBody})
+			return
+		}
+		if tested, labels, ok := parseWithWhereLabelTest(expression); ok {
+			observe(tested, pipelineNodeRead{level: pipelineNodeHeader})
+			labels.eachDynamicExpression(func(named string) { observe(named, pipelineNodeRead{level: pipelineNodeBody}) })
+			return
 		}
 		// A searched CASE evaluates its conditions, then forwards the chosen
 		// value to the consumer. Keep every possible branch in the proof.
@@ -632,6 +710,9 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 			return
 		}
 		if isListLiteral(expression) {
+			if observeLoop(expression[1 : len(expression)-1]) {
+				return
+			}
 			items := splitTopLevelComma(expression[1 : len(expression)-1])
 			switch {
 			case read.element != nil:
@@ -652,6 +733,10 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		var call functionCallFacts
 		if inspectFunctionCall(expression, qualifiedFunctionCall, "", &call) {
 			name := strings.ToLower(call.name)
+			if isPatternClauseKeyword(name) {
+				conservative(expression) // a clause's text, and its parentheses a pattern's
+				return
+			}
 			argumentSource := call.inner
 			_, inner, distinct, aggregate := parsePipelineAggregate(expression)
 			if aggregate {
@@ -719,7 +804,9 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 				// The callee owns its arguments' values: a property access
 				// reads that property, a bare variable its whole value.
 				for _, argument := range arguments {
-					conservative(argument)
+					if !observeLoop(argument) {
+						observe(argument, pipelineNodeRead{level: pipelineNodeBody})
+					}
 				}
 			}
 			return

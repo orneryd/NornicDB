@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 )
 
 // readCommittedNodeAtSnapshotLocked answers one committed node read at the
@@ -39,7 +39,7 @@ import (
 // own version.
 func (tx *BadgerTransaction) readCommittedNodeAtSnapshotLocked(ctx context.Context, nodeID NodeID, vectors bool, v readVisibility) (*Node, error) {
 	if tx.readsPinnedSnapshotBodyLocked() {
-		return tx.readPinnedSnapshotNodeLocked(ctx, nodeID, vectors, v)
+		return tx.readPinnedSnapshotNodeLocked(ctx, nodeID, vectors, v, nil)
 	}
 	return readEntityAtWithView(ctx, tx.engine, nodeID, tx.readTS, mvccEntityRead{vectors: vectors, visibility: v}, tx.withSnapshotViewLocked, (*BadgerEngine).getNodeAtInTxn)
 }
@@ -49,7 +49,7 @@ func (tx *BadgerTransaction) readCommittedNodeAtSnapshotLocked(ctx context.Conte
 // holds, as readCommittedNodeAtSnapshotLocked documents. Caller must hold
 // tx.mu.
 func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
-	if tx.engine == nil || tx.engine.writeBehind != nil || tx.snapshotTx == nil || tx.namespace == "" {
+	if tx.engine == nil || tx.readsLiveWriteBehindLocked() || tx.snapshotTx == nil || tx.namespace == "" {
 		return false
 	}
 	// The namespace's begin-time boundary is what bound readTS at pin time
@@ -70,7 +70,8 @@ func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
 // asked for vectors, settled query metadata otherwise), the same decay
 // visibility decision, and the same body-cache and read-source provenance the
 // engine's point and scan reads share. Caller must hold tx.mu and
-// readsPinnedSnapshotBodyLocked must hold.
+// readsPinnedSnapshotBodyLocked must hold. A non-nil property selection
+// uses the projected body owner through the same pinned transaction.
 //
 // The snapshot this read runs on is also what its embedding hydration is
 // asked about: a snapshot whose whole embedding range holds no record has no
@@ -81,22 +82,33 @@ func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
 // version and only ever claims absence for it, so a node whose vectors this
 // transaction staged itself is unaffected: the pending overlay answers that
 // read before this route runs.
-func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, nodeID NodeID, vectors bool, v readVisibility) (*Node, error) {
+func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, nodeID NodeID, vectors bool, v readVisibility, properties []string) (*Node, error) {
 	hydration := nodeItemQueryMetadata
 	var reader *embeddingRecordReader
-	var complete bool
 	if vectors {
 		hydration = nodeItemFullEmbeddings
 		// A write target's chunks may be read again by its commit's
 		// stored-entity captures, which decode through the same memo
 		// (embeddingChunkDecodes).
 		if tx.readingWriteTarget {
-			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, chunkMode: retainPredecessorChunk, completeChunkRead: &complete}
+			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, chunkMode: retainPredecessorChunk}
 		}
 	}
+	include := propertyProjectionSet(properties)
 	var node *Node
 	err := tx.withSnapshotViewLocked(func(snapshot *badger.Txn) error {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if properties != nil {
+			item, err := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
+			if err != nil {
+				return err
+			}
+			node, err = tx.engine.readProjectedNodeItemInTxn(snapshot, item, nodeID, properties, include, nodeBodyDetached)
+			if err == nil && (node == nil || tx.engine.filterEntityByDecay(v, node, DecayScoringTime())) {
+				return ErrNotFound
+			}
 			return err
 		}
 		embeddingRecordsAbsent, probeErr := tx.embeddingAbsence.recordsAbsent(ctx, snapshot)
@@ -105,7 +117,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		}
 		var decoded *Node
 		if embeddingRecordsAbsent {
-			decoded = tx.engine.pinnedBodyAtCut(nodeID, snapshot.ReadTs())
+			decoded = tx.engine.pinnedBodyAtCut(nodeID, snapshot.ReadTs(), reader != nil)
 		}
 		if decoded == nil {
 			item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
@@ -125,10 +137,6 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 			return ErrNotFound
 		}
 		node = decoded
-		if complete {
-			tx.chunkReadSource = decoded
-			tx.chunkSourceReadTS = snapshot.ReadTs()
-		}
 		return nil
 	})
 	if errors.Is(err, badger.ErrKeyNotFound) {

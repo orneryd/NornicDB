@@ -616,6 +616,26 @@ func TestFineGrainedUniqueConstraintDiagnostic(t *testing.T) {
 				if message := env.adminCypher("GRANT TRAVERSE ON GRAPH " + uniqueDiagDatabase + " NODES * TO " + uniqueDiagRole); message != "" {
 					t.Fatal(message)
 				}
+				// Even with all nodes visible, HiddenRel can hang from a
+				// relationship of another type. Its key is in the same index.
+				if message := env.adminCypher("CREATE (a:Person)-[p:PrivateParent]->(b:Person) CREATE [p]-[:HiddenRel {key: 'linked-held'}]->(b)"); message != "" {
+					t.Fatal(message)
+				}
+				for _, transport := range []string{"http", "bolt"} {
+					t.Run("hidden-parent/"+transport, func(t *testing.T) {
+						held := env.committedProbe(transport, create, map[string]any{"value": "linked-held"})
+						absent := env.committedProbe(transport, create, map[string]any{"value": "visible-rel-available-" + transport})
+						require.True(t, held.failed())
+						require.True(t, absent.failed())
+						require.Equal(t, "Neo.ClientError.Security.Forbidden", held.code)
+						require.Equal(t, held.code, absent.code)
+						require.Equal(t, held.message, absent.message)
+						uniqueDiagNoDisclosure(t, "hidden-parent", held, uniqueDiagIdentity{}, "linked-held")
+					})
+				}
+				if message := env.adminCypher("GRANT TRAVERSE ON GRAPH " + uniqueDiagDatabase + " RELATIONSHIPS * TO " + uniqueDiagRole); message != "" {
+					t.Fatal(message)
+				}
 				for _, transport := range []string{"http", "bolt"} {
 					t.Run("authorized/"+transport, func(t *testing.T) {
 						available := env.committedProbe(transport, create, map[string]any{"value": "visible-rel-available-" + transport})

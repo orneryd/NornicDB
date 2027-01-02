@@ -44,7 +44,7 @@ func TestPR1655StaleCachedBodyIsReadAgainAtCommit(t *testing.T) {
 			// The cache still holds the body from before the rename, as between
 			// the rename's publication and its cache update.
 			b.nodeCacheMu.Lock()
-			b.nodeCache["test:x"] = doc("a")
+			b.putNodeLocked(doc("a"), nodeReadCacheFull)
 			b.nodeCacheMu.Unlock()
 
 			blind, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
@@ -60,7 +60,7 @@ func TestPR1655StaleCachedBodyIsReadAgainAtCommit(t *testing.T) {
 			require.NoError(t, b.FlushWriteBehind(context.Background()))
 			// Drop the planted entry so the check reads what storage holds.
 			b.nodeCacheMu.Lock()
-			delete(b.nodeCache, "test:x")
+			b.deleteNodeReadCacheLocked("test:x", nodeReadCacheFull)
 			b.nodeCacheMu.Unlock()
 			current, err := b.GetNode(t.Context(), "test:x")
 			require.NoError(t, err)

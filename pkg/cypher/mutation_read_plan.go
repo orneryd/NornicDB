@@ -210,10 +210,7 @@ func syntaxAggregates(items cypherantlr.SyntaxNode) (aggregates bool) {
 		case cypherantlr.CypherParserRULE_countAll:
 			aggregates = true
 		case cypherantlr.CypherParserRULE_functionInvocation:
-			switch syntaxCallName(node) {
-			case "count", "sum", "avg", "min", "max", "collect", "stdev", "stdevp", "percentilecont", "percentiledisc":
-				aggregates = true
-			}
+			aggregates = aggregates || aggregateCallName(syntaxCallName(node))
 		}
 		return nil
 	})
@@ -252,9 +249,15 @@ func matchesByName(clause cypherantlr.SyntaxNode) bool {
 // collect are the names of the reads that counts lets pass, nil when one of them
 // is of the whole entity, and whether there is any.
 func (plan *mutationReadPlan) collect(counts func(read mutationRead) bool) (names *storage.MutationReadNames, any bool) {
+	return plan.collectSites(nil, counts)
+}
+
+// collectSites filters compiler ordinals before names are unioned. A nil selector
+// is the unchanged legacy collection path.
+func (plan *mutationReadPlan) collectSites(selected func(int) bool, counts func(mutationRead) bool) (names *storage.MutationReadNames, any bool) {
 	names = &storage.MutationReadNames{}
-	for _, read := range plan.reads {
-		if !counts(read) {
+	for ordinal, read := range plan.reads {
+		if selected != nil && !selected(ordinal) || !counts(read) {
 			continue
 		}
 		any = true
@@ -269,11 +272,15 @@ func (plan *mutationReadPlan) collect(counts func(read mutationRead) bool) (name
 			return nil, true
 		}
 	}
+	compactMutationReadNames(names)
+	return names, any
+}
+
+func compactMutationReadNames(names *storage.MutationReadNames) {
 	for _, list := range [...]*[]string{&names.Properties, &names.Labels} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
-	return names, any
 }
 
 // mutationReadReader walks a statement once, in token order.
@@ -342,7 +349,7 @@ func (r *mutationReadReader) walk(node cypherantlr.SyntaxNode) {
 		// A path holds the elements of its pattern, which have names of their own.
 		r.bind(node.ChildRule(cypherantlr.CypherParserRULE_symbol))
 		r.from(node.ChildRule(cypherantlr.CypherParserRULE_symbol), "")
-	case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail:
+	case cypherantlr.CypherParserRULE_nodePattern, cypherantlr.CypherParserRULE_relationDetail, cypherantlr.CypherParserRULE_relationshipEndpoint:
 		r.element(node)
 		return
 	case cypherantlr.CypherParserRULE_setItem, cypherantlr.CypherParserRULE_removeItem:

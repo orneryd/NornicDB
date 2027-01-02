@@ -18,7 +18,7 @@ import (
 // ("Variable `m` not defined"), and checks the expressions of its dynamic
 // keys and labels like a SET value's (validateWriteExpressionScope).
 func validateRemoveClauseScope(ctx context.Context, scope *semanticBindingScope, clause string) error {
-	items, err := parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
+	items, err := parseRemoveItems(expressionPart(strings.TrimSpace(clause[len("REMOVE"):])))
 	if err != nil {
 		return err
 	}
@@ -27,8 +27,8 @@ func validateRemoveClauseScope(ctx context.Context, scope *semanticBindingScope,
 			return createUndefinedVariableError(item.variable)
 		}
 		expressions := make([]string, 0, len(item.labels)+1)
-		if item.key != "" {
-			expressions = append(expressions, item.key)
+		if item.key.text != "" {
+			expressions = append(expressions, item.key.text)
 		}
 		for _, label := range item.labels {
 			if label.expression != "" {
@@ -161,7 +161,7 @@ func (e *StorageExecutor) validateSetClauseScope(ctx context.Context, scope *sem
 				return createUndefinedVariableError(target)
 			}
 			// The chain was read above (validatePipelineSetAssignments).
-			items, _ := setLabelChainItems(expression)
+			items, _ := setLabelChainItems(expressionPart(expression))
 			for _, item := range items {
 				if item.expression == "" {
 					continue
@@ -263,7 +263,7 @@ func expressionFreeVariables(ctx context.Context, expression string) []string {
 			index = end
 			continue
 		}
-		if character == '(' {
+		if character == '(' || character == '[' {
 			// A pattern predicate ((n)-[:R]->(m:L)) reads the variables its
 			// nodes and relationships name, never its labels, types or
 			// property keys; it can't introduce one (Neo4j: "PatternExpressions

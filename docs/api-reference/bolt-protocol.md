@@ -62,7 +62,9 @@ of Neo4j's integer `id()` semantics (#1165). Use `elementId()` when an applicati
 needs the explicit database-qualified string identity.
 
 GDS stream outputs that identify local nodes, including
-`gds.fastRP.stream(...).nodeId`, likewise remain string identifiers. They must not
+`gds.fastRP.stream(...).nodeId`, likewise remain string identifiers. (Over a graph
+that `RETURN gds.graph.project(...)` made from INTEGER ids they are those INTEGERs,
+which needn't be any stored node's.) String identifiers must not
 be treated as Neo4j/GDS integer node IDs for arithmetic or integer properties.
 The integer `id` field in a Bolt Node/Relationship structure is a separate
 transport representation; it does not change the Cypher function or GDS output

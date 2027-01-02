@@ -155,7 +155,7 @@ func TestPropertyScannerFamilyUsesCanonicalReaders(t *testing.T) {
 		"pkg/cypher/fn/sigma_context.go:sigmaContext":             "classifies decoded Unicode word and case context for Java final sigma. Quotes here are word punctuation in function argument text. TestLowerCaseSigmaFrozenOracle covers the pinned cases.",
 		"cmd/nornicdb-admin/main.go:runImportFull":                "reads a CSV quote command-line option, not Cypher text",
 		"cmd/nornicdb-admin/main.go:runExportNeo4jCSV":            "reads a CSV quote command-line option, not Cypher text",
-		"internal/jsontext/append_string.go:AppendString":         "canonical JSON string emitter, not Cypher quotation; TestJSONAppendStringExactUnits verifies exact UTF16 units and zero-allocation ASCII",
+		"internal/jsontext/append_string.go:AppendStringEscaping": "canonical JSON string emitter, not Cypher quotation; TestJSONAppendStringExactUnits verifies exact UTF16 units and zero-allocation ASCII",
 		"internal/jsontext/strings.go:projectJSONStrings":         "canonical JSON string lexical projection for raw, binding, opaque and wire stages, not Cypher quotation; codec tests preserve literal escapes, lone units, pairs and opaque RawMessage",
 	}
 	// These production helpers exist only on one maintained branch. They are
@@ -164,8 +164,7 @@ func TestPropertyScannerFamilyUsesCanonicalReaders(t *testing.T) {
 	branchOptionalAllowlist := map[string]string{
 		"internal/testutil/compositeddl/inventory.go:Cases":               "Fixture factory builds synthetic command text for test cases; it does not parse, route, or execute Cypher at runtime.",
 		"pkg/multidb/remote_credentials.go:isCredentialFreeSimpleHTTPURL": "This URL fast path rejects userinfo, query, fragment, and ambiguous authority punctuation; it does not scan Cypher names or strings.",
-		"pkg/cypher/json_stringify.go:writeString":                        "emits JSON string escapes and does not read Cypher text",
-		"pkg/cypher/json_stringify.go:pythonBytesRepr":                    "emits a Python bytes representation and does not read Cypher text",
+		"pkg/cypher/apoc_convert_python_json.go:pythonBytesText":          "emits a Python bytes representation and does not read Cypher text",
 	}
 
 	repoRoot, err := scannerGuardRepositoryRoot()

@@ -22,13 +22,13 @@ type reverseWindowReranker struct {
 func (*reverseWindowReranker) Name() string                     { return "reverse-window" }
 func (*reverseWindowReranker) Enabled() bool                    { return true }
 func (*reverseWindowReranker) IsAvailable(context.Context) bool { return true }
-func (r *reverseWindowReranker) Rerank(_ context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *reverseWindowReranker) Rerank(_ context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	ids := make([]string, len(candidates))
-	results := make([]search.RerankResult, len(candidates))
+	results := make([]search.RerankAnswer, len(candidates))
 	for i, candidate := range candidates {
 		ids[i] = candidate.ID
 		at := len(candidates) - 1 - i
-		results[at] = search.RerankResult{ID: candidate.ID, OriginalRank: i + 1, NewRank: at + 1, FinalScore: 1 - float64(at)/float64(len(candidates)+1)}
+		results[at] = search.RerankAnswer{ID: candidate.ID, OriginalRank: i + 1, Verdict: search.RerankScored(1 - float64(at)/float64(len(candidates)+1))}
 	}
 	r.mu.Lock()
 	r.calls = append(r.calls, ids)

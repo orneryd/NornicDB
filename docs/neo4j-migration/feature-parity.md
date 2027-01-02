@@ -223,21 +223,23 @@ These GDS names work as in GDS 2.13 (Neo4j 5.26), with its parameters, columns, 
 
 | Area | Names |
 | ---- | ----- |
-| Graph catalog | `gds.graph.project` (label / type projections, with `orientation`, `properties`, `aggregation` and the configuration map), `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists` (procedure and function); one catalog per database |
+| Graph catalog | `gds.graph.project` (label / type projections, with `orientation`, `properties`, `aggregation` and the configuration map; and the Cypher aggregation projection, `RETURN gds.graph.project(name, source, target, dataConfig, configuration)`), `gds.graph.list`, `gds.graph.drop`, `gds.graph.exists` (procedure and function); one catalog per database |
 | FastRP | `gds.fastRP.stream`, `gds.fastRP.stats` |
+| Community detection | `gds.louvain.stream` (maxLevels, maxIterations, tolerance, seedProperty, includeIntermediateCommunities, consecutiveIds, minCommunitySize) |
+| Similarity | `gds.nodeSimilarity.stream`, `gds.nodeSimilarity.filtered.stream` (JACCARD, weighted Jaccard, OVERLAP, COSINE; topK / bottomK, topN / bottomN, cutoffs, components, source and target filters), with a NornicDB extension column `shared` |
 | Link prediction | `gds.alpha.linkprediction.adamicAdar`, `commonNeighbors`, `preferentialAttachment`, `resourceAllocation`, `totalNeighbors`, `sameCommunity` |
 | Utilities | `gds.util.asNode`, `asNodes`, `nodeProperty`, `NaN`, `infinity`, `isFinite`, `isInfinite`, `gds.version` |
 
-NornicDB's differences: `nodeId` is the node's id (a STRING, #1165); FastRP's `randomSeed` defaults to 42, so the same call gives the same embeddings, and `embeddingDimension` is at most 8,192; `memoryUsage` and `sizeInBytes` are reported as unmeasured (`""`, `-1`); the catalog isn't per user; `concurrency` and `readConcurrency` are accepted and change nothing (NornicDB runs these single-threaded).
+NornicDB's differences: `nodeId` is a stored node's id (a STRING, #1165), and for an aggregation projection's INTEGER ids (`RETURN gds.graph.project(name, 1, 2)`) the INTEGER as in GDS; a projection, as a procedure or a function, needs the write privilege and is refused in a read-only transaction, where GDS only reads; FastRP's `randomSeed` defaults to 42, so the same call gives the same embeddings, and `embeddingDimension` is at most 8,192; `memoryUsage` and `sizeInBytes` are reported as unmeasured (`""`, `-1`); the catalog isn't per user, except that with fine-grained access a graph is visible only to the login that made it; `concurrency` and `readConcurrency` are accepted and change nothing (NornicDB runs these single-threaded).
 
 **Not implemented** (a query using them fails with an unknown procedure or function):
 
-- every other GDS algorithm, in any mode: centrality (`gds.pageRank`, `gds.betweenness`, `gds.closeness`, `gds.degree`, `gds.articleRank`, …), community detection (`gds.louvain`, `gds.leiden`, `gds.labelPropagation`, `gds.wcc`, `gds.scc`, `gds.triangleCount`, `gds.localClusteringCoefficient`, `gds.kmeans`, …), similarity (`gds.nodeSimilarity`, `gds.knn`, …), path finding (`gds.shortestPath.*`, `gds.allShortestPaths.*`, `gds.bfs`, `gds.dfs`, `gds.spanningTree`, …), embeddings other than FastRP (`gds.node2vec`, `gds.beta.graphSage`, `gds.hashgnn`);
+- every other GDS algorithm, in any mode: centrality (`gds.pageRank`, `gds.betweenness`, `gds.closeness`, `gds.degree`, `gds.articleRank`, …), community detection other than Louvain (`gds.leiden`, `gds.labelPropagation`, `gds.wcc`, `gds.scc`, `gds.triangleCount`, `gds.localClusteringCoefficient`, `gds.kmeans`, …), similarity other than node similarity (`gds.knn`, …), path finding (`gds.shortestPath.*`, `gds.allShortestPaths.*`, `gds.bfs`, `gds.dfs`, `gds.spanningTree`, …), embeddings other than FastRP (`gds.node2vec`, `gds.beta.graphSage`, `gds.hashgnn`);
 - the `mutate`, `write` and `estimate` modes, including FastRP's;
-- Cypher projections (`gds.graph.project` as an aggregation, `gds.graph.project.cypher`) and other catalog operations (`gds.graph.filter`, `gds.graph.nodeProperties.*`, `gds.graph.relationships.*`, `gds.graph.sample.*`, graph export);
+- the legacy Cypher projection `gds.graph.project.cypher` (use the aggregation form) and other catalog operations (`gds.graph.filter`, `gds.graph.nodeProperties.*`, `gds.graph.relationships.*`, `gds.graph.sample.*`, graph export);
 - ML pipelines and models (`gds.beta.pipeline.*`, `gds.model.*`).
 
-Some of these algorithms exist as NornicDB extensions under `apoc.algo.*` (tables above); NornicDB's own `gds.linkPrediction.*.stream` procedures are extensions too.
+Some of these algorithms exist as NornicDB extensions under `apoc.algo.*` (tables above); NornicDB's own `gds.linkPrediction.*.stream` and `gds.nodeSimilarity.rows.stream` procedures are extensions too. The latter scores one source over incidence rows that the statement builds itself (it adds `RESOURCE_ALLOCATION` and `maxHolders`), with no projection.
 
 ### Data Import/Export
 

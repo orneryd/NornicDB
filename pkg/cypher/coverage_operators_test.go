@@ -320,32 +320,6 @@ func TestIsAllDigits(t *testing.T) {
 }
 
 // ============================================================================
-// formatInlineFloat32Vector — empty + populated.
-// ============================================================================
-
-func TestFormatInlineFloat32Vector(t *testing.T) {
-	require.Equal(t, "[]", formatInlineFloat32Vector(nil))
-	require.Equal(t, "[]", formatInlineFloat32Vector([]float32{}))
-	require.Equal(t, "[1,2.5,3]", formatInlineFloat32Vector([]float32{1, 2.5, 3}))
-	require.Equal(t, "[-0.5,0.5]", formatInlineFloat32Vector([]float32{-0.5, 0.5}))
-}
-
-// ============================================================================
-// compareScore — every documented operator + default fallthrough.
-// ============================================================================
-
-func TestCompareScore(t *testing.T) {
-	require.True(t, compareScore(1.5, ">", 1.0))
-	require.False(t, compareScore(1.5, ">", 2.0))
-	require.True(t, compareScore(1.5, ">=", 1.5))
-	require.True(t, compareScore(1.5, "<", 2.0))
-	require.False(t, compareScore(1.5, "<", 1.5))
-	require.True(t, compareScore(1.5, "<=", 1.5))
-	require.False(t, compareScore(1.5, "==", 1.5), "unknown operator falls through to false")
-	require.False(t, compareScore(1.5, "", 1.5), "empty operator returns false")
-}
-
-// ============================================================================
 // relationshipBatchEdgeKey — deterministic concatenation shape.
 // ============================================================================
 
@@ -467,68 +441,26 @@ func TestToAnySlice_EveryBranch(t *testing.T) {
 	})
 }
 
-// ============================================================================
-// resolveCosineQueryVector — every type arm reachable without an embedder.
-// ============================================================================
-
-func TestResolveCosineQueryVector_AllNonEmbedderArms(t *testing.T) {
+// The vector that a search asks the index for is that of a parameter or a list of numbers and
+// parameters, and one that the function takes. Everything else is for the function to read.
+func TestResolveCosineQueryVectorTakesWhatTheFunctionTakes(t *testing.T) {
 	e := freshExecutorForOperators(t)
-	ctx := context.Background()
-
-	t.Run("float32 slice literal as []", func(t *testing.T) {
-		got, ok := e.resolveCosineQueryVector(ctx, "[0.1, 0.2, 0.3]")
-		require.True(t, ok)
-		require.Len(t, got, 3)
-		// Values should match within float32 precision.
-		require.InDelta(t, 0.1, got[0], 1e-6)
-	})
-
-	t.Run("empty literal vector returns empty,false", func(t *testing.T) {
-		got, ok := e.resolveCosineQueryVector(ctx, "[]")
-		require.False(t, ok)
-		require.Empty(t, got)
-	})
-
-	t.Run("empty string returns nil,false (no embedder)", func(t *testing.T) {
-		got, ok := e.resolveCosineQueryVector(ctx, `""`)
-		require.False(t, ok)
-		require.Nil(t, got)
-	})
-
-	t.Run("non-empty string with no embedder returns nil,false", func(t *testing.T) {
-		got, ok := e.resolveCosineQueryVector(ctx, `"some query text"`)
-		require.False(t, ok)
-		require.Nil(t, got)
-	})
-}
-
-// ============================================================================
-// buildNegatedCosineQueryExpr — happy path negates each component.
-// ============================================================================
-
-func TestBuildNegatedCosineQueryExpr(t *testing.T) {
-	e := freshExecutorForOperators(t)
-	ctx := context.Background()
-
-	t.Run("empty resolved vector returns false", func(t *testing.T) {
-		got, ok := e.buildNegatedCosineQueryExpr(ctx, `""`)
-		require.False(t, ok)
-		require.Empty(t, got)
-	})
-
-	t.Run("populated vector emits negated literal", func(t *testing.T) {
-		got, ok := e.buildNegatedCosineQueryExpr(ctx, "[0.1, -0.2, 0.3]")
-		require.True(t, ok)
-		// formatInlineFloat32Vector emits "[a,b,c]" with shortest float form.
-		require.True(t, strings.HasPrefix(got, "["))
-		require.True(t, strings.HasSuffix(got, "]"))
-		require.Equal(t, 3, strings.Count(got, ",")+1, "must emit 3 components")
-		// Sign-flip: first component was 0.1 (positive), so the first
-		// element of the negated vector must start with a minus sign.
-		first := strings.SplitN(strings.TrimPrefix(got, "["), ",", 2)[0]
-		require.True(t, strings.HasPrefix(first, "-"),
-			"negated vector should start with -; got %q", got)
-	})
+	ctx := withExpressionFailureSlot(withParams(context.Background(), map[string]interface{}{
+		"single": []float32{1, 2}, "double": []float64{1, 2}, "boxed": []interface{}{int64(1), 2.0}, "x": 1.0,
+		"gap": []interface{}{1.0, nil, 2.0}, "word": []interface{}{1.0, "2"}, "text": "a text", "empty": []interface{}{}, "zero": []float64{0, 0}, "in": map[string]interface{}{"it": []float64{1, 2}, "it+[0]": []float64{1, 2}},
+		"tiny": []float64{1e-50, 2e-50}, // a vector, but none in single precision
+	}))
+	for _, text := range []string{"[1.0, 2.0]", "[ 1, 2 ]", "$single", "$double", "$boxed", "$in.it", "$in['it']", "[$x, 2]"} {
+		_, question, ok := e.resolveCosineQueryVector(ctx, text)
+		require.True(t, ok, text)
+		require.Equal(t, []float32{1, 2}, question, text)
+	}
+	for _, text := range []string{"[]", "''", "'a text'", "null", "[0.0, 0.0]", "[1.0, null]", "[1.0, '2']", "[1.0, rand()]", "[1.0, $text]", "[1.0, n.part]", "[1.0] + [2.0]",
+		"n.vector", "properties(1)", "$gap", "$word", "$text", "$empty", "$zero", "$tiny", "$missing", "$in.missing", "$in.it+[0]", "$double + [1]"} {
+		_, _, ok := e.resolveCosineQueryVector(ctx, text)
+		require.False(t, ok, text)
+	}
+	require.NoError(t, getExpressionFailure(ctx), "it evaluates nothing")
 }
 
 func TestPR1632SymbolicOperatorSourceWidth(t *testing.T) {

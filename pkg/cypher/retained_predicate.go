@@ -3,7 +3,6 @@ package cypher
 import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -49,8 +48,7 @@ func retainedEvaluator(asking context.Context, committed *StorageExecutor) *Stor
 
 // committedView is e reading committed storage: e itself, unless e is bound to
 // a transaction's storage, when it is a clone over the storage under it that
-// owns nothing of the transaction: not its context, nor its node lookup cache,
-// which can map nodes only the transaction has.
+// does not own the transaction's context.
 func (e *StorageExecutor) committedView() *StorageExecutor {
 	wrapper, ok := e.storage.(*transactionStorageWrapper)
 	if !ok {
@@ -58,8 +56,6 @@ func (e *StorageExecutor) committedView() *StorageExecutor {
 	}
 	committed := e.cloneWithStorage(wrapper.underlying)
 	committed.txContext = nil
-	committed.nodeLookupCache = make(map[string]*storage.Node)
-	committed.nodeLookupCacheMu = &sync.RWMutex{}
 	return committed
 }
 
@@ -78,6 +74,10 @@ func (e *StorageExecutor) withRetainedBindings(ctx context.Context) context.Cont
 	}
 	return withValueBindings(ctx, scope)
 }
+
+// retainedPredicateKey tells the reader of a context that it is a
+// retainedPredicateContext.
+type retainedPredicateKey struct{}
 
 // retainedPredicateContext is the context of one evaluation of a retained
 // predicate: the asking search's lifetime, the compiling statement's values,
@@ -98,10 +98,14 @@ func (c *retainedPredicateContext) Value(key any) any {
 	switch key.(type) {
 	case expressionOperandFailureKey:
 		return &c.failure
+	case retainedPredicateKey:
+		return true
 	case statementContextKey, ctxKeyRunningTransaction, memoryScopeKey, expressionFailureKey,
 		rowFallbackExpressionKey, ctxKeyTxStorageType, compositeStatementKey, retrievalExecutorKey,
 		queryprofile.ObserverKey, profileRuntimeFrameKey:
 		return c.Context.Value(key)
+	case listExpressionMemoryKey:
+		return nil // a search runs its filters side by side: each evaluation has lists of its own
 	}
 	return c.compiling.Value(key)
 }
@@ -125,16 +129,16 @@ func (c *retainedPredicateContext) outcome(holds bool) (bool, error) {
 // start and end as null, a relationship candidate reads node as null.
 func (e *StorageExecutor) compileRetainedWhere(ctx context.Context, where string, relationships bool) (
 	node func(context.Context, *storage.Node) (bool, error),
-	relationship func(context.Context, *storage.Edge, *storage.Node, *storage.Node) (bool, error),
+	relationship func(context.Context, *storage.Edge, any, any) (bool, error),
 ) {
-	compiling := withStatementClausePlans(e.withRetainedBindings(ctx), where)
+	compiling := withPipelineClausePlans(e.withRetainedBindings(ctx))
 	committed := e.committedView()
 	nodeCompiling := compiling
 	if relationships {
 		scope := valueBindingsLayer(compiling, 3)
 		scope["relationship"], scope["start"], scope["end"] = nil, nil, nil
 		nodeCompiling = withValueBindings(compiling, scope)
-		relationship = func(asking context.Context, edge *storage.Edge, start, end *storage.Node) (bool, error) {
+		relationship = func(asking context.Context, edge *storage.Edge, start, end any) (bool, error) {
 			evaluation := newRetainedPredicateContext(asking, compiling)
 			return evaluation.outcome(retainedEvaluator(asking, committed).relationshipWherePredicate(evaluation, where, edge, start, end))
 		}

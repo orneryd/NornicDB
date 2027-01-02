@@ -16,6 +16,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/util"
 	qpb "github.com/qdrant/go-client/qdrant"
 	"google.golang.org/grpc/codes"
 )
@@ -401,13 +402,14 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantVectorDimensionMismatch(len(req.Vector), meta.Dimensions), grpcresponse.QdrantSourceFallback)
 	}
 
-	limit := int(req.Limit)
-	if limit <= 0 {
-		limit = 10
+	requested := req.Limit
+	if requested == 0 {
+		requested = 10
 	}
-	if limit > s.config.MaxTopK {
-		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantLimitTooLarge(uint64(limit), s.config.MaxTopK), grpcresponse.QdrantSourceFallback)
+	if requested > uint64(s.config.MaxTopK) {
+		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantLimitTooLarge(requested, s.config.MaxTopK), grpcresponse.QdrantSourceFallback)
 	}
+	limit := int(requested)
 
 	offset := 0
 	if req.Offset != nil {
@@ -457,7 +459,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	// use the principal's view.
 	store = s.pointStore(ctx, req.CollectionName, store)
 	needNode := includePayload || includeVectors
-	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minScore, ef, req.GetParams().GetExact(), needNode, req.GetParams().GetQuantization())
+	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minScore, ef, req.GetParams().GetExact(), includePayload, includeVectors, req.GetParams().GetQuantization())
 	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
 	}
@@ -1004,13 +1006,18 @@ func (s *PointsService) SearchGroups(ctx context.Context, req *qpb.SearchPointGr
 		groupSize = 10
 	}
 
-	// Oversample then group.
+	// Oversample then group. A product that does not fit is a limit that is too
+	// large, and Search says so.
+	points, fits := util.SafeIntProduct(groupLimit, groupSize)
+	if !fits {
+		points = math.MaxInt
+	}
 	searchResp, err := s.Search(ctx, &qpb.SearchPoints{
 		Params:         req.Params,
 		CollectionName: req.CollectionName,
 		Vector:         req.Vector,
 		Filter:         req.Filter,
-		Limit:          uint64(groupLimit * groupSize),
+		Limit:          uint64(points),
 		ScoreThreshold: req.ScoreThreshold,
 		VectorName:     req.VectorName,
 		WithPayload:    req.WithPayload,
@@ -1044,7 +1051,7 @@ func (s *PointsService) SearchGroups(ctx context.Context, req *qpb.SearchPointGr
 	}
 	sort.Strings(keys)
 
-	groups := make([]*qpb.PointGroup, 0, groupLimit)
+	groups := make([]*qpb.PointGroup, 0, min(groupLimit, len(keys)))
 	for _, k := range keys {
 		if len(groups) >= groupLimit {
 			break
@@ -1398,23 +1405,23 @@ func indexPoint(ctx context.Context, searchSvc *search.Service, node *storage.No
 // for it) has no hits, as for Cypher.
 //
 // ef is the request's hnsw_ef (0 for the index's configured ef, see
-// qdrantSearchEf); minScore is nil without a score_threshold. With returns, an exact search gives each
-// result with the node that its score is of.
-func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore *float64, ef int, exact, returns bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
+// qdrantSearchEf); minScore is nil without a score_threshold. With payload or vectors, an exact
+// search gives each result with the node that its score is of, whose vectors it has only with vectors.
+func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore *float64, ef int, exact, payload, vectors bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
 	if searchSvc == nil {
 		return nil, nil
 	}
 	if vectorName == "" {
 		vectorName = "default"
 	}
-	opts := &search.SearchOptions{HNSWEf: qdrantSearchEf(ef, limit+offset)}
+	opts := &search.SearchOptions{HNSWEf: qdrantSearchEf(ef, util.SaturatingAdd(limit, offset))}
 	if quantization != nil {
 		q := quantization
 		opts.QuantizationIgnore = q.GetIgnore()
 		opts.QuantizationRescore = q.Rescore
 		opts.QuantizationOversampling = q.GetOversampling()
 	}
-	opts.HitImage = returns
+	opts.HitImage, opts.HitPayload = vectors, payload
 	if filter != nil {
 		opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return matchesFilter(node, filter), nil }
 	}

@@ -243,7 +243,7 @@ func mustSearchCollection(t *testing.T, ctx context.Context, svc *search.Service
 	if minScore >= 0 {
 		threshold = &minScore
 	}
-	results, err := searchCollection(ctx, svc, dist, vectorName, query, filter, limit, offset, threshold, ef, false, false, nil)
+	results, err := searchCollection(ctx, svc, dist, vectorName, query, filter, limit, offset, threshold, ef, false, false, false, nil)
 	require.NoError(t, err)
 	return results
 }

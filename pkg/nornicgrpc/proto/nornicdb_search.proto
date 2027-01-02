@@ -93,6 +93,9 @@ message SearchHit {
   // What made the hit match and where: matched chunks first, best first,
   // then query term occurrences.
   repeated SearchMatch matches = 11;
+  // The reranker's score, also when the order of the fusion was kept; unset when no
+  // reranker scored the hit. The hits come in their order.
+  optional double rerank_score = 12;
 }
 
 // What made a hit match (#1060): one of its embedding chunks (kind "chunk",

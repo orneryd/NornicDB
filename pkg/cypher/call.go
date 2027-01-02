@@ -266,7 +266,7 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 	}
 	var rows []pipelineRow
 	var input []pipelineRowSource
-	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseAggregates(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
+	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseGroupsSource(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
 		// An aggregation keeps no row it reads, so one row serves them all.
 		input = append(input, callTailRowSource(ctx, seed))
 	} else {
@@ -315,7 +315,7 @@ func (e *StorageExecutor) tryExecuteCallTailProcedurePipeline(
 	}
 	combined := &ExecuteResult{Columns: append([]string(nil), prefixColumns...)}
 	for _, bindings := range projected {
-		procedureResult, err := e.executeProcedureCall(e.withProcedureNodeDemand(ctx, callParts.callOnly, nil), callParts.callOnly, true)
+		procedureResult, err := e.executeProcedureCall(e.withProcedureDemand(ctx, callParts.callOnly, nil, false), callParts.callOnly, true)
 		if err != nil {
 			return nil, true, err
 		}
@@ -1325,16 +1325,11 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	if err != nil {
 		return nil, err
 	}
-	// A standalone CALL uses this owner instead of the composite pipeline.
-	// Give a safe trailing page the same bounded entity read as that path.
 	var tail []pipelineClause
 	if !inQuery {
 		if tailCypher != "" {
 			if clauses, split := splitPipelineClausesAllowingProcedureCalls(ctx, tailCypher); split {
 				tail = clauses
-				if limit, bounded := e.fulltextProcedureTailLimit(ctx, callCypher, clauses); bounded {
-					ctx = context.WithValue(ctx, fulltextResultLimitKey{}, limit)
-				}
 			}
 		}
 	}
@@ -1375,7 +1370,7 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 			// Only this call's handler learns it: the tail's own calls have theirs.
 			// The statement's record of its reads has begun, so one that writes gets
 			// whole nodes.
-			handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
+			handlerCtx = e.withProcedureDemand(ctx, callCypher, tail, true)
 		}
 		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)
 		procedureCtx, procedureExec = procedureExec.bindBoostedFineGrainedProcedure(procedureCtx, procName)
@@ -1540,6 +1535,8 @@ func (e *StorageExecutor) callDbIndexes(ctx context.Context) (*ExecuteResult, er
 		state := "ONLINE"
 		if vectorName, ok := name.(string); ok && idxType == "VECTOR" {
 			state, _, _ = e.vectorIndexShowState(ctx, vectorName)
+		} else if ok && idxType == "FULLTEXT" {
+			state, _ = e.fulltextIndexState(ctx, vectorName)
 		}
 		rows = append(rows, []interface{}{name, idxType, labels, properties, state})
 	}

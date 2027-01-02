@@ -3,7 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 	"strconv"
 	"strings"
@@ -30,13 +30,23 @@ func TestBufferedReplayDuplicateConflictPinsManagedReadAndRetries(t *testing.T) 
 	require.True(t, dest.db.Opts().DetectConflicts)
 	var notifications atomic.Int32
 	dest.OnNodeCreated(func(*Node) { notifications.Add(1) })
-	waiting := make(chan struct{}, 8)
+	// Both applies read the marker before acquiring the large-commit turn.
+	// The first holds that turn while it waits for counts. The second must
+	// wait for the turn itself, even though this replay fits a small batch.
+	countWait, turnWait := make(chan struct{}, 1), make(chan struct{}, 1)
 	restore := setAdmissionWaitObserver(func(owner any, _ context.Context) {
-		if owner == &dest.totalCountWriteMu || owner == &dest.labelCountWriteMu {
-			select {
-			case waiting <- struct{}{}:
-			default:
-			}
+		var waiting chan struct{}
+		switch owner {
+		case &dest.totalCountWriteMu:
+			waiting = countWait
+		case &dest.db.largeTurn:
+			waiting = turnWait
+		default:
+			return
+		}
+		select {
+		case waiting <- struct{}{}:
+		default:
 		}
 	})
 	defer restore()
@@ -56,11 +66,14 @@ func TestBufferedReplayDuplicateConflictPinsManagedReadAndRetries(t *testing.T) 
 			joined++
 		}
 	}()
-	for range 2 {
+	for _, waiting := range []chan struct{}{countWait, turnWait} {
 		select {
 		case <-waiting:
+		case err := <-done:
+			joined++
+			t.Fatalf("duplicate replay finished before both marker reads were pinned: %v", err)
 		case <-time.After(5 * time.Second):
-			t.Fatal("both duplicate applies must reach the real count publication gate")
+			t.Fatal("duplicate replays must wait on the count lock and the large-commit turn")
 		}
 	}
 	dest.db.oracle.mu.Lock()

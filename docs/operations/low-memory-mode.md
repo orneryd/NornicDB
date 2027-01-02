@@ -29,12 +29,16 @@ The entry limit also applies to individual relationship bodies and decoded MVCC 
 
 | Badger option | Normal server profile | Low profile |
 | --- | --- | --- |
-| Memtable size | 128 MiB | 8 MiB |
+| Memtable size | 32 MiB | 8 MiB |
 | Number of memtables | 5 | 1 |
 | Value-log file size | 256 MiB | 32 MiB |
-| Block cache | 256 MiB | 8 MiB |
-| Index cache | 128 MiB | 4 MiB |
+| Process block cache | 256 MiB | 8 MiB |
+| Process encrypted table index cache | 128 MiB | 4 MiB |
 | Compactors | Explicitly 4 | Badger default |
+
+The [process-wide SST read cache](memory-management.md#process-wide-sst-read-cache)
+uses these defaults when the first engine opens. `NORNICDB_BADGER_READ_CACHE_BYTES`
+sets an explicit process budget.
 
 These capacities/file-sizing options are not an additive RSS estimate. Value-log file size does not imply resident RAM of that size. The profile also changes L0 thresholds and value placement; smaller buffers can increase compaction pressure and latency. Measure the actual workload rather than assuming fixed savings.
 

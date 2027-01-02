@@ -307,8 +307,9 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_AUTO_COMPACTION_ENABLED
 	WALAutoCompactionEnabled bool
 
-	// WALSnapshotInterval controls how often auto-compaction checks for WAL
-	// mutations that need a new snapshot. Idle checks do not write a snapshot.
+	// WALSnapshotInterval controls how often auto-compaction checks whether
+	// enough has changed for a new snapshot. It does not set how often one is
+	// written: see docs/operations/wal-compaction.md.
 	// Environment: NORNICDB_WAL_SNAPSHOT_INTERVAL (milliseconds)
 	WALSnapshotInterval time.Duration
 
@@ -657,7 +658,7 @@ type ServerConfig struct {
 // Environment variables:
 //   - NORNICDB_EMBED_SCAN_INTERVAL: How often to scan for unembedded nodes (default: 15m)
 //   - NORNICDB_EMBED_BATCH_DELAY: Delay between processing nodes (default: 500ms)
-//   - NORNICDB_EMBED_TRIGGER_DEBOUNCE: Delay before write-triggered scans fire (default: 2s)
+//   - NORNICDB_EMBED_TRIGGER_DEBOUNCE: Pause of the writes that wakes the worker; twice as long after the first while they go on (default: 2s)
 //   - NORNICDB_EMBED_MAX_RETRIES: DLQ retries after the first attempt, then terminal failure (default: 3)
 //   - NORNICDB_EMBED_CHUNK_SIZE: Max tokens per chunk (default: 8192; contextualized Voyage: 512)
 //   - NORNICDB_EMBED_CHUNK_OVERLAP: Tokens to overlap between chunks (default: 50;
@@ -674,7 +675,8 @@ type EmbeddingWorkerConfig struct {
 	ScanInterval time.Duration
 	// BatchDelay is the delay between processing individual nodes
 	BatchDelay time.Duration
-	// TriggerDebounceDelay delays write-triggered scans until mutation bursts settle.
+	// TriggerDebounceDelay is the pause of the writes after which the worker is woken. While
+	// writes go on, it is woken twice this time after the first of them.
 	TriggerDebounceDelay time.Duration
 	// MaxRetries bounds per-node DLQ retries after the initial attempt.
 	// Exhausting it parks the node until a body update or explicit retry.

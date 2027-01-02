@@ -30,7 +30,9 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 		defer tx.mu.Unlock()
 		for _, node := range nodes {
 			tx.markWriteOwnedReadOriginLocked(node)
-			tx.noteDeliveredLocked(ctx, node, nil, false)
+			if err := tx.noteDeliveredLocked(ctx, node, nil, false); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	return nodes, complete, err
@@ -52,7 +54,9 @@ func (tx *BadgerTransaction) lookupNodesByEquality(ctx context.Context, label st
 		}
 	}
 
-	if tx.snapshotTx == nil || tx.readTS.IsZero() || tx.engine.writeBehind != nil || len(properties) == 0 {
+	// Comparison reads use the canonical pinned scan without retaining a
+	// transaction-local population/index beyond the scoped metadata lease.
+	if tx.comparisonRead || tx.snapshotTx == nil || tx.readTS.IsZero() || tx.readsLiveWriteBehindLocked() || len(properties) == 0 {
 		return nil, false, nil
 	}
 	matches := func(node *Node) bool {

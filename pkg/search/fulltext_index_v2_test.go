@@ -101,16 +101,13 @@ func TestFulltextIndexV2ReloadsSnapshotWithoutGlobalSizePolicy(t *testing.T) {
 	require.Equal(t, "doc-1", results[0].ID)
 }
 
-func TestFulltextIndexV2_DirtySaveNoCopyPhraseClear(t *testing.T) {
+func TestFulltextIndexV2_DirtySaveNoCopyClear(t *testing.T) {
 	idx := NewFulltextIndexV2WithAnalyzer(nil)
 	require.False(t, idx.IsDirty())
 
 	idx.Index("doc1", "the quick brown fox jumps", nil, nil, false)
 	idx.Index("doc2", "quick brown is common phrase", nil, nil, false)
 	require.True(t, idx.IsDirty())
-
-	phrase := idx.PhraseSearch("quick brown", 10)
-	require.Len(t, phrase, 2)
 
 	path := filepath.Join(t.TempDir(), "bm25v2")
 	require.NoError(t, idx.SaveNoCopy(path))
@@ -163,18 +160,14 @@ func TestFulltextIndexV2_PersistenceErrorAndSnapshotBranches(t *testing.T) {
 	require.NoError(t, idx.Load(unversionedPath))
 	require.Equal(t, 0, idx.Count())
 
-	idx.applyV2Snapshot(bm25V2Snapshot{
+	idx.applyV2Snapshot(&bm25V2Snapshot{
 		Version:    bm25V2FormatVersion,
-		Documents:  map[string]string{"a": "one two", "b": "one two three"},
 		DocIDToNum: map[string]uint32{"a": 0, "b": 1},
 		DocNumToID: []string{"a", "b"},
 		DocLengths: []uint32{2, 3},
 	})
 	require.Equal(t, int64(5), idx.totalDocLength)
 	require.Equal(t, 2, idx.Count(), "a snapshot without a doc count counts its documents")
-	text, ok := idx.GetDocument("b")
-	require.True(t, ok)
-	require.Equal(t, "one two three", text)
 }
 
 func TestFulltextIndexV2_MinIntHelper(t *testing.T) {
@@ -353,7 +346,6 @@ func TestFulltextIndexV2_EmptyIndexOperations(t *testing.T) {
 
 	require.Equal(t, 0, idx.Count())
 	require.Empty(t, idx.Search("anything", 10))
-	require.Empty(t, idx.PhraseSearch("any phrase", 10))
 	require.Empty(t, idx.LexicalSeedDocIDs(10, 10))
 
 	// Remove from empty should not panic

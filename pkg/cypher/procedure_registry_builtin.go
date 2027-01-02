@@ -154,11 +154,11 @@ func ensureBuiltInProceduresRegistered() {
 			}, cypherfn.CanonicalReads)
 		registerProcedure(ProcedureSpec{
 			Name:               "db.index.vector.embed",
-			Signature:          procedureReturnSignature("db.index.vector.embed(text :: STRING)", dbIndexVectorEmbedColumns),
+			Signature:          procedureReturnSignature("db.index.vector.embed(text :: ANY, options = {} :: MAP)", dbIndexVectorEmbedColumns),
 			DescriptionMessage: localization.CypherProcedureMetadata("db.index.vector.embed"),
 			Mode:               ProcedureModeRead,
 			MinArgs:            1,
-			MaxArgs:            1,
+			MaxArgs:            2,
 			WorksOnSystem:      false,
 			Description:        localization.CypherProcedureMetadata("db.index.vector.embed").Fallback,
 		},
@@ -704,6 +704,19 @@ func ensureBuiltInProceduresRegistered() {
 					return e.callApocCustomList(ctx)
 				}, cypherfn.CanonicalReads)
 		}
+		// NornicDB extensions: Neo4j has no such command, with APOC or without.
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.pause", "Pauses automatic embedding in all databases of this server, also after a restart. Nodes that wait for it stay pending."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.SetEmbeddingPaused(ctx, true) })
+			}, cypherfn.CanonicalReads)
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.resume", "Resumes automatic embedding in all databases of this server."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.SetEmbeddingPaused(ctx, false) })
+			}, cypherfn.CanonicalReads)
+		registerProcedure(embeddingControlProcedureSpec("apoc.embedding.status", "Reports whether automatic embedding is paused and how many nodes wait for it."),
+			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
+				return e.callEmbeddingControl(ctx, func(a AutomaticEmbedding) (EmbeddingStatus, error) { return a.EmbeddingStatus(ctx) })
+			}, cypherfn.CanonicalReads)
 		registerStatementProcedureLiteral("apoc.cypher.run", procedureReturnSignature("apoc.cypher.run(statement :: STRING, params :: MAP)", valueMapColumns), "Runs dynamic Cypher", ProcedureModeRead, 1, 2, false,
 			func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
 				return e.callApocCypherRun(ctx, "apoc.cypher.run", args)
@@ -792,6 +805,34 @@ func ensureBuiltInProceduresRegistered() {
 		}, func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
 			return e.callGdsGraphProject(ctx, args)
 		}, cypherfn.CanonicalReads)
+		// The algorithm streams over a projection read the catalog entry their
+		// graphName names, as one lookup, and compute over it; a node filter's
+		// string id is a point read. gds.nodeSimilarity.rows.stream reads nothing:
+		// its rows are the statement's own.
+		for _, stream := range []struct {
+			name, arguments string
+			columns         []ProcedureColumn
+			run             ProcedureHandler
+		}{
+			{"gds.louvain.stream", "graphName :: STRING", gdsLouvainStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsLouvainStream(ctx, args)
+			}},
+			{"gds.nodeSimilarity.stream", "graphName :: STRING", gdsNodeSimilarityStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsNodeSimilarityStream(ctx, args, false)
+			}},
+			{"gds.nodeSimilarity.filtered.stream", "graphName :: STRING", gdsNodeSimilarityStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsNodeSimilarityStream(ctx, args, true)
+			}},
+			{"gds.nodeSimilarity.rows.stream", "rows :: LIST<MAP>", gdsNodeSimilarityRowsStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return callGdsNodeSimilarityRowsStream(ctx, e.databaseName(), args)
+			}},
+		} {
+			description := localization.CypherProcedureMetadata(stream.name)
+			registerProcedure(ProcedureSpec{
+				Name: stream.name, Signature: procedureReturnSignature(stream.name+"("+stream.arguments+", configuration = {} :: MAP)", stream.columns),
+				Description: description.Fallback, DescriptionMessage: description, Mode: ProcedureModeRead, MinArgs: 1, MaxArgs: 2,
+			}, stream.run, cypherfn.CanonicalReads)
+		}
 		// gds.fastRP.stream and gds.fastRP.stats read only the projection their
 		// graphName names, as one catalog lookup, and then compute the embeddings on
 		// the CPU over that retained projection: each reports the one request it

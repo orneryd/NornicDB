@@ -20,6 +20,10 @@ type snapshotCompletion struct {
 	Nodes      uint64                    `json:"nodes"`
 	Edges      uint64                    `json:"edges"`
 	Collection *snapshotCollectionFields `json:"collection,omitempty"`
+	// Sequence repeats the one of the header, which has no checksum: a rebuild
+	// leaves out every journal record up to it. Files of older versions have none
+	// here, and older versions ignore it.
+	Sequence *uint64 `json:"sequence,omitempty"`
 }
 
 func writeSnapshotHeader(writer *bufio.Writer, sequence uint64, timestamp time.Time) error {
@@ -38,9 +42,8 @@ func writeSnapshotHeader(writer *bufio.Writer, sequence uint64, timestamp time.T
 // writeSnapshotRecords is the one snapshot lifecycle: it buffers writer, writes
 // the stream header, and reuses one frame writer for the frames emit produces,
 // counting the successful node and edge frames. The completion footer carries
-// that count and, when fields supplies them, the materialized collection
-// metadata. Collection is omitted otherwise, so a streaming footer is byte for
-// byte the footer it always was. The flush writes buffered frames to the destination.
+// that count, the sequence and, when fields supplies them, the materialized
+// collection metadata. The flush writes buffered frames to the destination.
 func writeSnapshotRecords(writer io.Writer, sequence uint64, timestamp time.Time, maxRecordBytes int64, fields *snapshotCollectionFields, emit func(write func(byte, any) error) error) error {
 	buffered := bufio.NewWriter(writer)
 	frames := snapshotFrameWriter{writer: buffered}
@@ -62,7 +65,7 @@ func writeSnapshotRecords(writer io.Writer, sequence uint64, timestamp time.Time
 	}); err != nil {
 		return err
 	}
-	footer := snapshotCompletion{Nodes: nodeCount, Edges: edgeCount, Collection: fields}
+	footer := snapshotCompletion{Nodes: nodeCount, Edges: edgeCount, Collection: fields, Sequence: &sequence}
 	if err := frames.write(streamSnapshotFooter, footer, maxRecordBytes); err != nil {
 		return err
 	}

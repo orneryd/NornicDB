@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
-	gomath "math"
 	"slices"
 	"sort"
 	"strings"
@@ -62,10 +61,7 @@ type VectorQuerySpec struct {
 
 // end is the place after the last result, among all hits.
 func (spec VectorQuerySpec) end() int {
-	if spec.Offset > gomath.MaxInt-spec.Limit {
-		return gomath.MaxInt
-	}
-	return spec.Limit + spec.Offset
+	return util.SaturatingAdd(spec.Limit, spec.Offset)
 }
 
 // reaches reports whether score passes MinScore.
@@ -93,7 +89,7 @@ const (
 type VectorQueryHit struct {
 	ID    string
 	Score float64
-	// Node is the stored node that the score is of, with SearchOptions.HitImage.
+	// Node is the stored node that the score is of, with SearchOptions.HitImage or HitPayload.
 	Node *storage.Node
 }
 
@@ -324,7 +320,7 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 		id  string
 		vec []float32
 	}
-	candidates := make([]edgeMeta, 0, util.SafePreallocProduct(spec.Limit, 2))
+	candidates := make([]edgeMeta, 0, util.LimitCap(util.SaturatingAdd(spec.Limit, spec.Limit)))
 	// The node and relationship metadata is written under indexMu (index
 	// writes): lock order indexMu -> mu.
 	s.indexMu.RLock()
@@ -398,21 +394,33 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
-	if len(scored) > spec.Limit {
-		scored = scored[:spec.Limit]
+	inOrder := func() {
+		sort.Slice(scored, func(i, j int) bool {
+			return HitBefore(scored[i].score, candidates[scored[i].candidate].id, scored[j].score, candidates[scored[j].candidate].id)
+		})
 	}
-	// The hits' exact scores, kept in descending order (an insertion sort:
-	// the ranking left them in order but for near-ties).
+	inOrder()
+	if len(scored) > spec.Limit {
+		// The exact scores can be equal, or in the other order, where the ranking differs
+		// in the last bits: all that can be among the hits by them are scored. By dot
+		// product and Euclidean distance the ranking has the exact scores.
+		last, end := scored[spec.Limit-1].score, spec.Limit
+		if !prepared.lengthMatters() {
+			last -= 2 * prepared.length * exactScoreSlack(len(queryEmbedding))
+		}
+		for end < len(scored) && scored[end].score >= last {
+			end++
+		}
+		scored = scored[:end]
+	}
 	for i := range scored {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		scored[i].score = prepared.score(candidates[scored[i].candidate].vec)
-		for j := i; j > 0 && scored[j].score > scored[j-1].score; j-- {
-			scored[j], scored[j-1] = scored[j-1], scored[j]
-		}
 	}
+	inOrder()
+	scored = scored[:min(len(scored), spec.Limit)]
 	out := make([]RelationshipVectorQueryHit, 0, len(scored))
 	for _, r := range scored {
 		out = append(out, RelationshipVectorQueryHit{ID: candidates[r.candidate].id, Score: r.score})
@@ -561,62 +569,64 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 	scoreVector, release := s.vectorQueryScoreReader(normalizedQuery, quantizedIndex)
 	defer release()
 
+	eligible := make([]string, 0, len(candidateNodes))
 	for nodeID := range candidateNodes {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
+		if nodeMeta, ok := meta[nodeID]; ok && (spec.Label == "" || slices.Contains(nodeMeta.labels, spec.Label)) {
+			eligible = append(eligible, nodeID)
 		}
-		nodeMeta, ok := meta[nodeID]
-		if !ok {
-			continue
+	}
+	scope := s.indexedScope(ctx)
+	for batch := range slices.Chunk(eligible, visibleCorpusReadBatch) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-
-		if spec.Label != "" {
-			has := false
-			for _, l := range nodeMeta.labels {
-				if l == spec.Label {
-					has = true
+		var read func(storage.NodeID) (*storage.Node, error)
+		if scope != nil {
+			// The scores come from the index; the vectors would only be read to see whether a
+			// named one is there.
+			ids := make([]storage.NodeID, len(batch))
+			for index, nodeID := range batch {
+				ids[index] = storage.NodeID(nodeID)
+			}
+			var err error
+			if read, err = scope.checkedNodes(ctx, ids, func(id storage.NodeID) bool { return len(meta[string(id)].named) > 0 }); err != nil {
+				return nil, err
+			}
+		}
+		for _, nodeID := range batch {
+			nodeMeta, score := meta[nodeID], scoreVector
+			if scope != nil {
+				node, err := read(storage.NodeID(nodeID))
+				if err != nil {
+					return nil, err
+				}
+				if node == nil {
+					continue
+				}
+				score = func(key string) (float64, bool) {
+					entry, valid := decodeVectorEntryKey(key)
+					if !valid || entry.NodeID != nodeID || !indexedVectorVisible(node, entry) {
+						return 0, false
+					}
+					return scoreVector(key)
+				}
+			}
+			// The vector that represents this node (VectorSourcePrecedence).
+			bestScore := -2.0
+			for _, keys := range representingVectors(spec.Property, vectorName, nodeMeta.named, nodeMeta.props, nodeMeta.chunks) {
+				for _, vecID := range keys {
+					if score, ok := score(vecID); ok && score > bestScore {
+						bestScore = score
+					}
+				}
+				if bestScore >= -1.0 {
 					break
 				}
 			}
-			if !has {
-				continue
-			}
-		}
 
-		score := scoreVector
-		if scope := s.indexedScope(ctx); scope != nil {
-			node, err := ReadHit(ctx, storage.NodeID(nodeID), scope.engine.GetNode)
-			if err != nil {
-				return nil, err
-			}
-			if node == nil {
-				continue
-			}
-			score = func(key string) (float64, bool) {
-				entry, valid := decodeVectorEntryKey(key)
-				if !valid || entry.NodeID != nodeID || !indexedVectorVisible(node, entry) {
-					return 0, false
-				}
-				return scoreVector(key)
-			}
-		}
-		// The vector that represents this node (VectorSourcePrecedence).
-		bestScore := -2.0
-		for _, keys := range representingVectors(spec.Property, vectorName, nodeMeta.named, nodeMeta.props, nodeMeta.chunks) {
-			for _, vecID := range keys {
-				if score, ok := score(vecID); ok && score > bestScore {
-					bestScore = score
-				}
-			}
 			if bestScore >= -1.0 {
-				break
+				out = append(out, vectorQueryScoredNode{id: nodeID, score: bestScore})
 			}
-		}
-
-		if bestScore >= -1.0 {
-			out = append(out, vectorQueryScoredNode{id: nodeID, score: bestScore})
 		}
 	}
 
@@ -624,7 +634,7 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 		out = append(out, supplement...)
 	}
 	out = collapseScoredNodesByID(out)
-	sort.Slice(out, func(i, j int) bool { return out[i].score > out[j].score })
+	sort.Slice(out, func(i, j int) bool { return HitBefore(out[i].score, out[i].id, out[j].score, out[j].id) })
 	results := make([]indexResult, 0, len(out))
 	for _, result := range out {
 		results = append(results, indexResult{ID: result.id, Score: result.score})
@@ -832,13 +842,11 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 		s.mu.RUnlock()
 		s.indexMu.RUnlock()
 	}
-	returns := opts != nil && opts.HitImage
+	returns, vectors := opts != nil && (opts.HitImage || opts.HitPayload), opts != nil && opts.HitImage
 	var admits func(node *storage.Node) (bool, error)
 	if opts != nil && opts.Where != nil {
 		admits = func(node *storage.Node) (bool, error) {
-			image := *node
-			image.NamedEmbeddings, image.ChunkEmbeddings = nil, nil
-			return opts.where(ctx, &image)
+			return opts.where(ctx, withoutVectors(node))
 		}
 	}
 	scope := s.indexedScope(ctx)
@@ -849,16 +857,16 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 		s.watchChangesLocked(changed)
 		s.indexMu.RUnlock()
 		return exactHits(ctx, exactSearch[uint32]{
-			service: s, vectors: &fileVectors{store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
-		}, hidden || !ready)
+			service: s, vectors: &fileVectors{store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, returnsVectors: vectors, changed: changed,
+		}, !ready, hidden)
 	}
 	if memory == nil {
 		return nil, nil
 	}
 	return exactHits(ctx, exactSearch[memoryPlace]{
 		service: s, vectors: memoryVectors{index: memory, dimensions: len(queryEmbedding), lock: lockMemory, unlock: unlockMemory},
-		prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, changed: changed,
-	}, hidden)
+		prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits, returns: returns, returnsVectors: vectors, changed: changed,
+	}, false, hidden)
 }
 
 // cypherVectorQuery is a Cypher vector query's query vector, prepared once

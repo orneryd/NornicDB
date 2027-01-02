@@ -56,6 +56,29 @@ func expressionPart(text string) expressionFragment {
 	return expressionFragment{text: text}
 }
 
+// unplacedExpression is the start of a text that no source holds: one that was put
+// together. It has no position to report.
+const unplacedExpression = -1
+
+// startOf returns where a part that starts at offset in the fragment starts in the
+// source that the fragment has its start in.
+func (part expressionFragment) startOf(offset int) int {
+	if part.start < 0 {
+		return unplacedExpression
+	}
+	return part.start + offset
+}
+
+// window is the part of the fragment from byte from to byte to.
+func (part expressionFragment) window(from, to int) expressionFragment {
+	return expressionFragment{text: part.text[from:to], start: part.startOf(from)}
+}
+
+// trimmed is the fragment without the space around it.
+func (part expressionFragment) trimmed() expressionFragment {
+	return expressionFragment{text: strings.TrimSpace(part.text), start: part.startOf(leadingExpressionSpace(part.text))}
+}
+
 // rowExpressionOriginKey binds the source origin of the expression a row is
 // being evaluated against: where that expression's text starts in the text the
 // running program was keyed by (a clause's text, for a projected expression).

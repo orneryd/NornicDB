@@ -71,6 +71,14 @@ func (scope *mutationScope) reads(read mutationRead) bool {
 
 // names are the reads of the scope that count and that counts lets pass.
 func (scope *mutationScope) names(counts func(read mutationRead) bool) (names *storage.MutationReadNames, any bool) {
+	return scope.namesSelected(nil, true, counts)
+}
+
+func (scope *mutationScope) namesSelected(selected func(int) bool, includeOuter bool, counts func(mutationRead) bool) (names *storage.MutationReadNames, any bool) {
+	return scope.namesAllocated(selected, includeOuter, counts, nil)
+}
+
+func (scope *mutationScope) namesAllocated(selected func(int) bool, includeOuter bool, counts func(mutationRead) bool, allocation *mutationNamesAllocation) (names *storage.MutationReadNames, any bool) {
 	if withoutNames.on() {
 		return nil, true
 	}
@@ -78,12 +86,25 @@ func (scope *mutationScope) names(counts func(read mutationRead) bool) (names *s
 	if scope.outer == nil && !withoutLastWrite.on() {
 		until = scope.plan.lastWrite
 	}
-	names, any = scope.plan.collect(func(read mutationRead) bool {
+	accepted := func(read mutationRead) bool {
 		return read.at >= scope.since && read.at < until && scope.reads(read) && (counts == nil || counts(read))
-	})
+	}
+	if allocation == nil {
+		names, any = scope.plan.collectSites(selected, accepted)
+	} else {
+		names, any = scope.plan.collectExactSites(allocation, accepted)
+	}
+	if allocation != nil && allocation.owner.check() != nil {
+		return nil, true
+	}
 	// The statement that runs this text reads of the entity when the text has ended.
-	if later := (mutationRead{at: mutationStatementEnd}); scope.outer != nil && (counts == nil || counts(later)) {
-		names, any = names.Union(scope.outer.Names), true
+	if later := (mutationRead{at: mutationStatementEnd}); includeOuter && scope.outer != nil && (counts == nil || counts(later)) {
+		if allocation == nil {
+			names = names.Union(scope.outer.Names)
+		} else {
+			names = allocation.unionCollected(names, scope.outer.Names)
+		}
+		any = true
 	}
 	return names, any
 }
@@ -137,11 +158,11 @@ func (plan *mutationReadPlan) scope(key mutationScopeKey, nested *sync.Map) *sto
 
 // mutationScopeOf is the scope that ctx reads in, or nil.
 func mutationScopeOf(ctx context.Context) *mutationScope {
-	if known := storage.MutationReadScopeOf(ctx); known != nil {
-		scope, _ := known.Of.(*mutationScope)
-		return scope
+	view, err := mutationScopeViewOf(storage.MutationReadScopeOf(ctx))
+	if err != nil {
+		recordExpressionFailure(ctx, err)
 	}
-	return nil
+	return view.mutationScope
 }
 
 // nestedScopesOf has the scopes of the texts that the statement of ctx runs.
@@ -179,7 +200,7 @@ func withClauseReadScope(ctx context.Context, clause pipelineClause) context.Con
 		}
 	}
 	scope := current.plan.scope(mutationScopeKey{from: from, to: to, outer: current.outer}, current.nested)
-	return storage.WithMutationReadScope(ctx, scope)
+	return withDerivedMutationReadScope(ctx, scope)
 }
 
 var (
@@ -210,8 +231,17 @@ func lookedUp[T any](ctx context.Context, store storage.Engine, find func(ctx co
 		return find(ctx)
 	}
 	lookup := &storage.MutationReadScope{Names: scope.Names, Of: scope.Of, Candidates: true}
-	if held, _ := scope.Of.(*mutationScope); held != nil && held.name == "" {
-		lookup = held.plan.scope(mutationScopeKey{from: held.from, to: held.to, outer: held.outer, lookup: true}, held.nested)
+	held, scopeErr := mutationScopeViewOf(scope)
+	if scopeErr != nil {
+		var zero T
+		return zero, scopeErr
+	}
+	if held.mutationScope != nil && held.name == "" {
+		lookup, scopeErr = held.derive(held.plan.scope(mutationScopeKey{from: held.from, to: held.to, outer: held.outer, lookup: true}, held.nested))
+		if scopeErr != nil {
+			var zero T
+			return zero, scopeErr
+		}
 	}
 	found, err := find(storage.WithMutationReadScope(ctx, lookup))
 	if err != nil {
@@ -375,13 +405,17 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 			end()
 		}
 		for name, value := range row {
-			switch value.(type) {
-			case nil, string, bool, int64, int, float64:
+			if mutationReadLiteral(value) {
 				continue
 			}
 			through := names[name]
 			if through == nil {
-				through = scope.nameScope(name)
+				var err error
+				through, err = deriveMutationReadScope(handed, scope.nameScope(name))
+				if err != nil {
+					recordExpressionFailure(ctx, err)
+					return
+				}
 				names[name] = through
 			}
 			node, edge := entityOf(value)
@@ -428,6 +462,7 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 			}
 		}
 		end()
+		recordMutationDerivedBindings(ctx, store, row)
 	}, end
 }
 
@@ -618,8 +653,16 @@ func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineR
 	default:
 		return nil
 	}
-	return recorder.SettleMutationRead(ctx, node, edge, func(handed []*storage.MutationReadScope, held bool) storage.MutationReadSplit {
-		return splitScopes(handed, func(scope *mutationScope) (*storage.MutationReadNames, bool) {
+	var failure error
+	var session mutationNamesSession
+	defer session.close()
+	err := recorder.SettleMutationRead(ctx, node, edge, func(handed []*storage.MutationReadScope, held bool) storage.MutationReadSplit {
+		defer func() {
+			if failure == nil {
+				failure = mutationProjectionFailure(handed)
+			}
+		}()
+		return splitScopes(handed, func(scope mutationScopeView) (*storage.MutationReadNames, bool) {
 			if scope.plan != writer.plan {
 				return nil, false
 			}
@@ -634,21 +677,37 @@ func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineR
 				})
 			})
 			return names, true
-		})
+		}, &session)
 	})
+	if err != nil {
+		return err
+	}
+	return failure
 }
 
 // splitScopes decides all that was read for handed, or what decided makes of it.
-func splitScopes(handed []*storage.MutationReadScope, decided func(scope *mutationScope) (*storage.MutationReadNames, bool)) (split storage.MutationReadSplit) {
+func splitScopes(handed []*storage.MutationReadScope, decided func(scope mutationScopeView) (*storage.MutationReadNames, bool), sessions ...*mutationNamesSession) (split storage.MutationReadSplit) {
 	split.Decided = mutationPresence
+	owner := mutationProjectionOwner(handed)
 	for _, known := range handed {
 		names := known.Names
-		if scope, _ := known.Of.(*mutationScope); scope != nil && scope.plan != nil {
+		if scope, err := mutationScopeViewOf(known); err == nil && scope.mutationScope != nil && scope.plan != nil {
+			if scope.projection != nil && len(sessions) != 0 {
+				scope.work = sessions[0].forOwner(scope.projection.owner)
+			}
 			if less, told := decided(scope); told {
 				names = less
 			}
 		}
-		split.Decided = split.Decided.Union(names)
+		if owner != nil {
+			allocation := mutationNamesAllocation{owner: owner}
+			if len(sessions) != 0 {
+				allocation.work = sessions[0].forOwner(owner)
+			}
+			split.Decided = allocation.union(split.Decided, names)
+		} else {
+			split.Decided = split.Decided.Union(names)
+		}
 	}
 	return split
 }
@@ -663,8 +722,8 @@ func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Nod
 		return nil
 	}
 	// merges reports whether a scope is of the MERGE itself, or of a name it gives.
-	merges := func(scope *mutationScope) bool {
-		if scope == nil || scope.plan == nil || scope.plan != writer.plan {
+	merges := func(scope mutationScopeView) bool {
+		if scope.mutationScope == nil || scope.plan == nil || scope.plan != writer.plan {
 			return false
 		}
 		if scope.name == "" || scope.to != 0 {
@@ -672,23 +731,49 @@ func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Nod
 		}
 		return !slices.ContainsFunc(scope.plan.bound[scope.name], func(at int) bool { return at < writer.start || at >= writer.decided })
 	}
+	var failure error
+	var session mutationNamesSession
+	defer session.close()
 	split := func(handed []*storage.MutationReadScope, _ bool) storage.MutationReadSplit {
-		result := splitScopes(handed, func(scope *mutationScope) (*storage.MutationReadNames, bool) {
+		defer func() {
+			if err := mutationProjectionFailure(handed); err != nil {
+				failure = err
+			}
+		}()
+		result := splitScopes(handed, func(scope mutationScopeView) (*storage.MutationReadNames, bool) {
 			if !merges(scope) {
 				return mutationPresence, true
 			}
 			names, _ := scope.names(func(read mutationRead) bool { return read.at < writer.decided })
 			return names, true
-		})
+		}, &session)
 		for _, known := range handed {
-			if scope, _ := known.Of.(*mutationScope); merges(scope) {
+			if scope, err := mutationScopeViewOf(known); err == nil && merges(scope) {
+				if scope.projection != nil {
+					scope.work = session.forOwner(scope.projection.owner)
+				}
 				if _, any := scope.names(func(read mutationRead) bool { return read.at >= writer.decided }); !any {
 					continue
 				}
-				known = scope.plan.scope(mutationScopeKey{from: scope.from, to: scope.to, name: scope.name, since: max(scope.since, writer.decided), outer: scope.outer}, scope.nested)
+				var err error
+				known, err = scope.derive(scope.plan.scope(mutationScopeKey{from: scope.from, to: scope.to, name: scope.name, since: max(scope.since, writer.decided), outer: scope.outer}, scope.nested))
+				if err != nil {
+					failure = err
+					continue
+				}
 			}
 			if !slices.Contains(result.Later, known) {
-				result.Later = append(result.Later, known)
+				if owner := mutationProjectionOwner(handed); owner != nil {
+					allocation := mutationNamesAllocation{owner: owner, work: session.forOwner(owner)}
+					var err error
+					result.Later, err = allocation.appendLater(result.Later, known, len(handed))
+					if err != nil {
+						failure = err
+						return result
+					}
+				} else {
+					result.Later = append(result.Later, known)
+				}
 			}
 		}
 		return result
@@ -697,10 +782,18 @@ func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Nod
 		if err := recorder.SettleMutationRead(ctx, node.ID, "", split); err != nil {
 			return err
 		}
+		session.close()
+		if failure != nil {
+			return failure
+		}
 	}
 	for _, edge := range edges {
 		if err := recorder.SettleMutationRead(ctx, "", edge.ID, split); err != nil {
 			return err
+		}
+		session.close()
+		if failure != nil {
+			return failure
 		}
 	}
 	return nil

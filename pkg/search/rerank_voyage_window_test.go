@@ -64,9 +64,9 @@ func TestRerankVoyageWindowAcrossRequests(t *testing.T) {
 			require.NoError(t, err)
 			service := profiledRerankService(t)
 			service.SetReranker(provider)
-			outcome := service.runRerank(t.Context(), provider, query, candidates, rerankRunOptions{providerLimit: count, resultLimit: count})
+			outcome := service.rerankWith(t.Context(), provider, query, candidates, rerankRunOptions{providerLimit: count, resultLimit: count})
 			require.Equal(t, int32(2), calls.Load())
-			require.Len(t, outcome.Results, count)
+			require.Len(t, outcome.rows, count)
 			require.Equal(t, failLast, outcome.FallbackTriggered)
 			if failLast {
 				require.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
@@ -74,7 +74,7 @@ func TestRerankVoyageWindowAcrossRequests(t *testing.T) {
 			} else {
 				require.Equal(t, rerankMethodApplied, outcome.Method)
 			}
-			for i, result := range outcome.Results {
+			for i, result := range outcome.results(candidates) {
 				original := count - 1 - i
 				if failLast {
 					original = i
@@ -84,7 +84,8 @@ func TestRerankVoyageWindowAcrossRequests(t *testing.T) {
 				require.Equal(t, i+1, result.NewRank)
 				if failLast {
 					require.Equal(t, candidates[i].Score, result.FinalScore)
-					require.Equal(t, candidates[i].Score, result.CrossScore)
+					require.False(t, result.Scored)
+					require.Zero(t, result.CrossScore)
 				} else {
 					require.Equal(t, float64(original+1)/count, result.CrossScore)
 				}

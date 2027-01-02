@@ -40,8 +40,25 @@ func (e *StorageExecutor) relationshipPropertySeeds(ctx context.Context, match *
 		list = items
 		valuesByProperty = map[string]interface{}{property: items[0]}
 	}
-	lookup, properties, values, err := declaredRelationshipEquality(ctx, e.getStorage(ctx), relationship.Types[0], valuesByProperty)
+	store := e.getStorage(ctx)
+	lookup, properties, values, err := declaredRelationshipEquality(ctx, store, relationship.Types[0], valuesByProperty)
 	if err != nil || lookup == nil {
+		return nil, false, err
+	}
+	if err := validateEdgeCandidatePopulation(ctx, store, nil, relationship.Types, func(edge *storage.Edge) bool {
+		if len(list) < 2 {
+			return e.edgeMatchesProps(edge, valuesByProperty)
+		}
+		actual, present := e.queryEntityProperties(edge)[properties[0]]
+		if present {
+			for _, expected := range list {
+				if e.compareEqual(actual, expected) {
+					return true
+				}
+			}
+		}
+		return false
+	}); err != nil {
 		return nil, false, err
 	}
 	if len(list) < 2 {
@@ -111,18 +128,7 @@ func (e *StorageExecutor) relationshipWhereEqualityValues(ctx context.Context, v
 		return nil
 	}
 	var values map[string]interface{}
-	for _, term := range splitTopLevelAndConjuncts(ctx, whereClause) {
-		// Reject non-equalities before checking stability and walking the
-		// complete expression for an index seek on each input row.
-		left, right, equal := singleEqualityOperands(unwrapOuterParens(term))
-		if !equal {
-			continue
-		}
-		leftBase, _, leftProperty := splitPostfixPropertyAccess(left)
-		rightBase, _, rightProperty := splitPostfixPropertyAccess(right)
-		if !(leftProperty && leftBase == variable || rightProperty && rightBase == variable) || !chainConjunctIsStable(ctx, term) {
-			continue
-		}
+	for _, term := range relationshipEqualityTerms(ctx, variable, whereClause) {
 		property, value, eligible := e.parseSimpleIndexedEquality(ctx, variable, term)
 		if !eligible {
 			continue
@@ -133,4 +139,30 @@ func (e *StorageExecutor) relationshipWhereEqualityValues(ctx context.Context, v
 		values[property] = value
 	}
 	return values
+}
+
+// relationshipEqualityTerms are the conjuncts of a WHERE that compare a property of
+// variable with a value that is the same for every relationship.
+func relationshipEqualityTerms(ctx context.Context, variable, whereClause string) []string {
+	return nameAnalysisFor(ctx, clauseAnalysisRelationshipEqualities, whereClause, variable, func(ctx context.Context) []string {
+		return readRelationshipEqualityTerms(ctx, variable, whereClause)
+	})
+}
+
+func readRelationshipEqualityTerms(ctx context.Context, variable, whereClause string) (terms []string) {
+	for _, term := range splitTopLevelAndConjuncts(ctx, whereClause) {
+		// Reject non-equalities before checking stability and walking the
+		// complete expression.
+		left, right, equal := singleEqualityOperands(unwrapOuterParens(term))
+		if !equal {
+			continue
+		}
+		leftBase, _, leftProperty := splitPostfixPropertyAccess(left)
+		rightBase, _, rightProperty := splitPostfixPropertyAccess(right)
+		if !(leftProperty && leftBase == variable || rightProperty && rightBase == variable) || !chainConjunctIsStable(ctx, term) {
+			continue
+		}
+		terms = append(terms, term)
+	}
+	return terms
 }

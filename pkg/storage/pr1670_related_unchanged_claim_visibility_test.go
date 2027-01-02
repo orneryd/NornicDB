@@ -82,7 +82,7 @@ func TestRelatedUnchangedUniqueClaimVisibleDuringPublication(t *testing.T) {
 
 			// Hold the blocker claim's cache: the publisher's retire phase stops
 			// there, after it has already reached every claim processed earlier.
-			unlock, writerWaiting := holdIndexReadForTesting(&auxConstraint.mu)
+			unlock, writerWaiting := holdIndexReadForTesting(&auxConstraint.index.mu)
 			released := false
 			release := func() {
 				if !released {

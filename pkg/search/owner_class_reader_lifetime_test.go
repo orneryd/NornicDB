@@ -30,7 +30,7 @@ func (r *classReaderReranker) IsAvailable(ctx context.Context) bool {
 	}
 	return true
 }
-func (r *classReaderReranker) Rerank(ctx context.Context, _ string, _ []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *classReaderReranker) Rerank(ctx context.Context, _ string, _ []search.RerankCandidate) ([]search.RerankAnswer, error) {
 	r.run(ctx)
 	return nil, ctx.Err()
 }

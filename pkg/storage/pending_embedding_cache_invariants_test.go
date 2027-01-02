@@ -5,7 +5,7 @@ import (
 	"expvar"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,10 +40,10 @@ func TestPendingCandidatesReviewLostHint(t *testing.T) {
 	e := newTestBadgerEngineForPending(t)
 	_, err := e.CreateNode(t.Context(), pendingCandidateNode(0))
 	require.NoError(t, err)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.NoError(t, e.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		if err := e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(0).ID); err != nil {
+		if err := e.writeMark(txn, pendingCandidateNode(0).ID, true); err != nil {
 			return err
 		}
 		e.pendingEmbeddingAdds.Delete(txn) // lose only the volatile hint
@@ -70,10 +70,10 @@ func TestPendingCandidatesLostHintAfterDrain(t *testing.T) {
 		_, err := e.CreateNode(t.Context(), pendingCandidateNode(i))
 		require.NoError(t, err)
 	}
-	e.MarkNodeEmbedded(pendingCandidateNode(2).ID)
+	takeMark(e, pendingCandidateNode(2).ID)
 	require.Equal(t, pendingCandidateNode(0).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
 	require.NoError(t, e.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		if err := e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(2).ID); err != nil {
+		if err := e.writeMark(txn, pendingCandidateNode(2).ID, true); err != nil {
 			return err
 		}
 		e.pendingEmbeddingAdds.Delete(txn)
@@ -83,7 +83,7 @@ func TestPendingCandidatesLostHintAfterDrain(t *testing.T) {
 		node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 		require.NotNil(t, node, "exhausting stale hints must reconcile before reporting an empty queue")
 		require.Equal(t, pendingCandidateNode(i).ID, node.ID)
-		e.MarkNodeEmbedded(node.ID)
+		takeMark(e, node.ID)
 	}
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 }
@@ -104,7 +104,7 @@ func TestPendingCandidatesDropPreservesOtherNamespace(t *testing.T) {
 	node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 	require.NotNil(t, node)
 	require.Equal(t, other.ID, node.ID)
-	e.MarkNodeEmbedded(node.ID)
+	takeMark(e, node.ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 }
 
@@ -119,7 +119,7 @@ func TestPendingCandidatesReviewDrainReleasesStorage(t *testing.T) {
 	for i := 0; i < n; i++ {
 		node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 		require.NotNil(t, node)
-		e.MarkNodeEmbedded(node.ID)
+		takeMark(e, node.ID)
 	}
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.Zero(t, e.PendingEmbeddingsCount())
@@ -168,6 +168,7 @@ func TestPendingCandidatesReviewDuplicateAndDelayedHints(t *testing.T) {
 		cw.pendingEmbeddingIDs = map[NodeID]struct{}{pendingCandidateNode(0).ID: {}}
 		cw.publishPendingEmbeddingAdds()
 	}
+	e.pendingCandidates.takeArrived()
 	require.Len(t, e.pendingCandidates.ids, 1)
 	require.NotNil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.NoError(t, e.DeleteNode(t.Context(), pendingCandidateNode(0).ID))

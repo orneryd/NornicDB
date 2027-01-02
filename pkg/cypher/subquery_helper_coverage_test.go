@@ -5,44 +5,8 @@ import (
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"testing"
 
-	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
-
-func TestCallSubqueryHelpers_SeedLookupAndRowMatching(t *testing.T) {
-	baseStore := newTestMemoryEngine(t)
-	store := storage.NewNamespacedEngine(baseStore, "test")
-
-	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "n1", Labels: []string{"Seed"}})
-	require.NoError(t, err)
-	_, err = store.CreateNode(t.Context(), &storage.Node{ID: "tail", Labels: []string{"Seed"}})
-	require.NoError(t, err)
-
-	exec := NewStorageExecutor(store)
-
-	seed := exec.seedNodeFromIDString(t.Context(), " n1 ")
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("n1"), seed.ID)
-
-	seed = exec.seedNodeFromIDString(t.Context(), "bolt:db:tail")
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("tail"), seed.ID)
-
-	require.Nil(t, exec.seedNodeFromIDString(t.Context(), "   "))
-	require.Nil(t, exec.seedNodeFromMap(t.Context(), map[string]interface{}{"id": "missing"}))
-
-	seed = exec.seedNodeFromMap(t.Context(), map[string]interface{}{"_nodeId": "n1"})
-	require.NotNil(t, seed)
-	require.Equal(t, storage.NodeID("n1"), seed.ID)
-
-	require.True(t, rowMatchesSeedID(&storage.Node{ID: "n1"}, "n1"))
-	require.True(t, rowMatchesSeedID(storage.Node{ID: "n1"}, "n1"))
-	require.True(t, rowMatchesSeedID(map[string]interface{}{"elementId": "bolt:db:tail"}, "tail"))
-	require.True(t, rowMatchesSeedID("bolt:db:tail", "tail"))
-	require.False(t, rowMatchesSeedID((*storage.Node)(nil), "n1"))
-	require.False(t, rowMatchesSeedID(map[string]interface{}{"id": 42}, "42"))
-	require.False(t, rowMatchesSeedID("other", "n1"))
-}
 
 func TestCallSubqueryHelpers_WithParsingAndNullGuards(t *testing.T) {
 	vars, inner, hasWith, err := parseLeadingWithImports(t.Context(), " RETURN 1 AS one ")
@@ -143,22 +107,20 @@ func TestCallSubqueryHelpers_ModifiersAndJoin(t *testing.T) {
 	require.True(t, desc)
 
 	e, _ := newTestExecutor(t)
-	value, ok := e.parseIntModifier(context.Background(), "ORDER BY n.age DESC SKIP 1 LIMIT 2", "SKIP")
-	require.True(t, ok)
-	require.Equal(t, 1, value)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age DESC SKIP 1 LIMIT 2", "LIMIT")
-	require.True(t, ok)
-	require.Equal(t, 2, value)
-	_, ok = e.parseIntModifier(context.Background(), "LIMIT nope", "LIMIT")
-	require.False(t, ok)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", "SKIP")
-	require.True(t, ok)
-	require.Equal(t, 2, value)
-	value, ok = e.parseIntModifier(context.Background(), "ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", "LIMIT")
-	require.True(t, ok)
-	require.Equal(t, 3, value)
-	_, ok = e.parseIntModifier(context.Background(), "LIMIT 1 - 2", "LIMIT")
-	require.False(t, ok)
+	for _, tc := range []struct {
+		clause string
+		window rowWindow
+		ok     bool
+	}{
+		{"ORDER BY n.age DESC SKIP 1 LIMIT 2", rowWindow{skip: 1, limit: 2}, true},
+		{"ORDER BY n.age SKIP 1 + 1 LIMIT toInteger('3')", rowWindow{skip: 2, limit: 3}, true},
+		{"LIMIT nope", rowWindow{limit: -1}, false},
+		{"SKIP 4 LIMIT 1 - 2", rowWindow{skip: 4, limit: -1}, false},
+	} {
+		window, ok := e.clauseWindow(context.Background(), tc.clause, nil)
+		require.Equal(t, tc.ok, ok, tc.clause)
+		require.Equal(t, tc.window, window, tc.clause)
+	}
 
 	joined := crossJoinCallResults(
 		&ExecuteResult{Columns: []string{"left", "shared"}, Rows: [][]interface{}{{"l1", "keep"}}},

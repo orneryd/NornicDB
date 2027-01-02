@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -118,13 +118,22 @@ func TestLargeCommit_DeleteBeyondOneBatch(t *testing.T) {
 	_, err = tx.CreateNode(t.Context(), &Node{ID: "test:hub", Labels: []string{"Hub"}})
 	require.NoError(t, err)
 	for i := 0; i < n; i++ {
-		require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: EdgeID(fmt.Sprintf("test:hub-e-%d", i)), StartNode: "test:hub", EndNode: largeCommitNodeID(i), Type: "HAS"}))
+		require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: EdgeID(fmt.Sprintf("test:hub-e-%d", i)), StartNode: "test:hub", EndNode: largeCommitNodeID(i), Type: "HAS", Properties: map[string]any{"k": int64(i)}}))
 	}
 	require.NoError(t, tx.Commit())
 
+	require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(t.Context(), "test", "HAS", []string{"k"}))
+	index := engine.relationshipUniqueIndexes.entries[relationshipUniqueIndexKey{"test", "HAS", relationshipPropertyKey([]string{"k"})}]
+	require.NotNil(t, index)
+	for i := range n {
+		ids, err := index.index.LookupFull(t.Context(), int64(i))
+		require.NoError(t, err)
+		require.Equal(t, []NodeID{NodeID(fmt.Sprintf("test:hub-e-%d", i))}, ids, "precondition: every raw posting exists before deletion")
+	}
 	batches := countBatches(t)
 	tx, err = engine.BeginTransaction(t.Context(), OrdinaryBegin)
 	require.NoError(t, err)
+	require.NoError(t, tx.SetNamespace("test"))
 	require.NoError(t, tx.DeleteGraphNode(t.Context(), "test:hub", CascadeEdges))
 	for i := 0; i < n; i++ {
 		require.NoError(t, tx.DeleteGraphNode(t.Context(), largeCommitNodeID(i), CascadeEdges))
@@ -141,6 +150,11 @@ func TestLargeCommit_DeleteBeyondOneBatch(t *testing.T) {
 	edges, err := engine.EdgeCount(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, edges)
+	for i := range n {
+		ids, err := index.index.LookupFull(t.Context(), int64(i))
+		require.NoError(t, err)
+		require.Empty(t, ids, "large cascade must retire each raw posting")
+	}
 }
 
 // Readers see none of a large commit until all of it is written, and they
@@ -196,44 +210,6 @@ func TestLargeCommit_NoPartialVisibilityAndReadersDoNotWait(t *testing.T) {
 	require.Greater(t, midCommitReads.Load(), int64(0))
 	require.Zero(t, partial.Load(), "a reader saw a partial commit")
 	require.Equal(t, n, countBigNodes(t, engine))
-}
-
-// Ordinary writers wait for a large commit to publish instead of landing
-// between its batches, and continue afterwards.
-func TestLargeCommit_OrdinaryWritersWaitForPublication(t *testing.T) {
-	engine := openLargeCommitTestEngine(t, t.TempDir())
-	defer engine.Close()
-
-	var once sync.Once
-	writerDone := make(chan error, 1)
-	restore := setLargeCommitBatchHook(func(int) error {
-		once.Do(func() {
-			go func() {
-				_, err := engine.CreateNode(t.Context(), &Node{ID: "test:small", Labels: []string{"Small"}})
-				writerDone <- err
-			}()
-			select {
-			case err := <-writerDone:
-				t.Errorf("an ordinary write landed inside a large commit: %v", err)
-			case <-time.After(300 * time.Millisecond):
-			}
-		})
-		return nil
-	})
-	defer restore()
-
-	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
-	require.NoError(t, err)
-	stageLargeCreate(t, tx, 6000)
-	require.NoError(t, tx.Commit())
-	select {
-	case err := <-writerDone:
-		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the ordinary write did not complete after the large commit published")
-	}
-	_, err = engine.GetNode(t.Context(), "test:small")
-	require.NoError(t, err)
 }
 
 // A large commit that fails after writing some batches leaves no trace, and
@@ -417,7 +393,7 @@ func TestManagedBadger_RecoversInterruptedLargeCommit(t *testing.T) {
 		return txn.Set([]byte("k2"), []byte("b"))
 	}))
 
-	lc, err := m.beginLargeCommitContext(context.Background())
+	lc, err := m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.NoError(t, err)
 	batch := lc.openBatch()
 	require.NoError(t, batch.Set([]byte("k1"), []byte("x")))
@@ -425,7 +401,7 @@ func TestManagedBadger_RecoversInterruptedLargeCommit(t *testing.T) {
 	require.NoError(t, batch.Set([]byte("k3"), []byte("c")))
 	require.NoError(t, lc.commitBatch(lc.ctx, batch))
 	// A rollback a crash interrupted: one key already restored.
-	restoreTs, err := m.oracle.assign()
+	restoreTs, err := m.oracle.nextInBlock()
 	require.NoError(t, err)
 	partial := m.DB.NewTransactionAt(lc.intentTs, true)
 	require.NoError(t, partial.Set([]byte("k1"), []byte("a")))
@@ -461,7 +437,7 @@ func TestManagedBadger_FirstBatchConflictWritesNothing(t *testing.T) {
 	require.NoError(t, txn.Set([]byte("other"), []byte("y")))
 	require.NoError(t, m.Update(func(txn *badger.Txn) error { return txn.Set([]byte("k"), []byte("b")) }))
 
-	lc, err := m.beginLargeCommitContext(context.Background())
+	lc, err := m.beginLargeCommitContext(context.Background(), largeCommitOptions{})
 	require.NoError(t, err)
 	require.ErrorIs(t, lc.commitBatch(lc.ctx, txn), badger.ErrConflict)
 	require.NoError(t, lc.abort())

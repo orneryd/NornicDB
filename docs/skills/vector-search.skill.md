@@ -119,6 +119,8 @@ YIELD node, score
 RETURN node, score
 ```
 
+With a multimodal model, `embed` and the third argument of the vector queries also take a list of text and image parts: see [Pictures and Other Content Parts](../features/vector-embeddings.md#pictures-and-other-content-parts).
+
 Requires `NORNICDB_EMBEDDING_ENABLED=true`. See the `nornicdb-managed-embeddings` skill.
 
 ## Full-text (BM25) indexes
@@ -169,6 +171,8 @@ RETURN relationship, score
 ```
 
 `score` is BM25; higher is better. NornicDB's BM25 indexer also indexes properties beyond those listed in `ON EACH` for substring lookup, but only the listed properties contribute to the priority ranking.
+
+Upper and lower case are the same in every alphabet, letter by letter as in Neo4j's default analyzer: `über` finds "ÜBER" and `istanbul` finds "İstanbul", while ß is not ss and é is not e. A regular expression between slashes differs from Neo4j in this: letters that share a capital are one letter there, so `/οδος/` finds "οδοσ" too, which the word `οδος` does not. `db.retrieve` compares more loosely: there ß and ss are the same, and so are an accented letter and the letter followed by its accent.
 
 ## Discovery
 

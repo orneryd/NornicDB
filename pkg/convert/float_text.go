@@ -69,8 +69,8 @@ func numericText(dst []byte, value interface{}, asString bool) (string, []byte, 
 // ("0.001", "9999999.0"), scientific notation with an upper-case E outside
 // that range ("1.0E7", "1.23456789E-4"), and "Infinity", "-Infinity" and
 // "NaN". bits is the value's precision (32 or 64), so a float32 keeps its
-// shortest text. It is the one text of a float: toString(), point text and
-// the HTTP API's numbers use it.
+// shortest text. It is the one Neo4j text of a float: toString(), point text
+// and the HTTP API's numbers use it. AppendPythonFloatText is Python's.
 func FormatFloat(value float64, bits int) string {
 	if special := nonfiniteFloatText(value); special != "" {
 		return special
@@ -160,12 +160,7 @@ func nonfiniteFloatText(value float64) string {
 func appendFloatText(dst []byte, value float64, bits int) []byte {
 	magnitude := math.Abs(value)
 	if magnitude == 0 || magnitude >= 1e-3 && magnitude < 1e7 {
-		start := len(dst)
-		dst = strconv.AppendFloat(dst, value, 'f', -1, bits)
-		if bytes.IndexByte(dst[start:], '.') < 0 {
-			dst = append(dst, '.', '0')
-		}
-		return dst
+		return appendPlainFloatText(dst, value, bits)
 	}
 	// Go writes 1.23456789e+08 or 1e-07: keep the mantissa (with a
 	// fractional digit), then E, the exponent's sign when negative and its
@@ -187,4 +182,29 @@ func appendFloatText(dst []byte, value float64, bits int) []byte {
 	}
 	exponent = bytes.TrimLeft(exponent[1:], "0")
 	return append(dst, exponent...)
+}
+
+// appendPlainFloatText is a finite float's shortest decimals without an
+// exponent, with at least one fractional digit.
+func appendPlainFloatText(dst []byte, value float64, bits int) []byte {
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, value, 'f', -1, bits)
+	if bytes.IndexByte(dst[start:], '.') < 0 {
+		dst = append(dst, '.', '0')
+	}
+	return dst
+}
+
+// AppendPythonFloatText appends a FLOAT as Python's json.dumps writes it: the
+// shortest decimals that read back as value, plain from 1e-4 up to 1e16
+// ("0.0001", "100.0"), otherwise with a signed exponent of at least two digits
+// ("1e+16", "1.5e-05", "5e-324"); NaN, Infinity and -Infinity.
+func AppendPythonFloatText(dst []byte, value float64) []byte {
+	if special := nonfiniteFloatText(value); special != "" {
+		return append(dst, special...)
+	}
+	if magnitude := math.Abs(value); magnitude == 0 || magnitude >= 1e-4 && magnitude < 1e16 {
+		return appendPlainFloatText(dst, value, 64)
+	}
+	return strconv.AppendFloat(dst, value, 'e', -1, 64)
 }

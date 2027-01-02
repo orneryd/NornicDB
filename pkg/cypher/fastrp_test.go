@@ -1176,12 +1176,13 @@ func TestMultipleGraphProjections(t *testing.T) {
 }
 
 func TestGenerateFastRPEmbeddings_Branches(t *testing.T) {
-	empty, err := generateFastRPEmbeddings(&GraphProjection{}, FastRPConfig{EmbeddingDimension: 4, IterationWeights: []float64{1}})
+	empty, err := generateFastRPEmbeddings(t.Context(), &GraphProjection{}, FastRPConfig{EmbeddingDimension: 4, IterationWeights: []float64{1}})
 	require.NoError(t, err)
 	require.Empty(t, empty)
 
 	proj := &GraphProjection{
 		NodeIDs:          []string{"n1", "n2", "n3"},
+		nodeIndex:        gdsPositions([]string{"n1", "n2", "n3"}),
 		Labels:           []string{"P"},
 		NodeLabels:       map[string][]string{"n1": {"P"}, "n2": {"P"}, "n3": {"P"}},
 		NodeProperties:   map[string]map[string]interface{}{"n1": {"age": 20}, "n2": {"age": 40}, "n3": {"age": 60}},
@@ -1203,7 +1204,7 @@ func TestGenerateFastRPEmbeddings_Branches(t *testing.T) {
 		NodeSelfInfluence:          0.5,
 		RandomSeed:                 7,
 	}
-	out, err := generateFastRPEmbeddings(proj, cfg)
+	out, err := generateFastRPEmbeddings(t.Context(), proj, cfg)
 	require.NoError(t, err)
 	require.Len(t, out, 3)
 	for _, embedding := range out {
@@ -1213,7 +1214,7 @@ func TestGenerateFastRPEmbeddings_Branches(t *testing.T) {
 
 	// Without self-influence, a node nothing propagates to is zero, as in GDS.
 	cfg.NodeSelfInfluence = 0
-	out, err = generateFastRPEmbeddings(proj, cfg)
+	out, err = generateFastRPEmbeddings(t.Context(), proj, cfg)
 	require.NoError(t, err)
 	require.Equal(t, make([]float64, 8), out[2].vector)
 	require.NotEqual(t, make([]float64, 8), out[0].vector)

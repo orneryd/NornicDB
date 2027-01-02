@@ -142,6 +142,10 @@ func jsonNumbers(value interface{}, policy jsonNumberPolicy) (interface{}, error
 			return floating, nil
 		}
 		return floating, err
+	case string:
+		// The decoder keeps up to 32 dynamic texts of a document in one block, so a short
+		// one that is kept would hold a large one beside it. Returned from here it stands alone.
+		return v, nil
 	case []interface{}:
 		for index, item := range v {
 			normalized, err := jsonNumbers(item, policy)

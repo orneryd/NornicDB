@@ -56,7 +56,7 @@ func AllEntitlements() []Entitlement {
 		{
 			ID:          string(PermAdmin),
 			Name:        "Admin",
-			Description: "Admin-only: API token generation, roles CRUD, database access/privileges APIs, embed/clear, /admin/* (stats, config, backup, GPU), Snapshots (Qdrant). Implies full system control.",
+			Description: "Admin-only: API token generation, roles CRUD, database access/privileges APIs, embed/clear, embed/pause, embed/resume, embed/status, /admin/* (stats, config, backup, GPU), Snapshots (Qdrant). Implies full system control.",
 			Category:    EntitlementCategoryGlobal,
 		},
 		{

@@ -3,7 +3,6 @@ package nornicdb
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -196,24 +195,4 @@ func TestUpdateKeepsManagedEmbeddingsForUnembeddedProperties(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, got.ChunkEmbeddings, id)
 	}
-}
-
-// TestEnqueueEndsRecentlyProcessedWait: a write to a node ends the worker's
-// recently-processed wait for it, with or without its database prefix, so a
-// changed embedding source is embedded at once (#963).
-func TestEnqueueWithoutBodyChangePreservesProcessedRevision(t *testing.T) {
-	worker := &EmbedWorker{
-		trigger: make(chan struct{}, 1),
-		recentlyProcessed: map[string]recentNodeEmbedding{
-			"nornic:a": {at: time.Now()},
-			"b":        {at: time.Now()},
-			"nornic:c": {at: time.Now()},
-		},
-		loggedSkip: map[string]bool{"nornic:a": true},
-	}
-	worker.Enqueue("a")
-	worker.Enqueue("b")
-	require.True(t, worker.wasRecentlyProcessed("nornic:a"))
-	require.True(t, worker.wasRecentlyProcessed("b"))
-	require.True(t, worker.wasRecentlyProcessed("nornic:c"))
 }

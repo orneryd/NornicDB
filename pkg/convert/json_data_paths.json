@@ -374,7 +374,7 @@
 	  "property.Marshal": 1
     }
   },
-  "pkg/nornicdb/storage_recovery.go:nativeRestoreWALFloor": {
+  "pkg/nornicdb/storage_recovery.go:readNativeRestore": {
     "read_domain": "property",
     "contract": "Read the typed native restore marker with an exact WAL sequence and distinguish an absent field from zero.",
     "calls": {"property.Unmarshal": 1}
@@ -414,7 +414,7 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemas": {
+  "pkg/storage/badger_schema.go:BadgerEngine.loadPersistedSchemasAndCheck": {
     "read_domain": "schema",
     "contract": "Engine startup and native restore read persisted schemas through the sole version-aware schema codec.",
     "calls": {
@@ -520,6 +520,11 @@
     "calls": {
       "property.NewEncoder": 1
     }
+  },
+  "pkg/voyage/rerank_verdict.go:RerankScore.MarshalJSON": {
+    "write_domain": "property",
+    "contract": "The reranker's score in a search answer, a FLOAT or null, spelled as the other scores beside it.",
+    "calls": {"property.Marshal": 1}
   },
   "scripts/migrate_neo4j_to_nornic.go:clearNornicDB": {
     "write_domain": "input",

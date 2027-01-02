@@ -215,15 +215,6 @@ func StoredChunkSpans(meta map[string]any) (spans []ChunkSpan, ok bool) {
 	return spans, true
 }
 
-// ChunkCount is the number of chunks meta's embedding has, whichever
-// integer type the stored form decoded into; -1 when meta records none.
-func ChunkCount(meta map[string]any) int {
-	if count, ok := storedInt(meta["chunk_count"]); ok {
-		return count
-	}
-	return -1
-}
-
 func storedInt(value any) (int, bool) {
 	// Metadata accepts the historical concrete integer carriers, without
 	// extending admission to floats, strings, named scalars or native uint.

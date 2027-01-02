@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -127,12 +128,47 @@ func TestMergeSetRunsInvalidValue(t *testing.T) {
 	}
 }
 
+// readSetItems reads a list of SET items, as the appliers take them.
+func readSetItems(list string) []setAssignment {
+	return appendSetAssignments(nil, expressionPart(list))
+}
+
 func TestSetClauseRuns(t *testing.T) {
-	require.Equal(t, []setRun{{variable: "n", text: "n.a = 1, , n.b = 2"}}, appendSetClauseRuns(t.Context(), nil, "n.a = 1, , n.b = 2", nil))
-	require.Equal(t, []setRun{
-		{variable: "n", text: "n.a = 1, n.b = n.a"},
-		{variable: "m", text: "m.c = 2"},
-		{variable: "n", text: "n:L, n.d = 3"},
-		{variable: "n", text: "n.e = 4"},
-	}, appendSetClauseRuns(t.Context(), nil, "n.a = 1, n.b = n.a, m.c = 2, n:L, n.d = 3 SET n.e = 4", nil))
+	const clause = "SET n.a = 1, n.b = n.a, m.c = 2, n:L, n[ 'd' ] = 3 SET n.e = 4"
+	var runs [][]string
+	for _, run := range setClausePlanFor(t.Context(), clause).runs {
+		read := []string{run.variable}
+		for _, assignment := range run.assignments {
+			require.Equal(t, run.variable, assignment.target)
+			right := assignment.right
+			require.Equal(t, right.text, clause[right.start:right.start+len(right.text)])
+			if key := assignment.property; assignment.operator == "[]=" {
+				require.Equal(t, key.text, clause[key.start:key.start+len(key.text)])
+			}
+			read = append(read, assignment.property.text+assignment.operator+right.text)
+		}
+		runs = append(runs, read)
+	}
+	require.Equal(t, [][]string{{"n", "a=1", "b=n.a"}, {"m", "c=2"}, {"n", ":L"}, {"n", "'d'[]=3"}, {"n", "e=4"}}, runs)
+}
+
+// A label is a run of its own: what stands before it does not see it, and what stands behind
+// it does.
+func TestAPropertySeesTheLabelBeforeItInTheClause(t *testing.T) {
+	for clause, expected := range map[string]string{
+		"SET n:L, n['d'] = size(labels(n))": "[[3 0]]", "SET n:L, n.d = size(labels(n))": "[[3 0]]", "SET n['d'] = size(labels(n)), n:L": "[[2 0]]", "SET n.d = size(labels(n)), n:L": "[[2 0]]",
+		"SET n:L, n.d = size(labels(n)), n:M, n['e'] = size(labels(n))": "[[3 4]]", "SET n.d = 1, n:L, n.e = n.d": "[[1 1]]", "SET n.d = 1, n.e = n.d, n:L": "[[1 0]]",
+		"REMOVE n:Old SET n['d'] = size(labels(n))": "[[1 0]]", "SET n.d = size(labels(n)) REMOVE n:Old": "[[2 0]]",
+	} {
+		t.Run(clause, func(t *testing.T) {
+			exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"), QueryCachePolicy{MaxEntries: 0})
+			_, err := exec.Execute(t.Context(), "CREATE (:T:Old {d: 0, e: 0})", nil)
+			require.NoError(t, err)
+			for _, statement := range []string{"MATCH (n:T) " + clause + " RETURN n.d, n.e", "MATCH (n:T) RETURN n.d, n.e"} {
+				result, err := exec.Execute(t.Context(), statement, nil)
+				require.NoError(t, err)
+				require.Equal(t, expected, fmt.Sprint(result.Rows))
+			}
+		})
+	}
 }

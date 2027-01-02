@@ -193,7 +193,8 @@ func projectionField(lit *ast.CompositeLit, name string) ast.Expr {
 	return nil
 }
 
-func runtimeMetadataSource(value ast.Expr, aliases map[string]ast.Expr) ast.Expr {
+// inStorage says that the file is of pkg/storage, where the type has no package name.
+func runtimeMetadataSource(value ast.Expr, aliases map[string]ast.Expr, inStorage bool) ast.Expr {
 	switch x := value.(type) {
 	case *ast.Ident:
 		return aliases[x.Name]
@@ -203,22 +204,26 @@ func runtimeMetadataSource(value ast.Expr, aliases map[string]ast.Expr) ast.Expr
 		}
 	case *ast.CompositeLit:
 		// Only the typed metadata shape supplies database provenance.
-		typ, ok := x.Type.(*ast.SelectorExpr)
-		if !ok || typ.Sel.Name != "NodeRuntimeMetadata" {
-			return nil
-		}
-		pkg, ok := typ.X.(*ast.Ident)
-		if !ok || pkg.Name != "storage" {
+		switch typ := x.Type.(type) {
+		case *ast.Ident:
+			if !inStorage || typ.Name != "NodeRuntimeMetadata" {
+				return nil
+			}
+		case *ast.SelectorExpr:
+			if pkg, ok := typ.X.(*ast.Ident); !ok || pkg.Name != "storage" || typ.Sel.Name != "NodeRuntimeMetadata" {
+				return nil
+			}
+		default:
 			return nil
 		}
 		if db, ok := projectionField(x, "Database").(*ast.SelectorExpr); ok && db.Sel.Name == "Database" {
-			return runtimeMetadataSource(db.X, aliases)
+			return runtimeMetadataSource(db.X, aliases, inStorage)
 		}
 	}
 	return nil
 }
 
-func projectionTransfer(block *ast.BlockStmt, lit *ast.CompositeLit) ast.Expr {
+func projectionTransfer(block *ast.BlockStmt, lit *ast.CompositeLit, inStorage bool) ast.Expr {
 	aliases := make(map[string]ast.Expr)
 	var target ast.Expr
 	constructed := false
@@ -235,7 +240,7 @@ func projectionTransfer(block *ast.BlockStmt, lit *ast.CompositeLit) ast.Expr {
 					return nil // This variable no longer denotes the constructed image.
 				}
 				if name, ok := left.(*ast.Ident); ok {
-					aliases[name.Name] = runtimeMetadataSource(right, aliases)
+					aliases[name.Name] = runtimeMetadataSource(right, aliases, inStorage)
 				}
 				if field, ok := left.(*ast.SelectorExpr); ok && field.Sel.Name == "Database" {
 					if name, ok := field.X.(*ast.Ident); ok {
@@ -262,7 +267,7 @@ func projectionTransfer(block *ast.BlockStmt, lit *ast.CompositeLit) ast.Expr {
 		if !ok || method.Sel.Name != "SetRuntimeMetadata" || !sameProjectionObject(method.X, target) {
 			continue
 		}
-		return runtimeMetadataSource(call.Args[0], aliases)
+		return runtimeMetadataSource(call.Args[0], aliases, inStorage)
 	}
 	return nil
 }
@@ -316,7 +321,7 @@ func projectedNodeLiterals(name string, source []byte) ([]nodeProjection, error)
 				p.sharedRecord = shared.X
 			}
 			if len(blocks) != 0 {
-				p.metadataFrom = projectionTransfer(blocks[len(blocks)-1], lit)
+				p.metadataFrom = projectionTransfer(blocks[len(blocks)-1], lit, filepath.ToSlash(filepath.Dir(name)) == "../storage")
 			}
 		}
 		projections = append(projections, p)
@@ -387,6 +392,47 @@ func project(node *storage.Node) *storage.Node {
 	return deleted
 }`,
 			accepts: true,
+		},
+		{
+			name: "../storage/metadata_without_package_name_recognized",
+			source: `package planted
+
+func project(node, other *Node) *Node {
+	present := &Node{ID: node.ID}
+	present.SetRuntimeMetadata(NodeRuntimeMetadata{Database: node.RuntimeMetadata().Database})
+	return present
+}`,
+			accepts: true,
+		},
+		{
+			name: "../storage/database_of_another_node",
+			source: `package planted
+
+func project(node, other *Node) *Node {
+	present := &Node{ID: node.ID}
+	present.SetRuntimeMetadata(NodeRuntimeMetadata{Database: other.RuntimeMetadata().Database})
+	return present
+}`,
+		},
+		{
+			name: "../storage/metadata_without_database",
+			source: `package planted
+
+func project(node, other *Node) *Node {
+	present := &Node{ID: node.ID}
+	present.SetRuntimeMetadata(NodeRuntimeMetadata{Virtual: true})
+	return present
+}`,
+		},
+		{
+			name: "metadata_without_package_name_elsewhere",
+			source: `package planted
+
+func project(node, other *Node) *Node {
+	present := &Node{ID: node.ID}
+	present.SetRuntimeMetadata(NodeRuntimeMetadata{Database: node.RuntimeMetadata().Database})
+	return present
+}`,
 		},
 		{
 			name: "whole_metadata_transfer_recognized",

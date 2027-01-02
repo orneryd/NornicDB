@@ -73,10 +73,9 @@ func BenchmarkRelationshipPropertyEqualityQualificationColdDeclaration(b *testin
 	}
 }
 
-// relationshipEqualityQualificationRetainedHeap returns the process heap the live
-// fixture retains after two full collections, so unreachable work from the
-// declarations is not part of the sample.
-func relationshipEqualityQualificationRetainedHeap() int64 {
+// retainedHeapBytes samples the process heap after two full collections.
+// Callers keep the measured fixture live across both samples.
+func retainedHeapBytes() int64 {
 	runtime.GC()
 	runtime.GC()
 	var stats runtime.MemStats
@@ -96,11 +95,11 @@ func relationshipEqualityQualificationRetainedHeap() int64 {
 func relationshipEqualityQualificationRetainedHeapDelta(b *testing.B, engine *BadgerEngine, definitions []relationshipEqualityQualificationDefinition, declare func(relationshipEqualityQualificationDefinition)) int64 {
 	b.Helper()
 	engine.resetRelationshipUniqueIndexes()
-	baseline := relationshipEqualityQualificationRetainedHeap()
+	baseline := retainedHeapBytes()
 	for _, definition := range definitions {
 		declare(definition)
 	}
-	retained := relationshipEqualityQualificationRetainedHeap() - baseline
+	retained := retainedHeapBytes() - baseline
 	runtime.KeepAlive(engine)
 	b.Logf("retained heap delta %d B for %d declared definitions (%d retained by the %d-entry cap): the delta covers the derived relationship equality indexes and the declaration's type read, excludes the fixture's stored relationships, the engine and badger tables, includes collection noise, and asserts no pass threshold",
 		retained, len(definitions), min(len(definitions), relationshipUniqueIndexLimit), relationshipUniqueIndexLimit)

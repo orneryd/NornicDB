@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -363,6 +363,19 @@ func TestNodeSelectionKeepsWhatItRead(t *testing.T) {
 		require.Len(t, readSelection(t, database, selection), stored)
 		require.Empty(t, engine.nodeBodyCache)
 	})
+	t.Run("small batches over a large population", func(t *testing.T) {
+		engine, database, selection := open(t)
+		engine.invalidateCachesAfterRestore()
+		engine.nodeCacheMaxEntries = 1
+		selection.IDs = []NodeID{"n0"}
+		require.Equal(t, int64(0), readSelection(t, database, selection)[0].Properties["short"])
+		require.Contains(t, engine.nodeBodyCache, NodeID("docs:n0"))
+		selection.IDs = []NodeID{"n1"}
+		selection.EstimatedPopulation = stored
+		require.Equal(t, int64(1), readSelection(t, database, selection)[0].Properties["short"])
+		require.Contains(t, engine.nodeBodyCache, NodeID("docs:n0"))
+		require.NotContains(t, engine.nodeBodyCache, NodeID("docs:n1"))
+	})
 }
 
 // Beside writers, every read answers from one view: it sees both nodes of a
@@ -476,7 +489,7 @@ func TestNodeSelectionEndsAnExpensivePass(t *testing.T) {
 				onePass, err := read.readsInOnePass(t.Context(), len(records), scope)
 				require.NoError(t, err)
 				require.True(t, onePass)
-				left, err := read.readRecords(t.Context(), txn, records, scope)
+				left, _, err := read.worker(txn, scope, read.answer).readRecords(t.Context(), records)
 				require.NoError(t, err)
 				require.Equal(t, size > nodeSelectionStepBytes, len(left) > 0, "%d records left to look up", len(left))
 				return nil

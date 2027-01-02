@@ -74,6 +74,7 @@ const (
 	MessageCypherCoreFunctionArgumentOutOfRange             MessageID = "cyphercore.function_argument_out_of_range"
 	MessageCypherCoreStringJoinElementType                  MessageID = "cyphercore.string_join_element_type"
 	MessageCypherCoreReplaceLimitNegative                   MessageID = "cyphercore.replace_limit_negative"
+	MessageCypherCorePaddedTextTooLong                      MessageID = "cyphercore.padded_text_too_long"
 	MessageCypherCoreFormatTemplateValueCount               MessageID = "cyphercore.format_template_value_count"
 	MessageCypherCoreFormatTemplateValueType                MessageID = "cyphercore.format_template_value_type"
 	MessageCypherCoreFormatTemplateVerbInvalid              MessageID = "cyphercore.format_template_verb_invalid"
@@ -107,6 +108,9 @@ const (
 	MessageCypherCoreTrimCharacterLength                    MessageID = "cyphercore.trim_character_length"
 	MessageCypherCoreTrimSpecificationUnknown               MessageID = "cyphercore.trim_specification_unknown"
 	MessageCypherCoreNormalizeFormInvalid                   MessageID = "cyphercore.normalize_form_invalid"
+	MessageCypherCorePythonJSONProfileUnknown               MessageID = "cyphercore.python_json_profile_unknown"
+	MessageCypherCorePythonJSONValueTooDeep                 MessageID = "cyphercore.python_json_value_too_deep"
+	MessageCypherCorePythonJSONValueUnsupported             MessageID = "cyphercore.python_json_value_unsupported"
 	MessageCypherCoreProcedureOutputShadowsVariable         MessageID = "cyphercore.procedure_output_shadows_variable"
 	MessageCypherCoreVariableDeclaredInOuterScope           MessageID = "cyphercore.variable_declared_in_outer_scope"
 	MessageCypherCorePatternNodeValueType                   MessageID = "cyphercore.pattern_node_value_type"
@@ -428,6 +432,12 @@ func CypherCoreReplaceLimitNegative() Message {
 	return cypherCoreMessage(MessageCypherCoreReplaceLimitNegative, "The limit needs to be greater than or equal to 0.", nil)
 }
 
+// CypherCorePaddedTextTooLong is the error for a length of lpad or rpad that no
+// string can have.
+func CypherCorePaddedTextTooLong(length, maximum int) Message {
+	return cypherCoreMessage(MessageCypherCorePaddedTextTooLong, "A string can't be longer than "+strconv.Itoa(maximum)+" characters, but a length of "+strconv.Itoa(length)+" was given", map[string]any{"Length": length, "Maximum": maximum})
+}
+
 // CypherCoreFormatTemplateValueCount is the error for NornicDB's printf
 // format(template, values…) when the template's verbs and the values don't
 // pair up.
@@ -622,6 +632,18 @@ func CypherCoreTrimSpecificationUnknown() Message {
 
 func CypherCoreNormalizeFormInvalid(form string) Message {
 	return cypherCoreMessage(MessageCypherCoreNormalizeFormInvalid, "normalize() normal form must be one of NFC, NFD, NFKC or NFKD, got: "+form, map[string]any{"Form": form})
+}
+
+func CypherCorePythonJSONProfileUnknown(profile string) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONProfileUnknown, "apoc.convert.toPythonJson() profile must be python-canonical or python-sorted, got: "+profile, map[string]any{"Profile": profile})
+}
+
+func CypherCorePythonJSONValueTooDeep(limit int) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONValueTooDeep, "apoc.convert.toPythonJson() can't write lists and maps nested more than "+strconv.Itoa(limit)+" levels deep", map[string]any{"Limit": limit})
+}
+
+func CypherCorePythonJSONValueUnsupported(profile string, valueType string) Message {
+	return cypherCoreMessage(MessageCypherCorePythonJSONValueUnsupported, "apoc.convert.toPythonJson() can't write "+valueType+" in the "+profile+" profile", map[string]any{"Profile": profile, "Type": valueType})
 }
 
 func CypherCoreProcedureOutputShadowsVariable(variable string) Message {

@@ -3,9 +3,14 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"math"
+	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -18,9 +23,14 @@ import (
 type demandReadSpy struct {
 	*storage.NamespacedEngine
 	reads []string
+	// asked is how many nodes these named, and points how many were read alone.
+	asked, points int
 	// onRead is called at the first read of hits' nodes, before it answers.
 	onRead func()
 }
+
+// GetInnerEngine shows the database under the spy, where BEGIN looks for its name.
+func (s *demandReadSpy) GetInnerEngine() storage.Engine { return s.NamespacedEngine }
 
 func (s *demandReadSpy) read() {
 	if s.onRead != nil {
@@ -35,17 +45,19 @@ func (s *demandReadSpy) OpenReadSnapshot(ctx context.Context) (storage.ReadSnaps
 }
 
 func (s *demandReadSpy) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
+	s.points++
 	s.read()
 	return s.NamespacedEngine.GetNodeProjected(ctx, id, properties)
 }
 
 func (s *demandReadSpy) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	s.points++
 	s.read()
 	return s.NamespacedEngine.GetQueryNode(ctx, id)
 }
 
 func (s *demandReadSpy) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	s.reads = append(s.reads, "whole")
+	s.reads, s.asked = append(s.reads, "whole"), s.asked+len(ids)
 	s.read()
 	return s.NamespacedEngine.BatchGetNodesWithoutEmbeddings(ctx, ids)
 }
@@ -55,7 +67,7 @@ func (s *demandReadSpy) ReadNodeSelection(ctx context.Context, selection storage
 	if !selection.Presence {
 		read = "properties " + strings.Join(selection.Properties, ",")
 	}
-	s.reads = append(s.reads, read)
+	s.reads, s.asked = append(s.reads, read), s.asked+len(selection.IDs)
 	return s.NamespacedEngine.ReadNodeSelection(ctx, selection, func(position int, node *storage.Node) error {
 		s.read()
 		return visit(position, node)
@@ -66,8 +78,25 @@ func (s *demandReadSpy) ReadNodeSelection(ctx context.Context, selection storage
 // hit whole, as every search did.
 type wholeNodeEngine struct{ *storage.NamespacedEngine }
 
+func (e wholeNodeEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, _ []string) (*storage.Node, error) {
+	return e.NamespacedEngine.GetQueryNode(ctx, id)
+}
+
 func (wholeNodeEngine) ReadNodeSelection(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error {
 	return storage.ErrNotImplemented
+}
+
+func (e wholeNodeEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	snapshot, err := e.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return wholeNodeSnapshot{snapshot.(storage.PublishedEntitySnapshot)}, nil
+}
+
+// wholeNodeSnapshot is a snapshot that cannot either.
+type wholeNodeSnapshot struct {
+	storage.PublishedEntitySnapshot
 }
 
 type demandFixture struct {
@@ -79,9 +108,16 @@ type demandFixture struct {
 
 func newDemandFixture(t *testing.T) *demandFixture {
 	t.Helper()
+	return newDemandFixtureOf(t, 24)
+}
+
+// newDemandFixtureOf has count nodes, an Article and a Note in turns, each the NEXT of the
+// one before it.
+func newDemandFixtureOf(t *testing.T, count int) *demandFixture {
+	t.Helper()
 	badger := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-	fixture := &demandFixture{badger: badger, store: &demandReadSpy{NamespacedEngine: storage.NewNamespacedEngine(badger, "test")}}
-	for index := 0; index < 24; index++ {
+	fixture := &demandFixture{badger: badger, store: &demandReadSpy{NamespacedEngine: storage.NewNamespacedEngine(badger.BadgerEngine, "test")}}
+	for index := range count {
 		label, text := "Article", "common"
 		if index%2 != 0 {
 			label = "Note"
@@ -96,19 +132,11 @@ func newDemandFixture(t *testing.T) *demandFixture {
 		_, err := fixture.store.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID(fmt.Sprintf("n%02d", index)), Labels: []string{label}, Properties: properties})
 		require.NoError(t, err)
 	}
-	for index := 1; index < 24; index++ {
-		require.NoError(t, fixture.store.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("e%02d", index)), Type: "NEXT", StartNode: storage.NodeID(fmt.Sprintf("n%02d", index-1)), EndNode: storage.NodeID(fmt.Sprintf("n%02d", index))}))
+	for index := 1; index < count; index++ {
+		require.NoError(t, fixture.store.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("e%02d", index)), Type: "NEXT", StartNode: storage.NodeID(fmt.Sprintf("n%02d", index-1)), EndNode: storage.NodeID(fmt.Sprintf("n%02d", index)),
+			Properties: map[string]any{"id": fmt.Sprintf("e%02d", index), "title": fmt.Sprintf("edge %02d", index), "group": fmt.Sprint(index % 3)}}))
 	}
-	executor := func(engine storage.Engine) *StorageExecutor {
-		service := search.NewService(engine, 2, nil)
-		t.Cleanup(func() { require.NoError(t, service.Close()) })
-		service.SetFulltextProperties([]string{"text"})
-		require.NoError(t, service.BuildIndexes(t.Context()))
-		exec := NewStorageExecutor(engine)
-		exec.SetSearchService(service)
-		return exec
-	}
-	fixture.exec, fixture.reference = executor(fixture.store), executor(wholeNodeEngine{fixture.store.NamespacedEngine})
+	fixture.exec, fixture.reference = fixture.executorOver(t, fixture.store), fixture.executorOver(t, wholeNodeEngine{fixture.store.NamespacedEngine})
 	for _, statement := range []string{
 		"CREATE FULLTEXT INDEX words FOR (n:Article|Note) ON EACH [n.text]",
 		"CREATE VECTOR INDEX vectors FOR (n:Article) ON (n.embedding) OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
@@ -118,6 +146,17 @@ func newDemandFixture(t *testing.T) *demandFixture {
 	}
 	fixture.store.reads = nil
 	return fixture
+}
+
+func (*demandFixture) executorOver(t *testing.T, engine storage.Engine) *StorageExecutor {
+	t.Helper()
+	service := search.NewService(engine, 2, nil)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	service.SetFulltextProperties([]string{"text"})
+	require.NoError(t, service.BuildIndexes(t.Context()))
+	exec := NewStorageExecutor(engine)
+	exec.SetSearchService(service)
+	return exec
 }
 
 const (
@@ -151,6 +190,11 @@ func TestSearchProcedureReadsWhatTheStatementUses(t *testing.T) {
 		{"filter and order of the YIELD", demandCall + "YIELD node, score WHERE node.group = '1' RETURN node.title AS title ORDER BY node.id DESC", "properties group,id,title"},
 		{"page of the YIELD", demandCall + "YIELD node, score ORDER BY node.title DESC LIMIT 3 RETURN node.id AS id", "properties id,title"},
 		{"carried on by WITH", demandCall + "YIELD node WITH node AS n, 1 AS one RETURN n.title AS title, one ORDER BY title", "properties title"},
+		{"its name given to a value", demandArticles + "YIELD node, score WITH node.id AS node, node.title AS title, score ORDER BY score DESC, node WITH title, max(score) AS best, collect(node)[..3] AS nodes RETURN title, nodes ORDER BY best DESC, title", "properties id,title"},
+		{"its name given to a value in RETURN", demandCall + "YIELD node, score RETURN node.id AS node, score ORDER BY node LIMIT 5", "properties id"},
+		{"its name given to a value and tested", demandCall + "YIELD node WITH node.group AS node WHERE node <> '1' RETURN node, count(*) AS hits ORDER BY node", "properties group"},
+		{"its name in a list", demandCall + "YIELD node RETURN node.id AS id, [node IN [1, 2] | node] AS list ORDER BY id", whole},
+		{"another name, and the node sorted", demandCall + "YIELD node RETURN node.id AS id ORDER BY node", whole},
 		{"labels", demandCall + "YIELD node RETURN labels(node) AS labels, count(*) AS hits ORDER BY labels", "properties "},
 		{"by name", demandCall + "YIELD node RETURN node['title'] AS title", "properties title"},
 		{"value for a later pattern", demandCall + "YIELD node MATCH (same:Note {id: node.id}) RETURN count(same)", "properties id"},
@@ -170,8 +214,14 @@ func TestSearchProcedureReadsWhatTheStatementUses(t *testing.T) {
 		{"given to a subquery", demandCall + "YIELD node CALL { WITH node RETURN node.title AS inner } RETURN inner", whole},
 		{"one branch of a UNION", demandCall + "YIELD node RETURN node.title AS title UNION MATCH (n:Article) RETURN n.id AS title", "properties title"},
 		{"written", demandCall + "YIELD node SET node.seen = true RETURN node.seen AS seen, node.title AS title", whole},
-		{"compared identity", demandCall + "YIELD node WHERE id(node) <> 'n03' RETURN count(node), count(CASE WHEN elementId(node) ENDS WITH '4' THEN 1 END) AS some", whole},
-		{"ordered by identity", demandCall + "YIELD node ORDER BY id(node) DESC LIMIT 5 RETURN count(node)", whole},
+		{"compared identity", demandCall + "YIELD node WHERE id(node) <> 'n03' RETURN count(node), count(CASE WHEN elementId(node) ENDS WITH '4' THEN 1 END) AS some", presence},
+		{"ordered by identity", demandCall + "YIELD node ORDER BY id(node) DESC LIMIT 5 RETURN count(node)", presence},
+		{"label test", demandCall + "YIELD node, score WHERE node:Article RETURN elementId(node) AS id, score", "properties "},
+		{"label test beside a value", demandCall + "YIELD node WHERE NOT node:Article AND node.group = '1' RETURN node.id AS id ORDER BY id", "properties group,id"},
+		{"label in the list", demandCall + "YIELD node WHERE 'Article' IN labels(node) RETURN count(node)", "properties "},
+		{"returned label test", demandCall + "YIELD node RETURN node:Article AS article, count(*) AS hits ORDER BY article", "properties "},
+		{"label test in a subquery", demandCall + "YIELD node RETURN id(node) AS id, EXISTS { MATCH (m:Note) WHERE node:Article } AS article ORDER BY id", whole},
+		{"label test in a counting subquery", demandCall + "YIELD node RETURN id(node) AS id, COUNT { MATCH (m:Note) WHERE node:Article } AS notes ORDER BY id", whole},
 		{"matches", "CALL db.retrieve({query: 'common', limit: 1000}) YIELD node, matches RETURN node.id AS id, size(matches) AS places", whole},
 		{"chained calls", demandCall + "YIELD node AS first WITH count(first) AS hits " + demandArticles + "YIELD node RETURN hits, node", whole + "|" + whole},
 	} {
@@ -192,25 +242,72 @@ func TestSearchProcedureReadsWhatTheStatementUses(t *testing.T) {
 // demandRows renders rows for a comparison between two stores with the same
 // content: a node is its identity, labels and properties.
 func demandRows(result *ExecuteResult) []string {
-	var render func(value any) string
-	render = func(value any) string {
-		switch typed := value.(type) {
-		case *storage.Node:
-			return fmt.Sprintf("(%s %v %v)", typed.ID, typed.Labels, typed.Properties)
-		case []any:
-			parts := make([]string, len(typed))
-			for index := range typed {
-				parts[index] = render(typed[index])
-			}
-			return "[" + strings.Join(parts, " ") + "]"
-		}
-		return fmt.Sprintf("%T %v", value, value)
-	}
 	rows := make([]string, len(result.Rows))
 	for index, row := range result.Rows {
-		rows[index] = render([]any(row))
+		rows[index] = exactValue([]any(row))
 	}
 	return rows
+}
+
+// exactValue writes a value so that two that differ in anything are written differently:
+// texts are quoted, floats by their bits, and entities with all that a statement can see.
+func exactValue(value any) string {
+	list := func(length int, at func(index int) string) string {
+		parts := make([]string, length)
+		for index := range parts {
+			parts[index] = at(index)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	}
+	switch value := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return strconv.Quote(value)
+	case float64:
+		return fmt.Sprintf("float64 %x", math.Float64bits(value))
+	case *storage.Node:
+		if value == nil {
+			return "null"
+		}
+		return fmt.Sprintf("node %q %q %s", value.ID, value.Labels, exactValue(value.Properties))
+	case *storage.Edge:
+		if value == nil {
+			return "null"
+		}
+		return fmt.Sprintf("relationship %q %q from %q to %q %s", value.ID, value.Type, value.StartNode, value.EndNode, exactValue(value.Properties))
+	case time.Time:
+		return "time " + value.Format(time.RFC3339Nano) + strconv.Quote(value.Location().String())
+	}
+	of := reflect.ValueOf(value)
+	switch of.Kind() {
+	case reflect.Slice, reflect.Array:
+		return of.Type().String() + list(of.Len(), func(index int) string { return exactValue(of.Index(index).Interface()) })
+	case reflect.Map:
+		entries := make([]string, 0, of.Len())
+		for _, key := range of.MapKeys() {
+			entries = append(entries, exactValue(key.Interface())+": "+exactValue(of.MapIndex(key).Interface()))
+		}
+		sort.Strings(entries)
+		return "{" + strings.Join(entries, ", ") + "}"
+	case reflect.Pointer:
+		if of.IsNil() {
+			return "null"
+		}
+		return "*" + exactValue(of.Elem().Interface())
+	case reflect.Struct:
+		fields := make([]string, 0, of.NumField())
+		for index := range of.NumField() {
+			if of.Type().Field(index).IsExported() {
+				fields = append(fields, of.Type().Field(index).Name+": "+exactValue(of.Field(index).Interface()))
+			}
+		}
+		if len(fields) == 0 {
+			break // all it has is its text
+		}
+		return of.Type().String() + "{" + strings.Join(fields, ", ") + "}"
+	}
+	return fmt.Sprintf("%T %q", value, fmt.Sprint(value))
 }
 
 // The other procedures that yield an indexed node read it by the same demand.
@@ -415,14 +512,14 @@ func TestProcedureNodeDemandStaysWithItsCall(t *testing.T) {
 	fixture := newDemandFixture(t)
 	tail, split := splitPipelineClausesAllowingProcedureCalls(t.Context(), "RETURN count(node)")
 	require.True(t, split)
-	ctx := fixture.exec.withProcedureNodeDemand(t.Context(), demandCall+"YIELD node", tail)
+	ctx := fixture.exec.withProcedureDemand(t.Context(), demandCall+"YIELD node", tail, true)
 	inner, demand := takeProcedureNodeDemand(ctx)
 	require.Equal(t, search.HitNodeIdentity, demand.read)
 	require.True(t, demand.anonymous)
 	require.False(t, demand.yields("matches"))
 	_, left := takeProcedureNodeDemand(inner)
 	require.Equal(t, procedureNodeDemand{}, left, "a statement the handler runs has no demand of this call")
-	_, other := takeProcedureNodeDemand(fixture.exec.withProcedureNodeDemand(ctx, "CALL db.labels() YIELD label", tail))
+	_, other := takeProcedureNodeDemand(fixture.exec.withProcedureDemand(ctx, "CALL db.labels() YIELD label", tail, true))
 	require.Equal(t, procedureNodeDemand{}, other)
 
 	// The where predicate runs a statement of its own that needs whole nodes.

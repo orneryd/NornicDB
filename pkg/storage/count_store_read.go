@@ -81,8 +81,9 @@ type CountStoreReadRequest struct {
 
 // CountStoreRead is the answer to one count-store read.
 type CountStoreRead struct {
-	// Count is the raw derived counter value. It is a query result only when
-	// DescribesRows is true; otherwise the caller counts visible rows.
+	// Count is a query result only when DescribesRows is true. For node-to-node
+	// patterns this can exclude links to relationships using the same snapshot.
+	// Otherwise the caller counts visible rows. EdgeCountByType gives raw totals.
 	Count int64
 	// DescribesRows reports whether Count describes the rows a read in the same
 	// scope returns. False leaves the count to the rows themselves.

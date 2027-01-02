@@ -404,6 +404,33 @@ func TestStreamEdgesByType_NamespacedReturnsUserFacingEdgesOfOneDatabase(t *test
 	require.Empty(t, collectEdgeIDs(t, nsA, "MISSING"))
 }
 
+type sharedEdgeTypeStream struct {
+	Engine
+	edge *Edge
+}
+
+func (s sharedEdgeTypeStream) StreamEdgesByType(_ context.Context, _ string, visit func(*Edge) error) error {
+	return visit(s.edge)
+}
+
+func TestStreamEdgesByType_NamespacedPreservesSharedWrapperImage(t *testing.T) {
+	inner := newTestMemoryEngine(t)
+	original := relEdge("tenant:e", "tenant:a", "tenant:b", "R", nil)
+	view := NewNamespacedEngine(sharedEdgeTypeStream{Engine: inner, edge: original}, "tenant")
+	var got *Edge
+	err := StreamEdgesByType(t.Context(), view, "R", func(edge *Edge) error {
+		got = edge
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, EdgeID("tenant:e"), original.ID)
+	require.Equal(t, NodeID("tenant:a"), original.StartNode)
+	require.Equal(t, NodeID("tenant:b"), original.EndNode)
+	require.Equal(t, EdgeID("e"), got.ID)
+	require.Equal(t, NodeID("a"), got.StartNode)
+	require.Equal(t, NodeID("b"), got.EndNode)
+}
+
 func TestStreamEdgesByType_StopsOnVisitorErrorAndContext(t *testing.T) {
 	e := newTestMemoryEngine(t)
 	seedRelDatabase(t, NewNamespacedEngine(e, "a"), relEdge("e1", "x", "y", "REL", nil), relEdge("e2", "y", "x", "REL", nil))
@@ -525,15 +552,23 @@ func uniqueCacheSnapshot(schema *SchemaManager) map[nodePropertyKey]map[interfac
 	defer schema.mu.RUnlock()
 	out := map[nodePropertyKey]map[interface{}]NodeID{}
 	for key, uc := range schema.uniqueConstraints {
-		uc.mu.RLock()
-		values := make(map[interface{}]NodeID, len(uc.values))
-		for k, v := range uc.values {
-			values[k] = v
+		uc.index.mu.RLock()
+		values := make(map[interface{}]NodeID, len(uc.index.values))
+		for key, owners := range uc.index.values {
+			switch key.(type) {
+			case nanIndexKey, nonNilUnorderedIndexKey:
+				// These entries exist for presence scans, not equality.
+				continue
+			}
+			if len(owners) != 1 {
+				panic(fmt.Sprintf("unique posting %v has %d owners", key, len(owners)))
+			}
+			values[key] = owners[0]
 		}
-		if !uc.valuesCacheComplete {
+		if !uc.index.uniqueValuesComplete.Load() {
 			panic(fmt.Sprintf("unique cache %v not marked complete", key))
 		}
-		uc.mu.RUnlock()
+		uc.index.mu.RUnlock()
 		out[key] = values
 	}
 	return out

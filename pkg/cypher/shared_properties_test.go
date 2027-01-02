@@ -239,9 +239,9 @@ func TestBothEvaluatorsOfPropertiesHandOutAValueOfItsOwn(t *testing.T) {
 			for _, set := range []string{".x = 7", ".ls = [9]", ".ls = " + name + ".ls + 3", " += {ls: [4]}", " = {x: 8}"} {
 				var err error
 				if name == "n" {
-					_, err = exec.applySetToNodeWithContext(ctx, node, name, name+set, nodes, links)
+					_, err = exec.applySetToNodeWithContext(ctx, node, name, readSetItems(name+set), nodes, links)
 				} else {
-					_, err = exec.applySetToRelationshipWithContext(ctx, link, name, name+set, nodes, links)
+					_, err = exec.applySetToRelationshipWithContext(ctx, link, name, readSetItems(name+set), nodes, links)
 				}
 				require.NoError(t, err, set)
 				require.Equal(t, handed["rows"], handed["registered function"], "%s%s, writes %t", name, set, writes)

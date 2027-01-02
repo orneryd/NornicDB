@@ -75,8 +75,15 @@ For each database:
    operations divided by total query-loop duration (including warmups and
    per-query setup); latency-only aggregate throughput is reported separately.
 7. Seed writes use configurable `BATCH_SIZE` UNWIND chunks and
-   `SEED_PARALLEL` independent Bolt sessions per phase (default 500 rows and 4
-   sessions). Dependencies between seed phases remain ordered.
+   `SEED_PARALLEL` independent Bolt sessions per phase (default 2,000 rows and
+   four sessions). The NornicDB and Neo4j runs wait for indexes to come online
+   before starting the write timer. Reports show wipe, index DDL, index
+   readiness, client fixture preparation, acknowledged writes by phase, and
+   payload accounting separately. Write rates use the wall time from the
+   first phase submission through the last terminal Bolt acknowledgement.
+   This boundary includes index maintenance due to the writes, network time,
+   and server work. It measures the configured acknowledgement semantics.
+   Dependencies between seed phases remain ordered.
 8. Stop the engines cleanly: NornicDB receives SIGTERM to flush storage,
    Neo4j is stopped through its CLI, and the docker engines are `docker stop`
    (graceful flush) before their data directories are measured. LadybugDB
@@ -127,6 +134,14 @@ reported energy covers the full run, not just the query window.
   RESP protocol in `BATCH_SIZE` chunks (the Bolt seeder's chunking), and
   the Neo4j-style named indexes are rewritten to FalkorDB's supported
   `CREATE INDEX FOR … ON …` form (no index name, no `IF NOT EXISTS`).
+
+## Comparing NornicDB builds
+
+Use the same script checkout and seed settings for each engine build. Set
+`NORNIC_BIN` to the absolute path of a prebuilt NornicDB executable to keep the
+script from rebuilding it. Give each run an independent benchmark data
+directory. Set `NORNICDB_QUERY_CACHE_ENABLED=false` on each NornicDB run to measure
+query execution and storage access without reusing complete query results.
 
 ## Files produced by this benchmark
 

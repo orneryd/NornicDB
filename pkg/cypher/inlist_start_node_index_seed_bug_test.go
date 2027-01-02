@@ -255,7 +255,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("empty clause", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern, "   ", nil, &seeks))
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern, "   ", nil, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
 		require.False(t, used)
@@ -264,7 +264,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("simple param form", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"s.uid IN $u", map[string]interface{}{"u": []interface{}{"a1", "a2"}}, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
@@ -274,7 +274,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("simple literal form", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"s.uid IN ['a1', 'a3']", nil, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
@@ -284,7 +284,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("AND-conjunct param form", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"s.uid IN $u AND rel.evidence_source = $e",
 			map[string]interface{}{"u": []interface{}{"a1"}, "e": "reducer"}, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
@@ -295,7 +295,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("AND-conjunct literal form", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"rel.evidence_source = 'reducer' AND s.uid IN ['a2', 'a3']", nil, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
@@ -305,7 +305,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("empty conjunct term is skipped", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"() AND s.uid IN ['a1']", nil, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)
@@ -315,7 +315,7 @@ func TestAddPropertyIndexInCompoundSeeks(t *testing.T) {
 
 	t.Run("no recognized IN-list conjunct falls back", func(t *testing.T) {
 		var seeks nodeIndexSeekSet
-		require.NoError(t, exec.addPropertyIndexInCompoundSeeks(ctx, nodePattern,
+		require.NoError(t, exec.inSeeksOfText(ctx, nodePattern,
 			"s.uid = 'a1' AND rel.evidence_source = 'reducer'", nil, &seeks))
 		nodes, used, err := readRankedCandidateSeekNodes(exec, ctx, &seeks)
 		require.NoError(t, err)

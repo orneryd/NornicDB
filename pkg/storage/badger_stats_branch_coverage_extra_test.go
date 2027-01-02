@@ -6,7 +6,7 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"testing"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +20,7 @@ func TestBadgerStats_RefreshPendingAndFindNodeBranchCoverage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = engine.CreateNode(t.Context(), &Node{ID: "test:internal", Labels: []string{"_Internal"}, Properties: map[string]any{"title": "skip"}})
 	require.NoError(t, err)
-	engine.MarkNodeEmbedded("test:add")
+	takeMark(engine, "test:add")
 
 	require.NoError(t, engine.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 		// First-pass pending index cleanup branches.
@@ -48,7 +48,7 @@ func TestBadgerStats_RefreshPendingAndFindNodeBranchCoverage(t *testing.T) {
 	require.Equal(t, NodeID("test:add"), n.ID)
 
 	// Mark as embedded and ensure no candidate remains from seeded entries.
-	engine.MarkNodeEmbedded("test:add")
+	takeMark(engine, "test:add")
 	n = requireEmbeddingCandidate(t, engine.FindNodeNeedingEmbedding)
 	require.Nil(t, n)
 
@@ -127,7 +127,7 @@ func TestBadgerStats_UnexpectedClosedDBErrorBranches(t *testing.T) {
 	// Close only the underlying DB to exercise error returns where ensureOpen still passes.
 	require.NoError(t, engine.db.Close())
 
-	require.Error(t, engine.initializeCounts())
+	require.Error(t, engine.loadPersistedSchemas())
 
 	_, _ = engine.NodeCountByPrefix(context.Background(), "test:")
 	_, _ = engine.EdgeCountByPrefix(context.Background(), "test:")

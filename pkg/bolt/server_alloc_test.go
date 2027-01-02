@@ -15,15 +15,15 @@ func TestWriteRecordNoFlush_Allocs_SmallRowIsZero(t *testing.T) {
 		server: &Server{config: DefaultConfig()},
 		writer: bufio.NewWriterSize(io.Discard, 64*1024),
 	}
-	row := []any{int64(1), "Alice", int64(30)}
+	rows := [][]any{[]any{int64(1), "Alice", int64(30)}}
 
 	// Prime any one-time allocations (buffer growth) outside measurement.
-	if err := session.writeRecordNoFlush(t.Context(), row, "nornic"); err != nil {
+	if err := session.sendRecordsBatched(t.Context(), rows, "nornic"); err != nil {
 		t.Fatal(err)
 	}
 
 	allocs := testing.AllocsPerRun(1000, func() {
-		boltAllocSink = session.writeRecordNoFlush(t.Context(), row, "nornic")
+		boltAllocSink = session.sendRecordsBatched(t.Context(), rows, "nornic")
 	})
 
 	if allocs != 0 {
@@ -46,14 +46,14 @@ func TestWriteRecordNoFlush_Allocs_LargeRowIsZero(t *testing.T) {
 			"title": "Staff Engineer",
 		},
 	}
-	row := []any{node, "ok", float64(3.14159)}
+	rows := [][]any{[]any{node, "ok", float64(3.14159)}}
 
-	if err := session.writeRecordNoFlush(t.Context(), row, "nornic"); err != nil {
+	if err := session.sendRecordsBatched(t.Context(), rows, "nornic"); err != nil {
 		t.Fatal(err)
 	}
 
 	allocs := testing.AllocsPerRun(500, func() {
-		boltAllocSink = session.writeRecordNoFlush(t.Context(), row, "nornic")
+		boltAllocSink = session.sendRecordsBatched(t.Context(), rows, "nornic")
 	})
 
 	if allocs != 0 {

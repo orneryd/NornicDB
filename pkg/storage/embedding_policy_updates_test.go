@@ -41,7 +41,41 @@ func TestDatabaseEmbeddingEditsPreserveIndependentPolicyFields(t *testing.T) {
 			{"b:other", []string{"Other"}, true},
 			{"b:image", []string{"Image"}, false},
 		} {
-			require.Equal(t, test.allowed, engine.embeddingLabelsAllowed(&Node{ID: test.id, Labels: test.labels}), string(test.id))
+			require.Equal(t, test.allowed, engine.embeddingPolicy(namespaceForNodeID(test.id)).allows(test.labels), string(test.id))
 		}
 	}
+}
+
+// A database follows the default of the server in everything that was not set for it, also
+// when the default changes later. What was set for it stays.
+func TestDatabaseEmbeddingPolicyFollowsTheServerDefault(t *testing.T) {
+	engine := &BadgerEngine{}
+	allowed := func(database, label string) bool {
+		return engine.embeddingPolicy(database).allows([]string{label})
+	}
+	require.True(t, allowed("switched", "Secret"), "no policy at all")
+	engine.SetEmbeddingLabelPolicy("", nil, []string{"Secret"})
+	engine.SetEmbeddingLabelPolicy("listed", nil, []string{"Draft"})
+	require.False(t, engine.SetDatabaseEmbeddingsEnabled("switched", true), "it was on by default")
+	require.True(t, engine.SetDatabaseEmbeddingsEnabled("switched", false))
+	require.False(t, allowed("switched", "Doc"))
+	require.True(t, engine.SetDatabaseEmbeddingsEnabled("switched", true))
+	for _, database := range []string{"switched", "untouched"} {
+		require.True(t, allowed(database, "Doc"), database)
+		require.False(t, allowed(database, "Secret"), database)
+	}
+	require.True(t, allowed("listed", "Secret"), "it has lists of its own")
+	require.False(t, allowed("listed", "Draft"))
+
+	engine.SetEmbeddingLabelPolicy("", nil, []string{"Private"})
+	engine.SetDatabaseEmbeddingsEnabled("", false)
+	for _, database := range []string{"untouched", "listed"} {
+		require.False(t, engine.IsDatabaseEmbeddingsEnabled(database), database)
+	}
+	require.True(t, engine.IsDatabaseEmbeddingsEnabled("switched"), "it was switched on itself")
+	require.True(t, allowed("switched", "Secret"))
+	require.False(t, allowed("switched", "Private"))
+	require.True(t, engine.SetDatabaseEmbeddingsEnabled("listed", true))
+	require.True(t, allowed("listed", "Private"))
+	require.False(t, allowed("listed", "Draft"))
 }

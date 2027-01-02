@@ -39,8 +39,8 @@ func (e *idleCountingEngine) RefreshPendingEmbeddingsIndex() int {
 	return e.Engine.(EmbeddingIndexManager).RefreshPendingEmbeddingsIndex()
 }
 
-func (e *idleCountingEngine) MarkNodeEmbedded(id storage.NodeID) {
-	e.Engine.(EmbeddingIndexManager).MarkNodeEmbedded(id)
+func (e *idleCountingEngine) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	return e.Engine.(EmbeddingIndexManager).MarkNodeEmbedded(seen)
 }
 
 func (e *idleCountingEngine) UpdateNodeEmbeddingSidecar(ctx context.Context, node *storage.Node) error {
@@ -213,7 +213,9 @@ func TestEmbedWorkerIdleRestoreReleaseRefreshesPending(t *testing.T) {
 	waitForIdleStartup(t, worker, store)
 	release := worker.holdForRestore(time.Second)
 	idleTestCreate(t, store, "restored")
-	store.MarkNodeEmbedded("restored") // Simulate a restored node missing its pending marker.
+	restored, err := storage.FindEmbeddingCandidate(t.Context(), store.Engine)
+	require.NoError(t, err)
+	store.MarkNodeEmbedded(restored.EmbeddingMark()) // Simulate a restored node missing its pending marker.
 	claims := store.claims.Load()
 	worker.TriggerImmediate()
 	time.Sleep(100 * time.Millisecond)

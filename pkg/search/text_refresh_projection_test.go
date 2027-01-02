@@ -72,7 +72,7 @@ func TestTextRefreshQueuesAFullImageWhenBuildStartsDuringRead(t *testing.T) {
 	require.Equal(t, 1, int(engine.Full.Load()), "the build queue must receive complete inputs")
 	gate.open()
 	require.NoError(t, <-done)
-	text, found := s.fulltext().GetDocument(string(id))
+	text, found := indexedWords(s.fulltext(), string(id))
 	require.True(t, found)
 	require.Contains(t, text, "remember")
 }
@@ -116,14 +116,14 @@ func TestRefreshReadsOnlyTheEnabledIndexInputs(t *testing.T) {
 				engine.beforeQuery = enableVectors
 			}
 			if tc.enableDuringAnalysis {
-				s.bm25Analyzer = textRefreshAnalyzer{Analyzer: normalizeAnalyzer(s.bm25Analyzer), beforeAnalyze: enableVectors}
+				s.fulltext().(*FulltextIndexV2).analyzer = textRefreshAnalyzer{Analyzer: normalizeAnalyzer(s.bm25Analyzer), beforeAnalyze: enableVectors}
 			}
 			require.NoError(t, s.RefreshNode(t.Context(), id))
 			require.Equal(t, tc.wantQueries, engine.queryReads)
 			require.Equal(t, tc.wantWhole, int(engine.Full.Load()))
-			text, found := s.fulltext().GetDocument(string(id))
+			text, found := indexedWords(s.fulltext(), string(id))
 			require.True(t, found)
-			require.Contains(t, text, "source content")
+			require.Contains(t, text, "content source")
 			require.Equal(t, tc.wantVectors, s.EmbeddingCount())
 		})
 	}

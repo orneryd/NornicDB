@@ -41,6 +41,15 @@ func (list List) Numbers() ([]float64, bool) {
 	return list.float64Values(false)
 }
 
+// Singles is the list itself when it holds its coordinates in single precision, as a
+// stored vector does. Numbers would copy them into double precision.
+func (list List) Singles() ([]float32, bool) {
+	if list.kind != float32List {
+		return nil, false
+	}
+	return list.value.([]float32), true
+}
+
 func (list List) float64Values(textAllowed bool) ([]float64, bool) {
 	if list.kind == float64List {
 		return list.value.([]float64), true

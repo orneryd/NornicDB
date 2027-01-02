@@ -8,7 +8,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/orneryd/nornicdb/pkg/util"
 	"github.com/tinylib/msgp/msgp"
 )
@@ -395,7 +395,7 @@ func edgeBetweenHeadKey(startNumID, endNumID uint64, edgeType string) []byte {
 // The set-index entry stores the string edge ID in the VALUE. This lets
 // scanners recover the string ID without a reverse-dict lookup while the
 // KEY stays compact (8+8+type+8 bytes).
-func (b *BadgerEngine) writeEdgeBetweenIndexesInTxn(txn *badger.Txn, edge *Edge) error {
+func (b *BadgerEngine) writeEdgeBetweenIndexesInTxn(txn kvWriter, edge *Edge) error {
 	startNum, err := resolveOrAllocateNumericIDInTxn(b.idDict, txn, NodeID(edge.StartNode))
 	if err != nil {
 		return err
@@ -408,10 +408,15 @@ func (b *BadgerEngine) writeEdgeBetweenIndexesInTxn(txn *badger.Txn, edge *Edge)
 	if err != nil {
 		return err
 	}
-	if err := txn.Set(edgeBetweenIndexKey(startNum, endNum, edge.Type, edgeNum), []byte(edge.ID)); err != nil {
+	return writeEdgeBetweenIndexesByNumber(txn, edge, startNum, endNum, edgeNum)
+}
+
+func writeEdgeBetweenIndexesByNumber(txn kvWriter, edge *Edge, startNum, endNum, edgeNum uint64) error {
+	value := []byte(edge.ID)
+	if err := txn.Set(edgeBetweenIndexKey(startNum, endNum, edge.Type, edgeNum), value); err != nil {
 		return err
 	}
-	return txn.Set(edgeBetweenHeadKey(startNum, endNum, edge.Type), []byte(edge.ID))
+	return txn.Set(edgeBetweenHeadKey(startNum, endNum, edge.Type), value)
 }
 
 // deleteEdgeBetweenIndexesInTxn removes an edge from the set index and clears
@@ -472,11 +477,22 @@ func (b *BadgerEngine) deleteEdgeBetweenHeadIfMatchesInTxn(txn *badger.Txn, edge
 // value, which readers answer from the record, as for entries written before
 // the values existed.
 func adjacencyValueFromRecord(record []byte) []byte {
-	var edge Edge
-	if _, _, headerEnd, err := decodeEdgeCompactHeaderInto(record, edgeFormatCompactV2, &edge); err == nil {
-		return append([]byte(nil), record[:headerEnd]...)
+	_, _, header, err := edgeAdjacencyParts(record)
+	if err != nil {
+		return []byte{}
 	}
-	return []byte{}
+	return header
+}
+
+// edgeAdjacencyParts reads the compact endpoint IDs and detaches the header
+// so adjacency entries never retain the relationship's property bytes.
+func edgeAdjacencyParts(record []byte) (uint64, uint64, []byte, error) {
+	var edge Edge
+	start, end, headerEnd, err := decodeEdgeCompactHeaderInto(record, edgeFormatCompactV2, &edge)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return start, end, append([]byte(nil), record[:headerEnd]...), nil
 }
 
 // setAdjacencyValuesInTxn writes record's header (adjacencyValueFromRecord)
@@ -1222,7 +1238,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, nil, known, scan)
+	props, stored, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, scan.reused(), known, scan)
 	if err != nil {
 		return nil, err
 	}
@@ -1231,6 +1247,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props
+	node.declareReadOf(stored)
 	return node, nil
 }
 
@@ -1260,20 +1277,13 @@ func (b *BadgerEngine) loadNodeEmbeddingState(read embeddingRecordReader, node *
 	if sidecarMeta, fresh, err := b.freshEmbeddingSidecarMeta(read, node, nodeID); err != nil {
 		return nil, err
 	} else if fresh {
-		node.EmbedMeta = sidecarMeta
 		{
 			metadata := node.RuntimeMetadata()
 			metadata.EmbeddingsStoredSeparately = false
 			node.SetRuntimeMetadata(metadata)
 		}
-		chunkCount := chunkCountFromMeta(sidecarMeta)
-		if callerPending, _ := sidecarMeta[EmbeddingCallerPendingKey].(bool); callerPending && chunkCount == 0 {
-			node.ChunkEmbeddings = nil
-		}
+		chunkCount := settleSidecarState(node, sidecarMeta)
 		if !vectors {
-			if chunkCount > 0 {
-				node.ChunkEmbeddings = nil
-			}
 			return node, nil
 		}
 		if err := loadEmbeddingChunksFrom(read, node, nodeID, chunkCount); err != nil {
@@ -1299,6 +1309,18 @@ func (b *BadgerEngine) loadNodeEmbeddingState(read embeddingRecordReader, node *
 	}
 
 	return node, nil
+}
+
+// settleSidecarState gives a stored body the state of its sidecar record, and returns how many
+// chunks lie beside the node. Vectors in the body stay only if the record has none of its own, and
+// no caller waits for new ones.
+func settleSidecarState(node *Node, sidecarMeta map[string]any) (chunkCount int) {
+	node.EmbedMeta = sidecarMeta
+	chunkCount = chunkCountFromMeta(sidecarMeta)
+	if callerPending, _ := sidecarMeta[EmbeddingCallerPendingKey].(bool); callerPending || chunkCount > 0 {
+		node.ChunkEmbeddings = nil
+	}
+	return chunkCount
 }
 
 // chunkCountFromMeta extracts chunk_count from embedding metadata, tolerating
@@ -1353,16 +1375,11 @@ func (b *BadgerEngine) loadEmbeddingChunks(txn *badger.Txn, node *Node, nodeID N
 // staged maps while holding tx.mu. Neither constructs a synthetic WAL generation.
 // Sharded chunks still append their parts into one owned decode buffer.
 type embeddingRecordReader struct {
-	// A staged after-image may copy these once its metadata requests the
-	// same range. Its caller proved the snapshot and physical chunk keys.
-	verifiedChunks [][]float32
-	// Set after every physical chunk in the requested range was read successfully.
-	completeChunkRead *bool
-	txn               *badger.Txn
-	point             *badger.PointReader
-	commit            *bufferedCommit
-	stagedWrites      map[string][]byte
-	stagedDeletes     map[string]bool
+	txn           *badger.Txn
+	point         *badger.PointReader
+	commit        *bufferedCommit
+	stagedWrites  map[string][]byte
+	stagedDeletes map[string]bool
 	// decodes, when set, is a transaction's memo (embeddingChunkDecodes)
 	// that loadEmbeddingChunksFrom decodes each chunk's own stored value
 	// through; a sharded chunk's assembled parts are decoded directly, and
@@ -1422,12 +1439,6 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 	if chunkCount <= 0 {
 		return nil
 	}
-	if len(read.verifiedChunks) == chunkCount && !decodeEveryChunkValue.Load() {
-		// The only verified-chunk caller is a count-only prepared capture.
-		// Neither private image is delivered to a mutable observer.
-		node.ChunkEmbeddings = read.verifiedChunks
-		return nil
-	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
 	var point badger.PointReader
 	read.point = &point
@@ -1484,9 +1495,6 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 
 		node.ChunkEmbeddings = append(node.ChunkEmbeddings, emb)
 	}
-	if read.completeChunkRead != nil {
-		*read.completeChunkRead = len(node.ChunkEmbeddings) == chunkCount
-	}
 	return nil
 }
 
@@ -1506,6 +1514,7 @@ func decodeEdge(data []byte) (*Edge, error) {
 	if err := decodeValue(data, &edge); err != nil {
 		return nil, err
 	}
+	edge.DeclareWhole()
 	return &edge, nil
 }
 

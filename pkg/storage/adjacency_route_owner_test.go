@@ -132,3 +132,77 @@ func TestAdjacencyNativeReaderOwnsOneSnapshotAndReleasesCacheLease(t *testing.T)
 	require.Len(t, edges, 1)
 	require.Equal(t, EdgeID("test:in"), edges[0].ID)
 }
+
+func TestAdjacencyFirstCandidateNeverCachesAPrefix(t *testing.T) {
+	b := newWriteBehindTestEngine(t, time.Hour)
+	b.writeBehind.Close()
+	for _, id := range []NodeID{"test:hub", "test:a", "test:b"} {
+		_, err := b.CreateNode(t.Context(), &Node{ID: id})
+		require.NoError(t, err)
+	}
+	for _, edge := range []*Edge{
+		{ID: "test:other", StartNode: "test:hub", EndNode: "test:a", Type: "X"},
+		{ID: "test:outA", StartNode: "test:hub", EndNode: "test:a", Type: "R"},
+		{ID: "test:outB", StartNode: "test:hub", EndNode: "test:b", Type: "R"},
+		{ID: "test:inA", StartNode: "test:a", EndNode: "test:hub", Type: "R"},
+		{ID: "test:inB", StartNode: "test:b", EndNode: "test:hub", Type: "R"},
+	} {
+		require.NoError(t, b.CreateEdge(t.Context(), edge))
+	}
+	for _, direction := range []AdjacentEdgeDirection{AdjacentOutgoing, AdjacentIncoming, AdjacentBoth} {
+		b.invalidateCachesAfterRestore()
+		read := func(probe bool, want int) {
+			t.Helper()
+			edges, err := b.ReadAdjacentEdges(t.Context(), AdjacentEdgeRead{Node: "test:hub", Direction: direction, Types: []string{"R"}, ProbeFirst: probe})
+			require.NoError(t, err)
+			require.Len(t, edges, want)
+			for _, edge := range edges {
+				require.Equal(t, "R", edge.Type)
+			}
+		}
+		full := 2
+		if direction == AdjacentBoth {
+			full = 4
+		}
+		read(true, 1) // cold iterator
+		read(false, full)
+		read(true, 1) // hot bodies
+		b.cacheInvalidateEdges()
+		read(true, 1) // cached adjacency IDs with cold bodies
+		read(false, full)
+	}
+}
+
+func TestAdjacencyFirstCandidateHonorsOverlay(t *testing.T) {
+	b := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	for _, id := range []NodeID{"test:hub", "test:a", "test:b"} {
+		_, err := b.CreateNode(t.Context(), &Node{ID: id})
+		require.NoError(t, err)
+	}
+	for _, id := range []EdgeID{"test:a", "test:b"} {
+		require.NoError(t, b.CreateEdge(t.Context(), &Edge{ID: id, StartNode: "test:hub", EndNode: NodeID(id), Type: "R"}))
+	}
+	q := AdjacentEdgeRead{Node: "test:hub", Direction: AdjacentOutgoing, Types: []string{"R"}}
+	committed, err := b.ReadAdjacentEdges(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, committed, 2)
+	bufferedWrite(t, b, func(tx *BadgerTransaction) error {
+		require.NoError(t, tx.DeleteEdge(t.Context(), committed[0].ID))
+		return tx.CreateEdge(t.Context(), &Edge{ID: "test:live", StartNode: "test:hub", EndNode: "test:b", Type: "R"})
+	})
+	require.Positive(t, b.writeBehind.PendingOps())
+	b.invalidateCachesAfterRestore()
+	for range 2 {
+		q.ProbeFirst = true
+		first, err := b.ReadAdjacentEdges(t.Context(), q)
+		require.NoError(t, err)
+		require.Len(t, first, 1)
+		require.Equal(t, committed[1].ID, first[0].ID)
+		q.ProbeFirst = false
+		all, err := b.ReadAdjacentEdges(t.Context(), q)
+		require.NoError(t, err)
+		require.Len(t, all, 2)
+		require.Equal(t, committed[1].ID, all[0].ID)
+		require.Equal(t, EdgeID("test:live"), all[1].ID)
+	}
+}

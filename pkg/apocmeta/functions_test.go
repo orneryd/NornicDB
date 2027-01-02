@@ -7,7 +7,7 @@ import (
 
 func TestNativeFunctionMetadataOwner(t *testing.T) {
 	functions := NativeFunctions()
-	if len(functions) != 52 {
+	if len(functions) != 53 {
 		t.Fatalf("native population: %d", len(functions))
 	}
 	seen := make(map[string]bool)

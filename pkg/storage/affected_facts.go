@@ -15,6 +15,12 @@ type AffectedFact struct {
 	Label     string
 	Deleted   bool
 	Before    bool
+	// Named says that the commit's facts for this entity name every label or
+	// type it had before and has after. Physical facts never do: they repeat
+	// the identity of a write whose operation is named, or stand alone. It is of use
+	// while the commit is reported, and never stored: a commit read back from the
+	// log of buffered writes does not have it.
+	Named bool `json:"-" msgpack:"-"`
 }
 
 // AffectedFacts is the contract consumed by cache, order and authority projections.
@@ -39,25 +45,19 @@ func (keys publicationKeys) VisitAffectedFacts(visit func(AffectedFact)) {
 	}
 }
 
-// affectedEntities projects metadata already discovered by the producer. It
-// deliberately does not accept operations, decode bodies or open a read view.
-func affectedEntities(facts AffectedFacts) writtenEntities {
-	var result writtenEntities
-	facts.VisitAffectedFacts(func(fact AffectedFact) {
-		if fact.NodeID != "" && fact.Label == "" {
-			if fact.Deleted {
-				result.deletedNodes = append(result.deletedNodes, fact.NodeID)
-			} else {
-				result.node(fact.NodeID)
-			}
+func (result *writtenEntities) addFact(fact AffectedFact) {
+	if fact.NodeID != "" && fact.Label == "" {
+		if fact.Deleted {
+			result.deletedNodes = append(result.deletedNodes, fact.NodeID)
+		} else {
+			result.node(fact.NodeID)
 		}
-		if fact.EdgeID != "" {
-			result.edges = append(result.edges, fact.EdgeID)
-			result.node(fact.StartNode)
-			result.node(fact.EndNode)
-		}
-	})
-	return result
+	}
+	if fact.EdgeID != "" {
+		result.edges = append(result.edges, fact.EdgeID)
+		result.node(fact.StartNode)
+		result.node(fact.EndNode)
+	}
 }
 
 // estimateAffectedFactsBytes extends the release's retained-memory estimator;

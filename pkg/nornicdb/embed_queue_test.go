@@ -71,7 +71,7 @@ func (e *sequenceEmbeddingEngine) FindNodeNeedingEmbedding(ctx context.Context) 
 	e.next++
 	return storage.CopyNode(node), nil
 }
-func (e *sequenceEmbeddingEngine) MarkNodeEmbedded(storage.NodeID) {}
+func (e *sequenceEmbeddingEngine) MarkNodeEmbedded(storage.EmbeddingMark) bool { return true } // its search goes on by itself
 func (e *sequenceEmbeddingEngine) UpdateNodeEmbeddingSidecar(ctx context.Context, node *storage.Node) error {
 	return e.Engine.(storage.EmbeddingSidecarUpdater).UpdateNodeEmbeddingSidecar(ctx, node)
 }
@@ -355,98 +355,6 @@ func TestCopyNodeForEmbedding(t *testing.T) {
 	t.Run("handles_nil", func(t *testing.T) {
 		copy := copyNodeForEmbedding(nil)
 		assert.Nil(t, copy)
-	})
-}
-
-// TestEmbedWorkerRecentlyProcessed tests the duplicate processing prevention
-func TestEmbedWorkerRecentlyProcessed(t *testing.T) {
-	t.Run("tracks_processed_nodes", func(t *testing.T) {
-		baseEngine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-		baseEngine.SetEmbeddingsEnabled(true)
-
-		engine := storage.NewNamespacedEngine(baseEngine, "test")
-		embedder := newMockEmbedder()
-
-		config := &EmbedWorkerConfig{
-			NumWorkers:   0,
-			ScanInterval: time.Hour,
-			BatchDelay:   10 * time.Millisecond,
-			MaxRetries:   1,
-			ChunkSize:    512,
-			ChunkOverlap: 50,
-		}
-
-		worker := NewEmbedWorker(embedder, engine, config)
-		defer worker.Close()
-
-		// Manually add a node to recentlyProcessed
-		worker.mu.Lock()
-		worker.recentlyProcessed["test-node-1"] = recentNodeEmbedding{at: time.Now()}
-		worker.mu.Unlock()
-
-		// Verify it's tracked
-		worker.mu.Lock()
-		_, exists := worker.recentlyProcessed["test-node-1"]
-		worker.mu.Unlock()
-
-		assert.True(t, exists)
-	})
-
-	t.Run("cleans_old_entries", func(t *testing.T) {
-		baseEngine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-		baseEngine.SetEmbeddingsEnabled(true)
-
-		engine := storage.NewNamespacedEngine(baseEngine, "test")
-		embedder := newMockEmbedder()
-
-		config := &EmbedWorkerConfig{
-			NumWorkers:   1,
-			ScanInterval: time.Hour,
-			BatchDelay:   10 * time.Millisecond,
-			MaxRetries:   1,
-			ChunkSize:    512,
-			ChunkOverlap: 50,
-		}
-		worker := NewEmbedWorker(embedder, engine, config)
-		defer worker.Close()
-
-		// Add an old entry (more than 1 minute old)
-		worker.mu.Lock()
-		worker.recentlyProcessed["old-node"] = recentNodeEmbedding{at: time.Now().Add(-2 * time.Minute)}
-		worker.recentlyProcessed["new-node"] = recentNodeEmbedding{at: time.Now()}
-		worker.mu.Unlock()
-
-		// Create a node to trigger cleanup (cleanup happens during processing)
-		_, err := engine.CreateNode(t.Context(), &storage.Node{
-			ID:     storage.NodeID("trigger-node"),
-			Labels: []string{"Memory"},
-			Properties: map[string]any{
-				"content": "trigger content",
-			},
-		})
-		require.NoError(t, err)
-
-		// Trigger processing which should clean up old entries
-		worker.Trigger()
-
-		// Wait for processing to complete
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			stats := worker.Stats()
-			if stats.Processed > 0 {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-
-		// old-node should be cleaned up, new-node should remain
-		worker.mu.Lock()
-		_, oldExists := worker.recentlyProcessed["old-node"]
-		_, newExists := worker.recentlyProcessed["new-node"]
-		worker.mu.Unlock()
-
-		assert.False(t, oldExists, "Old node should be cleaned up")
-		assert.True(t, newExists, "New node should still exist")
 	})
 }
 
@@ -1382,16 +1290,15 @@ func TestEmbedWorkerConcurrency(t *testing.T) {
 	})
 }
 
-// TestRecentlyProcessedOnlyLogsOnce verifies we don't spam "recently processed" logs
-func TestRecentlyProcessedOnlyLogsOnce(t *testing.T) {
-	t.Run("skip_message_should_not_repeat", func(t *testing.T) {
+// A node that has its vectors is not sent again, however often the worker is woken.
+func TestAnEmbeddedNodeIsNotSentAgain(t *testing.T) {
+	t.Run("woken five times", func(t *testing.T) {
 		baseEngine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 		baseEngine.SetEmbeddingsEnabled(true)
 
 		engine := storage.NewNamespacedEngine(baseEngine, "test")
 		embedder := newMockEmbedder()
 
-		// Create a node that will be marked as recently processed but still found
 		_, err := engine.CreateNode(t.Context(), &storage.Node{
 			ID:     storage.NodeID("test-skip-logs"),
 			Labels: []string{"Memory"},
@@ -1427,7 +1334,6 @@ func TestRecentlyProcessedOnlyLogsOnce(t *testing.T) {
 		stats := worker.Stats()
 		require.Equal(t, 1, stats.Processed, "Should have processed 1 node")
 
-		// Now trigger multiple times - should NOT spam logs
 		for i := 0; i < 5; i++ {
 			worker.Trigger()
 			time.Sleep(100 * time.Millisecond)
@@ -1816,8 +1722,9 @@ func (e *queueBranchEngine) GetNode(ctx context.Context, id storage.NodeID) (*st
 	return e.Engine.GetNode(ctx, id)
 }
 
-func (e *queueBranchEngine) MarkNodeEmbedded(id storage.NodeID) {
-	e.marked = append(e.marked, id)
+func (e *queueBranchEngine) MarkNodeEmbedded(seen storage.EmbeddingMark) bool {
+	e.marked = append(e.marked, seen.NodeID())
+	return true
 }
 
 func (e *queueBranchEngine) RefreshPendingEmbeddingsIndex() int {
@@ -2412,7 +2319,8 @@ func TestEmbedQueueDebounceAndHelpers(t *testing.T) {
 
 		didWork := ew.processNextBatch()
 		require.True(t, didWork, "discarding a deleted candidate advances the drain")
-		require.Equal(t, []storage.NodeID{"n3", "n3"}, qe.marked)
+		require.Equal(t, []storage.NodeID{"n3"}, qe.marked, "the claim")
+		require.Equal(t, []storage.NodeID{"n3"}, qe.added, "the store sees that it is gone")
 	})
 
 	t.Run("processNextBatch skips when node is deleted before save", func(t *testing.T) {
@@ -2440,11 +2348,12 @@ func TestEmbedQueueDebounceAndHelpers(t *testing.T) {
 		}
 
 		// The writeback reports ErrNotFound (the node was deleted after the
-		// claim): the worker marks it embedded and skips it. One mark comes
-		// from the claim itself, the other from the delete-skip.
+		// claim): the worker skips it. The claim has taken its mark, and the store
+		// is asked whether the ID waits again by now.
 		didWork := ew.processNextBatch()
 		require.True(t, didWork, "discarding a deleted candidate advances the drain")
-		require.Equal(t, []storage.NodeID{"n4", "n4"}, qe.marked)
+		require.Equal(t, []storage.NodeID{"n4"}, qe.marked)
+		require.Equal(t, []storage.NodeID{"n4"}, qe.added)
 	})
 
 	t.Run("startWorkers guards closed and accepts disabled worker pool", func(t *testing.T) {
@@ -2562,11 +2471,9 @@ func TestEmbedQueueDebounceAndHelpers(t *testing.T) {
 	t.Run("worker exits promptly when closed before embedder is set", func(t *testing.T) {
 		gen := lifecycle.NewWorkLifetime(context.Background())
 		ew := &EmbedWorker{
-			config:            DefaultEmbedWorkerConfig(),
-			ctx:               gen.Context(),
-			trigger:           make(chan struct{}, 1),
-			recentlyProcessed: make(map[string]recentNodeEmbedding),
-			loggedSkip:        make(map[string]bool),
+			config:  DefaultEmbedWorkerConfig(),
+			ctx:     gen.Context(),
+			trigger: make(chan struct{}, 1),
 		}
 		ew.gen.Store(gen)
 		done := make(chan struct{}, 1)
@@ -2618,16 +2525,20 @@ func TestEmbedQueueDebounceAndHelpers(t *testing.T) {
 		require.Equal(t, storage.NodeID("fallback-node"), n.ID)
 	})
 
-	t.Run("refreshEmbeddingIndex manager and fallback branches", func(t *testing.T) {
+	t.Run("scanStores manager and fallback branches", func(t *testing.T) {
 		base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 		engine := storage.NewNamespacedEngine(base, "test")
 
 		qe := &queueBranchEngine{Engine: engine, refreshCount: 7}
-		ew := &EmbedWorker{storage: qe}
-		require.Equal(t, 7, ew.refreshEmbeddingIndex())
+		ew := &EmbedWorker{storage: qe, config: &EmbedWorkerConfig{}, ctx: t.Context()}
+		ew.turns.ask()
+		added, _ := ew.scanStores(scanDuringWork)
+		require.Equal(t, 7, added)
 
-		ew.storage = &engineOnlyWrapper{Engine: engine}
-		require.Equal(t, 0, ew.refreshEmbeddingIndex())
+		ew = &EmbedWorker{storage: &engineOnlyWrapper{Engine: engine}, config: &EmbedWorkerConfig{}, ctx: t.Context()}
+		ew.turns.ask()
+		added, _ = ew.scanStores(scanDuringWork)
+		require.Zero(t, added)
 	})
 }
 

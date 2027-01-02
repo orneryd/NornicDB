@@ -22,7 +22,7 @@ import (
 // retains an independent completion lifetime. Reads pass their context to the
 // embedded local engine.
 type ReplicatedEngine struct {
-	storage.Engine
+	storage.PassedReads
 
 	replicator Replicator
 	timeout    time.Duration
@@ -33,9 +33,9 @@ func NewReplicatedEngine(inner storage.Engine, replicator Replicator, timeout ti
 		timeout = 30 * time.Second
 	}
 	return &ReplicatedEngine{
-		Engine:     inner,
-		replicator: replicator,
-		timeout:    timeout,
+		PassedReads: storage.PassedReads{Engine: inner},
+		replicator:  replicator,
+		timeout:     timeout,
 	}
 }
 

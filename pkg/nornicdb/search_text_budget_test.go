@@ -82,7 +82,7 @@ func TestNOR386TextBeyondBudgetKeepsVectorServed(t *testing.T) {
 	applyQueued(t, entry)
 	require.Equal(t, map[interface{}]float64{"a": 1, "b": 0.5}, textBudgetServed(t, db))
 
-	textBudgetRun(t, db, "MATCH (n:Doc {id: 'a'}) SET n.text = $text", map[string]interface{}{"text": strings.Repeat("payload ", 32768)})
+	textBudgetRun(t, db, "MATCH (n:Doc {id: 'a'}) SET n.text = $text", map[string]interface{}{"text": payloadWords(32768)})
 	require.Eventually(t, entry.hasPending, 5*time.Second, time.Millisecond, "the write's refresh was not queued")
 	applyQueued(t, entry)
 	require.Equal(t, map[interface{}]float64{"a": 1, "b": 0.5}, textBudgetServed(t, db), "a text beyond the BM25 budget must not take the node's vector out of the index")
@@ -108,7 +108,7 @@ func TestReview1753R9PublicRecreateAfterCapacityRefusal(t *testing.T) {
 		return len(resp.Results)
 	}
 	require.Eventually(t, func() bool { return textHits("short") == 2 }, 5*time.Second, 10*time.Millisecond)
-	textBudgetRun(t, db, "MATCH (n:Doc {id:'a'}) SET n.text=$text", map[string]interface{}{"text": strings.Repeat("payload ", 32768)})
+	textBudgetRun(t, db, "MATCH (n:Doc {id:'a'}) SET n.text=$text", map[string]interface{}{"text": payloadWords(32768)})
 	require.Eventually(t, func() bool {
 		entry.pendingFlushMu.Lock()
 		running := entry.pendingFlushRunning
@@ -122,4 +122,14 @@ func TestReview1753R9PublicRecreateAfterCapacityRefusal(t *testing.T) {
 	t.Logf("public recreation: state=%v rows=%v", shown, served)
 	require.Equal(t, [][]interface{}{{"docs", "ONLINE"}}, shown)
 	require.Equal(t, map[interface{}]float64{"a": 1, "b": 0.5}, served, fmt.Sprintf("a recreated index must serve both stored matching vectors; served %v", served))
+}
+
+// payloadWords is a text of n different words, which a word index has to keep.
+func payloadWords(n int) string {
+	var text strings.Builder
+	text.WriteString("payload")
+	for i := range n - 1 {
+		fmt.Fprintf(&text, " w%d", i)
+	}
+	return text.String()
 }

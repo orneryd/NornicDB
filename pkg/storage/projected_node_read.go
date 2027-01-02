@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -104,7 +104,8 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 	if err != nil {
 		return nil, true, err
 	}
-	if into == nil {
+	made := into == nil
+	if made {
 		into = &Node{}
 		if err := readRange(header.metadataStart, header.metadataLength, func(value []byte) error {
 			if crc32.Checksum(value, projectedNodeCRC) != header.metadataCRC {
@@ -199,6 +200,9 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 				return nil, true, err
 			}
 		}
+	}
+	if made {
+		into.declareReadOf(len(dir[4:]) / projectedNodeDirectoryEntrySize)
 	}
 	return into, true, nil
 }

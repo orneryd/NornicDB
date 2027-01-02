@@ -3,7 +3,6 @@ package search
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -197,7 +196,7 @@ func TestVectorIndexPopulationMeasuresStorage(t *testing.T) {
 	require.NoError(t, err)
 	changed := storage.CopyNode(stored)
 	changed.Properties["emb"] = []float64{0.6, 0.8, 0}
-	changed.Properties["text"] = strings.Repeat("payload ", 1024)
+	changed.Properties["text"] = payloadWords(1024)
 	require.NoError(t, engine.UpdateNode(ctx, storage.NodeUpdateRequest{After: changed}))
 	require.InDelta(t, 1.0, served()[0].Score, 1e-6, "before the population, the service holds the earlier vector with nothing pending")
 

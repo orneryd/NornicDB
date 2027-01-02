@@ -28,6 +28,12 @@
   other: "db.index.vector.embed requiere texto no vacío"
 - id: cypherspecializedcalls.vector_embed_failed
   other: "no se pudo generar el embedding de la consulta: {{.Cause}}"
+- id: cypherspecializedcalls.vector_embed_content_unsupported
+  other: "el modelo de embeddings '{{.Model}}' de esta base de datos solo admite texto; una lista de partes de contenido necesita un modelo multimodal"
+- id: cypherspecializedcalls.vector_embed_input_type_unknown
+  other: "db.index.vector.embed: inputType '{{.InputType}}' desconocido, use 'query' o 'document'"
+- id: cypherspecializedcalls.vector_embed_option_unknown
+  other: "db.index.vector.embed: opción '{{.Option}}' desconocida, la única opción es inputType"
 - id: cypherspecializedcalls.vector_procedure_not_found
   other: "no se encontró el procedimiento de consulta vectorial"
 - id: cypherspecializedcalls.vector_parameters_missing

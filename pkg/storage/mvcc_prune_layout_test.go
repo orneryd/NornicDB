@@ -31,10 +31,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/hbdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -84,7 +85,8 @@ func TestMVCCPruneProgressEveryLayout(t *testing.T) {
 	}{{"node", prefixMVCCNode}, {"relationship", prefixMVCCEdge}, {"outgoing", prefixMVCCOutgoingAdj}, {"incoming", prefixMVCCIncomingAdj}}
 	probe := createMVCCBadgerEngine(t)
 	layouts := pruneLayouts(probe.mvccPruneChunk())
-	for index, k := range kinds {
+	for _, k := range kinds {
+		index := slices.Index(mvccPruneKinds[:], k.kind)
 		for _, name := range []string{"sparse", "costly isolated", "dense long run", "mixed", "interrupted chain"} {
 			layout := layouts[name]
 			t.Run(k.name+"/"+name, func(t *testing.T) {

@@ -355,3 +355,48 @@ func BenchmarkJournalFlushOfAShortLastPart(b *testing.B) {
 		})
 	}
 }
+
+func TestSmallPreparedWriteBehindUsesLocalSemanticRecord(t *testing.T) {
+	dir := t.TempDir()
+	b := flushLabEngine(t, dir, true)
+	ctx := t.Context()
+	for _, id := range []NodeID{"test:left", "test:right"} {
+		_, err := b.CreateNode(ctx, &Node{ID: id, Labels: []string{"Endpoint"}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, b.Sync())
+
+	edge := &Edge{ID: "test:semantic-edge", Type: "LINK", StartNode: "test:left", EndNode: "test:right",
+		Properties: map[string]any{"cost": int64(9)}}
+	require.NoError(t, admissionCommit(t, b, CommitModeImplicit, "edge-from-local-journal",
+		func(ctx context.Context, tx *BadgerTransaction) error { return tx.CreateEdge(ctx, edge) }))
+	require.Positive(t, b.writeBehind.PendingOps(), "the overlay owns the acknowledged edge")
+	got, err := b.GetEdge(ctx, edge.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(9), got.Properties["cost"])
+	require.Equal(t, 1, admissionRecords(t, dir, "edge-from-local-journal"))
+	require.Zero(t, journalOperations(t, dir, OpBufferedCommit))
+
+	// A raw native write has no accepted semantic record and still needs
+	// its physical journal entry.
+	bufferedCreate(t, b, &Node{ID: "test:raw", Labels: []string{"Raw"}})
+	require.Equal(t, 1, journalOperations(t, dir, OpBufferedCommit))
+	killProcess(t, b)
+
+	recovered := flushLabEngine(t, dir, true)
+	_, err = recovered.GetEdge(ctx, edge.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = RecoverBufferedCommitsAtOpen(recovered, recovered.bufferedCommitWAL)
+	require.NoError(t, err)
+	got, err = recovered.GetEdge(ctx, edge.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(9), got.Properties["cost"])
+	_, err = recovered.GetNode(ctx, "test:raw")
+	require.NoError(t, err)
+	count, err := recovered.EdgeCountByTypeInNamespace(ctx, "test", "LINK")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
+	replayed, err := RecoverBufferedCommitsAtOpen(recovered, recovered.bufferedCommitWAL)
+	require.NoError(t, err)
+	require.Zero(t, replayed)
+}

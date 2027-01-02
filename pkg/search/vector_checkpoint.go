@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/orneryd/nornicdb/internal/rowcodes"
 	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -59,13 +60,6 @@ func vectorFileHasVectors(path string) bool {
 	}
 	info, err := security.RootedStat(path + ".vec")
 	return err == nil && info.Size() > vecHeaderSize
-}
-
-// removeVectorFiles removes the vector file at path with its metadata, so that
-// the next store there begins empty.
-func removeVectorFiles(path string) {
-	_ = security.RemoveRootedPath(path + ".vec")
-	_ = security.RemoveRootedPath(path + ".meta")
 }
 
 func vectorMetadataDigest(meta VectorFileStoreMeta) (string, error) {
@@ -270,13 +264,35 @@ func recoverVectorCheckpoint(base string, cipher *storage.SearchCheckpointCipher
 	return storage.SyncDir(filepath.Dir(base))
 }
 
+// content is what the codes of the vector file are tied to.
+func (meta *VectorFileStoreMeta) content() rowcodes.Content {
+	return rowcodes.ContentOf(meta.PayloadDigest, meta.DataSlots)
+}
+
+// publishContent publishes a content of the vector file, for a save as for a replacement, after
+// it has named it to the codes that go with it. lost says that these cannot be used any more.
+func (v *VectorFileStore) publishContent(base string, meta *VectorFileStoreMeta, replacement bool, codes *rowcodes.File, last rowcodes.Content) (lost, err error) {
+	if codes != nil {
+		lost = codes.Follow(last, meta.content())
+	}
+	return lost, publishVectorCheckpoint(base, meta, replacement, v.metadataCipher)
+}
+
+// noteContentLocked notes the committed content. The caller holds mu.
+func (v *VectorFileStore) noteContentLocked(meta *VectorFileStoreMeta) {
+	v.checkpointLoaded = true
+	v.checkpointDigest = meta.MetadataDigest
+	v.committed = meta.content()
+}
+
 // replaceCheckpointLocked publishes an already synced .vec.next and then
 // switches the active handle and tuple together. checkpointMu, appendMu and mu
 // are held.
 // Independent read leases keep their old inode/mapping; no old bytes are
 // truncated or rewritten. A failed publication is not usable for further
 // writes and its prepared files remain available for constructor recovery.
-func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileStoreMeta) error {
+// sameRows says that every row has the number that it had: then its code stays.
+func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileStoreMeta, sameRows bool) error {
 	staged, err := security.OpenRootedFile(base+".vec.next", os.O_RDONLY, 0)
 	if err != nil {
 		return err
@@ -295,7 +311,15 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 		return err
 	}
 	v.file = nil
-	if err := publishVectorCheckpoint(base, &meta, true, v.metadataCipher); err != nil {
+	codes := v.codes
+	if !sameRows {
+		codes = nil
+	}
+	lost, err := v.publishContent(base, &meta, true, codes, v.committed)
+	if lost != nil {
+		v.loseRowCodesLocked(codes, lost)
+	}
+	if err != nil {
 		v.publicationErr = err
 		return err
 	}
@@ -305,6 +329,7 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 		return err
 	}
 	v.file = file
+	v.rowErr = v.newRowFailure()
 	// A compacted file has its own header, and in an encrypted store its own
 	// row key.
 	if err := v.readHeader(); err != nil {
@@ -312,7 +337,11 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 		return err
 	}
 	v.vecPath, v.metaPath = base+".vec", base+".meta"
-	v.installCheckpointLocked(meta)
+	if sameRows { // also of those that were replaced: a search under way asks for their keys
+		v.noteContentLocked(&meta)
+	} else {
+		v.installCheckpointLocked(meta)
+	}
 	return nil
 }
 
@@ -321,6 +350,9 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 // decoding/normalizing vectors or moving metadata independently. A sealed file
 // keeps its header and with it its row key: nonces are random, so appends to
 // the copy never repeat one.
+//
+// The codes of the vectors are not copied but moved: a build that is cut off makes the
+// vector file anew, and with it the codes.
 func (v *VectorFileStore) relocateCheckpoint(base string) error {
 	v.checkpointMu.Lock()
 	defer v.checkpointMu.Unlock()
@@ -331,11 +363,19 @@ func (v *VectorFileStore) relocateCheckpoint(base string) error {
 	if err := v.checkpointHealthLocked(); err != nil {
 		return err
 	}
-	meta := v.checkpointMetadataLocked()
+	tables, err := v.nodeTablesLocked()
+	if err != nil {
+		return err
+	}
+	meta := v.checkpointMetadataLocked(tables)
 	if err := v.stageCheckpointPrefixLocked(base, meta); err != nil {
 		return err
 	}
-	return v.replaceCheckpointLocked(base, meta)
+	if err := v.replaceCheckpointLocked(base, meta, true); err != nil {
+		return err
+	}
+	v.moveRowCodesLocked()
+	return nil
 }
 
 func (v *VectorFileStore) stageCheckpointPrefixLocked(base string, meta VectorFileStoreMeta) error {
@@ -359,7 +399,8 @@ func (v *VectorFileStore) stageCheckpointPrefixLocked(base string, meta VectorFi
 }
 
 // installCheckpointLocked is the one in-memory tuple installation, after Load
-// admission or a successful owned publication. The caller holds mu.
+// admission or a successful owned publication, whose file has the tables of the nodes.
+// The rows get the numbers of meta. The caller holds mu.
 func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 	v.idToOrdinal = meta.IDToOrdinal
 	if v.idToOrdinal == nil {
@@ -374,13 +415,12 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
 	}
 	v.layout++
+	_ = v.useCodesLocked(nil).Remove()
+	v.maker.Retry()
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
-	v.nodeLabels, v.nodeTypes = meta.NodeLabels, meta.NodeTypes
-	v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors = meta.NodeNamedVectors, meta.NodePropertyVectors, meta.NodeChunkVectors
 	v.nodeMetadataPersisted, v.nodeTypesPersisted = meta.NodeMetadataPersisted, meta.NodeTypesPersisted
 	v.generation = meta.Generation
-	v.checkpointLoaded = true
-	v.checkpointDigest = meta.MetadataDigest
+	v.noteContentLocked(&meta)
 	v.obsoleteCount = meta.DataSlots - int64(len(v.idToOrdinal))
 	v.publicationErr = nil
 }
@@ -407,10 +447,11 @@ func (v *VectorFileStore) checkpointHealthLocked() error {
 }
 
 // vectorCheckpointSuffixes are the files of the tuple protocol.
-var vectorCheckpointSuffixes = []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp"}
+var vectorCheckpointSuffixes = []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp", ".vec" + rowcodes.Suffix}
 
-// removeVectorCheckpoint retires every file in the tuple protocol. Callers
-// must first retire the live store through its lifecycle owner.
+// removeVectorCheckpoint retires every file in the tuple protocol and the codes, so that the
+// next store there begins empty. Nothing else deletes a vector file. Callers must first retire
+// the live store through its lifecycle owner.
 func removeVectorCheckpoint(base string) error {
 	var result error
 	for _, suffix := range vectorCheckpointSuffixes {

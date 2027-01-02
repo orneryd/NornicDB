@@ -18,6 +18,12 @@ type VectorStorageStatus struct {
 	Reason        string `json:"reason,omitempty"`
 	ResidentBytes int64  `json:"resident_bytes"`
 	LastRebuild   string `json:"last_rebuild_reason,omitempty"`
+	// Of the codes that are kept beside the vector file for searches that compare all
+	// vectors: how many vectors have one, the size of their file, and how often a block of
+	// them was found damaged since the codes were begun or taken over.
+	CodedVectors      int64 `json:"coded_vectors,omitempty"`
+	CodeBytes         int64 `json:"code_bytes,omitempty"`
+	DamagedCodeBlocks int64 `json:"damaged_code_blocks,omitempty"`
 }
 
 func (s *Service) VectorStorageStatus() VectorStorageStatus {
@@ -28,6 +34,9 @@ func (s *Service) VectorStorageStatus() VectorStorageStatus {
 	status := s.vectorStorage
 	status.Configured = s.vectorStorageMode
 	status.ResidentBytes = s.vectorResidentBytes
+	if s.vectorFileStore != nil {
+		status.CodedVectors, status.CodeBytes, status.DamagedCodeBlocks = s.vectorFileStore.rowCodeStatus()
+	}
 	if status.Active == "" {
 		status.Active = "memory"
 		if s.vectorFileStore != nil {
@@ -81,7 +90,7 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 	if view != nil {
 		source = view
 	}
-	stamp, err := storage.ReadIndexSourceStamp(ctx, source)
+	stamp, err := storage.ReadNodeIndexSourceStamp(ctx, source, s.vectorEnabled.Load())
 	if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
 		return "", nil
 	}
@@ -99,10 +108,13 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		s.continuationMu.Lock()
 		store.logSlot = s.scopedLoggerLocked()
 		s.continuationMu.Unlock()
+		store.background = func(work func(context.Context)) bool {
+			return s.RunBackgroundTask(func() { work(s.lifecycleCtx) })
+		}
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		admitted := compare && store.recordsItsVectors()
+		admitted := compare && store.recordsItsVectors(nil)
 		if !admitted {
 			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
 		}
@@ -201,12 +213,9 @@ func (s *Service) ensureVectorFileStore() error {
 	vi.mu.RUnlock()
 	s.mu.Lock()
 	s.replaceVectorFileStoreLocked(store)
-	if labels, types, named, properties, chunks, complete := store.NodeQueryMetadataWithTypes(); complete {
-		s.nodeLabels, s.nodeTypes = labels, types
-		s.documentKinds.reset()
-		s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
-		s.rebuildNodeMembersLocked()
-		clear(s.nodeChunkSpans)
+	s.takeSavedNodesLocked(store)
+	if store.checkpointLoaded { // the files of a build that is equal to the database
+		s.leftOut.completedLocked(nil)
 	}
 	vi.mu.Lock()
 	vi.vectors, vi.rawVectors = make(map[string][]float32), make(map[string][]float32)
@@ -250,25 +259,28 @@ func (s *Service) vectorStorageError() error {
 // watchVectorRows is called when a query starts. The returned check, called with
 // its answer ready, reports a saved vector that could not be read meanwhile. The
 // lookups in between only say that they have no vector, and the answer would
-// silently lack its node.
+// silently lack its node. The file can be replaced on the way: both are asked.
 func (s *Service) watchVectorRows() (check func() error) {
-	s.mu.RLock()
-	started := s.vectorFileStore
-	s.mu.RUnlock()
+	started := s.rowFailure()
 	return func() error {
-		s.mu.RLock()
-		current := s.vectorFileStore
-		s.mu.RUnlock()
-		for _, store := range []*VectorFileStore{started, current} {
-			if store == nil {
-				continue
-			}
-			if err := store.rowErr.err(); err != nil {
-				return err
-			}
+		if err := started.err(); err != nil {
+			return err
 		}
+		return s.rowFailure().err()
+	}
+}
+
+// rowFailure is that of the vector file in use, or nil.
+func (s *Service) rowFailure() *vectorRowFailure {
+	s.mu.RLock()
+	store := s.vectorFileStore
+	s.mu.RUnlock()
+	if store == nil {
 		return nil
 	}
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	return store.rowErr
 }
 
 func vectorGenerationMatches(store *VectorFileStore, expected vectorCheckpointGeneration) bool {
