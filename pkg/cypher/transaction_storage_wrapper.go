@@ -653,7 +653,7 @@ func (w *transactionStorageWrapper) StreamNodesWithOptions(ctx context.Context, 
 		out := node
 		switch {
 		case opts.Projection != nil:
-			out = copyNodeProjected(node, opts.Projection)
+			out = node.SelectProperties(opts.Projection)
 		case opts.StripEmbeddings || (!opts.WithEmbeddings && !opts.ApplyDecayFilter):
 			out = copyNodeWithoutEmbeddingVectors(node)
 		}
@@ -665,18 +665,6 @@ func (w *transactionStorageWrapper) StreamNodesWithOptions(ctx context.Context, 
 		}
 	}
 	return nil
-}
-
-// copyNodeProjected returns a node carrying only the requested user properties.
-func copyNodeProjected(node *storage.Node, properties []string) *storage.Node {
-	out := *node
-	out.Properties = make(map[string]interface{}, len(properties))
-	for _, property := range properties {
-		if value, ok := node.Properties[property]; ok {
-			out.Properties[property] = value
-		}
-	}
-	return &out
 }
 
 // copyNodeWithoutEmbeddingVectors returns a node with embedding vector payloads

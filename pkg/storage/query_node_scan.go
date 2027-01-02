@@ -145,11 +145,12 @@ func projectCachedNodeForRead(node *Node, properties []string, stripEmbeddings b
 		projected = copyNode(&source)
 	}
 
-	projected.Properties = make(map[string]any, len(properties))
+	selected := make(map[string]any, len(properties))
 	for _, property := range properties {
 		if value, ok := node.Properties[property]; ok {
-			projected.Properties[property], _ = ownRetainedValue(value)
+			selected[property], _ = ownRetainedValue(value)
 		}
 	}
+	projected.takeSelection(selected, node)
 	return projected
 }

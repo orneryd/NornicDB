@@ -1103,7 +1103,7 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 		if entity == nil {
 			return nil
 		}
-		if entity.setHandOut(nil, properties != nil); entity.IsWriteOwnedReadOrigin() {
+		if entity.setHandOut(nil); entity.IsWriteOwnedReadOrigin() {
 			return tx.notePendingOwnDeliveryLocked(ctx, entity, properties)
 		}
 		node = entity
@@ -1112,7 +1112,7 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 		if entity == nil {
 			return nil
 		}
-		if entity.handed, entity.partial = nil, properties != nil; entity.IsWriteOwnedReadOrigin() {
+		if entity.handed = nil; entity.IsWriteOwnedReadOrigin() {
 			return tx.notePendingOwnDeliveryLocked(ctx, entity, properties)
 		}
 		edge = entity
@@ -1132,7 +1132,7 @@ func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any,
 	var handed *MutationRead
 	if node != nil {
 		read := &nodeHandOut{MutationRead: MutationRead{key: key, scope: sources.scope}}
-		node.setHandOut(read, properties != nil)
+		node.setHandOut(read)
 		handed = &read.MutationRead
 	} else {
 		handed = &MutationRead{key: key, scope: sources.scope}

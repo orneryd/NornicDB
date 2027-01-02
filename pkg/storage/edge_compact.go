@@ -197,6 +197,7 @@ func decodeEdgeCompactV1(data []byte) (*Edge, uint64, uint64, error) {
 		}
 	}
 	edge.Properties = props
+	edge.DeclareWhole()
 	return edge, startNum, endNum, nil
 }
 
@@ -221,6 +222,7 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		return nil, 0, 0, err
 	}
 	var props map[string]any
+	stored := 0
 	var include, exclude map[string]struct{}
 	var scan *projectedNodeDecoder
 	if len(projection) != 0 {
@@ -233,11 +235,14 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 			scan = selection.scan
 		}
 		if include != nil && len(include) == 0 && (scan == nil || !scan.checked) {
+			if offset >= len(data) {
+				edge.declareReadOf(0)
+			}
 			return edge, startNum, endNum, nil
 		}
 	}
 	if offset < len(data) {
-		props, err = b.decodeStoredPropertySelection(txn, namespace, data[offset:], include, exclude, scan.reused(), nil, scan)
+		props, stored, err = b.decodeStoredPropertySelection(txn, namespace, data[offset:], include, exclude, scan.reused(), nil, scan)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}
@@ -245,6 +250,7 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		props = map[string]any{}
 	}
 	edge.Properties = props
+	edge.declareReadOf(stored)
 	return edge, startNum, endNum, nil
 }
 

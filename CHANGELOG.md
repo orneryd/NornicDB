@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Go source compatibility:** `GetDocument`, `PhraseSearch` and `IndexFieldsPrepared` of
   `search.FulltextIndexV2` were removed. The index no longer keeps the texts that the first
   two read. `Index` does not read its `frequency` argument any more. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157).
+- **Go source compatibility:** `IsPartialImage` and `MarkPartialImage` of `storage.Node` and
+  `storage.Edge` are now `IsWhole` and `DeclareCut`, and an image counts as a part until it is
+  known to be whole. See [Go API migration for 1.5.7](docs/development/embedding.md#go-api-migration-for-157).
 - The shipped alert `NornicDBWALLagHigh` compares the journal of the root database with its
   stored data, from 1 GiB on, instead of 100 MiB. Take over the new rule if you use a copy of
   it: the old one warns about large stores that are written to and in order.
@@ -101,6 +104,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   done, a login too. Other saves are now written and visible meanwhile. The large one still
   becomes visible all at once, after them. Saves of the same nodes and relationships still wait
   for it, and so does a second large transaction. The stored format is unchanged.
+- **A statement no longer deletes the properties of nodes and relationships that it had read only
+  in part (N152-1502).** Since 1.5.6, a statement that read nodes along a relationship in a
+  subquery that only reads, `CALL { MATCH (:A)-[:R]->(b:A) ... }`, `EXISTS { }`, `COUNT { }`,
+  `COLLECT { }` or `apoc.cypher.run`, and then wrote the same nodes, stored them with only the
+  properties that the subquery had asked for. All others were deleted, without an error. With
+  decay switched on, a reading by an indexed property, by `id()` or by `elementId()` did the
+  same. A statement that had written and then read such nodes also returned null for stored
+  values. With asynchronous writes, or for a user with fine-grained rights, it could end with
+  "changed after transaction start" at every attempt instead.
+  Further effects of the same cause: a relationship that was found by
+  `db.retrieveRelationships` or `db.retrieveGraph` and then written lost its creation time, its
+  confidence and whether it was made automatically, and took back what the same transaction had
+  written to it before; a node or a relationship from `db.temporal.asOf` that was then written
+  brought back its old values, and a `SET` of the present one from it stored nothing at random;
+  one that was found by `db.index.fulltext.queryRelationships` or
+  `db.index.vector.queryRelationships` while decay hid one of its properties could not be
+  written; and `SET a = b` or `SET a += b` copied what decay hides of `b`.
+  The store does not show what was lost: compare the property names of nodes, and the creation
+  time and the confidence of relationships, with a backup made before 1.5.6 was installed.
+  Until you update, read in one statement and write in the next one.
 - **Kept versions outlive a kill and a restore (N152-1239).** With version history on, the first
   start after the server was killed, and every restore of a backup, set everything that had been
   changed back to an older version. `db.temporal.asOf` then returned no rows for the earlier

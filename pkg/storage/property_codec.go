@@ -248,23 +248,25 @@ func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace strin
 
 // The encoded value and snapshot dictionary remain authoritative for every key.
 func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any) (map[string]any, error) {
-	return b.decodeStoredPropertySelection(txn, namespace, data, include, exclude, out, known, nil)
+	properties, _, err := b.decodeStoredPropertySelection(txn, namespace, data, include, exclude, out, known, nil)
+	return properties, err
 }
 
 // decodeStoredPropertySelection always owns the typed value walk and its
 // diagnostics. Scans reuse binding decisions and decoder state across records.
 // A packed edge reader can also supply temporary result maps. Decoded values
-// do not borrow bytes from the stored item.
-func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any, scan *projectedNodeDecoder) (map[string]any, error) {
+// do not borrow bytes from the stored item. stored is the number of properties that
+// the record has, for declareReadOf, or -1 if only their names were read.
+func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any, scan *projectedNodeDecoder) (properties map[string]any, stored int, err error) {
 	if len(data) == 0 {
 		if out == nil {
 			out = make(map[string]any)
 		}
-		return out, nil
+		return out, 0, nil
 	}
 	count, consumed, err := readUvarint(data)
 	if err != nil {
-		return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: count varint: %w", err)}
+		return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: count varint: %w", err)}
 	}
 	rest := data[consumed:]
 	// Each entry requires at least a one-byte key token and one value byte.
@@ -300,40 +302,43 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 	if out == nil {
 		out = make(map[string]any, outSize)
 	}
+	if stored = int(count); scan != nil && scan.keysOnly {
+		stored = -1
+	}
 	for i := uint64(0); i < count; i++ {
 		// reader.Len() tells us how many bytes the msgpack decoder has
 		// not yet consumed. We slice rest from the head by the same
 		// number to reach the next byte of unread input.
 		consumedSoFar := len(rest) - reader.Len()
 		if consumedSoFar >= len(rest) {
-			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: ran out of bytes after %d/%d entries", i, count)}
+			return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: ran out of bytes after %d/%d entries", i, count)}
 		}
 		id, n, err := readUvarint(rest[consumedSoFar:])
 		if err != nil {
-			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %d id varint: %w", i, err)}
+			return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %d id varint: %w", i, err)}
 		}
 		// Advance the reader past the varint without an allocation.
 		// readUvarint already verified n bytes are available, so the
 		// seek can't move past EOF.
 		if _, err := reader.Seek(int64(n), io.SeekCurrent); err != nil {
-			return nil, fmt.Errorf("decoding tokenized properties: advance past key %d: %w", i, err)
+			return nil, 0, fmt.Errorf("decoding tokenized properties: advance past key %d: %w", i, err)
 		}
 		var name string
 		var wanted bool
 		if scan != nil {
 			binding, err := scan.resolveScanToken(id, true)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			name, wanted = binding.name, binding.wanted
 		} else {
 			var found bool
 			name, found, err = b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: id})
 			if err != nil {
-				return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
+				return nil, 0, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
 			}
 			if !found {
-				return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
+				return nil, 0, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
 			}
 			wanted = selectedProperty(name, include, exclude)
 		}
@@ -343,13 +348,13 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 		}
 		if !wanted && scan != nil && scan.checked {
 			if err := skipCheckedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
-				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)}
+				return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)}
 			}
 			continue
 		}
 		if !wanted {
 			if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
-				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
+				return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
 			}
 			continue
 		}
@@ -361,7 +366,7 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 				v, tail, err := msgp.ReadStringZC(raw)
 				if err == nil && old == string(v) {
 					if _, err := reader.Seek(int64(len(raw)-len(tail)), io.SeekCurrent); err != nil {
-						return nil, err
+						return nil, 0, err
 					}
 					out[name] = old
 					continue
@@ -370,14 +375,14 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 		}
 		val, err := decodeStrictTypedValue(dec)
 		if err != nil {
-			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)}
+			return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)}
 		}
 		out[name] = restoreStoredTemporalValue(val)
 	}
 	if reader.Len() != 0 {
-		return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: %d trailing bytes", reader.Len())}
+		return nil, 0, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: %d trailing bytes", reader.Len())}
 	}
-	return out, nil
+	return out, stored, nil
 }
 
 // encodeStoredTemporalValue wraps every time.Time reachable through

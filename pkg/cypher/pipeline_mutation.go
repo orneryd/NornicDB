@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/contextslot"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"reflect"
 	"strings"
 
@@ -153,7 +154,7 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		for _, row := range rows {
 			// A row whose condition no longer holds is refused and not left out: the
 			// other rows of the statement can have been matched with what it deletes.
-			if _, err := e.lockRowForWrite(ctx, store, row, targets, guards, false, errDeleteAdmissionChanged); err != nil {
+			if _, _, err := e.lockRowForWrite(ctx, store, row, targets, guards, false, errDeleteAdmissionChanged); err != nil {
 				return nil, true, err
 			}
 		}
@@ -323,7 +324,7 @@ func (e *StorageExecutor) pipelineApplySetPlan(ctx context.Context, rows []pipel
 			return nil, rows, true, err
 		}
 		// Each written entity is locked before its assignments are evaluated.
-		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
+		stored, admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
 		if err != nil {
 			return nil, rows, true, err
 		}
@@ -333,7 +334,7 @@ func (e *StorageExecutor) pipelineApplySetPlan(ctx context.Context, rows []pipel
 		rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
 		kept = append(kept, row)
 		evalNodes := nodes
-		if useSimplePropertyPath {
+		if useSimplePropertyPath && len(stored) == 0 {
 			if node := nodes[simpleTarget]; node != nil {
 				value, err := e.setPropertyValue(rowCtx, simpleExpression, evalNodes, rels)
 				if err != nil {
@@ -361,7 +362,7 @@ func (e *StorageExecutor) pipelineApplySetPlan(ctx context.Context, rows []pipel
 				continue
 			}
 		}
-		states, handled, err := e.applySetRuns(rowCtx, runs, evalNodes, rels, func(variable string) bool {
+		states, handled, err := e.applySetRuns(rowCtx, runs, evalNodes, rels, stored, func(variable string) bool {
 			_, bound := row[variable]
 			return bound
 		}, stateBuffer[:0])
@@ -479,14 +480,16 @@ func pipelineSetTargetVariables(assignments []string) []string {
 // keeps the row: it was current when the statement admitted it, and the change applies
 // on top of that commit, as Neo4j's lock wait does. With refuse the condition is checked
 // after a wait, too. wrote tells that the clause has written for an earlier row.
-func (e *StorageExecutor) lockRowForWrite(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards, wrote bool, refuse error) (admitted bool, err error) {
-	refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+func (e *StorageExecutor) lockRowForWrite(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards, wrote bool, refuse error) (stored storedImages, admitted bool, err error) {
+	// A DELETE, which comes with refuse, stores nothing of what it locks.
+	refreshed, stored, err := e.lockSetTargets(ctx, store, row, targets, guards, refuse == nil)
 	if err != nil || len(refreshed) == 0 {
-		return err == nil, err
+		return stored, err == nil, err
 	}
 	var recheck []string
 	for _, target := range refreshed {
-		if target.staleBefore || refuse != nil {
+		// What was does not change, so a condition on an older version still holds.
+		if (target.staleBefore || refuse != nil) && stored[target.variable] == nil {
 			recheck = append(recheck, target.variable)
 		}
 	}
@@ -495,18 +498,18 @@ func (e *StorageExecutor) lockRowForWrite(ctx context.Context, store storage.Eng
 		guards = guards.decidable(row, recheck, wrote)
 		rowCtx, _, _ := e.pipelineRowWriteContext(ctx, row)
 		if admitted, err = e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards); err != nil {
-			return false, err
+			return stored, false, err
 		}
 		if !admitted && refuse != nil {
-			return false, refuse
+			return stored, false, refuse
 		}
 	}
 	for _, target := range refreshed {
 		if err := settleLockedTarget(ctx, store, row, target, guards[target.variable]); err != nil {
-			return false, err
+			return stored, false, err
 		}
 	}
-	return admitted, nil
+	return stored, admitted, nil
 }
 
 // errDeleteAdmissionChanged refuses a DELETE whose condition no longer holds.
@@ -518,34 +521,123 @@ var errDeleteAdmissionChanged = fmt.Errorf("DELETE admission changed: %w", stora
 // does not acquire unrelated endpoint body locks. For each entity it reports
 // whether the lock replaced the row image with a peer's commit, and, for a
 // variable whose admission can be re-checked (guarded), whether that commit
-// was already published before the lock was requested (pipelineWriteGuards).
-func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards) ([]setTargetLock, error) {
-	var locks []setTargetLock
+// was already published before the lock was requested (pipelineWriteGuards). With stores the
+// clause stores what it locks, and gets whole images: those that the names hold, but for a
+// name of an older version the present one, in stored.
+func (e *StorageExecutor) lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards, stores bool) (locks []setTargetLock, stored storedImages, err error) {
 	mutationReadsOf(ctx).beginRow()
-	for _, target := range targets {
-		recheck := len(guards[target]) != 0
-		var state entityWriteLockState
-		var err error
-		// What is written is an image that the statement holds, never one beside it.
-		value, bound := row[target]
-		if bound {
-			value = holdValue(ctx, store, value)
-			row[target] = value
-		}
-		switch entity := value.(type) {
-		case *storage.Node:
-			state, err = lockNodeForWrite(ctx, store, entity, recheck)
-		case *storage.Edge:
-			state, err = lockEdgeForWrite(ctx, store, entity, recheck)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if state.refreshed {
-			locks = append(locks, setTargetLock{variable: target, staleBefore: state.staleBefore, targets: targets})
+	// The older versions come last: if the entity has a present name, too, that one is told
+	// of a peer's commit.
+	for _, older := range [...]bool{false, true} {
+		for _, target := range targets {
+			value, bound := row[target]
+			if isHistoric(value) != older {
+				continue
+			}
+			recheck := len(guards[target]) != 0 && !older
+			// What is written is an image that the statement holds, never one beside it.
+			if older {
+				value = holdValue(ctx, store, presentImage(value))
+				if stored == nil {
+					stored = make(storedImages, 1)
+				}
+				stored[target] = value
+			} else if bound {
+				value = holdValue(ctx, store, value)
+				row[target] = value
+			}
+			var state entityWriteLockState
+			switch entity := value.(type) {
+			case *storage.Node:
+				state, err = lockNodeForWrite(ctx, store, entity, recheck)
+			case *storage.Edge:
+				state, err = lockEdgeForWrite(ctx, store, entity, recheck)
+			}
+			if err == nil && stores {
+				err = e.readWholeForWrite(ctx, store, value)
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			if state.refreshed {
+				locks = append(locks, setTargetLock{variable: target, staleBefore: state.staleBefore, targets: targets})
+			}
 		}
 	}
-	return locks, nil
+	return locks, stored, nil
+}
+
+// storedImages are what a clause stores for the names of a row that show an older version
+// (db.temporal.asOf). Such a name goes on showing what was then, with what the statement
+// assigns through it. What is stored is the present state with these assignments, and
+// nothing else of the older one (N152-1502).
+type storedImages map[string]interface{}
+
+// node is what is stored for a name that shows shown.
+func (stored storedImages) node(name string, shown *storage.Node) *storage.Node {
+	if node, _ := entityOf(stored[name]); node != nil {
+		return node
+	}
+	return shown
+}
+
+// edge is the same for a relationship.
+func (stored storedImages) edge(name string, shown *storage.Edge) *storage.Edge {
+	if _, edge := entityOf(stored[name]); edge != nil {
+		return edge
+	}
+	return shown
+}
+
+func isHistoric(value interface{}) bool {
+	node, edge := entityOf(value)
+	return node.IsHistoric() || edge.IsHistoric()
+}
+
+func presentImage(older interface{}) interface{} {
+	node, edge := entityOf(older)
+	if node != nil {
+		return node.Present()
+	}
+	return edge.Present()
+}
+
+// readWholeForWrite gives an image that is not whole, and every other one of its entity, what
+// is stored. A name can hold such a one: MATCH reads no more than the statement asks for, a
+// view leaves out what decay hides, and a search answers from what it has indexed, which
+// knows nothing of this transaction. A write would take what is missing for removed
+// (N152-1502). The statement has the write lock, so this is the state that its other reads
+// show. What it has deleted has nothing to lose, and the clause itself says what becomes of
+// it.
+func (e *StorageExecutor) readWholeForWrite(ctx context.Context, store storage.Engine, value interface{}) error {
+	switch entity := value.(type) {
+	case *storage.Node:
+		if entity == nil || entity.IsWhole() {
+			return nil
+		}
+		whole, err := e.getQueryNode(ctx, store, entity.ID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		entity.TakeImage(whole)
+		statementImagesOf(ctx).changedNode(entity)
+	case *storage.Edge:
+		if entity == nil || entity.IsWhole() {
+			return nil
+		}
+		whole, err := store.GetEdge(ctx, entity.ID)
+		queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), whole, err)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		entity.TakeImage(whole)
+		statementImagesOf(ctx).changedEdge(entity)
+	}
+	return nil
 }
 
 // setTargetLock is one written variable whose write lock replaced its row
@@ -1037,7 +1129,7 @@ func (e *StorageExecutor) pipelineApplyMergePlan(ctx context.Context, rows []pip
 					prior = admitted[0]
 				}
 				guards := e.pipelineWriteGuardsFor(ctx, store, prior, actionTargets)
-				holds, err := e.lockRowForWrite(ctx, store, row, actionTargets, guards, len(out) != 0, nil)
+				_, holds, err := e.lockRowForWrite(ctx, store, row, actionTargets, guards, len(out) != 0, nil)
 				if err != nil {
 					return nil, nil, err
 				}

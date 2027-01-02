@@ -260,6 +260,7 @@ func codecNodeProperties(node *Node, private bool) (map[string]any, bool) {
 func setNodeImage(node *Node, properties map[string]any) {
 	node.setCurrentReadOrigin(false)
 	node.Properties = properties
+	node.DeclareWhole()
 	node.CreatedAt = envelopeTime(node.CreatedAt)
 	node.UpdatedAt = envelopeTime(node.UpdatedAt)
 }
@@ -280,6 +281,7 @@ func writtenEdgeSource(edge *Edge) (*Edge, bool) {
 func setEdgeImage(edge *Edge, properties map[string]any) {
 	edge.setCurrentReadOrigin(false)
 	edge.Properties = properties
+	edge.DeclareWhole()
 	edge.CreatedAt = compactEdgeTime(edge.CreatedAt)
 	edge.UpdatedAt = compactEdgeTime(edge.UpdatedAt)
 }

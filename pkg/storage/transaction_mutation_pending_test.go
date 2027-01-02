@@ -280,7 +280,7 @@ func TestMutationPendingOwnMarkerPreservesLegacyHandouts(t *testing.T) {
 	require.True(t, node.IsWriteOwnedReadOrigin())
 	require.True(t, edge.IsWriteOwnedReadOrigin())
 	for _, copy := range []*Node{node, CopyNode(node)} {
-		copy.MarkPartialImage()
+		copy.DeclareCut()
 		require.Nil(t, MutationReadOf(copy, nil))
 		tx.HoldMutationRead(copy, nil)
 		tx.BindMutationRead(copy, nil, scope, scope)

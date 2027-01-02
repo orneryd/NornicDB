@@ -434,13 +434,7 @@ func selectedNodeCopy(node *storage.Node, properties []string) *storage.Node {
 	if properties == nil {
 		return storage.CopyNode(node)
 	}
-	selected := *node
+	selected := node.SelectProperties(properties)
 	selected.DropVectors()
-	selected.Properties = make(map[string]any, len(properties))
-	for _, property := range properties {
-		if value, ok := node.Properties[property]; ok {
-			selected.Properties[property] = value
-		}
-	}
-	return storage.CopyNode(&selected)
+	return storage.CopyNode(selected)
 }

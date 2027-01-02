@@ -77,7 +77,9 @@ type projectedNodeDecoder struct {
 	// database, resolved through txn.
 	bindings map[uint64]projectedProperty
 
-	scratch      map[string]interface{}
+	scratch map[string]interface{}
+	// stored is the number of properties that the last body has.
+	stored       int
 	borrowedMaps *borrowedPropertyMaps
 	// deferred is this scan's one reusable slice of the stored values a hinted
 	// walk skipped: their encoded spans, borrowed from the body being decoded,
@@ -279,7 +281,11 @@ func (d *projectedNodeDecoder) decodePhysicalItem(item *badger.Item) (*Node, boo
 	if err != nil {
 		return nil, true, err
 	}
+	read := len(node.Properties)
 	d.dropPredicateOnlyProperties(node.Properties)
+	if len(node.Properties) != read {
+		node.DeclareCut()
+	}
 	if d.hydration != nodeItemBodyOnly {
 		node, err = d.b.loadNodeEmbeddingState(embeddingRecordReader{txn: d.txn}, node, id, d.hydration == nodeItemFullEmbeddings)
 	}
@@ -322,6 +328,7 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		defer d.releaseDeferred()
 	}
 	clear(d.scratch)
+	d.stored = 0
 	kept, err := d.decodeProperties(envelope.properties)
 	if err != nil {
 		return nil, err
@@ -364,6 +371,7 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 	for name, value := range d.scratch {
 		node.Properties[name] = value
 	}
+	node.declareReadOf(d.stored)
 	if d.hydration != nodeItemBodyOnly {
 		// Settle the requested sidecar state from this scan's snapshot over
 		// the body already decoded, just as readNodeItemInTxn does. Full-read
@@ -403,6 +411,7 @@ func (d *projectedNodeDecoder) decodeProperties(data []byte) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("decoding tokenized properties: count varint: %w", err)
 	}
+	d.stored = int(count)
 	rest := data[consumed:]
 	d.reader.Reset(rest)
 	dec := d.dec

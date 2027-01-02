@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"weak"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -23,8 +22,8 @@ import (
 //
 //   - What makes a value of an image gives it to hold: the exits of MATCH, MERGE and
 //     CREATE, YIELD, and the functions that read the graph. A row gets the image that
-//     the statement already holds; one within a list, a map or a path, or that lacks
-//     properties, stays, and is kept in step.
+//     the statement already holds, if that has all that its own has (storage.HasAllOf);
+//     one within a list, a map or a path stays, and is kept in step.
 //   - What changes an image calls changed: the write lock that replaces it with a later
 //     commit, each assignment, and the update that has stored it. Every other image of
 //     the entity gets that state, in place. From then on they share one map of
@@ -32,7 +31,8 @@ import (
 //     was held, not again for every write. So whoever hands the map out as a value of
 //     its own, properties(n), copies it (cypherfn.EntityProperties).
 //
-// Values that were computed from an image before, n.x AS old, are no images and stay.
+// Values that were computed from an image before, n.x AS old, are no images and stay. So do
+// images from another point in time (storage.IsHistoric), which are not held.
 // A statement that only reads has no owner and changes nothing.
 type statementImages struct {
 	mu    sync.Mutex
@@ -183,7 +183,10 @@ func (body imageBody) is(other imageBody) bool {
 // An imageHolder is one run of a clause that gives images to rows.
 type imageHolder struct{ _ byte }
 
-const imagesBeforeSweep = 4096
+const (
+	imagesBeforeSweep      = 4096
+	imagesOfOneBeforeSweep = 64
+)
 
 // hold makes image one of those of id. With share it returns the one that a row is to
 // hold in its place, if covers says that it can; again tells that another holder had
@@ -225,6 +228,17 @@ func (held *imagesByID[ID, T]) hold(id ID, image *T, by *imageHolder, share bool
 func (one *imagesOfOne[T]) add(image weak.Pointer[T]) {
 	if one.more == nil {
 		one.more = make(map[weak.Pointer[T]]struct{}, 1)
+	}
+	if _, held := one.more[image]; held {
+		return // It is in step, or fresh already.
+	}
+	if room := cap(one.fresh); len(one.fresh) == room && room >= imagesOfOneBeforeSweep && 2*room >= len(one.more) {
+		// Many rows can each have a cut image of one entity, which goes with its row.
+		one.forgotten()
+		one.fresh = slices.DeleteFunc(one.fresh, func(image weak.Pointer[T]) bool { return image.Value() == nil })
+		if 2*len(one.fresh) > room {
+			one.fresh = slices.Grow(one.fresh, room)
+		}
 	}
 	one.more[image] = struct{}{}
 	one.fresh = append(one.fresh, image)
@@ -287,28 +301,25 @@ func statementImagesOf(ctx context.Context) *statementImages {
 	return nil
 }
 
-// A complete image that is not older covers another one.
-func coversImage(partial bool, first, image time.Time) bool { return !partial && !image.After(first) }
-
 func (images *statementImages) holdNode(node *storage.Node, by *imageHolder, share bool) (*storage.Node, bool) {
-	if images == nil || node == nil || node.IsVirtual() {
+	if images == nil || node == nil || node.IsVirtual() || node.IsHistoric() {
 		return node, false
 	}
 	images.mu.Lock()
 	defer images.mu.Unlock()
 	return images.nodes.hold(node.ID, node, by, share, func(first, image *storage.Node) bool {
-		return sameImageDatabase(first.RuntimeMetadata().Database, image.RuntimeMetadata().Database) && coversImage(first.IsPartialImage(), first.UpdatedAt, image.UpdatedAt)
+		return sameImageDatabase(first.RuntimeMetadata().Database, image.RuntimeMetadata().Database) && !image.UpdatedAt.After(first.UpdatedAt) && first.HasAllOf(image)
 	})
 }
 
 func (images *statementImages) holdEdge(edge *storage.Edge, by *imageHolder, share bool) (*storage.Edge, bool) {
-	if images == nil || edge == nil || edge.IsVirtual() {
+	if images == nil || edge == nil || edge.IsVirtual() || edge.IsHistoric() {
 		return edge, false
 	}
 	images.mu.Lock()
 	defer images.mu.Unlock()
 	return images.edges.hold(edge.ID, edge, by, share, func(first, image *storage.Edge) bool {
-		return sameImageDatabase(first.Database, image.Database) && coversImage(first.IsPartialImage(), first.UpdatedAt, image.UpdatedAt)
+		return sameImageDatabase(first.Database, image.Database) && !image.UpdatedAt.After(first.UpdatedAt) && first.HasAllOf(image)
 	})
 }
 

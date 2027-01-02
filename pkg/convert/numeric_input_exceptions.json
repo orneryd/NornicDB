@@ -249,7 +249,7 @@
   },
   "pkg/cypher/query_property_visibility.go:projectVisibleQueryValue": {
     "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets.",
-    "sha256": "db089cb920dc122b6d2ea001b351ad911371778dc05c20c3980bd0637e2f5e81"
+    "sha256": "4da2bb40720bc909b67809dc619ef4b30f4bab1b1f9e3fdd28b6299a4f23143d"
   },
   "pkg/cypher/relationship_merge_identity.go:relationshipMergeIdentityContainsNaN": {
     "reason": "Existing storage/identity/comparison-key contract, distinct from generic coordinate reading; do not change adjudicated equivalence or physical write detection.",

@@ -724,14 +724,16 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 	// It is locked like the target of a SET. The call has no condition of its own to
 	// check again: what chose the row counts at the commit.
 	target := pipelineRow{vectorPropertyTarget: entity}
-	if _, err := e.lockRowForWrite(ctx, store, target, []string{vectorPropertyTarget}, nil, false, nil); err != nil {
+	written, _, err := e.lockRowForWrite(ctx, store, target, []string{vectorPropertyTarget}, nil, false, nil)
+	if err != nil {
 		return nil, err
 	}
 	// The images that a statement holds of an entity share their map of properties, and
 	// change in step. Outside of one somebody else can have kept the map.
 	alone := statementImagesOf(ctx) == nil
 	if relationship {
-		edge := target[vectorPropertyTarget].(*storage.Edge)
+		shown := target[vectorPropertyTarget].(*storage.Edge)
+		edge := written.edge(vectorPropertyTarget, shown)
 		if alone {
 			edge.Properties = cloneStringAnyMap(edge.Properties)
 		}
@@ -743,6 +745,9 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		}
 		// The row returns the typed vector also when nothing is to be stored.
 		edge.Properties[propertyKey] = vector
+		if shown != edge {
+			setRelationshipProperty(shown, propertyKey, vector)
+		}
 		if stored && slices.Equal(current, vector) {
 			return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 		}
@@ -753,7 +758,8 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		e.notifyEdgeMutated(ctx, string(edge.ID))
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}
-	node := target[vectorPropertyTarget].(*storage.Node)
+	shown := target[vectorPropertyTarget].(*storage.Node)
+	node := written.node(vectorPropertyTarget, shown)
 	if alone {
 		node.Properties = cloneStringAnyMap(node.Properties)
 	}
@@ -764,6 +770,9 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		node.Properties = make(map[string]interface{}, 1)
 	}
 	node.Properties[propertyKey] = vector
+	if shown != node {
+		setNodeProperty(shown, propertyKey, vector)
+	}
 	if stored && slices.Equal(current, vector) {
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}

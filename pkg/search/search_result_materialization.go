@@ -309,6 +309,9 @@ func searchResultFromNode(id string, node *storage.Node, projection resultProper
 // Managed vectors stay in storage; a user vector property remains a property.
 // A database context supplies provenance only when the result has no source
 // database, as with compact continuation results. Existing provenance wins.
+//
+// A hit is what the search has indexed and shows, and no state of the caller's
+// transaction, so it is never a whole image that could be stored.
 func (result SearchResult) MaterializedNode(database ...string) *storage.Node {
 	var node storage.Node
 	if result.sourceNode != nil {
@@ -328,6 +331,7 @@ func (result SearchResult) MaterializedNode(database ...string) *storage.Node {
 	node.Labels = result.Labels
 	node.Properties = result.Properties
 	node.DropVectors()
+	node.DeclareCut()
 	return storage.CopyNode(&node)
 }
 
@@ -352,6 +356,7 @@ func (r *SearchResponse) MaterializedNodes(ctx context.Context, database string)
 			node := result.sourceNode
 			node.ID, node.Labels, node.Properties = result.NodeID, result.Labels, result.Properties
 			node.DropVectors()
+			node.DeclareCut()
 			nodes[index] = node
 		default:
 			nodes[index] = result.MaterializedNode(database)

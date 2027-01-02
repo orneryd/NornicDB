@@ -1269,6 +1269,11 @@ func (s *Service) SearchRelationships(requestCtx context.Context, query string, 
 	}, nil
 }
 
+// projectedSearchEdge is the relationship of a hit with the properties that the result
+// shows. As SearchResult.MaterializedNode, it is never a whole image.
 func projectedSearchEdge(edge *storage.Edge, properties map[string]any) *storage.Edge {
-	return &storage.Edge{ID: edge.ID, Database: edge.Database, Type: edge.Type, StartNode: edge.StartNode, EndNode: edge.EndNode, Properties: properties}
+	projected := *edge
+	projected.Properties = properties
+	projected.DeclareCut()
+	return &projected
 }

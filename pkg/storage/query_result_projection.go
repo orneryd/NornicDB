@@ -160,7 +160,7 @@ func (p QueryResultProjection) Node(node *Node) *Node {
 		return node
 	}
 	out := *node
-	out.Properties = p.NodeProperties(node)
+	out.ShowProperties(p.NodeProperties(node))
 	return &out
 }
 
@@ -179,7 +179,7 @@ func (p QueryResultProjection) Edge(edge *Edge, selection ...[]string) *Edge {
 		}
 	}
 	out := *edge
-	out.Properties = p.EdgeProperties(edge, selection...)
+	out.ShowProperties(p.EdgeProperties(edge, selection...))
 	return &out
 }
 

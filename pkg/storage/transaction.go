@@ -218,6 +218,8 @@ func copyEdge(edge *Edge) *Edge {
 		currentReadOrigin:    edge.currentReadOrigin,
 		writeOwnedReadOrigin: edge.writeOwnedReadOrigin,
 		handed:               edge.handed,
+		whole:                edge.whole,
+		historic:             edge.historic,
 	}
 
 	if edge.Properties != nil {

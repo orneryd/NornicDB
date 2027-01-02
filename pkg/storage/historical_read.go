@@ -389,7 +389,9 @@ func (h *historicalReadEngine) historicalNodeAtInTxn(ctx context.Context, txn *b
 			if node == nil || h.engine.filterEntityByDecay(visibleRead, node, DecayScoringTime()) {
 				return nil, ErrNotFound
 			}
-			return projectCachedNodeForRead(node, projection, true), nil
+			node = projectCachedNodeForRead(node, projection, true)
+			node.DeclareHistoric()
+			return node, nil
 		}
 	}
 	if err != nil || head.Tombstoned {
@@ -421,8 +423,10 @@ func (h *historicalReadEngine) historicalNodeAtInTxn(ctx context.Context, txn *b
 			return nil, ErrHistoryUnavailable
 		}
 		// A historical read has no vectors, and the detached image owns the
-		// labels, properties and metadata it returns.
-		return copyNodeForStrippedRead(node, projection), nil
+		// labels, properties and metadata it returns. It is no image to store.
+		node = copyNodeForStrippedRead(node, projection)
+		node.DeclareHistoric()
+		return node, nil
 	case errors.Is(err, ErrNotVisibleAtSnapshot):
 		return nil, h.belowFloor(txn, prefixMVCCNode, numID, haveNumID)
 	case errors.Is(err, ErrNotFound):
@@ -471,7 +475,9 @@ func (h *historicalReadEngine) historicalEdgeAtInTxn(ctx context.Context, txn *b
 			}
 		}
 	}
-	return copyEdge(root), nil
+	root = copyEdge(root)
+	root.DeclareHistoric()
+	return root, nil
 }
 
 func (h *historicalReadEngine) historicalEdgeBodyInTxn(ctx context.Context, txn *badger.Txn, id EdgeID) (*Edge, error) {

@@ -416,7 +416,8 @@ func mutationPhaseNode(node *Node, properties []string) *Node {
 	}
 	image := *node
 	// Keep namespace/visibility metadata, never an original query hand-out
-	// or embedding mutation capability in the comparison execution.
+	// or embedding mutation capability in the comparison execution. It stores
+	// nothing, so no image of it says that it is whole.
 	image.runtime = nil
 	image.SetRuntimeMetadata(node.RuntimeMetadata())
 	return projectCachedNodeForRead(&image, properties, true)
@@ -429,6 +430,7 @@ func mutationPhaseEdge(edge *Edge, properties []string) *Edge {
 	image := *edge
 	image.handed = nil
 	image.currentReadOrigin, image.writeOwnedReadOrigin = false, false
+	image.DeclareCut()
 	if properties == nil {
 		return copyEdge(&image)
 	}

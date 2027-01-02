@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -605,10 +604,7 @@ func (g *fineGrainedGraph) visitVisibleNode(node *storage.Node, opts storage.Str
 		return nil
 	}
 	if opts.Projection != nil {
-		projected.MarkPartialImage()
-		maps.DeleteFunc(projected.Properties, func(key string, _ any) bool {
-			return !slices.Contains(opts.Projection, key)
-		})
+		projected.NarrowProperties(opts.Projection)
 	}
 	return visit(projected)
 }
@@ -637,8 +633,7 @@ func (g *fineGrainedGraph) ReadAdjacentEdges(ctx context.Context, request storag
 	visible, err := g.visibleEdges(ctx, edges, err)
 	if headers {
 		for _, edge := range visible {
-			edge.Properties = nil
-			edge.MarkPartialImage()
+			edge.ShowProperties(nil)
 		}
 	}
 	return visible, err

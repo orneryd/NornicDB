@@ -996,6 +996,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 		return "", err
 	}
 	nodeCopy := copyNode(node)
+	nodeCopy.DeclareWhole()
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
 	delete(tx.deletedNodes, node.ID)
@@ -1203,6 +1204,7 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		chunks = copyChunkVectors(node.ChunkEmbeddings)
 	}
 	nodeCopy := privateImage(node, chunks, oldNode.Properties)
+	nodeCopy.DeclareWhole()
 	if body != node {
 		// The codec promoted a body-only image; the pending full image must
 		// carry the same stored origin, including when it carries vectors.

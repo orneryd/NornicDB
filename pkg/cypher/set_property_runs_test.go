@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -148,5 +149,26 @@ func TestSetClauseRuns(t *testing.T) {
 		}
 		runs = append(runs, read)
 	}
-	require.Equal(t, [][]string{{"n", "a=1", "b=n.a"}, {"m", "c=2"}, {"n", ":L", "'d'[]=3"}, {"n", "e=4"}}, runs)
+	require.Equal(t, [][]string{{"n", "a=1", "b=n.a"}, {"m", "c=2"}, {"n", ":L"}, {"n", "'d'[]=3"}, {"n", "e=4"}}, runs)
+}
+
+// A label is a run of its own: what stands before it does not see it, and what stands behind
+// it does.
+func TestAPropertySeesTheLabelBeforeItInTheClause(t *testing.T) {
+	for clause, expected := range map[string]string{
+		"SET n:L, n['d'] = size(labels(n))": "[[3 0]]", "SET n:L, n.d = size(labels(n))": "[[3 0]]", "SET n['d'] = size(labels(n)), n:L": "[[2 0]]", "SET n.d = size(labels(n)), n:L": "[[2 0]]",
+		"SET n:L, n.d = size(labels(n)), n:M, n['e'] = size(labels(n))": "[[3 4]]", "SET n.d = 1, n:L, n.e = n.d": "[[1 1]]", "SET n.d = 1, n.e = n.d, n:L": "[[1 0]]",
+		"REMOVE n:Old SET n['d'] = size(labels(n))": "[[1 0]]", "SET n.d = size(labels(n)) REMOVE n:Old": "[[2 0]]",
+	} {
+		t.Run(clause, func(t *testing.T) {
+			exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "test"), QueryCachePolicy{MaxEntries: 0})
+			_, err := exec.Execute(t.Context(), "CREATE (:T:Old {d: 0, e: 0})", nil)
+			require.NoError(t, err)
+			for _, statement := range []string{"MATCH (n:T) " + clause + " RETURN n.d, n.e", "MATCH (n:T) RETURN n.d, n.e"} {
+				result, err := exec.Execute(t.Context(), statement, nil)
+				require.NoError(t, err)
+				require.Equal(t, expected, fmt.Sprint(result.Rows))
+			}
+		})
+	}
 }
