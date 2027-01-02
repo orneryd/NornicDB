@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/internal/testutil/memorypressure"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -344,6 +345,7 @@ func TestFineGrainedRestrictedFulltextStaysRequestScoped(t *testing.T) {
 }
 
 func TestFineGrainedRestrictedFulltextInvalidatesOnGraphAndPolicyRevision(t *testing.T) {
+	memorypressure.WithoutRuntimePressure(t) // a copy is kept only where there is room
 	corpus := newFulltextFGACCorpus(t, true)
 	ctx := auth.WithFineGrainedRequest(t.Context(), &corpus.reader)
 	initial := fulltextFGACRun(t, corpus, ctx, fulltextFGACRankedQuery, "zephyrine")

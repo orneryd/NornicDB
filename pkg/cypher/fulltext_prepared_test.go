@@ -7,6 +7,7 @@ import (
 	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/internal/testutil/memorypressure"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -61,6 +62,7 @@ func TestFulltextIndexesArePreparedWithoutAQuestion(t *testing.T) {
 // Until an index is prepared SHOW INDEXES and db.indexes say so, and the await
 // procedures wait for it within their timeout.
 func TestFulltextIndexStateWhileItIsPrepared(t *testing.T) {
+	memorypressure.WithoutRuntimePressure(t) // nothing is prepared ahead while memory is short
 	_, counted := fulltextMaintainedFixture(t, 160)
 	ctx := t.Context()
 	probe := &fulltextPopulationProbe{NamespacedEngine: counted.NamespacedEngine, published: true}
@@ -97,7 +99,11 @@ func TestFulltextIndexStateWhileItIsPrepared(t *testing.T) {
 	require.Equal(t, []any{"POPULATING", 0.0}, states(), "the service has not begun")
 	prepared := make(chan error, 1)
 	go func() { prepared <- PrepareFulltextIndexes(ctx, service) }()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the index is not prepared")
+	}
 	require.Equal(t, "POPULATING", states()[0])
 	for _, await := range []string{"CALL db.awaitIndex('source_text', 0)", "CALL db.awaitIndexes(0)"} {
 		_, err := exec.Execute(ctx, await, nil)

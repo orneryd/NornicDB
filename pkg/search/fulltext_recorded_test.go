@@ -13,6 +13,7 @@ import (
 	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/internal/testutil/memorypressure"
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -496,14 +497,12 @@ func TestFulltextRecordedCloseDuringPreparation(t *testing.T) {
 	require.Less(t, index.built.Load(), int64(200), "the preparation stopped")
 }
 
-// Copies are released, the index is dropped, or its definition changes while the
+// The index is dropped, or its definition changes while the
 // corpus is prepared: the preparation ends, and nothing of it stays or comes back,
-// although the question that waited goes on. That question answers from storage, or
-// learns that its index is gone.
+// although the question that waited goes on. That question learns that its index is gone.
 func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 	retire := map[string]func(*Service, *recordedIndex){
-		"released": func(svc *Service, _ *recordedIndex) { svc.documentOwner().releaseDocuments(memory.Budget{}) },
-		"dropped":  func(svc *Service, index *recordedIndex) { index.drop(); endUndeclared(svc) },
+		"dropped": func(svc *Service, index *recordedIndex) { index.drop(); endUndeclared(svc) },
 		// No statement tells the service: a question for another index finds it out, or
 		// the preparation itself.
 		"dropped untold": func(_ *Service, index *recordedIndex) { index.drop() },
@@ -515,20 +514,14 @@ func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 			index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 			entered, release := stopInPreparation(index)
 			t.Cleanup(release)
-			var got int
 			asked := make(chan error, 1)
 			go func() {
-				asked <- svc.ReadFulltextDocuments(t.Context(), store, index.scope(false), index.build, func(_ context.Context, d FulltextDocuments) error { got = d.Count(); return nil })
+				asked <- svc.ReadFulltextDocuments(t.Context(), store, index.scope(false), index.build, func(context.Context, FulltextDocuments) error { return nil })
 			}()
 			<-entered
 			act(svc, index)
 			release()
-			if name == "released" {
-				require.NoError(t, <-asked)
-				require.Equal(t, 3*fulltextPreparationStep, got)
-			} else {
-				require.ErrorIs(t, <-asked, ErrFulltextIndexChanged)
-			}
+			require.ErrorIs(t, <-asked, ErrFulltextIndexChanged)
 			require.Zero(t, generationOf(svc, index.name), "the question that waited makes no copy again")
 			require.Nil(t, copyOf(svc.documentOwner(), index.name))
 			nothingHeld(t, store)
@@ -562,6 +555,45 @@ func TestFulltextRecordedPreparationIsRetired(t *testing.T) {
 		readers, _ := storage.PublishedChangesHeldForTesting(store)
 		require.Equal(t, 1, readers, "only the new index has a record of changes")
 	})
+}
+
+// giveUpUnused is what a shortage of memory does, long after the last question.
+func giveUpUnused(svc *Service) (gone bool) {
+	owner := svc.documentOwner()
+	owner.changes.Lock()
+	for _, r := range owner.registrations {
+		r.usedAt = time.Time{}
+	}
+	owner.changes.Unlock()
+	return releases(owner, false)
+}
+
+// releases gives up what may go, and tells whether anything did.
+func releases(owner *fulltextDocumentOwner, wanted bool) bool {
+	copies := func() (count int) {
+		owner.changes.Lock()
+		defer owner.changes.Unlock()
+		for _, r := range owner.registrations {
+			if r.projection != nil {
+				count++
+			}
+		}
+		return count
+	}
+	before := copies()
+	owner.release(memory.Budget{}, wanted)
+	return copies() < before
+}
+
+// reached waits until a test comes to a point, and not for ever if it does not.
+func reached[T any](t *testing.T, point <-chan T) (value T) {
+	t.Helper()
+	select {
+	case value = <-point:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the test does not come to this point")
+	}
+	return value
 }
 
 // endUndeclared is what a statement that changes the declared indexes does.
@@ -610,11 +642,13 @@ func (s *blockedSnapshot) StreamNodesWithOptions(ctx context.Context, opts stora
 // freed, also when the client that waited goes on after it: with its answer, or knowing
 // that its index is gone.
 func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
+	memorypressure.WithoutRuntimePressure(t) // nothing is prepared ahead while memory is short
 	index := func() *recordedIndex {
 		return &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
 	}
 	reasons := map[string]func(*Service, *recordedIndex){
-		"memory":  func(svc *Service, _ *recordedIndex) { svc.documentOwner().releaseDocuments(memory.Budget{}) },
+		// Only a preparation that no question waits for.
+		"memory":  func(svc *Service, _ *recordedIndex) { giveUpUnused(svc) },
 		"dropped": func(svc *Service, index *recordedIndex) { index.drop(); endUndeclared(svc) },
 		"emptied": func(svc *Service, _ *recordedIndex) { svc.documentOwner().observeReset() },
 		"closed":  nil,
@@ -656,6 +690,10 @@ func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
 				got := 0
 				asked := make(chan error, 1)
 				go func() {
+					if reason == "memory" {
+						asked <- svc.PrepareFulltextDocuments(t.Context(), docs.scope(false), docs.build)
+						return
+					}
 					asked <- svc.ReadFulltextDocuments(t.Context(), store, docs.scope(false), docs.build, func(_ context.Context, d FulltextDocuments) error { got = d.Count(); return nil })
 				}()
 				owner := svc.documentOwner()
@@ -668,7 +706,7 @@ func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
 					return nil
 				}
 				if place == "in a read" {
-					<-store.entered
+					reached(t, store.entered)
 				}
 				var held *fulltextPreparation
 				require.Eventually(t, func() bool { held = running(); return held != nil }, 10*time.Second, time.Millisecond)
@@ -705,12 +743,9 @@ func TestFulltextRecordedRetiringEndsThePreparation(t *testing.T) {
 						require.ErrorIs(t, err, ErrFulltextIndexChanged)
 					} else {
 						require.NoError(t, err)
-						answers := []int{documents}
-						if reason == "memory" && place != "in a read" {
-							// It answers from storage at once, before or after that commit.
-							answers = append(answers, documents-1)
+						if reason != "memory" {
+							require.Equal(t, documents, got, "the client that waited has its answer")
 						}
-						require.Contains(t, answers, got, "the client that waited has its answer")
 					}
 					if reason == "emptied" {
 						// The index still wants a copy, so the client had it read anew.
@@ -920,9 +955,8 @@ func TestFulltextRecordedPreparedBeforeTheFirstQuestion(t *testing.T) {
 	require.Zero(t, prepare(index.scope(false)), "an index that is not declared any more")
 	anew := next.scope(false)
 	require.EqualValues(t, 300, prepare(anew))
-	owner := svc.documentOwner()
-	owner.releaseDocuments(memory.Budget{})
-	require.Zero(t, prepare(anew), "a released corpus is not prepared again by itself")
+	giveUpUnused(svc)
+	require.Zero(t, prepare(anew), "a corpus that was given up is not prepared again by itself")
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, svc.PrepareFulltextDocuments(ended, anew, next.build), context.Canceled)
@@ -1365,6 +1399,7 @@ func TestFulltextRecordedPreparationBeginsAfterTheDrop(t *testing.T) {
 // is ready again at once when that ends without a corpus, because memory is short, and
 // it stays ready when a corpus that was there is lost and read anew.
 func TestFulltextRecordedReadyButForTheFirstPreparation(t *testing.T) {
+	memorypressure.WithoutRuntimePressure(t)
 	_, store, svc := recordedFixture(t)
 	recordedNodes(t, store, 200)
 	index := &recordedIndex{name: "nodes:docs", labels: []string{"Doc"}, properties: []string{"text"}}
@@ -1380,11 +1415,11 @@ func TestFulltextRecordedReadyButForTheFirstPreparation(t *testing.T) {
 	entered, release := stopInPreparation(index)
 	t.Cleanup(release)
 	prepared := prepare()
-	<-entered
+	reached(t, entered)
 	require.False(t, ready())
 	// Memory runs short in the middle of it: the work is given up.
 	owner := svc.documentOwner()
-	owner.releaseDocuments(memory.Budget{})
+	giveUpUnused(svc)
 	release()
 	require.NoError(t, <-prepared)
 	require.True(t, ready(), "searches answer from storage")
@@ -1393,7 +1428,7 @@ func TestFulltextRecordedReadyButForTheFirstPreparation(t *testing.T) {
 	_, err := checkedRead(t.Context(), svc, store, index, false)
 	require.NoError(t, err)
 	require.True(t, ready())
-	owner.releaseDocuments(memory.Budget{})
+	giveUpUnused(svc)
 	svc.ExpectFulltextDocuments(index.scope(false))
 	require.True(t, ready())
 	entered, release = stopInPreparation(index)
@@ -1419,6 +1454,7 @@ func TestFulltextRecordedReadyButForTheFirstPreparation(t *testing.T) {
 // not come to: it is still expected. A first preparation that is released for want of
 // memory is not waited for any more, however long its end takes.
 func TestFulltextRecordedExpectedUntilItIsSettled(t *testing.T) {
+	memorypressure.WithoutRuntimePressure(t)
 	_, store, svc := recordedFixture(t)
 	recordedNodes(t, store, 200)
 	first := &recordedIndex{name: "nodes:first", labels: []string{"Doc"}, properties: []string{"text"}}
@@ -1432,19 +1468,19 @@ func TestFulltextRecordedExpectedUntilItIsSettled(t *testing.T) {
 	t.Cleanup(release)
 	prepared := make(chan error, 1)
 	go func() { prepared <- svc.PrepareFulltextDocuments(t.Context(), first.scope(false), first.build) }()
-	<-entered
+	reached(t, entered)
 	secondEntered, secondRelease := stopInPreparation(second)
 	t.Cleanup(secondRelease)
 	ctx, giveUp := context.WithCancel(t.Context())
 	waited := make(chan error, 1)
 	go func() { waited <- svc.PrepareFulltextDocuments(ctx, second.scope(false), second.build) }()
-	<-secondEntered
+	reached(t, secondEntered)
 	giveUp()
 	require.ErrorIs(t, <-waited, context.Canceled)
 	require.False(t, ready(second), "the service goes on with it")
 	require.False(t, ready(first))
 	states, answers := svc.FulltextStateRevision(), svc.IndexRevision()
-	svc.documentOwner().releaseDocuments(memory.Budget{})
+	giveUpUnused(svc)
 	require.Greater(t, svc.FulltextStateRevision(), states, "a list of indexes that was kept ends")
 	require.Equal(t, answers, svc.IndexRevision(), "no search has another answer for it")
 	require.True(t, ready(first), "its reading has not come back, and is of no use")
@@ -1566,16 +1602,16 @@ func TestFulltextRecordedLifeOfADeclaration(t *testing.T) {
 			}
 			nothingHeld(t, store)
 			require.Nil(t, copyOf(owner, old.name))
-			// Nothing follows any more, and whoever still has the old declaration, as a
-			// transaction can, has its answer and leaves nothing behind.
+			// Nothing follows any more. Whoever still has the old declaration is told to look
+			// the index up again, reads nothing and leaves nothing behind. A view that has its
+			// own schema, as a transaction has, is never asked here: it reads for itself.
 			old.onBuild.Store(nil)
 			old.built.Store(0)
 			write("second")
 			require.NoError(t, svc.PrepareFulltextDocuments(t.Context(), old.scope(false), old.build))
 			require.Zero(t, old.built.Load())
-			documents := 0
-			require.NoError(t, svc.ReadFulltextDocuments(t.Context(), store, old.scope(false), old.build, func(_ context.Context, d FulltextDocuments) error { documents = d.Count(); return nil }))
-			require.Equal(t, 200+4*fulltextFollowFrom, documents)
+			require.ErrorIs(t, svc.ReadFulltextDocuments(t.Context(), store, old.scope(false), old.build, func(context.Context, FulltextDocuments) error { return errors.New("answered") }), ErrFulltextIndexChanged)
+			require.Zero(t, old.built.Load())
 			nothingHeld(t, store)
 			if !scenario.anew {
 				return

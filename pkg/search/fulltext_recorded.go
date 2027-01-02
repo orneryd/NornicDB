@@ -92,7 +92,7 @@ type fulltextCorpusScope struct {
 }
 
 func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltextDocumentOwner, registration *fulltextRegistration, acquisition *fulltextAcquisition, scope FulltextDocumentScope, build FulltextDocumentBuilder, read func(context.Context, FulltextDocuments) error) error {
-	original := func() error { return readFulltextOriginal(ctx, acquisition, scope, build, read) }
+	original := func() error { return o.readOriginal(ctx, acquisition, &scope, build, read) }
 	// The event queue is asked only for the reset of a namespace, which removes
 	// entities without naming them.
 	o.subscribe(s.engine)
@@ -100,10 +100,6 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 		return original()
 	}
 	for range fulltextReadAttempts {
-		if budget, permitted := o.cache.Admission(0, o.released(registration)); !permitted {
-			o.releaseDocuments(budget)
-			return original()
-		}
 		projection := o.projectionOf(registration)
 		if projection == nil {
 			return ErrFulltextIndexChanged
@@ -113,6 +109,10 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 			return original()
 		}
 		if served || err != nil {
+			o.dropUnprepared(projection)
+			return err
+		}
+		if _, err := o.makeRoom(&scope); err != nil {
 			o.dropUnprepared(projection)
 			return err
 		}
@@ -128,9 +128,8 @@ func (s *Service) readRecordedFulltextDocuments(ctx context.Context, o *fulltext
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		if preparation.err != nil && (!preparation.retired() || o.released(registration)) {
-			// This read meets the same failure, and reports it, or it answers. What was
-			// released for want of memory is not read again for it either.
+		if preparation.err != nil && !preparation.retired() {
+			// This read meets the same failure, and reports it, or it answers.
 			return original()
 		}
 	}
@@ -169,7 +168,7 @@ func (s *Service) StorageEngine() storage.Engine { return s.engine }
 // PrepareFulltextDocuments has the service read the corpus of scope before anybody
 // asks for it, and returns when it is ready. It does nothing where the corpus is there,
 // where the store keeps no record of its changes, where the index is not declared any
-// more, and while memory is short: a corpus that was released waits for a question.
+// more, and while memory is short: a corpus that was given up waits for a question.
 func (s *Service) PrepareFulltextDocuments(ctx context.Context, scope FulltextDocumentScope, build FulltextDocumentBuilder) error {
 	ctx, release, err := s.beginRead(ctx)
 	if err != nil {
@@ -188,8 +187,7 @@ func (s *Service) PrepareFulltextDocuments(ctx context.Context, scope FulltextDo
 		// A caller that gives up has settled nothing: the service still comes to it.
 		if ctx.Err() == nil {
 			o.changes.Lock()
-			registration.expected = false
-			o.settleLocked(registration)
+			o.expectLocked(registration, false)
 			o.changes.Unlock()
 		}
 	}()
@@ -203,7 +201,7 @@ func (s *Service) PrepareFulltextDocuments(ctx context.Context, scope FulltextDo
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, permitted := o.cache.Admission(0, o.released(registration)); !permitted || o.released(registration) {
+		if _, permitted := o.cache.Admission(0, true); !permitted || o.givenUp(registration) {
 			return nil
 		}
 		projection := o.projectionOf(registration)
@@ -302,7 +300,7 @@ func (s *Service) serveRecordedCorpus(ctx context.Context, o *fulltextDocumentOw
 	view.queryNodes = scope.QueryNodes
 	// From here on the copy is another one, whatever becomes of this read: its memory is
 	// accounted for at the end, and the service is asked now for what the changes need.
-	defer o.admitDocuments(projection, view)
+	defer o.accountDocuments(projection, view)
 	err = view.catchUp(ctx, s.lifecycleCtx, snapshot, scope.Candidate, nodes, edges)
 	if view.untidy() {
 		o.followSoon(projection)
@@ -392,7 +390,7 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 		return storage.ErrReadSnapshotUnsupported
 	}
 	history.Hold(true)
-	installed := false
+	installed, start := false, time.Now()
 	defer func() {
 		if history.Hold(false); !installed {
 			history.Close()
@@ -439,15 +437,16 @@ func (s *Service) readFulltextCorpus(ctx context.Context, o *fulltextDocumentOwn
 		}
 		projection.record, projection.preparing = history, nil
 		history.OnLost(func() { o.followSoon(projection) })
-		projection.registration.expected, projection.registration.served = false, true
-		o.settleLocked(projection.registration)
+		projection.registration.madeLocked(time.Since(start))
+		projection.registration.served = true
+		o.expectLocked(projection.registration, false)
 	}
 	o.changes.Unlock()
 	if !installed {
 		return errFulltextRetired
 	}
 	projection.view, projection.history, projection.corpus = view, history, scope
-	o.admitDocuments(projection, view)
+	o.accountDocuments(projection, view)
 	return nil
 }
 
@@ -564,7 +563,7 @@ func (s *Service) followOnce(ctx context.Context, o *fulltextDocumentOwner, proj
 	if err == errFulltextRecordPassed {
 		s.passed(o, projection)
 	} else {
-		o.admitDocuments(projection, view)
+		o.accountDocuments(projection, view)
 	}
 	<-projection.lease
 	if err == errFulltextRecordPassed {

@@ -736,11 +736,12 @@ func (s *Service) viaOwner() {
 }
 `
 
-func TestServingFieldsAreWrittenOnlyByTheirOwner(t *testing.T) {
+// listServingPkgs lists this package, self, and all it imports.
+func listServingPkgs(t *testing.T) (imp *servingImporter, self *servingListedPkg) {
+	t.Helper()
 	listing, err := exec.Command("go", "list", "-deps", "-json=ImportPath,Dir,GoFiles,CgoFiles,IgnoredGoFiles,ImportMap", ".").Output()
 	require.NoError(t, err)
-	imp := &servingImporter{fset: token.NewFileSet(), listed: map[string]*servingListedPkg{}, loaded: map[string]*types.Package{}}
-	var self *servingListedPkg
+	imp = &servingImporter{fset: token.NewFileSet(), listed: map[string]*servingListedPkg{}, loaded: map[string]*types.Package{}}
 	for dec := json.NewDecoder(bytes.NewReader(listing)); dec.More(); {
 		listed := &servingListedPkg{}
 		require.NoError(t, dec.Decode(listed))
@@ -748,7 +749,11 @@ func TestServingFieldsAreWrittenOnlyByTheirOwner(t *testing.T) {
 		self = listed // -deps lists the package itself last
 	}
 	require.Equal(t, "github.com/orneryd/nornicdb/pkg/search", self.ImportPath)
+	return imp, self
+}
 
+func TestServingFieldsAreWrittenOnlyByTheirOwner(t *testing.T) {
+	imp, self := listServingPkgs(t)
 	fixtureFile, err := parser.ParseFile(imp.fset, "fixture.go", servingGuardFixture, 0)
 	require.NoError(t, err)
 	fixture := checkServingPkg(t, imp, "fixture", []*ast.File{fixtureFile}, imp.from(self))

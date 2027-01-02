@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -347,7 +348,7 @@ type fulltextDocumentOwner struct {
 	// them. No storage scan or query evaluation runs under this mutex.
 	changes       sync.Mutex
 	registrations map[string]*fulltextRegistration
-	policyOrder   []string
+	sizes         map[fulltextSizeKey]*fulltextSize
 	stateRevision uint64 // FulltextStateRevision
 	// events counts the delivered storage events, and namespaceReset is the last
 	// one that emptied a namespace: a view from before it is of no use.
@@ -358,7 +359,7 @@ type fulltextDocumentOwner struct {
 }
 
 func newFulltextDocumentOwner() *fulltextDocumentOwner {
-	return &fulltextDocumentOwner{registrations: make(map[string]*fulltextRegistration)}
+	return &fulltextDocumentOwner{registrations: make(map[string]*fulltextRegistration), sizes: make(map[fulltextSizeKey]*fulltextSize)}
 }
 
 func (o *fulltextDocumentOwner) subscribe(engine storage.Engine) {
@@ -480,9 +481,11 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	}
 	acquisition := fulltextAcquisition{engine: engine, relationships: scope.Relationships, queryNodes: scope.QueryNodes, nodeLabels: scope.NodeLabels}
 	if scope.PolicyRequest != nil && !scope.Fresh && scope.PolicySource != nil && storage.SameEventView(scope.PolicySource, s.engine) {
-		if served, err := s.readPolicyFulltextDocuments(ctx, &acquisition, scope, build, read); served {
-			return err
+		o := s.documentOwner()
+		if o == nil {
+			return storage.ErrStorageClosed
 		}
+		return o.readPolicyFulltextDocuments(ctx, &acquisition, scope, build, read)
 	}
 	provider, versioned := engine.(graphMutationVersionProvider)
 	if scope.Fresh || !versioned || !storage.SameEventView(engine, s.engine) {
@@ -492,48 +495,35 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	if o == nil {
 		return storage.ErrStorageClosed
 	}
-	registration := o.register(&scope, scope.Name)
-	if registration == nil {
-		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
+	// From here on the copy is in use, also while this read waits for it.
+	registration, done, err := o.hold(&scope, scope.Name)
+	if err != nil {
+		return err
 	}
+	defer done()
 	if storage.KeepsPublishedChanges(s.engine) {
 		return s.readRecordedFulltextDocuments(ctx, o, registration, &acquisition, scope, build, read)
 	}
 	projection := o.projectionOf(registration)
 	if projection == nil {
-		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
+		return o.readOriginal(ctx, &acquisition, &scope, build, read)
 	}
-	defer func() {
-		o.changes.Lock()
-		// Cancellation may win before the lease, or immediately after it.
-		// Do not pin journal history for a projection that published nothing.
-		if projection.view == nil && o.holdsLocked(projection) {
-			o.detachLocked(registration)
-		}
-		o.changes.Unlock()
-	}()
-	select {
-	case projection.lease <- struct{}{}:
-		defer func() { <-projection.lease }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
+	// Cancellation may win before the lease, or immediately after it. A projection that
+	// published nothing is not kept.
+	leave, err := o.take(ctx, &scope, projection)
+	if err != nil {
 		return err
 	}
+	defer leave()
 	// The events are those of the service's own view. They cover a query view
 	// only when storage proves both expose the same events, IDs and rows.
 	// Only the service's own engine is ever subscribed, so a transient wrapper
 	// never leaves a permanent weak callback record in storage.
 	retained := !scope.Fresh && versioned && storage.SameEventView(engine, s.engine)
-	budget, permitsRetention := o.cache.Admission(0, o.released(registration))
-	if !permitsRetention {
-		o.releaseDocuments(budget)
-	}
 	o.changes.Lock()
 	registered := o.holdsLocked(projection)
 	o.changes.Unlock()
-	retained = retained && permitsRetention && registered
+	retained = retained && registered
 	if retained {
 		o.subscribe(s.engine)
 	}
@@ -543,7 +533,7 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 			o.detachLocked(registration)
 		}
 		o.changes.Unlock()
-		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
+		return o.readOriginal(ctx, &acquisition, &scope, build, read)
 	}
 	view := projection.view
 	if view == nil || !storage.SameEventView(view.engine, engine) || view.queryNodes != scope.QueryNodes {
@@ -576,7 +566,7 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 		if err != nil {
 			o.forget(projection)
 			if errors.Is(err, storage.ErrReadSnapshotUnsupported) {
-				return readFulltextOriginal(ctx, &acquisition, scope, build, read)
+				return o.readOriginal(ctx, &acquisition, &scope, build, read)
 			}
 			return err
 		}
@@ -597,8 +587,14 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 	}
 	if unchanged {
 		err = deliver()
-	} else {
-		err = view.populateAnd(ctx, &acquisition, false, deliver)
+	} else if _, err = o.makeRoom(&scope); err == nil {
+		start := time.Now()
+		err = view.populateAnd(ctx, &acquisition, false, func() error {
+			o.changes.Lock()
+			registration.madeLocked(time.Since(start))
+			o.changes.Unlock()
+			return deliver()
+		})
 	}
 	if err == errFulltextRowUnavailable {
 		// A selected body that the captured reader cannot supply invalidates
@@ -606,10 +602,10 @@ func (s *Service) ReadFulltextDocuments(ctx context.Context, engine storage.Engi
 		// loop or new point-reader error policy in the public procedure.
 		view.initialized = false
 		o.forget(projection)
-		return readFulltextOriginal(ctx, &acquisition, scope, build, read)
+		return o.readOriginal(ctx, &acquisition, &scope, build, read)
 	}
 	if err == nil {
-		o.admitDocuments(projection, view)
+		o.accountDocuments(projection, view)
 	} else {
 		o.forget(projection)
 	}

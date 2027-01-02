@@ -92,7 +92,7 @@ func fulltextAssertTransition(t *testing.T, logs *fulltextMemoryLogs, transition
 		require.Regexp(t, `memory_used_bytes=[1-9][0-9]*`, record.Message)
 		require.Regexp(t, `memory_limit_bytes=[1-9][0-9]*`, record.Message)
 		if transition == "released" {
-			require.Contains(t, record.Message, "searches on this index now read from storage")
+			require.Contains(t, record.Message, "the next search on this index reads it again")
 		}
 	}
 }
@@ -134,20 +134,33 @@ func TestFulltextRetainedMemoryRuntimePublic(t *testing.T) {
 	settings := config.MemoryConfig{RuntimeLimit: limit, GCPercent: -1}
 	settings.ApplyRuntimeMemory()
 	require.Equal(t, limit, debug.SetMemoryLimit(-1), "use the existing configuration owner")
-	assert.Eventually(t, func() bool { return len(logs.matching("Full-text retained copies released:")) == 2 }, 5*time.Second, 10*time.Millisecond,
+	assert.Eventually(t, func() bool { return len(logs.matching("Full-text retained copies released:")) == 2 }, 30*time.Second, 10*time.Millisecond,
 		"optional copies ignore the configured memory limit or release is silent")
 
+	require.Zero(t, service.IndexSizeBytes("bm25"), "released copies must leave existing index-size metrics")
+
 	before := store.scans.Load()
-	for call := range 3 {
-		for i, query := range queries {
+	for i, query := range queries {
+		for call := range 3 {
 			result, err := executor.Execute(ctx, query, nil)
 			require.NoError(t, err)
 			require.Equal(t, expected[i], result.Rows, "pressure call %d", call)
 		}
 	}
-	assert.GreaterOrEqual(t, store.scans.Load()-before, int64(6), "released copies must read from storage on every call")
+	assert.EqualValues(t, 2, store.scans.Load()-before, "while memory is short a copy that is asked is read once and shared after that")
+	// Several indexes that do not fit together and are asked in turn are read at every
+	// question, as on the release: only the copy that was used last is spared, and it makes
+	// room for the one that is asked now. Kept side by side they would need more memory.
+	before = store.scans.Load()
+	for call := range 3 {
+		for i, query := range queries {
+			result, err := executor.Execute(ctx, query, nil)
+			require.NoError(t, err)
+			require.Equal(t, expected[i], result.Rows, "pressure call %d in turn", call)
+		}
+	}
+	assert.LessOrEqual(t, store.scans.Load()-before, int64(6), "asked in turn, each makes room for the other")
 	fulltextAssertTransition(t, logs, "released", slog.LevelWarn)
-	require.Zero(t, service.IndexSizeBytes("bm25"), "released copies must leave existing index-size metrics")
 
 	runtime.KeepAlive(ballast)
 

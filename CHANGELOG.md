@@ -292,6 +292,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `LIMIT` behind a full-text procedure also limited a search inside the same statement:
   `RETURN COUNT { CALL db.index.fulltext.queryNodes(...) ... } LIMIT 5` counted 5. With
   `SKIP toInteger(rand() * 5)` the page could be too short.
+- **A full-text index keeps its copy in memory while it is searched (N152-1470).** The copy was
+  given up although memory was not short, because garbage counted as memory in use. Then every
+  search read the whole index for itself, which took more memory than the copy. Now only what a
+  collection cannot give back counts, searches share one reading, and while memory is short a
+  copy goes only when no search uses it. For Go programs: `memory.RegisterRetainedCache` takes a
+  `func(Budget, bool) (int64, int64)` now, and `memory.Sample` has a new field `Reclaimable`.
 - **A full-text search stays fast beside writers (N152-1448).** `db.index.fulltext.queryNodes`
   and `queryRelationships` lost their prepared copy of the texts to commits that came at the
   wrong moment, or to many of them, and read the whole index again for every question. Every
