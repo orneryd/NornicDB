@@ -92,7 +92,19 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
 		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
 		"pkg/storage.CompositeIndex.resetForReading", "pkg/storage.BadgerTransaction.StageSchemaChanges",
-	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
+		"pkg/storage.CompositeIndex.indexNode", "pkg/storage.CompositeIndex.compositeOrderMutationLocked",
+	}, readers: []string{
+		"pkg/storage.SchemaManager.capturePropertyIndex", "pkg/storage.CompositeIndex.compositeOrderChunk",
+		"pkg/storage.CompositeIndex.findCompositeOrder", "pkg/storage.BadgerEngine.readCompositeOrderedPage",
+	}},
+	// The engine budget caps retained ordered groups. A private group computes
+	// its initial size before publication, then maintains it under the index
+	// lock. Each page's position is local to that read.
+	"pkg/storage.BadgerEngine.compositeOrderBytes": {class: "ordered group memory accounting"},
+	"pkg/storage.compositeOrderGroup.bytes":        {class: "ordered group memory accounting"},
+	"pkg/storage.compositeOrderGroup.rows":         {class: "ordered group cache size"},
+	"pkg/storage.compositeOrderPosition.block":     {class: "ordered page cursor"},
+	"pkg/storage.compositeOrderPosition.index":     {class: "ordered page cursor"},
 	// These in-memory offsets are rebuilt from the value, full-key and
 	// prefix postings. They carry neither entity counts nor publication cuts.
 	"pkg/storage.postingPositions.slots": {class: postingPositionClass, owners: postingOrdinalOwners, readers: []string{
@@ -149,12 +161,12 @@ var fieldClasses = map[string]fieldRow{
 		readers: []string{"pkg/storage.publishedEntityLog.full", "pkg/storage.PublishedChangesHeldForTesting"}},
 	"pkg/storage.publishedEntityLog.changed": {class: "publication-order", owners: []string{
 		"pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.empty"},
-		readers: []string{"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.PublishedEntityChanges.Pending"}},
+		readers: []string{"pkg/storage.PublishedEntityChanges.between", "pkg/storage.PublishedEntityChanges.Pending"}},
 	"pkg/storage.publishedEntityLog.floor": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.raiseFloor"}, readers: []string{
-		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.PublishedEntityChanges.WaitCovered", "pkg/storage.PublishedEntityChanges.Pending", "pkg/storage.PublishedEntityChanges.tellLost",
+		"pkg/storage.PublishedEntityChanges.between", "pkg/storage.PublishedEntityChanges.WaitCovered", "pkg/storage.PublishedEntityChanges.Pending", "pkg/storage.PublishedEntityChanges.tellLost",
 		"pkg/storage.publishedEntityLog.oldestReader", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.record", "pkg/storage.publishedEntityLog.invalidate"}},
 	"pkg/storage.publishedEntityLog.newest": {class: "publication-order", owners: []string{"pkg/storage.publishedEntityLog.record"}, readers: []string{
-		"pkg/storage.PublishedEntityChanges.Between", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}},
+		"pkg/storage.PublishedEntityChanges.between", "pkg/storage.publishedEntityLog.pruneThrough", "pkg/storage.publishedEntityLog.invalidate"}},
 	// Reports of commits that wait behind one with a lower version, for a record that
 	// begins now: what they take, the last version that is not among them, and the
 	// published version they were last cleared up to. The registry lock orders them.
@@ -228,7 +240,8 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked", "pkg/storage.BadgerTransaction.ReadBufferedNodeProjection", "pkg/storage.BadgerTransaction.mutationReadCutAdvancedLocked", "pkg/storage.BadgerTransaction.populationEqualityCandidates"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked", "pkg/storage.BadgerTransaction.ReadBufferedNodeProjection", "pkg/storage.BadgerTransaction.mutationReadCutAdvancedLocked", "pkg/storage.BadgerTransaction.populationEqualityCandidates",
+		"pkg/storage.BadgerTransaction.StreamNodesWithOptions"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
 	// loaded is a transaction-local progress cursor over the append-only held
 	// write locks. Only the locked-image loader advances it after admitting or

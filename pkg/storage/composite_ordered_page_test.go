@@ -10,8 +10,7 @@ import (
 )
 
 func TestCompositeOrderedPageRejectsOverlappingPublication(t *testing.T) {
-	engine := NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	engine := newTestMemoryEngine(t)
 	store := NewNamespacedEngine(engine, "composite_order")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

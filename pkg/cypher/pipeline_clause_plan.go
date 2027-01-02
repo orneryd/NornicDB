@@ -202,6 +202,8 @@ func currentCallableDeclarations() callableDeclarations {
 type executionClausePlans struct {
 	context.Context
 	plans atomic.Pointer[pipelineClausePlans]
+	// Only executions that can evaluate expressions need a vector argument cache.
+	parameterVector atomic.Pointer[parameterVector]
 }
 
 func (e *executionClausePlans) Value(key any) any {
@@ -271,6 +273,7 @@ func pipelineClausePlansOf(ctx context.Context) *pipelineClausePlans {
 // retained predicate has one); the readings do not.
 func endPipelineClausePlans(ctx context.Context) {
 	if execution := executionPlansOf(ctx); execution != nil {
+		execution.parameterVector.Store(nil)
 		if plans := execution.plans.Swap(nil); plans != nil {
 			plans.memory.end()
 		}

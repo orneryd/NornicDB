@@ -647,7 +647,7 @@ func (a *analysis) syncParam(site ssa.CallInstruction, c *ssa.CallCommon, i int)
 		if asyncCallees[callee.String()] {
 			return false
 		}
-		if reviewedCallbackBoundary(a.p.funcName(callee), i, callee.Syntax(), a.p.fset) {
+		if reviewedCallbackBoundary(a.p.funcName(site.Parent()), a.p.funcName(callee), i, callee.Syntax(), a.p.fset) {
 			continue
 		}
 		if callee.Blocks == nil {

@@ -93,7 +93,8 @@ func TestOrderlyStopSavesSearchIndexes(t *testing.T) {
 
 	second := &searchMessages{}
 	db = open(second)
-	require.Equal(t, []string{fmt.Sprintf("%d unchanged, 0 indexed again, 0 removed", count)}, second.matching(`\d+ unchanged, \d+ indexed again, \d+ removed`))
+	require.Equal(t, []string{fmt.Sprintf("Search indexes loaded from disk (BM25: %d docs, vector: %d); skipping node-iteration rebuild", count, count)},
+		second.matching(`Search indexes loaded from disk \(BM25: \d+ docs, vector: \d+\); skipping node-iteration rebuild`))
 	svc, err = db.EnsureSearchIndexes(t.Context(), db.defaultDatabaseName(), nil, SearchIndexBuildWait)
 	require.NoError(t, err)
 	require.Equal(t, count, svc.FulltextDocCount())

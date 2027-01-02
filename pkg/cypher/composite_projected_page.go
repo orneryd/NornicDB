@@ -13,11 +13,11 @@ const maxCompositeProjectedPage = 256
 // failure slot. Both composite readers may abandon a speculative page, so the
 // ordinary MATCH decides whether an expression failure is visible.
 func (e *StorageExecutor) askCompositePageCondition(ctx context.Context, variable, where string) (askedCondition, FilterFunc) {
-	asked := askCondition(ctx, where)
+	conditionCtx, asked := askCondition(ctx, where)
 	if where == "" {
 		return asked, func(*storage.Node) bool { return true }
 	}
-	return asked, e.compileNodeWhereFilter(asked.ctx, variable, where)
+	return asked, e.compileNodeWhereFilter(conditionCtx, variable, where)
 }
 
 // collectCompositeProjectedPage reads the same composite candidates as the

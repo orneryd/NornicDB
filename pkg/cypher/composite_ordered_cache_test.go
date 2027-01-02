@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -129,11 +130,10 @@ func TestCompositeOrderedCacheProfilesVisibilityFallbacks(t *testing.T) {
 	})
 
 	t.Run("acknowledged write-behind rows", func(t *testing.T) {
-		engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
+		engine, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
 			DataDir: t.TempDir(), WriteBehind: true, WriteBehindInterval: time.Hour,
-		})
+		}))
 		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		exec := NewStorageExecutor(storage.NewNamespacedEngine(engine, "test"))
 		for _, setup := range []string{
 			"CREATE INDEX job_order FOR (n:Job) ON (n.state, n.due)",

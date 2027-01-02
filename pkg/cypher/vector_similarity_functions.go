@@ -128,8 +128,8 @@ func similarityVectorArgument(ctx context.Context, function, argument, expressio
 	var kept *atomic.Pointer[parameterVector]
 	boxed, _ := value.([]interface{})
 	if len(boxed) > 0 && strings.HasPrefix(strings.TrimSpace(expression), "$") {
-		if statement, running := ctx.Value(statementContextKey{}).(*statementContext); running {
-			kept = &statement.parameterVector
+		if execution := executionPlansOf(ctx); execution != nil && execution.plans.Load() != nil {
+			kept = &execution.parameterVector
 			if known := kept.Load(); known != nil && len(known.items) == len(boxed) && &known.items[0] == &boxed[0] {
 				return similarityVector{double: known.coordinates}, nil
 			}
