@@ -214,6 +214,9 @@ func (b *BadgerEngine) SetManualSuppression(ctx context.Context, entityKind Stor
 	if err != nil {
 		return err
 	}
+	if !suppressed && kind == manualSuppressionNode {
+		b.nodeShown(NodeID(id))
+	}
 	return nil
 }
 

@@ -34,6 +34,8 @@ type commitWriter struct {
 	positionalCountsHeld  bool
 	ctx                   context.Context
 	entityOperations      []Operation
+	embeddingRule         *embeddingLabelPolicies // that the marks of these operations follow (compareMarks)
+	replayed              []bufferedCommit        // that a replay of the write-behind buffer writes
 	entityLogicalID       string
 	entityMode            EntityCommitMode
 	entityCapture         changeCaptureDecision
@@ -88,7 +90,7 @@ type commitWriter struct {
 }
 
 func (b *BadgerEngine) newCommitWriter(ctx context.Context, db *managedBadgerDB, txn *badger.Txn) *commitWriter {
-	cw := &commitWriter{ctx: ctx, engine: b, db: db, entityMode: CommitModeDirect}
+	cw := &commitWriter{ctx: ctx, engine: b, db: db, entityMode: CommitModeDirect, embeddingRule: b.embeddingPolicies()}
 	cw.batchWriter = batchWriter{txn: txn, to: cw}
 	return cw
 }
@@ -171,6 +173,8 @@ func (cw *commitWriter) finish() (err error) {
 	defer func() {
 		if err != nil {
 			cw.cancelNotification()
+		} else {
+			cw.compareMarks()
 		}
 		if err != nil && cw.entityJournalAccepted {
 			err = cw.acceptedNativeWALError(err)

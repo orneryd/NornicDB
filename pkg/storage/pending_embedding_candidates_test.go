@@ -37,7 +37,7 @@ func TestPendingClaimBoundedWork(t *testing.T) {
 				node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 				require.NotNil(t, node)
 				require.Equal(t, pendingCandidateNode(i).ID, node.ID)
-				e.MarkNodeEmbedded(node.ID)
+				takeMark(e, node.ID)
 			}
 			work := metric.Value() - before
 			t.Logf("ACTIVE_WORK pending=%d claims=%d range_iterators=%d", n, n, work)
@@ -54,7 +54,7 @@ func TestPendingCandidatesCommittedWriters(t *testing.T) {
 	_, err := e.CreateNode(t.Context(), pendingCandidateNode(3))
 	require.NoError(t, err)
 	require.Equal(t, pendingCandidateNode(3).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
-	e.MarkNodeEmbedded(pendingCandidateNode(3).ID)
+	takeMark(e, pendingCandidateNode(3).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 
 	tx, err := e.BeginTransaction(t.Context(), OrdinaryBegin)
@@ -64,7 +64,7 @@ func TestPendingCandidatesCommittedWriters(t *testing.T) {
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding), "uncommitted write is not published")
 	require.NoError(t, tx.Commit())
 	require.Equal(t, pendingCandidateNode(2).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
-	e.MarkNodeEmbedded(pendingCandidateNode(2).ID)
+	takeMark(e, pendingCandidateNode(2).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 
 	tx, err = e.BeginTransaction(t.Context(), OrdinaryBegin)
@@ -75,7 +75,7 @@ func TestPendingCandidatesCommittedWriters(t *testing.T) {
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	_, err = e.CreateNode(t.Context(), pendingCandidateNode(0))
 	require.NoError(t, err)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	updated := pendingCandidateNode(0)
 	updated.Properties["content"] = "updated before claim"
@@ -84,7 +84,7 @@ func TestPendingCandidatesCommittedWriters(t *testing.T) {
 	require.NotNil(t, next)
 	require.Equal(t, pendingCandidateNode(0).ID, next.ID)
 	require.Equal(t, "updated before claim", next.Properties["content"])
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	e.AddToPendingEmbeddings(pendingCandidateNode(0).ID)
 	require.Equal(t, pendingCandidateNode(0).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
@@ -94,11 +94,11 @@ func TestPendingCandidatesFailedEngineWrite(t *testing.T) {
 	e := newTestBadgerEngineForPending(t)
 	_, err := e.CreateNode(t.Context(), pendingCandidateNode(0))
 	require.NoError(t, err)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	sentinel := errors.New("abort pending-marker write")
 	err = e.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		require.NoError(t, e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(0).ID))
+		require.NoError(t, e.writeMark(txn, pendingCandidateNode(0).ID, true))
 		return sentinel
 	})
 	require.ErrorIs(t, err, sentinel)
@@ -128,11 +128,11 @@ func TestPendingCandidatesRecoveryAndRestore(t *testing.T) {
 	defer e.Close()
 	e.SetEmbeddingsEnabled(true)
 	require.Equal(t, pendingCandidateNode(0).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.NoError(t, e.Restore(backup))
 	require.Equal(t, pendingCandidateNode(0).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.Equal(t, 1, e.RefreshPendingEmbeddingsIndex())
 	require.Equal(t, pendingCandidateNode(0).ID, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding).ID)
@@ -150,7 +150,7 @@ func TestPendingCandidatesDeletedAndChangedSource(t *testing.T) {
 	node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 	require.NotNil(t, node)
 	require.Equal(t, pendingCandidateNode(1).ID, node.ID)
-	e.MarkNodeEmbedded(node.ID) // worker claim; source changes before completion
+	takeMark(e, node.ID) // worker claim; source changes before completion
 	changed := pendingCandidateNode(1)
 	changed.Properties["content"] = "changed source"
 	require.NoError(t, e.UpdateNode(t.Context(), NodeUpdateRequest{After: changed}))
@@ -168,7 +168,7 @@ func TestPendingCandidatesLargeCommitPublication(t *testing.T) {
 			for i := 0; i < 3; i++ {
 				_, err := e.CreateNode(t.Context(), pendingCandidateNode(i))
 				require.NoError(t, err)
-				e.MarkNodeEmbedded(pendingCandidateNode(i).ID)
+				takeMark(e, pendingCandidateNode(i).ID)
 			}
 			require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 			sentinel := errors.New("interrupt pending-marker batches")
@@ -189,7 +189,7 @@ func TestPendingCandidatesLargeCommitPublication(t *testing.T) {
 				i := i
 				units[i] = func(txn *badger.Txn) error {
 					if i%4999 == 0 {
-						if err := e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(i/4999).ID); err != nil {
+						if err := e.writeMark(txn, pendingCandidateNode(i/4999).ID, true); err != nil {
 							return err
 						}
 					}
@@ -207,7 +207,7 @@ func TestPendingCandidatesLargeCommitPublication(t *testing.T) {
 					node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 					require.NotNil(t, node)
 					require.Equal(t, pendingCandidateNode(i).ID, node.ID)
-					e.MarkNodeEmbedded(node.ID)
+					takeMark(e, node.ID)
 				}
 				require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 			}
@@ -237,7 +237,7 @@ func TestPendingCandidatesConcurrentEnqueue(t *testing.T) {
 					t.Error("committed enqueue was lost")
 				} else {
 					claimed <- node.ID
-					e.MarkNodeEmbedded(node.ID)
+					takeMark(e, node.ID)
 				}
 				claimMu.Unlock()
 			}
@@ -285,7 +285,7 @@ func TestPendingCandidatesWALReplay(t *testing.T) {
 		e := newTestBadgerEngineForPending(t)
 		_, err := e.CreateNode(t.Context(), pendingCandidateNode(0))
 		require.NoError(t, err)
-		e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+		takeMark(e, pendingCandidateNode(0).ID)
 		require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 		payload, err := json.Marshal(WALBufferedCommitData{Namespace: "test", NumericBindings: []byte{1}, Writes: map[string][]byte{string(pendingEmbedKey(pendingCandidateNode(0).ID)): {}}})
 		require.NoError(t, err)
@@ -308,11 +308,11 @@ func TestPendingCandidatesRestartAfterMarkerBeforeHint(t *testing.T) {
 	e.SetEmbeddingsEnabled(true)
 	_, err = e.CreateNode(t.Context(), pendingCandidateNode(0))
 	require.NoError(t, err)
-	e.MarkNodeEmbedded(pendingCandidateNode(0).ID)
+	takeMark(e, pendingCandidateNode(0).ID)
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	txn, readTs, err := e.db.beginTxn(true)
 	require.NoError(t, err)
-	require.NoError(t, e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(0).ID))
+	require.NoError(t, e.writeMark(txn, pendingCandidateNode(0).ID, true))
 	require.NoError(t, e.db.commit(context.Background(), txn, nil))
 	txn.Discard()
 	e.db.endRead(readTs)
@@ -350,7 +350,7 @@ func TestPendingCandidatesRestartLargeBacklog(t *testing.T) {
 		node := requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding)
 		require.NotNil(t, node)
 		require.Equal(t, nodes[i].ID, node.ID)
-		e.MarkNodeEmbedded(node.ID)
+		takeMark(e, node.ID)
 	}
 	require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 	require.Zero(t, e.PendingEmbeddingsCount())
@@ -367,7 +367,7 @@ func TestPendingCandidatesInvalidationAndFailedHints(t *testing.T) {
 	require.NoError(t, err)
 	txn.Discard()
 	e.db.endRead(readTs)
-	require.Error(t, e.setPendingEmbeddingInTxn(txn, pendingCandidateNode(1).ID))
+	require.Error(t, e.writeMark(txn, pendingCandidateNode(1).ID, true))
 	require.NoError(t, e.Close())
 	e.InvalidatePendingEmbeddingsIndex()
 	require.ErrorIs(t, e.pendingCandidates.load(context.Background(), e), ErrStorageClosed)

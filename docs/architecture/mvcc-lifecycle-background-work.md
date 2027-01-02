@@ -59,7 +59,9 @@ Important behavior:
 
 - `Enqueue(nodeID)` wakes the worker instead of embedding that node synchronously
 - worker wakeups are debounced through `TriggerDebounceDelay`
-- repeated trigger bursts collapse into one wakeup
+- repeated trigger bursts collapse into one wakeup. While writes go on without a pause, it comes twice the delay after the first of them. If the last write is younger than the delay then, one more follows it. A wakeup is no promise that a text is sent
+- a wakeup by a write looks at the nodes that wait and starts no scan of the stores: the commit of a write marks its node. A scan runs at the start, after a restore, after a database was started or switched on, after a change of the label rule, after a correction of marks that failed, and `NORNICDB_EMBED_SCAN_INTERVAL` (at least 30 seconds) after the end of the last one, also while writes go on. One that failed is repeated 30 seconds later. The workers never run two at once, and begin none during a restore; one that is asked for during another follows it at once, or 30 seconds later if that one has failed
+- if the label rule changes while a write is under way, the commit corrects the marks of its own nodes once it is visible
 - worker batch delay and scan interval determine how aggressively background embedding work runs
 
 Recent behavior fix:

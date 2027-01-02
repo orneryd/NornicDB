@@ -37,6 +37,10 @@ type BadgerTransaction struct {
 	// Author: NOR-288 lane (Codex), 2026-10-26. Accepted log application is
 	// already validated input, not a new transaction admission decision.
 	acceptedApplication bool
+	// embeddingRule is the rule that the marks of the nodes written so far follow, the oldest
+	// one if it has changed between them. marked: there are such nodes.
+	embeddingRule *embeddingLabelPolicies
+	marked        bool
 	// capture is the commit's change-capture decision (changeCaptureLocked):
 	// made once, then used by its store-limit check, its application and every
 	// retry of that application (NOR-412).
@@ -986,10 +990,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	tx.bufferAdjustNodeLabelCounts(tx.namespace, nil, node.Labels)
 	tx.pendingNodeCountDelta++
 
-	// Add to pending embeddings index if needed
-	if tx.engine.shouldIndexPendingEmbed(node) {
-		tx.bufferSet(pendingEmbedKey(node.ID), []byte{})
-	}
+	tx.markPendingEmbedLocked(node, true)
 
 	// Track for read-your-writes and constraint validation
 	if err := tx.beforeMutationPhaseNodeChangeLocked(node.ID, len(tx.operations), false, false); err != nil {
@@ -1212,13 +1213,7 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	}
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
-	if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
-		tx.bufferDelete(pendingEmbedKey(node.ID))
-	} else if tx.engine.shouldIndexPendingEmbed(node) {
-		tx.bufferSet(pendingEmbedKey(node.ID), []byte{})
-	} else {
-		tx.bufferDelete(pendingEmbedKey(node.ID))
-	}
+	tx.markPendingEmbedLocked(node, false)
 
 	if createOpIdx >= 0 {
 		tx.operations[createOpIdx].Node = nodeCopy

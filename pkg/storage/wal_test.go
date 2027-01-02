@@ -3263,7 +3263,7 @@ func TestWALEngine_HelperDelegatesAndFallbacks(t *testing.T) {
 		require.NotNil(t, found)
 		assert.Equal(t, NodeID("test:embed"), found.ID)
 
-		walEngine.MarkNodeEmbedded("test:embed")
+		walEngine.MarkNodeEmbedded(found.EmbeddingMark())
 		assert.Equal(t, 0, walEngine.PendingEmbeddingsCount())
 
 		added := walEngine.RefreshPendingEmbeddingsIndex()
@@ -3284,7 +3284,7 @@ func TestWALEngine_HelperDelegatesAndFallbacks(t *testing.T) {
 		assert.Equal(t, 0, noIter.RefreshPendingEmbeddingsIndex())
 		assert.Equal(t, 0, noIter.PendingEmbeddingsCount())
 		noIter.AddToPendingEmbeddings("test:none")
-		noIter.MarkNodeEmbedded("test:none")
+		noIter.MarkNodeEmbedded(EmbeddingMark{id: "test:none"})
 	})
 
 	t.Run("stream fallback handles callback and load errors", func(t *testing.T) {

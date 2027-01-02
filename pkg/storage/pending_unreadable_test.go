@@ -56,7 +56,7 @@ func TestUnreadableNodeStaysPendingAndHoldsUpNoOther(t *testing.T) {
 		node, err := FindEmbeddingCandidate(t.Context(), engine)
 		require.NoError(t, err)
 		require.Equal(t, id(i), node.ID)
-		engine.MarkNodeEmbedded(node.ID)
+		takeMark(engine, node.ID)
 	}
 	node, err := FindEmbeddingCandidate(t.Context(), engine)
 	require.ErrorIs(t, err, ErrPendingNodeUnreadable)
@@ -91,7 +91,7 @@ func TestSearchForPendingNodesPassesOverADatabase(t *testing.T) {
 		return node.ID
 	}
 	require.EqualValues(t, "b:1", find())
-	engine.MarkNodeEmbedded("b:1")
+	takeMark(engine, "b:1")
 	require.Empty(t, find())
 	require.LessOrEqual(t, asked, 4, "once for each database, not for each node")
 	require.Empty(t, find())
@@ -124,7 +124,7 @@ func TestRefreshOfPendingEmbeddingsThroughAView(t *testing.T) {
 	added, err := RefreshPendingEmbeddings(t.Context(), unknown)
 	require.NoError(t, err)
 	require.Equal(t, 3, added)
-	require.False(t, view.embedsNode(&Node{ID: "secret", Labels: []string{"Secret"}}))
+	require.NotContains(t, markedNodes(t, engine), "second:secret")
 	_, err = RefreshPendingEmbeddings(t.Context(), struct{ Engine }{view})
 	require.ErrorContains(t, err, "no index")
 }

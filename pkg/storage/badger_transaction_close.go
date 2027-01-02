@@ -95,6 +95,7 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	tx.clearSnapshotCachesLocked()
 	tx.chunkDecodes.release()
 	tx.releaseStagedImagesLocked()
+	tx.embeddingRule, tx.marked = nil, false
 	tx.pendingLabelCountDeltas = nil
 	tx.pendingNodeCountDelta = 0
 	tx.pendingEdgeTypeCountDeltas = nil

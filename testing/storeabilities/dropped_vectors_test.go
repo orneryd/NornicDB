@@ -18,7 +18,7 @@ var dropsVectors = map[string]string{
 	"storage.DropVectors":                       "the owner",
 	"storage.copyNodeForStrippedRead":           "the owner's rule, for a copy or a projection",
 	"storage.detachSearchChunks":                "states the number; the vectors are handed over beside the node",
-	"storage.loadNodeEmbeddingState":            "the settled metadata states the number by which the vectors are loaded",
+	"storage.settleSidecarState":                "the settled metadata states the number by which the vectors are loaded",
 	"storage.keepNodeBody":                      "keeps only nodes that have no vectors or state their number (nodeBodyCacheable)",
 	"storage.copyNodeWithChunks":                "a copy that gets the vectors next",
 	"storage.deliverNodeEvent":                  "the subscriber gets the dimensions beside the body and asks for no more",

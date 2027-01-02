@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"container/heap"
 	"context"
+	"maps"
+	"sync"
 
 	"github.com/orneryd/hbdb"
 )
@@ -14,7 +16,13 @@ import (
 // the catalog once avoids repeatedly walking old marker versions/tombstones
 // when a fresh Badger iterator rewinds (and prefetches a second live item).
 type pendingEmbeddingCandidates struct {
+	// mu is held by a search, also while that commits and waits for the gates of the store. So
+	// whoever waits for mu holds no lock of the store, and a publication never waits for it:
+	// publications put their additions into arrived, whose lock is held only for that.
 	mu         contextRWMutex
+	arrivedMu  sync.Mutex
+	arrived    map[NodeID]struct{}
+	collecting bool // from the first load on; before it, the index has them
 	loaded     bool
 	generation uint64
 	ids        pendingEmbeddingHeap
@@ -94,8 +102,21 @@ func (p *pendingEmbeddingCandidates) removeFirst() {
 	}
 }
 
-// load runs under mu. A concurrent commit publishes its additions under the
-// same lock, so an addition missed by this snapshot cannot be lost. Failed
+// takeArrived runs under mu and adds what was published since.
+func (p *pendingEmbeddingCandidates) takeArrived() {
+	p.arrivedMu.Lock()
+	arrived := p.arrived
+	p.arrived, p.collecting = nil, true
+	p.arrivedMu.Unlock()
+	if p.loaded {
+		for id := range arrived {
+			p.add(id)
+		}
+	}
+}
+
+// load runs under mu, after takeArrived: an addition that its snapshot misses is
+// published later, and arrives for the next search. Failed
 // loads leave the catalog unloaded and can be retried. It passes over the databases that
 // p.admits refuses, without reading their markers.
 func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) error {
@@ -151,23 +172,6 @@ func (p *pendingEmbeddingCandidates) load(ctx context.Context, b *BadgerEngine) 
 	return nil
 }
 
-// setPendingEmbeddingInTxn is the single writer of pending-marker additions.
-// Track only hints until commit: rollbacks never publish candidates. Deletes
-// need no journal: point validation discards a stale candidate once, without
-// another range scan. Keeping hints on out-of-order commit tails is safe for
-// the same reason (a later delete always wins in the durable index).
-func (b *BadgerEngine) setPendingEmbeddingInTxn(txn *badger.Txn, id NodeID) error {
-	return b.setKeyWithPendingHint(txn, pendingEmbedKey(id), []byte{})
-}
-
-func (b *BadgerEngine) setKeyWithPendingHint(txn *badger.Txn, key, value []byte) error {
-	if err := txn.Set(key, value); err != nil {
-		return err
-	}
-	recordPendingEmbeddingKey(b, txn, key)
-	return nil
-}
-
 func (w *batchWriter) writeStagedPut(ctx context.Context, b *BadgerEngine, key string, value []byte) error {
 	return w.write(ctx, func(txn *badger.Txn) error {
 		if err := txn.SetString(key, value); err != nil {
@@ -180,6 +184,10 @@ func (w *batchWriter) writeStagedPut(ctx context.Context, b *BadgerEngine, key s
 
 // Byte and immutable string keys use the same pending marker recognition and
 // journal. Record a hint only after the Badger transaction accepts the write.
+// Track only hints until commit: rollbacks never publish candidates. Deletes
+// need no journal: point validation discards a stale candidate once, without
+// another range scan. Keeping hints on out-of-order commit tails is safe for
+// the same reason (a later delete always wins in the durable index).
 func recordPendingEmbeddingKey[K ~string | ~[]byte](b *BadgerEngine, txn *badger.Txn, key K) {
 	if len(key) <= 1 || key[0] != prefixPendingEmbed {
 		return
@@ -211,12 +219,14 @@ func (cw *commitWriter) publishPendingEmbeddingAdds() {
 		return
 	}
 	p := &cw.engine.pendingCandidates
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.loaded {
-		for id := range cw.pendingEmbeddingIDs {
-			p.add(id)
-		}
+	p.arrivedMu.Lock()
+	defer p.arrivedMu.Unlock()
+	switch {
+	case !p.collecting:
+	case p.arrived == nil:
+		p.arrived = cw.pendingEmbeddingIDs
+	default:
+		maps.Copy(p.arrived, cw.pendingEmbeddingIDs)
 	}
 	cw.pendingEmbeddingIDs = nil
 }
@@ -241,6 +251,9 @@ func (b *BadgerEngine) releasePendingEmbeddingCandidates() {
 	p.ids = nil
 	p.members = nil
 	p.loaded = false
+	p.arrivedMu.Lock()
+	p.arrived, p.collecting = nil, false
+	p.arrivedMu.Unlock()
 	p.mu.Unlock()
 	b.pendingEmbeddingAdds.Clear()
 }

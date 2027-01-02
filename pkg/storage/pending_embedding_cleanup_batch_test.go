@@ -31,7 +31,7 @@ func TestPendingCandidatesStaleMarkerCleanupSpansBatches(t *testing.T) {
 				for start := 0; start < stale; start += 5000 {
 					require.NoError(t, e.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 						for i := start; i < start+5000; i++ {
-							if err := e.setPendingEmbeddingInTxn(txn, staleID(i)); err != nil {
+							if err := e.writeMark(txn, staleID(i), true); err != nil {
 								return err
 							}
 						}
@@ -72,7 +72,7 @@ func TestPendingCandidatesStaleMarkerCleanupSpansBatches(t *testing.T) {
 			require.Equal(t, live.ID, node.ID)
 			require.Equal(t, 1, e.PendingEmbeddingsCount(), "every stale marker is durably removed")
 
-			e.MarkNodeEmbedded(node.ID)
+			takeMark(e, node.ID)
 			require.Nil(t, requireEmbeddingCandidate(t, e.FindNodeNeedingEmbedding))
 			require.Zero(t, e.PendingEmbeddingsCount())
 		})

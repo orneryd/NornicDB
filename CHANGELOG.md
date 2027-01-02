@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **For Go programs with a store of their own (N152-914):** `MarkNodeEmbedded` no longer takes
+  the ID of a node, but the mark by which the search has found it (`Node.EmbeddingMark`;
+  its `NodeID` names the node). A store removes the node from its pending index only if the
+  mark is still the same one, so that a text written since stays in it, and returns whether
+  the mark is gone. A store of its own gets a mark without a version (`HasVersion`): it has to
+  compare by itself whether the node was written since its search returned it, and keep its entry
+  then.
+  `AddToPendingEmbeddings` now asks the store to decide by the stored node whether it waits: it
+  is also called for a node that is gone, or has nothing to embed, and its entry has to go then.
+  A view of a database (`NamespacedEngine`) has the store below search for its nodes: one of your
+  own behind a view needs `FindAdmittedEmbeddingCandidate`, as of the nodes that it offers
+  otherwise, those of other databases are refused.
+  These methods are for the view of a whole database, not for a view behind another one.
+- **For Go programs (N152-914):** `BadgerEngine.SetEmbeddingLabelPolicy` returns whether the rule
+  in effect has changed. An interface or a function value with its old form no longer fits.
 - Large list results above the 64 MiB fast-path threshold use the configured Go
   runtime heap headroom, reserving room for copies. Without a runtime limit the
   conservative threshold remains. Billion-element ranges are refused before
@@ -455,6 +470,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A node that could not be read lost its place among the nodes that wait for an embedding,
   or held up all others behind it. It now keeps its place, the others go on, the failure is
   logged, and it is tried again after growing breaks.
+- **New texts are embedded while other clients write without a pause (N152-914).** The
+  embedding worker is woken once the writes have paused for two seconds
+  (`NORNICDB_EMBED_TRIGGER_DEBOUNCE`), so that a text written several times in a row is not sent
+  each time. Every write to any node began the wait anew, so under steady writes new texts were
+  missing from search by meaning until the scan of every 15 minutes. The worker is now woken
+  four seconds after the first write at the latest, twice the setting. A write no longer starts
+  a scan of all nodes.
+- A text that was written while the embedding rule changed is embedded, or left out, by the new
+  rule, also if its transaction was open during the change. Before, it could wait for a later
+  scan. `DB.SetEmbeddingLabelPolicy` on a running database looks for the nodes the new rule
+  includes.
+- A text that was written just when the embedding worker left its node out, or found it gone, could
+  lose its place among the nodes that wait (N152-914). So could a node whose deletion through a
+  database view had failed, and one whose embedding was reset when the server ended. They waited
+  for the next scan.
+- **A store could stand still for good (N152-1516).** The search for the next text to embed, a
+  node that the queue gave back or a scan found, and the start of a database's size accounting
+  could wait for each other, and then every write to the store waited as well. A write no longer
+  waits for the search.
+- A node that was hidden (`kp.suppress`, a decay rule) when its turn came is looked for again when
+  it is shown by hand, or when its stored flag goes (N152-914). Before, it waited for a later
+  scan, and so does one still that a decay rule has hidden by its age alone, without a flag. A
+  text that had failed keeps the wait for its next attempt.
+- For Go programs: `FindNodeNeedingEmbedding` of a store or a view returns the node that `GetNode`
+  gives, and takes the mark of one that is hidden or gone (N152-914).
+- A reset of the embedding queue starts as many workers as are configured, and none if none are or
+  their start is held back. It always started one (N152-914). A relationship that is embedded
+  beside a reset no longer reads the queue's state while that is replaced.
+- **Scans for nodes without an embedding never run two at a time, and none begins while a
+  restore replaces the store (N152-914).** A request that comes during a scan is served after it.
+  Each end of a restore asks for one, also if the restore failed. The next one by the clock, and
+  the repetition of one that failed, are timed from the end of the last scan.
 - Labels that are excluded for the whole server were embedded in a database after its
   `db.nornic.embedding.enabled` had been switched off and on again.
 - **Writes no longer wait while the journal is read after a snapshot (N152-1060).** At the end of

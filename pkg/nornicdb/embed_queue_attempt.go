@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/storage"
-	"time"
 )
 
 // A selection binds the provider/resolver and generation together BEFORE any
@@ -14,11 +13,6 @@ type embeddingSelection struct {
 	provider   embed.Embedder
 	resolver   func(storage.NodeID) (embed.Embedder, error)
 	generation uint64
-}
-
-type recentNodeEmbedding struct {
-	at       time.Time
-	revision storage.EmbeddingBodyRevision
 }
 
 type nodeEmbeddingAttempt struct {
@@ -93,7 +87,6 @@ func (ew *EmbedWorker) bindNodeAttemptLocked(node *storage.Node, selection embed
 			ew.onEmbedded(authoritative)
 		}
 		ew.processed.Add(1)
-		ew.markRecentlyProcessed(authoritative)
 	})
 	attempt.token.RequireExactBody = interruptedCallerAttempt(node) || ew.callerJobs[string(node.ID)] != nil
 	ew.claimedNodes[string(node.ID)] = attempt
@@ -107,7 +100,7 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 	if node == nil || node.EmbeddingAttempt() == nil {
 		return storage.ErrEmbeddingSourceChanged
 	}
-	return storage.PersistEmbeddingOutcomeWithProvider(context.WithoutCancel(ew.ctx), node, ew.providerWriteMu.RLocker(), func(ctx context.Context) error {
+	return storage.PersistEmbeddingOutcomeWithProvider(context.WithoutCancel(ew.generation().Context()), node, ew.providerWriteMu.RLocker(), func(ctx context.Context) error {
 		if !node.EmbeddingAttempt().IsCurrent() {
 			return storage.ErrEmbeddingSourceChanged
 		}

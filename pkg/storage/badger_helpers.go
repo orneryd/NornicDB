@@ -1277,20 +1277,13 @@ func (b *BadgerEngine) loadNodeEmbeddingState(read embeddingRecordReader, node *
 	if sidecarMeta, fresh, err := b.freshEmbeddingSidecarMeta(read, node, nodeID); err != nil {
 		return nil, err
 	} else if fresh {
-		node.EmbedMeta = sidecarMeta
 		{
 			metadata := node.RuntimeMetadata()
 			metadata.EmbeddingsStoredSeparately = false
 			node.SetRuntimeMetadata(metadata)
 		}
-		chunkCount := chunkCountFromMeta(sidecarMeta)
-		if callerPending, _ := sidecarMeta[EmbeddingCallerPendingKey].(bool); callerPending && chunkCount == 0 {
-			node.ChunkEmbeddings = nil
-		}
+		chunkCount := settleSidecarState(node, sidecarMeta)
 		if !vectors {
-			if chunkCount > 0 {
-				node.ChunkEmbeddings = nil
-			}
 			return node, nil
 		}
 		if err := loadEmbeddingChunksFrom(read, node, nodeID, chunkCount); err != nil {
@@ -1316,6 +1309,18 @@ func (b *BadgerEngine) loadNodeEmbeddingState(read embeddingRecordReader, node *
 	}
 
 	return node, nil
+}
+
+// settleSidecarState gives a stored body the state of its sidecar record, and returns how many
+// chunks lie beside the node. Vectors in the body stay only if the record has none of its own, and
+// no caller waits for new ones.
+func settleSidecarState(node *Node, sidecarMeta map[string]any) (chunkCount int) {
+	node.EmbedMeta = sidecarMeta
+	chunkCount = chunkCountFromMeta(sidecarMeta)
+	if callerPending, _ := sidecarMeta[EmbeddingCallerPendingKey].(bool); callerPending || chunkCount > 0 {
+		node.ChunkEmbeddings = nil
+	}
+	return chunkCount
 }
 
 // chunkCountFromMeta extracts chunk_count from embedding metadata, tolerating

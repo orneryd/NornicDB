@@ -24,8 +24,12 @@ func BenchmarkPendingEmbeddingClaim(b *testing.B) {
 				e.SetEmbeddingsEnabled(true)
 				for i := 0; i < deleted; i++ {
 					id := storage.NodeID(fmt.Sprintf("test:deleted-%06d", i))
-					e.AddToPendingEmbeddings(id)
-					e.MarkNodeEmbedded(id)
+					if _, err := e.CreateNode(b.Context(), &storage.Node{ID: id, Labels: []string{"Doc"}}); err != nil {
+						b.Fatal(err)
+					}
+					if err := e.DeleteNode(b.Context(), id); err != nil {
+						b.Fatal(err)
+					}
 				}
 				for i := 0; i < pending; i++ {
 					_, err := e.CreateNode(b.Context(), &storage.Node{ID: storage.NodeID(fmt.Sprintf("test:candidate-%06d", i)), Labels: []string{"Doc"}, Properties: map[string]any{"content": fmt.Sprintf("document %d", i)}})
@@ -52,7 +56,7 @@ func BenchmarkPendingEmbeddingClaim(b *testing.B) {
 					if node == nil {
 						b.Fatal("lost pending work")
 					}
-					e.MarkNodeEmbedded(node.ID)
+					e.MarkNodeEmbedded(node.EmbeddingMark())
 					completed = append(completed, node.ID)
 					if len(completed) == pending {
 						for _, id := range completed {

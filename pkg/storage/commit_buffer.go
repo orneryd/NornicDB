@@ -89,6 +89,8 @@ type bufferedCommit struct {
 	// numericBindings belongs to a recovered record and resolves its source
 	// numeric IDs against the receiving store before physical replay.
 	numericBindings []byte
+	// embeddingRule is the rule that the marks among writes follow (commitWriter.compareMarks).
+	embeddingRule *embeddingLabelPolicies
 
 	// propKeyDrain carries the property-key dictionary tokens staged by this
 	// commit; they persist out-of-transaction at replay, as the normal

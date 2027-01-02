@@ -1248,6 +1248,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// down to the engine once at startup.
 	if be := unwrapToBadgerEngine(db.baseStorage); be != nil {
 		configureEmbeddingStore(be, config)
+		be.OnEmbeddingMarksCorrected(db.embeddingMarksCorrected)
 	}
 
 	// Initialize knowledge-layer decay: wire scorer into BadgerEngine read paths.
@@ -2594,13 +2595,14 @@ func (db *DB) EmbedExisting(ctx context.Context) (int, error) {
 }
 
 // ResetEmbedWorker stops the current embedding worker and restarts it fresh.
-// This clears all worker state (processed counts, recently-processed cache),
+// This clears all worker state (processed counts, claims, retries),
 // which is necessary when regenerating all embeddings after ClearAllEmbeddings.
 func (db *DB) ResetEmbedWorker() error {
-	if db.embedQueue == nil {
+	queue := db.GetEmbedQueue()
+	if queue == nil {
 		return localizedError(localization.NornicDBCoreAutoEmbedNotEnabled(), nil)
 	}
-	db.embedQueue.Reset()
+	queue.Reset()
 	return nil
 }
 
@@ -2689,15 +2691,10 @@ func (db *DB) clearEmbeddings(database string, scopedStorage storage.Engine) (in
 		if entry != nil && entry.svc != nil {
 			err = errors.Join(err, entry.svc.CatchUpPendingRefreshes(ctx))
 		}
-		// The reset leaves a node's source revision unchanged. Forget its prior
-		// successful embedding before the worker claims it again; otherwise
-		// the recent-revision guard defers regeneration despite the durable
-		// pending marker. Do this for completed nodes even on a partial clear.
 		db.mu.RLock()
 		queue := db.embedQueue
 		db.mu.RUnlock()
 		if queue != nil {
-			queue.forgetDatabaseRecentEmbeddings(database)
 			queue.TriggerImmediate()
 		}
 	}
@@ -2801,13 +2798,17 @@ func unwrapToBadgerEngine(eng storage.Engine) *storage.BadgerEngine {
 }
 
 // SetEmbeddingLabelPolicy configures managed-embedding admission for one database. When it
-// returns, no text of a node leaves any more that the new policy excludes.
+// returns, no text of a node leaves any more that the new policy excludes. The nodes that it
+// newly includes are looked for in the background.
 func (db *DB) SetEmbeddingLabelPolicy(dbName string, eligible, excluded []string) {
-	if badger := db.embeddingPolicies(); badger != nil {
-		badger.SetEmbeddingLabelPolicy(dbName, eligible, excluded)
-	}
+	badger := db.embeddingPolicies()
+	changed := badger != nil && badger.SetEmbeddingLabelPolicy(dbName, eligible, excluded)
 	if queue := db.GetEmbedQueue(); queue != nil {
-		queue.awaitQuestions()
+		queue.awaitQuestions() // also if another caller has just set the same
+		if changed {
+			queue.turns.ask()
+			queue.signalAllWorkers()
+		}
 	}
 }
 

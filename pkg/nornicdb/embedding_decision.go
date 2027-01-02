@@ -84,6 +84,7 @@ func (db *DB) databaseStatusChanged(database string, online bool) {
 		}
 	}
 	if queue != nil {
+		queue.turns.ask()
 		queue.signalAllWorkers()
 	}
 	db.wakeRelationshipEmbedding()

@@ -1,6 +1,6 @@
 package storage
 
-import "sync/atomic"
+import "maps"
 
 // embeddingLabelPolicy is what was set for one database. What was not set for it follows
 // the default of the server (embeddingLabelPolicies.of).
@@ -10,6 +10,11 @@ type embeddingLabelPolicy struct {
 	hasLabels bool // SetEmbeddingLabelPolicy
 	include   map[string]struct{}
 	exclude   map[string]struct{}
+}
+
+// admitsLike reports whether both embed the same.
+func (p embeddingLabelPolicy) admitsLike(other embeddingLabelPolicy) bool {
+	return p.disabled == other.disabled && maps.Equal(p.include, other.include) && maps.Equal(p.exclude, other.exclude)
 }
 
 // embeddingLabelPolicies holds the default of the server under "".
@@ -24,16 +29,22 @@ func (b *BadgerEngine) ShareEmbeddingPolicies(owner *BadgerEngine) {
 	}
 }
 
-func (b *BadgerEngine) embeddingPolicies() *atomic.Pointer[embeddingLabelPolicies] {
-	if b.embeddingPolicyOwner != nil {
-		return b.embeddingPolicyOwner.embeddingPolicies()
+func (b *BadgerEngine) policyOwner() *BadgerEngine {
+	for b.embeddingPolicyOwner != nil {
+		b = b.embeddingPolicyOwner
 	}
-	return &b.embeddingLabelPolicies
+	return b
+}
+
+// embeddingPolicies is the rule in effect, for reading. updateEmbeddingLabelPolicy alone
+// publishes one.
+func (b *BadgerEngine) embeddingPolicies() *embeddingLabelPolicies {
+	return b.policyOwner().embeddingRules.Load()
 }
 
 // embeddingPolicy returns the policy in effect for a database.
 func (b *BadgerEngine) embeddingPolicy(namespace string) embeddingLabelPolicy {
-	return b.embeddingPolicies().Load().of(namespace)
+	return b.embeddingPolicies().of(namespace)
 }
 
 // of is the one place that gives the policy in effect for a database: what was set for it,
@@ -54,7 +65,8 @@ func (p *embeddingLabelPolicies) of(namespace string) embeddingLabelPolicy {
 
 // SetEmbeddingLabelPolicy sets the managed-embedding label filter for a database.
 // An empty include list allows all labels; exclusion always takes precedence.
-func (b *BadgerEngine) SetEmbeddingLabelPolicy(namespace string, include, exclude []string) {
+// Returns whether the rule in effect changed.
+func (b *BadgerEngine) SetEmbeddingLabelPolicy(namespace string, include, exclude []string) bool {
 	policy := embeddingLabelPolicy{
 		include: make(map[string]struct{}, len(include)),
 		exclude: make(map[string]struct{}, len(exclude)),
@@ -65,7 +77,7 @@ func (b *BadgerEngine) SetEmbeddingLabelPolicy(namespace string, include, exclud
 	for _, label := range exclude {
 		policy.exclude[label] = struct{}{}
 	}
-	b.updateEmbeddingLabelPolicy(namespace, func(current embeddingLabelPolicy) embeddingLabelPolicy {
+	return b.updateEmbeddingLabelPolicy(namespace, func(current embeddingLabelPolicy) embeddingLabelPolicy {
 		current.hasLabels, current.include, current.exclude = true, policy.include, policy.exclude
 		return current
 	})
@@ -74,28 +86,33 @@ func (b *BadgerEngine) SetEmbeddingLabelPolicy(namespace string, include, exclud
 // SetDatabaseEmbeddingsEnabled changes admission for one database without
 // deleting its existing vectors. Returns whether the setting changed.
 func (b *BadgerEngine) SetDatabaseEmbeddingsEnabled(namespace string, enabled bool) bool {
-	previous := b.updateEmbeddingLabelPolicy(namespace, func(policy embeddingLabelPolicy) embeddingLabelPolicy {
+	return b.updateEmbeddingLabelPolicy(namespace, func(policy embeddingLabelPolicy) embeddingLabelPolicy {
 		policy.hasSwitch, policy.disabled = true, !enabled
 		return policy
 	})
-	return previous.disabled == enabled
 }
 
 // updateEmbeddingLabelPolicy owns copy-on-write publication. A retry reapplies
 // only the caller's fields to the latest policy, preserving concurrent edits.
-// It returns the policy that was in effect before.
-func (b *BadgerEngine) updateEmbeddingLabelPolicy(namespace string, update func(embeddingLabelPolicy) embeddingLabelPolicy) embeddingLabelPolicy {
+// What changes nothing is not published. It returns whether the rule in effect changed.
+func (b *BadgerEngine) updateEmbeddingLabelPolicy(namespace string, update func(embeddingLabelPolicy) embeddingLabelPolicy) bool {
+	rules := &b.policyOwner().embeddingRules
 	for {
-		old := b.embeddingPolicies().Load()
+		old := rules.Load()
 		updated := make(embeddingLabelPolicies)
 		if old != nil {
 			for name, policy := range *old {
 				updated[name] = policy
 			}
 		}
-		updated[namespace] = update(updated[namespace])
-		if b.embeddingPolicies().CompareAndSwap(old, &updated) {
-			return old.of(namespace)
+		current := updated[namespace]
+		next := update(current)
+		if next.hasSwitch == current.hasSwitch && next.hasLabels == current.hasLabels && next.admitsLike(current) {
+			return false
+		}
+		updated[namespace] = next
+		if rules.CompareAndSwap(old, &updated) {
+			return !updated.of(namespace).admitsLike(old.of(namespace))
 		}
 	}
 }
@@ -103,10 +120,6 @@ func (b *BadgerEngine) updateEmbeddingLabelPolicy(namespace string, update func(
 // IsDatabaseEmbeddingsEnabled reports per-database generation admission.
 func (b *BadgerEngine) IsDatabaseEmbeddingsEnabled(namespace string) bool {
 	return !b.embeddingPolicy(namespace).disabled
-}
-
-func (b *BadgerEngine) embeddingLabelsAllowed(node *Node) bool {
-	return b.embeddingPolicy(namespaceForNodeID(node.ID)).allows(node.Labels)
 }
 
 // allows reports whether nodes with these labels are embedded.
@@ -130,7 +143,9 @@ func (p embeddingLabelPolicy) allows(labels []string) bool {
 // and UpsertNode skip the pendingEmbedKey write on user nodes — no embed worker
 // will consume the marker when embeddings are globally disabled, so the Set is
 // pure write amplification. Wired from the server at startup alongside the
-// decay flag (see pkg/nornicdb/db.go).
+// decay flag (see pkg/nornicdb/db.go). It is a setting of the start: it is not part of the rule
+// that a commit compares (embedding_marks.go), so set it before anything is written. What is
+// switched while a server runs is a database (SetDatabaseEmbeddingsEnabled).
 func (b *BadgerEngine) SetEmbeddingsEnabled(enabled bool) {
 	b.embeddingsEnabled.Store(enabled)
 }
@@ -168,8 +183,7 @@ func (b *BadgerEngine) AdmitsEmbedding(database string, node *Node) EmbeddingAdm
 
 // shouldIndexPendingEmbed is AdmitsEmbedding for a stored node, whose ID holds its database.
 // A write and a scan ask it for the pending index. With embeddings off no index is kept, and
-// nothing is written there. A marker that a caller sets (AddToPendingEmbeddings) is checked
-// when it is found.
+// nothing is written there.
 func (b *BadgerEngine) shouldIndexPendingEmbed(node *Node) bool {
 	return node != nil && b.embeddingsEnabled.Load() && b.AdmitsEmbedding(namespaceForNodeID(node.ID), node) == EmbeddingAdmitted
 }

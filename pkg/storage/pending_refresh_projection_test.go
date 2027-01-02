@@ -35,9 +35,9 @@ func TestPendingRefreshEligibilityProjection(t *testing.T) {
 				node.Properties["text"] = text
 				_, err := engine.CreateNode(t.Context(), node)
 				require.NoError(t, err)
-				engine.AddToPendingEmbeddings(node.ID)
+				plantMark(t, engine, node.ID)
 			}
-			engine.MarkNodeEmbedded("test:ready")
+			takeMark(engine, "test:ready")
 			require.Equal(t, 1, engine.RefreshPendingEmbeddingsIndex())
 			require.Zero(t, engine.RefreshPendingEmbeddingsIndex())
 			for _, node := range nodes {
@@ -55,6 +55,8 @@ func TestPendingRefreshEligibilityProjection(t *testing.T) {
 			writeback := embeddingWriteback(t, engine, full.ID, [][]float32{{1, 2}}, map[string]any{"has_embedding": true, "chunk_count": 1}, time.Time{})
 			require.NoError(t, engine.UpdateNodeEmbeddingSidecar(t.Context(), writeback))
 			engine.AddToPendingEmbeddings(full.ID)
+			require.False(t, sidecarPending(t, engine, full.ID), "it does not wait any more")
+			plantMark(t, engine, full.ID)
 			require.True(t, sidecarPending(t, engine, full.ID))
 			require.Zero(t, engine.RefreshPendingEmbeddingsIndex())
 			require.False(t, sidecarPending(t, engine, full.ID))

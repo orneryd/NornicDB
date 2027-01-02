@@ -202,6 +202,8 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		ops:         physicalOps,
 		writes:      tx.pendingWrites,
 		deletes:     tx.pendingDeletes,
+
+		embeddingRule: tx.markRuleLocked(),
 	}
 	tx.handover = c
 	// Allocate the commit's MVCC version NOW, at ACK time: the DB-local
@@ -744,6 +746,7 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 	if replayEdgeMax > maxEdge {
 		maxEdge, anyCounters = replayEdgeMax, true
 	}
+	cw.replayed = commits
 	committing := cw.txn
 	if err := cw.finish(); err != nil {
 		b.totalCountWriteMu.Unlock()

@@ -19,11 +19,6 @@ type namespacedHelperEngine struct {
 	streamNodeErr error
 	streamEdgeErr error
 	chunkErr      error
-	findQueue     []*Node
-	refreshCount  int
-	addedIDs      []NodeID
-	markedIDs     []NodeID
-	missingIDs    map[NodeID]bool
 }
 
 type namespacedPrefixStatsEngine struct {
@@ -139,37 +134,6 @@ func (e *namespacedHelperEngine) StreamNodeChunks(ctx context.Context, chunkSize
 		}
 	}
 	return nil
-}
-
-func (e *namespacedHelperEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(e.findQueue) == 0 {
-		return nil, nil
-	}
-	node := CopyNode(e.findQueue[0])
-	e.findQueue = e.findQueue[1:]
-	return node, nil
-}
-
-func (e *namespacedHelperEngine) RefreshPendingEmbeddingsIndex() int {
-	return e.refreshCount
-}
-
-func (e *namespacedHelperEngine) AddToPendingEmbeddings(nodeID NodeID) {
-	e.addedIDs = append(e.addedIDs, nodeID)
-}
-
-func (e *namespacedHelperEngine) MarkNodeEmbedded(nodeID NodeID) {
-	e.markedIDs = append(e.markedIDs, nodeID)
-}
-
-func (e *namespacedHelperEngine) GetNode(ctx context.Context, nodeID NodeID) (*Node, error) {
-	if e.missingIDs != nil && e.missingIDs[nodeID] {
-		return nil, ErrNotFound
-	}
-	return e.MemoryEngine.GetNode(ctx, nodeID)
 }
 
 func (e *namespacedPrefixStatsEngine) NodeCountByPrefix(ctx context.Context, prefix string) (int64, error) {
@@ -666,7 +630,7 @@ func TestNamespacedEngine_EmbeddingWrappersAndLastWriteTime(t *testing.T) {
 
 	// Wrapper methods should prefix transparently and not panic.
 	tenantA.AddToPendingEmbeddings("n1")
-	tenantA.MarkNodeEmbedded("n1")
+	tenantA.MarkNodeEmbedded(EmbeddingMark{id: "tenant_a:n1"})
 
 	removed := tenantA.RefreshPendingEmbeddingsIndex()
 	assert.GreaterOrEqual(t, removed, 0)
@@ -713,7 +677,7 @@ func TestNamespacedEngine_RefreshPendingEmbeddingsIndexAlreadyPendingReturnsZero
 	require.Zero(t, tenant.RefreshPendingEmbeddingsIndex())
 	require.Zero(t, tenant.RefreshPendingEmbeddingsIndex())
 	require.Equal(t, 1, engine.PendingEmbeddingsCount())
-	engine.MarkNodeEmbedded("tenant:needs-embedding")
+	takeMark(engine, "tenant:needs-embedding")
 	require.Zero(t, engine.PendingEmbeddingsCount())
 	require.Equal(t, 1, tenant.RefreshPendingEmbeddingsIndex())
 	require.Equal(t, 1, engine.PendingEmbeddingsCount())
@@ -738,7 +702,7 @@ func TestNamespacedEngine_RefreshPendingEmbeddingsIndexThroughWALReturnsZero(t *
 	require.Equal(t, 1, engine.PendingEmbeddingsCount())
 	require.Zero(t, tenant.RefreshPendingEmbeddingsIndex())
 	require.Equal(t, 1, engine.PendingEmbeddingsCount())
-	engine.MarkNodeEmbedded("tenant:needs-embedding")
+	takeMark(engine, "tenant:needs-embedding")
 	require.Zero(t, engine.PendingEmbeddingsCount())
 	require.Equal(t, 1, tenant.RefreshPendingEmbeddingsIndex())
 	require.Equal(t, 1, engine.PendingEmbeddingsCount())
@@ -894,54 +858,6 @@ func TestNamespacedEngine_DirectStreamingAndEmbeddingHelpers(t *testing.T) {
 		require.ErrorContains(t, err, "stream chunks failed")
 	})
 
-	t.Run("find node needing embedding skips foreign and stale nodes", func(t *testing.T) {
-		inner := &namespacedHelperEngine{
-			MemoryEngine: newTestMemoryEngine(t),
-			findQueue: []*Node{
-				{ID: "tenant_b:foreign", Labels: []string{"Doc"}, Properties: map[string]any{"text": "skip me"}},
-				{ID: "tenant_a:stale", Labels: []string{"Doc"}, Properties: map[string]any{"text": "stale"}},
-				{ID: "tenant_a:valid", Labels: []string{"Doc"}, Properties: map[string]any{"text": "keep"}},
-			},
-			missingIDs: map[NodeID]bool{"tenant_a:stale": true},
-		}
-		t.Cleanup(func() { _ = inner.Close() })
-		tenantA := NewNamespacedEngine(inner, "tenant_a")
-
-		_, err := inner.CreateNode(t.Context(), &Node{ID: "tenant_a:valid", Labels: []string{"Doc"}, Properties: map[string]any{"text": "keep"}})
-		require.NoError(t, err)
-
-		found := requireEmbeddingCandidate(t, tenantA.FindNodeNeedingEmbedding)
-		require.NotNil(t, found)
-		assert.Equal(t, NodeID("valid"), found.ID)
-		assert.Equal(t, []NodeID{"tenant_a:stale"}, inner.markedIDs)
-	})
-
-	t.Run("refresh pending embeddings prefixes add and remove operations", func(t *testing.T) {
-		inner := &namespacedHelperEngine{
-			MemoryEngine: newTestMemoryEngine(t),
-			refreshCount: 2,
-		}
-		t.Cleanup(func() { _ = inner.Close() })
-		tenantA := NewNamespacedEngine(inner, "tenant_a")
-
-		_, err := tenantA.CreateNode(t.Context(), &Node{ID: "needs", Labels: []string{"Doc"}, Properties: map[string]any{"text": "embed me"}})
-		require.NoError(t, err)
-		_, err = tenantA.CreateNode(t.Context(), &Node{
-			ID:              "done",
-			Labels:          []string{"Doc"},
-			Properties:      map[string]any{"text": "embedded"},
-			ChunkEmbeddings: [][]float32{{1, 2}},
-		})
-		require.NoError(t, err)
-		_, err = tenantA.CreateNode(t.Context(), &Node{ID: "internal", Labels: []string{"_Meta"}, Properties: map[string]any{"text": "skip"}})
-		require.NoError(t, err)
-
-		removed := tenantA.RefreshPendingEmbeddingsIndex()
-		assert.Equal(t, 3, removed)
-		assert.Equal(t, []NodeID{"tenant_a:needs"}, inner.addedIDs)
-		assert.Equal(t, []NodeID{"tenant_a:done"}, inner.markedIDs)
-	})
-
 	t.Run("streaming works through the Engine contract on minimal inners", func(t *testing.T) {
 		base := newTestMemoryEngine(t)
 		inner := &nonStreamingCountEngine{Engine: base}
@@ -1051,35 +967,6 @@ func TestNamespacedEngine_DirectStreamingAndEmbeddingHelpers(t *testing.T) {
 		allNodesInner.allNodesErr = wantAllNodesErr
 		_, err = allNodesTenantA.NodeCountByLabel(t.Context(), "Person")
 		require.ErrorIs(t, err, wantAllNodesErr)
-	})
-
-	t.Run("find node needing embedding falls back to namespace scan after many foreign nodes", func(t *testing.T) {
-		foreignQueue := make([]*Node, 10000)
-		for i := range foreignQueue {
-			foreignQueue[i] = &Node{
-				ID:         NodeID("tenant_b:foreign"),
-				Labels:     []string{"Doc"},
-				Properties: map[string]any{"text": "skip"},
-			}
-		}
-		inner := &namespacedHelperEngine{
-			MemoryEngine: newTestMemoryEngine(t),
-			findQueue:    foreignQueue,
-		}
-		t.Cleanup(func() { _ = inner.Close() })
-		tenantA := NewNamespacedEngine(inner, "tenant_a")
-
-		_, err := tenantA.CreateNode(t.Context(), &Node{
-			ID:         "scan-me",
-			Labels:     []string{"Doc"},
-			Properties: map[string]any{"text": "embed me"},
-		})
-		require.NoError(t, err)
-
-		found := requireEmbeddingCandidate(t, tenantA.FindNodeNeedingEmbedding)
-		require.NotNil(t, found)
-		assert.Equal(t, NodeID("scan-me"), found.ID)
-		assert.Equal(t, []NodeID{"tenant_a:scan-me"}, inner.addedIDs)
 	})
 }
 

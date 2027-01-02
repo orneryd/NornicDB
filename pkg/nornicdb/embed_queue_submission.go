@@ -1,6 +1,7 @@
 package nornicdb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -55,6 +56,7 @@ type embeddingRefusal struct {
 // subject, since a call can fail for other reasons as well.
 type submission struct {
 	ew            *EmbedWorker
+	ctx           context.Context // of the whole call
 	subjects      []embeddingSubject
 	nodes         []*storage.Node // the same, if they are nodes: those can have a caller
 	allProperties bool
@@ -74,10 +76,10 @@ type submission struct {
 func (s *submission) ask() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unauthorized := s.ew.unauthorizedSubmissions(s.nodes, s.allProperties)
+	unauthorized := s.ew.unauthorizedSubmissions(s.ctx, s.nodes, s.allProperties)
 	s.ew.claimMu.Lock()
 	defer s.ew.claimMu.Unlock()
-	if err := s.ew.ctx.Err(); err != nil {
+	if err := s.ctx.Err(); err != nil {
 		return err
 	}
 	s.ew.applyNodeDeletionsLocked()
@@ -105,7 +107,7 @@ func (ew *EmbedWorker) refusalLocked(subject embeddingSubject) (embeddingRefusal
 	switch {
 	case !subject.inWork():
 		return embeddingRefusal{cause: storage.ErrEmbeddingSourceChanged}, true
-	case ew.restoreHolds.Load() > 0:
+	case ew.turns.held():
 		return embeddingRefusal{decision: embeddingPaused}, true // its store is being replaced
 	}
 	switch err := subject.unchanged(); {
@@ -143,7 +145,7 @@ func (ew *EmbedWorker) takeBack(node *storage.Node, refusal embeddingRefusal) bo
 		ew.refuseSubmission(node, refusal.cause)
 	default:
 		ew.claimMu.Lock()
-		ew.failNodeReadLocked(node.ID, refusal.cause)
+		ew.failNodeReadLocked(node.ID, storage.EmbeddingMark{}, refusal.cause) // its mark was taken before
 		ew.claimMu.Unlock()
 		ew.releaseNodeClaim(node.ID)
 	}
@@ -180,6 +182,7 @@ func (ew *EmbedWorker) noteWrittenLocked(id storage.NodeID) {
 // request may not leave, only the nodes for which it may not go back. The others are called
 // again in the same way, so each round has fewer.
 func (ew *EmbedWorker) sendNodes(provider embed.Background, nodes []*storage.Node, batch bool) (progressed bool) {
+	ctx := ew.ctx
 	opts := embeddingutil.EmbedTextOptionsFromFields(ew.config.PropertiesInclude, ew.config.PropertiesExclude, ew.config.IncludeLabels)
 	structured := provider.TakesProperties()
 	sources := make([]embeddingutil.EmbedText, len(nodes))
@@ -200,8 +203,8 @@ func (ew *EmbedWorker) sendNodes(provider embed.Background, nodes []*storage.Nod
 		ew.releaseNodeClaim(nodes[i].ID)
 	}
 	call := func(indexes []int) ([]*embed.DocumentChunkResult, []int, error) {
-		question := &submission{ew: ew, nodes: selected(nodes, indexes), subjects: selected(subjects, indexes), allProperties: structured}
-		documents, err := ew.callProvider(provider, question.ask, question.nodes, selected(texts, indexes), selected(properties, indexes), batch)
+		question := &submission{ew: ew, ctx: ctx, nodes: selected(nodes, indexes), subjects: selected(subjects, indexes), allProperties: structured}
+		documents, err := ew.callProvider(ctx, provider, question.ask, question.nodes, selected(texts, indexes), selected(properties, indexes), batch)
 		if len(question.refused) == 0 && !errors.Is(err, embed.ErrNotSent) {
 			return documents, nil, err
 		}
@@ -223,7 +226,7 @@ func (ew *EmbedWorker) sendNodes(provider embed.Background, nodes []*storage.Nod
 			}
 		}
 		if question.allowed > 0 && len(again) > 0 {
-			ew.waitAfterProviderRequest()
+			ew.waitAfterProviderRequest(ctx)
 		}
 		return nil, again, nil
 	}
@@ -277,40 +280,41 @@ func (ew *EmbedWorker) callIsolated(indexes []int, call func(indexes []int) (doc
 }
 
 // callProvider makes one call for one document or, with batch, for several.
-func (ew *EmbedWorker) callProvider(provider embed.Background, ask func() error, nodes []*storage.Node, texts []string, properties []map[string]any, batch bool) (documents []*embed.DocumentChunkResult, err error) {
+func (ew *EmbedWorker) callProvider(ctx context.Context, provider embed.Background, ask func() error, nodes []*storage.Node, texts []string, properties []map[string]any, batch bool) (documents []*embed.DocumentChunkResult, err error) {
 	size, overlap := ew.config.ChunkSize, ew.config.ChunkOverlap
 	switch {
 	case !batch && !provider.TakesProperties():
-		document, err := ew.embedDocument(provider, ask, texts[0], nodes[0].ID)
+		document, err := ew.embedDocument(ctx, provider, ask, texts[0], nodes[0].ID)
 		return []*embed.DocumentChunkResult{document}, err
 	case !batch:
 		var document *embed.DocumentChunkResult
-		document, err = provider.SendProperties(ew.ctx, ask, texts[0], properties[0], size, overlap)
+		document, err = provider.SendProperties(ctx, ask, texts[0], properties[0], size, overlap)
 		documents = []*embed.DocumentChunkResult{document}
 	case provider.TakesProperties():
-		documents, err = provider.SendPropertyBatch(ew.ctx, ask, texts, properties, size, overlap)
+		documents, err = provider.SendPropertyBatch(ctx, ask, texts, properties, size, overlap)
 	default:
-		documents, err = provider.SendDocuments(ew.ctx, ask, texts, size, overlap)
+		documents, err = provider.SendDocuments(ctx, ask, texts, size, overlap)
 	}
-	ew.afterCall(err)
+	ew.afterCall(ctx, err)
 	return documents, err
 }
 
 // embedDocument has the text of a node or relationship embedded: by the provider as a whole,
 // or cut here and sent in requests of at most EmbedBatchSize pieces. If one of these may not
 // leave, the vectors of those before are lost, unless the provider keeps them, as a
-// CachedEmbedder does.
-func (ew *EmbedWorker) embedDocument(provider embed.Background, ask func() error, text string, id storage.NodeID) (*embed.DocumentChunkResult, error) {
+// CachedEmbedder does. ctx is the one of the workers' generation: a caller from outside takes it
+// once (generation), as a reset begins another.
+func (ew *EmbedWorker) embedDocument(ctx context.Context, provider embed.Background, ask func() error, text string, id storage.NodeID) (*embed.DocumentChunkResult, error) {
 	if provider.TakesDocuments() {
-		document, err := provider.SendDocument(ew.ctx, ask, text, ew.config.ChunkSize, ew.config.ChunkOverlap)
-		ew.afterCall(err)
+		document, err := provider.SendDocument(ctx, ask, text, ew.config.ChunkSize, ew.config.ChunkOverlap)
+		ew.afterCall(ctx, err)
 		return document, err
 	}
 	pieces, err := provider.Cut(text, ew.config.ChunkSize, ew.config.ChunkOverlap)
 	if err != nil {
 		return nil, err
 	}
-	vectors, err := ew.embedPieces(provider, ask, pieces, id)
+	vectors, err := ew.embedPieces(ctx, provider, ask, pieces, id)
 	if err != nil {
 		return nil, err
 	}
@@ -318,8 +322,8 @@ func (ew *EmbedWorker) embedDocument(provider embed.Background, ask func() error
 }
 
 // afterCall keeps the distance to the next request, if one has left.
-func (ew *EmbedWorker) afterCall(err error) {
+func (ew *EmbedWorker) afterCall(ctx context.Context, err error) {
 	if !errors.Is(err, embed.ErrNotSent) {
-		ew.waitAfterProviderRequest()
+		ew.waitAfterProviderRequest(ctx)
 	}
 }
