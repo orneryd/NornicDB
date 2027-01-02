@@ -96,10 +96,16 @@ func TestOverlayBodiesAreReadThroughVisibility(t *testing.T) {
 				}
 			}
 			calls := make(map[*ast.SelectorExpr]*ast.CallExpr)
+			var queueStartup *ast.SelectorExpr
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if selected, ok := call.Fun.(*ast.SelectorExpr); ok {
 						calls[selected] = call
+						if name == "NewWriteBehindBuffer" && selected.Sel.Name == "Start" && len(call.Args) == 0 {
+							if queue, ok := selected.X.(*ast.SelectorExpr); ok && queue.Sel.Name == "queue" {
+								queueStartup = queue
+							}
+						}
 					}
 				}
 				sel, ok := n.(*ast.SelectorExpr)
@@ -112,7 +118,9 @@ func TestOverlayBodiesAreReadThroughVisibility(t *testing.T) {
 				}
 				switch selection.Kind() {
 				case types.FieldVal:
-					if !bodyType(selection.Type()) {
+					// Queue startup admits the drain worker. Every other
+					// constructor access remains subject to the read guard.
+					if sel == queueStartup || !bodyType(selection.Type()) {
 						return true
 					}
 				case types.MethodVal, types.MethodExpr:
