@@ -367,6 +367,22 @@
     "reason": "Health/version payloads and captured diagnostic log records, not property imports/results.",
     "sha256": "183bfa186dcda8f8280bb88a197331c6593fd7390076f4897a21786987c82aea"
   },
+  "pkg/replication/ha_native.go:haNativeReplica.loadState": {
+    "reason": "Read the typed HA archive pointer, authenticated source identity and exact uint64 projection floor.",
+    "sha256": "1f869cae3bef3e6ee2f25d257b84515d7c2a5fe046a89bbf0d8161a0edc6ba94"
+  },
+  "pkg/replication/ha_native_reseed.go:HAStandbyReplicator.loadReseedFloor": {
+    "reason": "Read typed HA rejoin progress with exact uint64 projection and native cursors.",
+    "sha256": "16bc6c015885a95ba93a37927f86586e06b60e8abe2205723d240d871fb20058"
+  },
+  "pkg/replication/ha_role_state.go:ResolveLocalHARole": {
+    "reason": "Read the typed HA role and promotion evidence, including the exact uint64 durable cut.",
+    "sha256": "192692825cf79e618e80f42b5c9150cf5d8a430b53f1fafca6e3c7c4286d98f0"
+  },
+  "pkg/replication/ha_role_state.go:persistHAFile": {
+    "reason": "Write typed HA role, checkpoint pointer or rejoin metadata supplied by the replication state owners.",
+    "sha256": "95c189dcfb4d545f3859d711fec57b59aecfea045c7dc0c89d5737915c98b283"
+  },
   "pkg/replication/raft.go:RaftReplicator.handleRPC": {
     "reason": "Typed Raft vote/append envelopes; entry data is opaque binary bytes. Property fallback decoding remains domain-bound in codec.go.",
     "sha256": "5859b8e4c760b43013827c44742e9b02c9044282520c4f0cf21a931808f6fcee"
@@ -403,6 +419,10 @@
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
     "sha256": "785a9ce4603567cd9a92ff8cd21f0aa5d1ec2006b60085a0d754feed097bfdca"
   },
+  "pkg/server/server_replication.go:Server.handleFenceAction": {
+    "reason": "The fence and promotion request accepts only named string fields and an operator confirmation boolean.",
+    "sha256": "4bf793144c91ad610ffe348ebb6ccfb4c5284b311da65a88f6d62df827ed12a5"
+  },
   "pkg/storage/prepared_database.go:ReadPreparedDatabaseSeal": {
     "reason": "Reads a typed store seal containing a database name and two int64 counts.",
     "sha256": "ced3fde0fe5e0bd84f03620e26dde927cf4b3e1808cfc1f9216a58018b0b3179"
@@ -414,6 +434,22 @@
   "pkg/storage/receipt.go:computeReceiptHash": {
     "reason": "Stable receipt hash over typed sequence counters and strings; changing bytes changes the hash contract.",
     "sha256": "8a6bee212022ea17fec7e5794622d4801e86b3386f1f7e292d7ba2d0df7d819e"
+  },
+  "pkg/storage/replication_staging.go:OpenReplicationStaging": {
+    "reason": "Read typed native staging metadata, exact uint64 cursors and digests.",
+    "sha256": "042734b0091027cc47068256fb6f298d331cfe0bcf868ff289d39046509ca91d"
+  },
+  "pkg/storage/replication_staging.go:ReplicationStaging.Append": {
+    "reason": "Store typed WAL framing and opaque payload bytes. The native WAL codec owns property encoding inside the payload.",
+    "sha256": "becd0390d62ef0c7015fd3a53027aac0f3aecf1cfe4fcc70d20bfabd1f87734a"
+  },
+  "pkg/storage/replication_staging.go:ReplicationStaging.publish": {
+    "reason": "Publish typed checkpoint lineage, exact uint64 cursors and digests.",
+    "sha256": "f32c569345cb844d329260c20be220aefd8852dbc67931e71e5bb21ee706d01f"
+  },
+  "pkg/storage/replication_staging.go:ReplicationStaging.readBatch": {
+    "reason": "Read typed WAL framing and opaque payload bytes. The native WAL codec owns property decoding inside the payload.",
+    "sha256": "88aa7335c8132285156b2a5ac5c2d79e565786ce660d43418166b5b5dc4c1474"
   },
   "pkg/storage/wal_diagnostics.go:WAL.reportCorruption": {
     "reason": "Typed corruption diagnostic report; no property payload.",

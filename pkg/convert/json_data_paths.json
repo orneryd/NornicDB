@@ -367,11 +367,16 @@
   },
   "pkg/nornicdb/db_admin.go:DB.Restore": {
     "read_domain": "property",
-	"write_domain": "property",
-    "contract": "JSON backup imports intentionally preserve integer token digits for every backup version; old untagged whole FLOAT kind/sign cannot be recovered.",
+    "contract": "JSON backup imports preserve integer token digits for every backup version. Old untagged whole FLOAT kind and sign cannot be recovered.",
     "calls": {
-	  "property.Unmarshal": 1,
-	  "property.Marshal": 1
+      "property.Unmarshal": 1
+    }
+  },
+  "pkg/nornicdb/db_admin.go:DB.restoreNativeStore": {
+    "write_domain": "property",
+    "contract": "Write the native restore recovery marker with its exact WAL sequence.",
+    "calls": {
+      "property.Marshal": 1
     }
   },
   "pkg/nornicdb/storage_recovery.go:readNativeRestore": {
@@ -379,9 +384,9 @@
     "contract": "Read the typed native restore marker with an exact WAL sequence and distinguish an absent field from zero.",
     "calls": {"property.Unmarshal": 1}
   },
-  "pkg/nornicdb/db.go:Open": {
+  "pkg/nornicdb/db.go:open": {
     "write_domain": "property",
-    "contract": "Persisted JSON backup/restore, retention archive or subject export.",
+    "contract": "Write the native restore recovery marker during database open with its exact WAL sequence.",
     "calls": {
       "property.Marshal": 1
     }
@@ -507,9 +512,9 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/wal.go:NewWAL": {
+  "pkg/storage/wal_writer_recovery.go:WAL.installFileLocked": {
     "write_domain": "property",
-    "contract": "Persisted property JSON import/export or legacy/WAL recovery.",
+    "contract": "Install the active WAL encoder with the canonical numeric property representation.",
     "calls": {
       "property.NewEncoder": 1
     }
