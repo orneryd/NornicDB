@@ -101,6 +101,7 @@ func (p *savedPopulation) giveUpVectorsLocked() {
 	clear(s.nodeNamedVector)
 	clear(s.nodePropVector)
 	clear(s.nodeChunkVectors)
+	s.forgetNodeVectorCountsLocked()
 	s.rebuildNodeMembersLocked()
 	s.mu.Unlock()
 	_ = removeVectorCheckpoint(path)
@@ -149,7 +150,9 @@ func (p *savedPopulation) install(batch []*storage.Node) error {
 		id := string(node.ID)
 		delete(p.unmet, id)
 		if s.nodeIndexedAsStoredLocked(node) {
+			s.countVectorsLocked(id, -1)
 			s.keepHitValuesLocked(id, node) // they are saved with vectors only
+			s.countVectorsLocked(id, 1)
 			s.leftOut.forgetLocked(id)
 			p.kept++
 		} else {

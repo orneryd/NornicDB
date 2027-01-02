@@ -105,14 +105,12 @@ func TestWhoRunsAStatement(t *testing.T) {
 		"executeInternal": {
 			"evaluateParamMapExpression",                  // the value of a parameter
 			"executeCallTail", "executeCallTailSingleRow", // the clauses after a CALL
-			"executeFragmentQuery",         // a part of the statement for one database of a composite
-			"executeInternal",              // the same text on the executor of its database
-			"executeOnDatabase",            // the part after a USE
-			"executeUnion",                 // a branch
-			"executeUserStatement",         // within the plans it has just made
-			"resolveCorrelatedImportValue", // the clauses before a subquery
-			"runCorrelatedSubquery",        // the body of an EXISTS, COUNT or COLLECT
-			"seedNodesFromOuterMatch",
+			"executeFragmentQuery",  // a part of the statement for one database of a composite
+			"executeInternal",       // the same text on the executor of its database
+			"executeOnDatabase",     // the part after a USE
+			"executeUnion",          // a branch
+			"executeUserStatement",  // within the plans it has just made
+			"runCorrelatedSubquery", // the body of an EXISTS, COUNT or COLLECT
 		},
 		"withPipelineClausePlans":  {"compileRetainedWhere", "withStatementClausePlans", "executeUserStatement"},
 		"withStatementClausePlans": {"execute"},

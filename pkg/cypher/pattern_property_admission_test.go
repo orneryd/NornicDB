@@ -40,11 +40,10 @@ func TestPatternPropertyAdmissionIsStructural(t *testing.T) {
 		"MATCH (a:CodeIntel {id:inspection.value()}) RETURN a.id",
 		"MATCH (a:CodeIntel {id:inspection.value()}) WITH a AS node RETURN node",
 	} {
-		_, handled := exec.tryFastPathMatchVectorCosine(ctx, query, upperASCII(query))
-		require.False(t, handled)
-		require.Zero(t, calls)
-		_, handled = exec.tryFastPathMatchWithVectorCosineProjection(ctx, query, upperASCII(query))
-		require.False(t, handled)
+		statement := pipelineStatementFor(ctx, query)
+		require.True(t, statement.ok)
+		_, admitted := exec.cosineSearchOf(ctx, statement.clauses)
+		require.False(t, admitted)
 		require.Zero(t, calls)
 	}
 }

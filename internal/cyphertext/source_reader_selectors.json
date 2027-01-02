@@ -111,12 +111,6 @@
       "reason": "Comma splitting consumes the existing structural splitter; other separators consume findTopLevelOperator."
     },
     {
-      "path": "pkg/cypher/match_rows.go",
-      "function": "*StorageExecutor.parseOrderBySpecsWithResolver",
-      "class": "contextual-grammar",
-      "reason": "Consumes parseOrderByClause and the existing postfix property-name owner; no independent Fields/Index/Split token extent remains."
-    },
-    {
       "path": "pkg/cypher/match_with_rel.go",
       "function": "*StorageExecutor.parseNodeOrderSpecs",
       "class": "contextual-grammar",
@@ -253,24 +247,6 @@
       "function": "*StorageExecutor.selectTopKNodesByOrder",
       "class": "contextual-grammar",
       "reason": "Node-order optimization consumes canonical parsed order specs; its remaining loops inspect node values, not lexical extents."
-    },
-    {
-      "path": "pkg/cypher/match_rows.go",
-      "function": "*StorageExecutor.orderResultRows",
-      "class": "contextual-grammar",
-      "reason": "Result sorting consumes canonical parsed order specs; row iteration is non-query data work."
-    },
-    {
-      "path": "pkg/cypher/match_rows.go",
-      "function": "*StorageExecutor.orderResultRowsForReturnItems",
-      "class": "contextual-grammar",
-      "reason": "Projection/result ordering consumes the canonical resolver; no independent quote/comment/name extent."
-    },
-    {
-      "path": "pkg/cypher/match_rows.go",
-      "function": "*StorageExecutor.parseOrderBySpecs",
-      "class": "contextual-grammar",
-      "reason": "Tuple adapter to the existing order resolver, which consumes parseOrderByClause and splitPostfixPropertyAccess."
     },
     {
       "path": "pkg/cypher/match_with_rel.go",

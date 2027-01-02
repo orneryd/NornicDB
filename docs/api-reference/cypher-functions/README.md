@@ -696,6 +696,14 @@ ORDER BY score DESC
 LIMIT 10
 ```
 
+With a vector index on `:Document(embedding)`, a statement of this form can take its best
+documents from the index. It reads the label instead, with the same rows but more slowly, when
+the index is not ready, in a transaction that has written, for a view of another time, and when
+many scores are nearly equal where the `LIMIT` cuts, as with many copies of one vector. The
+score is always the function's own, over the property that the statement can read. Embeddings that NornicDB makes itself are kept beside the properties of a
+node, so the function gives `null` for them: search them with `db.index.vector.queryNodes` or
+`db.retrieve`.
+
 ---
 
 ## `db.index.vector.queryNodes` — disabled-database behaviour

@@ -30,41 +30,10 @@ func TestCoverageLiftVectorRelationshipHelpers(t *testing.T) {
 	edge := &storage.Edge{ID: "edge", Type: "REL", StartNode: left.ID, EndNode: right.ID, Properties: map[string]interface{}{"embedding": []float32{1, 0}, "active": true}}
 	require.NoError(t, store.CreateEdge(t.Context(), edge))
 
-	pattern, ok := exec.parseSimpleMatchRelationshipPattern("(l:Left)-[e:REL]->(r:Right)")
-	require.True(t, ok)
-	nodeCtx := make(map[string]*storage.Node, 2)
-	edgeCtx := make(map[string]*storage.Edge, 1)
-	ok, err = exec.buildRelationshipContextInto(t.Context(), pattern, edge, nodeCtx, edgeCtx)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, left.ID, nodeCtx["l"].ID)
-	require.Equal(t, right.ID, nodeCtx["r"].ID)
-	require.Same(t, edge, edgeCtx["e"])
-	assert.True(t, evaluateExpressionBoolWithContext(exec, ctx, "e.active", nodeCtx, edgeCtx))
-	assert.False(t, evaluateExpressionBoolWithContext(exec, ctx, "e.missing", nodeCtx, edgeCtx))
-
-	reversePattern, ok := exec.parseSimpleMatchRelationshipPattern("(r:Right)<-[e:REL]-(l:Left)")
-	require.True(t, ok)
-	ok, err = exec.buildRelationshipContextInto(t.Context(), reversePattern, edge, nodeCtx, edgeCtx)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, right.ID, nodeCtx["r"].ID)
-	assert.Equal(t, left.ID, nodeCtx["l"].ID)
-	assert.Same(t, edge, edgeCtx["e"])
-
-	ok, err = exec.buildRelationshipContextInto(t.Context(), parsedSimpleMatchRelationshipPattern{leftVar: "l", leftLabels: []string{"Missing"}, relVar: "e"}, edge, nodeCtx, edgeCtx)
-	require.NoError(t, err)
-	assert.False(t, ok)
-	ok, err = exec.buildRelationshipContextInto(t.Context(), pattern, nil, nodeCtx, edgeCtx)
-	require.NoError(t, err)
-	assert.False(t, ok)
-
-	assert.Equal(t, "[-1,2.5]", formatInlineFloat32Vector([]float32{-1, 2.5}))
-	assert.Equal(t, "[]", formatInlineFloat32Vector(nil))
-	vec, ok := exec.resolveCosineQueryVector(ctx, "[1.0, 2.0]")
+	_, vec, ok := exec.resolveCosineQueryVector(ctx, "[1.0, 2.0]")
 	require.True(t, ok)
 	assert.Equal(t, []float32{1, 2}, vec)
-	_, ok = exec.resolveCosineQueryVector(ctx, "''")
+	_, _, ok = exec.resolveCosineQueryVector(ctx, "''")
 	assert.False(t, ok)
 
 	for text, want := range map[string]struct {
@@ -83,8 +52,6 @@ func TestCoverageLiftVectorRelationshipHelpers(t *testing.T) {
 		assert.Equal(t, want.rest, rest, text)
 		assert.Equal(t, want.distinct, distinct, text)
 	}
-	assert.True(t, withProjectionContainsVariable([]returnItem{{expr: "e"}, {expr: "score"}}, "E"))
-	assert.False(t, withProjectionContainsVariable([]returnItem{{expr: "edge"}}, "e"))
 }
 
 func TestCoverageLiftPureBranchHelpers(t *testing.T) {
@@ -141,49 +108,6 @@ func TestCoverageLiftPureBranchHelpers(t *testing.T) {
 	assert.True(t, containsVariableLengthPathPattern("MATCH (a)-[*..5]->(b) RETURN b"))
 	assert.False(t, containsVariableLengthPathPattern("MATCH (a)-[r:REL]->(b) RETURN b"))
 	assert.False(t, containsVariableLengthPathPattern("MATCH (a)-[*x..5]->(b) RETURN b"))
-
-	props := map[string]struct{}{}
-	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.name + n.`display name`", props))
-	assert.Contains(t, props, "name")
-	assert.Contains(t, props, "display name")
-	assert.True(t, collectNodePropertyRefsForProjection(t.Context(), "n", "note.name", props))
-	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "*", props))
-	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "properties(n)", props))
-	assert.False(t, collectNodePropertyRefsForProjection(t.Context(), "n", "n.`unterminated", props))
-
-	desc, ok := parseOrderByScoreDirection("score DESC", "score")
-	require.True(t, ok)
-	assert.True(t, desc)
-	desc, ok = parseOrderByScoreDirection("score ASC", "score")
-	require.True(t, ok)
-	assert.False(t, desc)
-	_, ok = parseOrderByScoreDirection("score SIDEWAYS", "score")
-	assert.False(t, ok)
-	_, ok = parseOrderByScoreDirection("other DESC", "score")
-	assert.False(t, ok)
-
-	exec := NewStorageExecutor(newTestMemoryEngine(t))
-	op, target, ok := exec.parseScoreComparisonPredicate(context.Background(), "score >= 0.75", "score")
-	require.True(t, ok)
-	assert.Equal(t, ">=", op)
-	assert.Equal(t, 0.75, target)
-	op, target, ok = exec.parseScoreComparisonPredicate(context.Background(), "0.2 < score", "score")
-	require.True(t, ok)
-	assert.Equal(t, ">", op)
-	assert.Equal(t, 0.2, target)
-	_, _, ok = exec.parseScoreComparisonPredicate(context.Background(), "score > 0.1 OR score < 0.9", "score")
-	assert.False(t, ok)
-	_, _, ok = exec.parseScoreComparisonPredicate(context.Background(), "score = 0.5", "score")
-	assert.False(t, ok)
-
-	assert.True(t, compareScore(0.8, ">", 0.7))
-	assert.True(t, compareScore(0.7, ">=", 0.7))
-	assert.True(t, compareScore(0.6, "<", 0.7))
-	assert.True(t, compareScore(0.7, "<=", 0.7))
-	assert.False(t, compareScore(0.7, "=", 0.7))
-	assert.True(t, scorePredicateRejectsLeadingResults(true, "<"))
-	assert.True(t, scorePredicateRejectsLeadingResults(false, ">="))
-	assert.False(t, scorePredicateRejectsLeadingResults(true, ">"))
 
 	key, ok := relationshipBatchScalarEdgeKey("start", "end", "REL", []relationshipMergeKeyProp{{propName: "name"}}, func(prop relationshipMergeKeyProp) (interface{}, bool) {
 		assert.Equal(t, "name", prop.propName)
@@ -256,17 +180,6 @@ func TestCoverageLiftMergeCreateSubqueryAndOrderingHelpers(t *testing.T) {
 			assert.Equal(t, tc.props, props)
 		})
 	}
-
-	assert.Equal(t, "Ada", extractOrderByPropertyValue(node, []string{"name"}))
-	assert.Equal(t, time.Unix(100, 0), extractOrderByPropertyValue(node, []string{"createdAt"}))
-	node.Properties["createdAt"] = "explicit-created"
-	assert.Equal(t, "explicit-created", extractOrderByPropertyValue(node, []string{"createdAt"}))
-	assert.Nil(t, extractOrderByPropertyValue(&storage.Node{Properties: nil}, []string{"missing"}))
-	value := map[string]interface{}{"properties": map[string]interface{}{"Score": 10}, "score": 5, "outer": map[string]interface{}{"inner": "value"}}
-	assert.Equal(t, 10, extractOrderByPropertyValue(value, []string{"score"}))
-	assert.Equal(t, "value", extractOrderByPropertyValue(value, []string{"outer", "inner"}))
-	assert.Nil(t, extractOrderByPropertyValue(value, []string{"missing"}))
-	assert.Nil(t, extractOrderByPropertyValue("not a map", []string{"x"}))
 }
 
 func TestCoverageLiftWithClauseExecutionShapes(t *testing.T) {
@@ -378,7 +291,7 @@ func TestCoverageLiftOperatorsAndRelationshipVectorLimitZero(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"rid", "score"}, result.Columns)
 	assert.Empty(t, result.Rows)
-	assert.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	assert.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 }
 
 func TestCoverageLiftUnwindAndRelationshipBatchEdgeBranches(t *testing.T) {

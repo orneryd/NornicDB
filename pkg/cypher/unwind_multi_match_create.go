@@ -453,7 +453,10 @@ func parseSimpleMatchClause(ctx context.Context, clause, unwindVar string) (matc
 			return matchClauseSpec{}, false
 		}
 		equals := strings.SplitN(whereExpr, "=", 2)
-		if len(equals) != 2 || !strings.EqualFold(strings.TrimSpace(equals[0]), "elementId("+varName+")") {
+		if len(equals) != 2 {
+			return matchClauseSpec{}, false
+		}
+		if kind, variable, call := readIDCall(strings.TrimSpace(equals[0])); !call || kind != "elementId" || variable != varName {
 			return matchClauseSpec{}, false
 		}
 		right := strings.TrimSpace(equals[1])

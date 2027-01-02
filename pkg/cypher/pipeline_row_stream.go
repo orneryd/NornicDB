@@ -591,7 +591,7 @@ func (m *nodeMatchSource) visit(index int) bool {
 		m.candidates[index].ready = true
 	}
 	for _, node := range m.candidates[index].nodes {
-		if !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
+		if m.hints[index].leavesOut(node) || !m.e.pipelineNodeMatchesPattern(m.ctx, node, pattern) {
 			continue
 		}
 		m.current[pattern.variable] = node
@@ -641,7 +641,7 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
+				if hint.leavesOut(node) || !e.pipelineNodeMatchesPattern(ctx, node, pattern) {
 					return nil
 				}
 				current[pattern.variable] = node
@@ -773,12 +773,7 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				} else {
 					clear(scope)
 				}
-				for name, value := range row {
-					scope[name] = value
-				}
-				for name, value := range projected {
-					scope[name] = value
-				}
+				scopeAfterProjection(scope, row, projected)
 				if plan.where != "" {
 					predicate, err := captureDerivedPredicate(ctx, scope)
 					if err != nil {

@@ -1010,6 +1010,7 @@ type Service struct {
 	vectorMembers    vectorMemberIndex            // node membership published by index writes
 	edgeTypes        map[string]string            // edgeID -> relationship type
 	edgePropVector   map[string]map[string][]float32
+	vectorCounts     map[VectorIndexTarget]int // how many have a vector (countVectorsLocked)
 	// nodeChunkSpans is where each indexed node's chunks lie in its string
 	// properties (#1060); a node missing from it is read on demand.
 	nodeChunkSpans map[string][]embeddingutil.ChunkSpan
@@ -3484,6 +3485,8 @@ func (s *Service) checkEmbeddingDimensions(node *storage.Node) error {
 // by the live owner or at admission to the build. install controls whether a
 // refused entry rejects a payload or is omitted from a stored population.
 func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall, chunks *storage.ChunkVectorObservation, live *liveGraphWrite) error {
+	s.countVectorsLocked(string(node.ID), -1)
+	defer s.countVectorsLocked(string(node.ID), 1)
 	// Vector work and its capacity accounting must use the same mode. In
 	// particular, an embedding-free text refresh cannot become a vector
 	// replacement partway through analysis.
@@ -3814,6 +3817,8 @@ func (s *Service) removeNodeLocked(nodeIDStr string) {
 	defer s.indexChanged()
 	s.notePopulationNodeLocked(nodeIDStr)
 	defer s.endClusterNodeChangeLocked(nodeIDStr, s.beginClusterNodeChangeLocked(nodeIDStr))
+	s.countVectorsLocked(nodeIDStr, -1)
+	defer s.countVectorsLocked(nodeIDStr, 1)
 	s.removeNodeEntriesLocked(nodeIDStr, true)
 }
 
@@ -4226,11 +4231,13 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 	}
 
 	s.mu.Lock()
+	s.countEdgeVectorsLocked(edgeIDStr, -1)
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
 	if len(indexed) > 0 {
 		s.edgePropVector[edgeIDStr] = indexed
 		s.edgeTypes[edgeIDStr] = edge.Type
+		s.countEdgeVectorsLocked(edgeIDStr, 1)
 	}
 	s.mu.Unlock()
 	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, capacityUsage)
@@ -4244,6 +4251,7 @@ func (s *Service) removeEdgeLocked(edgeIDStr string) {
 	}
 	s.chargeIndexLocked(s.indexCapacityByEdge, edgeIDStr, indexCapacityUsage{})
 	s.mu.Lock()
+	s.countEdgeVectorsLocked(edgeIDStr, -1)
 	delete(s.edgePropVector, edgeIDStr)
 	delete(s.edgeTypes, edgeIDStr)
 	s.mu.Unlock()
@@ -4285,26 +4293,13 @@ func (s *Service) removeEdgeOwned(edgeID storage.EdgeID) {
 }
 
 // HasRelationshipVectorEntries reports whether relationship vector metadata exists
-// for a relationship type/property pair. Empty relationship type matches any type.
+// for a relationship type/property pair.
 func (s *Service) HasRelationshipVectorEntries(relType, propertyKey string) bool {
 	if s == nil || propertyKey == "" {
 		return false
 	}
-	// The node and relationship metadata is written under indexMu (index
-	// writes): lock order indexMu -> mu.
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for edgeID, props := range s.edgePropVector {
-		if relType != "" && s.edgeTypes[edgeID] != relType {
-			continue
-		}
-		if _, ok := props[propertyKey]; ok {
-			return true
-		}
-	}
-	return false
+	held, known := s.CountVectors(VectorIndexTarget{Label: relType, Property: propertyKey, Relationship: true})
+	return known && held > 0
 }
 
 // CountPropertyVectorEntries reports the number of nodes that currently
@@ -4375,6 +4370,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 		before := s.beginClusterNodeChangeLocked(nodeID)
 		s.notePopulationNodeLocked(nodeID)
 		s.noteChangeLocked(nodeID)
+		s.countVectorsLocked(nodeID, -1)
 		s.removeVectorLocked(propID)
 		if s.servingGPUIndex() != nil {
 			_ = s.servingGPUIndex().Remove(propID)
@@ -4390,6 +4386,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 		}
 		s.noteWithoutVectorLocked(nodeID)
 		s.publishNodeMembersLocked(nodeID)
+		s.countVectorsLocked(nodeID, 1)
 		s.endClusterNodeChangeLocked(nodeID, before)
 	}
 }

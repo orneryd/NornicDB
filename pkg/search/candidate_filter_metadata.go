@@ -172,6 +172,7 @@ func (s *Service) takeSavedNodesLocked(vectors *VectorFileStore) {
 		return
 	}
 	s.forgetAllHitValuesLocked()
+	s.forgetNodeVectorCountsLocked()
 	s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = tables.Named, tables.Properties, tables.Chunks
 	for id, values := range tables.Labels {
 		if !s.nodeIndexedLocked(id) {
@@ -181,6 +182,7 @@ func (s *Service) takeSavedNodesLocked(vectors *VectorFileStore) {
 		if nodeType, typed := tables.Types[id]; typed {
 			s.nodeTypes[id] = nodeType
 		}
+		s.countVectorsLocked(id, 1)
 	}
 	s.rebuildNodeMembersLocked()
 }

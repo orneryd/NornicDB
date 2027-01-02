@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -321,6 +322,27 @@ func (part *rowPredicatePart) complete() bool {
 		}
 	}
 	return true
+}
+
+// cannotFail reports whether the part has a value for every row, whatever the row holds: it
+// only compares or tests for null what cannotFail itself. node is a name that stands for a
+// node in every row.
+func (part *rowPredicatePart) cannotFail(node string) bool {
+	switch part.kind {
+	case rowPredicateAnd, rowPredicateOr:
+		return !slices.ContainsFunc(part.parts, func(inner rowPredicatePart) bool { return !inner.cannotFail(node) })
+	case rowPredicateComparison:
+		return part.left.cannotFail(node) && part.right.cannotFail(node)
+	case rowPredicateIsNull, rowPredicateIsNotNull:
+		return part.left.cannotFail(node)
+	}
+	return false
+}
+
+// cannotFail is the same for an operand: no arithmetic and no function, and a property only
+// of node, as that of a number is an error.
+func (operand *rowOperand) cannotFail(node string) bool {
+	return operand.compiled == nil && (operand.kind != rowOperandPropertyChain || operand.directProperty && operand.variable == node)
 }
 
 // rowPredicatePlans caches plans by predicate text; a nil plan (a predicate

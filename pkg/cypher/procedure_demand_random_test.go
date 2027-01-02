@@ -10,8 +10,12 @@ import (
 )
 
 // hitStatements makes statements that use the node a search yields in ever other
-// combinations of the forms the demand analysis has to tell apart.
+// combinations of the forms the demand analysis has to tell apart. {own} in one is a name
+// that a value gets: hidingHit gives it the name of the node, and ownName one of its own.
 type hitStatements struct{ *rand.Rand }
+
+func hidingHit(statement string) string { return strings.ReplaceAll(statement, "{own}", "node") }
+func ownName(statement string) string   { return strings.ReplaceAll(statement, "{own}", "own") }
 
 func (r hitStatements) pick(options ...string) string { return options[r.Intn(len(options))] }
 
@@ -52,7 +56,17 @@ func (r hitStatements) value(depth int) string {
 
 func (r hitStatements) tail() string {
 	depth := r.Intn(3)
-	switch r.Intn(12) {
+	switch r.Intn(17) {
+	case 12: // from here on the name of the node can be given to something else
+		return "WITH " + r.value(depth) + " AS {own}, id(node) AS id ORDER BY {own}, id" + r.pick("", " LIMIT 4") + " RETURN id, {own}"
+	case 13:
+		return "RETURN " + r.value(depth) + " AS {own}, id(node) AS id ORDER BY " + r.pick("{own}, id", "id DESC, {own}") + r.pick("", " LIMIT 4")
+	case 14:
+		return "WITH node AS other, " + r.value(depth) + " AS {own} WHERE {own} IS NOT NULL RETURN id(other) AS id, {own}, other." + r.pick("title", "part") + " AS v"
+	case 15:
+		return "WITH DISTINCT " + r.value(depth) + " AS {own} ORDER BY {own} RETURN count({own}) AS some"
+	case 16:
+		return "RETURN id(node) AS id, [{own} IN [" + r.value(depth) + "] | {own}] AS list, " + r.value(0) + " AS v ORDER BY id"
 	case 11:
 		return "MATCH (node:" + r.pick("Article", "Note") + ") RETURN id(node) AS id, " + r.value(depth) + " AS v"
 	case 9:
@@ -92,9 +106,9 @@ func TestSearchProceduresAnswerAsOverWholeNodes(t *testing.T) {
 	parts, refused := 0, 0
 	for index := range 2000 {
 		statement := calls[index%len(calls)] + "YIELD node, score " + random.tail()
-		want, wantErr := fixture.reference.Execute(t.Context(), statement, nil)
+		want, wantErr := fixture.reference.Execute(t.Context(), ownName(statement), nil)
 		fixture.store.reads = nil
-		got, err := fixture.exec.Execute(t.Context(), statement, nil)
+		got, err := fixture.exec.Execute(t.Context(), hidingHit(statement), nil)
 		if wantErr != nil {
 			require.EqualError(t, err, wantErr.Error(), statement)
 			refused++
@@ -120,8 +134,8 @@ func TestMatchAnswersAsOverWholeNodes(t *testing.T) {
 	random := hitStatements{rand.New(rand.NewSource(1226))}
 	for range 1200 {
 		tail := random.tail()
-		want, wantErr := fixture.exec.Execute(t.Context(), "MATCH (node) WITH node, properties(node) AS everything "+tail, nil)
-		got, err := fixture.exec.Execute(t.Context(), "MATCH (node) "+tail, nil)
+		want, wantErr := fixture.exec.Execute(t.Context(), "MATCH (node) WITH node, properties(node) AS everything "+ownName(tail), nil)
+		got, err := fixture.exec.Execute(t.Context(), "MATCH (node) "+hidingHit(tail), nil)
 		if wantErr != nil {
 			require.Error(t, err, tail)
 			continue

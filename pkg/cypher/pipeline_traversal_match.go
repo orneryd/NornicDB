@@ -158,12 +158,14 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 				// outer row, the row bindings resolve it here instead, and the
 				// row filter still evaluates it.
 				rowHint.relationshipSeedWhere = whereClause
-				if edge, none, pinned := e.relationshipIDSeedEdge(rowCtx, materializedPattern, whereClause, terms...); pinned {
-					if none {
-						continue
-					}
-					pinnedRelationship = edge
+				edge, none, pinned := e.relationshipIDSeedEdge(rowCtx, materializedPattern, whereClause, terms...)
+				if !pinned {
+					edge, none, _ = e.boundRelationshipEdge(ctx, clause.traversalStructure(ctx, e), row)
 				}
+				if none {
+					continue
+				}
+				pinnedRelationship = edge
 			}
 			result, err = e.executeMatchWithRelationshipsWithPathSeeded(rowCtx, materializedPattern, physicalWhere, returnItems, startSeedNodes, endSeedNodes, pinnedRelationship, pathVariable, rowHint)
 			if err != nil {

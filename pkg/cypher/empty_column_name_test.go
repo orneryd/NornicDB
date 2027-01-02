@@ -51,7 +51,7 @@ func TestColumnNamesOnEveryRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"", "score"}, result.Columns)
 	require.Empty(t, result.Rows)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "there is no search service to ask")
 
 	_, ok := callTailWithProjectionColumns(t.Context(), "WITH a,,b")
 	require.False(t, ok)

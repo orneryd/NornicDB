@@ -123,7 +123,7 @@ func aggregatingProjectionScopeError(ctx context.Context, clause, keyword string
 	// projected count(DISTINCT n)) is the projected one.
 	var spellings map[string]string
 	spelled := false
-	for _, part := range aggregatingProjectionTailExpressions(ctx, tail) {
+	return forEachProjectedTailExpression(ctx, body, tail, func(part string) error {
 		masked := strings.Join(strings.Fields(part), " ")
 		if containsAggregateFunc(masked) {
 			if !spelled {
@@ -142,43 +142,8 @@ func aggregatingProjectionScopeError(ctx context.Context, clause, keyword string
 			referenceErr = localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UndefinedVariable", localization.CypherMatchingAggregationScopeVariable(reference.variable))
 			return false
 		})
-		if referenceErr != nil {
-			return referenceErr
-		}
-	}
-	return nil
-}
-
-// aggregatingProjectionTailExpressions are the expressions of a projection's
-// WHERE and ORDER BY terms, in whichever order the clause has them (WITH x
-// ORDER BY x LIMIT 1 WHERE x > 0); SKIP and LIMIT read no variables.
-func aggregatingProjectionTailExpressions(ctx context.Context, tail string) []string {
-	keywords := []string{"WHERE", "ORDER BY", "SKIP", "LIMIT"}
-	starts := make([]int, len(keywords))
-	for i, keyword := range keywords {
-		starts[i] = topLevelKeywordIndex(ctx, tail, keyword)
-	}
-	segment := func(i int) string {
-		if starts[i] < 0 {
-			return ""
-		}
-		begin := starts[i] + len(keywords[i])
-		end := len(tail)
-		for _, other := range starts {
-			if other > starts[i] && other < end {
-				end = other
-			}
-		}
-		return tail[begin:end]
-	}
-	var parts []string
-	if where := segment(0); strings.TrimSpace(where) != "" {
-		parts = append(parts, where)
-	}
-	for _, term := range parseOrderByClause(ctx, segment(1)) {
-		parts = append(parts, term.column)
-	}
-	return parts
+		return referenceErr
+	})
 }
 
 // projectedExpressionPlaceholder stands for a projected expression in a

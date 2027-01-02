@@ -72,7 +72,7 @@ func (e *projectedCountingEngine) GetNodeProjected(ctx context.Context, id stora
 	return out, nil
 }
 
-func TestMatchVectorCosineFastPath_UsesVectorIndex(t *testing.T) {
+func TestMatchVectorCosine_ReadsTheRowsWithoutASearchService(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -98,10 +98,10 @@ func TestMatchVectorCosineFastPath_UsesVectorIndex(t *testing.T) {
 	require.Equal(t, "a", res.Rows[0][0])
 
 	trace := exec.LastHotPathTrace()
-	require.True(t, trace.CosineVectorIndexFastPath)
+	require.False(t, trace.CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 }
 
-func TestMatchVectorCosineFastPath_ServiceAndOrdering(t *testing.T) {
+func TestMatchVectorCosine_ReadsTheRowsWhereNoIndexAnswers(t *testing.T) {
 	var unwiredSeeds []string
 	for i := 0; i < 12; i++ {
 		vec := []float64{0, 0, 0, 0}
@@ -192,7 +192,7 @@ LIMIT $limit
 						require.EqualValues(t, row.score, res.Rows[index][1], row.message)
 					}
 				}
-				require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+				require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 				if tc.requireNilService {
 					require.Nil(t, exec.search(), "query-time vector cosine fast path must not allocate a throwaway search service")
 				}
@@ -345,7 +345,7 @@ ORDER BY score DESC LIMIT 10`
 	}
 }
 
-func TestMatchWithVectorCosineProjection_NoIndex_UsesExactFastPath(t *testing.T) {
+func TestMatchWithVectorCosineProjection_NoIndex_ReadsTheRows(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	counting := &countingStreamingEngine{Engine: ns}
@@ -381,7 +381,7 @@ RETURN c.text, c.uuid, sim ORDER BY sim DESC LIMIT $limit
 	require.Len(t, res.Rows, 5)
 	require.Equal(t, "chunk-00", res.Rows[0][1])
 	require.Equal(t, "chunk-01", res.Rows[1][1])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "strict chunk cosine projection should use the dedicated exact fast path even without a vector index")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 }
 
 func TestMatchVectorCosineFastPath_WriteThenSearchLoop_NoScanRegression(t *testing.T) {
@@ -476,7 +476,7 @@ LIMIT $limit
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 1)
 	require.Equal(t, "best", res.Rows[0][0])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 	// A published schema index outlives an incomplete startup, so the vectors
 	// the service holds are not its population: the row is the exact storage
@@ -543,7 +543,7 @@ LIMIT $limit
 	require.Equal(t, 0, counting.streamNodesCalls)
 }
 
-func TestMatchVectorCosineFastPath_ReadyServiceProjectsNodeReadsWithoutVectorProperty(t *testing.T) {
+func TestMatchVectorCosineFastPath_ReadyServiceReadsOfTheHitsWhatTheStatementUses(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	projected := &projectedCountingEngine{NodeReadSpy: &storagefault.NodeReadSpy{Engine: ns}}
@@ -564,7 +564,8 @@ func TestMatchVectorCosineFastPath_ReadyServiceProjectsNodeReadsWithoutVectorPro
 
 	// The projected read back belongs to the ready path: complete startup
 	// answers this schema-bound query from the service, whose hits are read
-	// with only the properties the statement projects.
+	// with only the properties the statement uses: the vector too, as the function gives
+	// the score.
 	require.NoError(t, searchSvc.BuildIndexes(ctx))
 	require.True(t, searchSvc.IsReady())
 
@@ -592,8 +593,7 @@ LIMIT $limit
 	require.Positive(t, projected.projectedCalls)
 	require.Zero(t, projected.Full.Load())
 	require.NotEmpty(t, projected.projectedProps)
-	require.ElementsMatch(t, []string{"group_id", "uuid"}, projected.projectedProps[0])
-	require.NotContains(t, projected.projectedProps[0], "name_embedding")
+	require.ElementsMatch(t, []string{"group_id", "uuid", "name_embedding"}, projected.projectedProps[0])
 
 	projected.projectedCalls = 0
 	projected.Full.Store(0)
@@ -618,8 +618,7 @@ LIMIT $limit
 	require.Positive(t, projected.projectedCalls)
 	require.Zero(t, projected.Full.Load())
 	require.NotEmpty(t, projected.projectedProps)
-	require.ElementsMatch(t, []string{"uuid"}, projected.projectedProps[0])
-	require.NotContains(t, projected.projectedProps[0], "name_embedding")
+	require.ElementsMatch(t, []string{"uuid", "name_embedding"}, projected.projectedProps[0])
 }
 
 func TestMatchVectorCosineFastPath_ReadsStorageWhileBackgroundWarmupIncomplete(t *testing.T) {
@@ -686,7 +685,7 @@ LIMIT $limit
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 1)
 	require.Equal(t, "best", res.Rows[0][0])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 	// The running build has published no complete population yet, so the read
 	// is the exact storage answer at the cost of one label scan of the index's
@@ -751,7 +750,7 @@ LIMIT $limit
 	res, err := exec.Execute(ctx, query, params)
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 5)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 	// External ingest reaches the service before startup completes, so the
 	// schema-bound read answers from storage: the exact ranking the stored
@@ -809,7 +808,7 @@ LIMIT 1`
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 1)
 	require.Equal(t, "seed0", res.Rows[0][0])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 
 	_, err = exec.Execute(ctx, "CREATE (:SN {uuid:'sentinel'})", nil)
 	require.NoError(t, err)
@@ -826,10 +825,10 @@ LIMIT 1`
 	require.Len(t, res.Rows, 1)
 	require.Equal(t, "sentinel", res.Rows[0][0])
 	require.EqualValues(t, 1.0, res.Rows[0][1])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 }
 
-func TestTryFastPathMatchVectorCosine_HandlesAscendingOrder(t *testing.T) {
+func TestMatchVectorCosine_AscendingOrder(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -842,12 +841,8 @@ func TestTryFastPathMatchVectorCosine_HandlesAscendingOrder(t *testing.T) {
 	_, err = exec.Execute(ctx, "CREATE (:Item {uuid:'worst', emb:[-1.0,0.0,0.0]})", nil)
 	require.NoError(t, err)
 
-	result, handled := exec.tryFastPathMatchVectorCosine(
-		ctx,
-		"MATCH (n:Item) RETURN vector.similarity.cosine(n.emb, [1.0,0.0,0.0]) AS score ORDER BY score ASC LIMIT 5",
-		"MATCH (N:ITEM) RETURN VECTOR.SIMILARITY.COSINE(N.EMB, [1.0,0.0,0.0]) AS SCORE ORDER BY SCORE ASC LIMIT 5",
-	)
-	require.True(t, handled)
+	result, err := exec.Execute(ctx, "MATCH (n:Item) RETURN vector.similarity.cosine(n.emb, [1.0,0.0,0.0]) AS score ORDER BY score ASC LIMIT 5", nil)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Len(t, result.Rows, 2)
 	// Neo4j's cosine scores: opposite vectors 0, the same direction 1.
@@ -855,7 +850,7 @@ func TestTryFastPathMatchVectorCosine_HandlesAscendingOrder(t *testing.T) {
 	require.EqualValues(t, 1.0, result.Rows[1][0])
 }
 
-func TestMatchVectorCosineFastPath_WithProjectionShape_UsesVectorIndex(t *testing.T) {
+func TestMatchWithVectorCosineProjection_ReadsTheRowsWithoutASearchService(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	counting := &countingStreamingEngine{Engine: ns}
@@ -896,7 +891,7 @@ LIMIT $k`
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 2)
 	require.Equal(t, "c1", res.Rows[0][0])
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "no index answers here: the rows are those of any MATCH")
 	require.Equal(t, 0, counting.allNodesCalls)
 }
 

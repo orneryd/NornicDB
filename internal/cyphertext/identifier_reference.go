@@ -13,13 +13,13 @@ const (
 	IdentifierUnqualifiedFold
 	// IdentifierFold searches case-insensitively, including qualified references.
 	IdentifierFold
-	// IdentifierFoldAt checks only the supplied offset; its caller owns lexical
-	// traversal, so this mode does not skip quoted tokens itself.
-	IdentifierFoldAt
+	// IdentifierExactAt checks the exact spelling at only the supplied offset; its caller owns
+	// lexical traversal, so this mode does not skip quoted tokens itself.
+	IdentifierExactAt
 )
 
 // FindIdentifier returns the byte offset of a reference at or after from, or -1.
-// Search modes skip quotes/comments; IdentifierFoldAt checks just from. Empty
+// Search modes skip quotes/comments; IdentifierExactAt checks just from. Empty
 // names never denote a reference. For example, n.x contains n under
 // IdentifierExact but not IdentifierUnqualifiedFold.
 func FindIdentifier(text, name string, from int, policy IdentifierReferencePolicy) int {
@@ -30,7 +30,7 @@ func FindIdentifier(text, name string, from int, policy IdentifierReferencePolic
 		return -1
 	}
 	for i := from; i+len(name) <= len(text); i++ {
-		if policy != IdentifierFoldAt {
+		if policy != IdentifierExactAt {
 			if end, quoted := SkipToken(text, i); quoted {
 				i = end - 1
 				continue
@@ -39,7 +39,7 @@ func FindIdentifier(text, name string, from int, policy IdentifierReferencePolic
 		end := i + len(name)
 		candidate := text[i:end]
 		matched := candidate == name
-		if policy != IdentifierExact {
+		if policy != IdentifierExact && policy != IdentifierExactAt {
 			matched = strings.EqualFold(candidate, name)
 		}
 		matched = matched && (i == 0 || !NamePartAt(text, i-1) && (policy != IdentifierUnqualifiedFold || text[i-1] != '.'))
@@ -47,7 +47,7 @@ func FindIdentifier(text, name string, from int, policy IdentifierReferencePolic
 		if matched {
 			return i
 		}
-		if policy == IdentifierFoldAt {
+		if policy == IdentifierExactAt {
 			return -1
 		}
 	}

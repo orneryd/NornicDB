@@ -571,6 +571,8 @@ type statementContext struct {
 	// no allocation of its own for it.
 	failure expressionFailure
 
+	parameterVector atomic.Pointer[parameterVector]
+
 	mu   sync.Mutex
 	done chan struct{} // made by Done
 	err  error         // set by cancel

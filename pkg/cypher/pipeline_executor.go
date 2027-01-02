@@ -131,6 +131,11 @@ type pipelineMatchPhysicalHint struct {
 	// the driving MATCH, whose source then produces its nodes in the page's
 	// order and only as far as the window consumes them.
 	lookupPage *pipelineLookupPage
+	// keep, unless nil, tests each node while a label is scanned; one that fails is not
+	// kept. A read that an index serves leaves the test to its caller.
+	keep func(node *storage.Node) bool
+	// scored, unless empty, is a property without which a node makes no row (cosineNeeds).
+	scored string
 	// A node-pattern template may prove the same property demand once for
 	// every input row. Values in its inline property map vary by row, but the
 	// names and read tail do not.
@@ -628,6 +633,17 @@ func (e *StorageExecutor) executePipelineRun(ctx context.Context, cypher string,
 	// imported variable) takes the row pipeline, which is seeded with the
 	// imports below.
 	if !hasCallSubquery && !readsInput {
+		if run == nil {
+			from, best, names, left, ok, err := e.bestByCosine(ctx, clauses)
+			if err != nil {
+				return newPipelineDispatchOutcome(nil, true, err)
+			}
+			if ok {
+				clauseRowsRan = true
+				result, handled, err := e.runPipelineClauses(from, best, names, left, left, nil, nil, nil)
+				return newPipelineDispatchOutcome(result, handled, err)
+			}
+		}
 		if outcome := e.tryExecutePipelineSimpleNodeReadPlan(ctx, clauses, params); outcome.terminal() {
 			return outcome
 		}
@@ -1009,6 +1025,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 	type initialCandidates struct {
 		nodes        []*storage.Node
 		whereApplied bool
+		tested       bool // by passes, while they were read
 	}
 	candidateCache := make(map[string]initialCandidates)
 	template := e.pipelineNodeMatchTemplateFor(ctx, shape.clause)
@@ -1081,10 +1098,51 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 				cacheKey = "\x03" + propsKey
 			}
 		}
+		// The predicate is tested on one row reused for every candidate; a
+		// row is built only for a candidate that passes.
+		var probe pipelineRow
+		var path interface{}
+		passes := func(node *storage.Node) bool {
+			// An index seek or scan only discovers candidates: the pattern
+			// decides which of them a row may carry, so nodes hidden by query
+			// memory never become MATCH rows.
+			if hint.leavesOut(node) || !e.pipelineNodeMatchesPattern(ctx, node, nodePattern) {
+				return false
+			}
+			if pathVariable != "" {
+				path = e.pathToMapContext(ctx, PathResult{Nodes: []*storage.Node{node}})
+			}
+			if materializedWhere == "" {
+				return true
+			}
+			if probe == nil {
+				probe = make(pipelineRow, len(row)+2)
+				for name, value := range row {
+					probe[name] = value
+				}
+			}
+			probe[nodePattern.variable] = node
+			if pathVariable != "" {
+				probe[pathVariable] = path
+			}
+			if predicatePlan != nil {
+				return e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership)
+			}
+			return e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe))
+		}
 		candidates, cached := candidateCache[cacheKey]
 		if cacheKey == "" || !cached {
 			var err error
 			candidateHint.single = true
+			if predicatePlan != nil && pathVariable == "" && !candidateHint.needed.known {
+				// Such a condition reads nothing but the node and the row, and calls no
+				// function but size(), so it is asked while the label is read, and no list
+				// holds the nodes that fail it.
+				candidateHint.keep = func(node *storage.Node) bool {
+					candidates.tested = true
+					return passes(node)
+				}
+			}
 			candidates.nodes, candidates.whereApplied, err = e.collectPipelineInitialNodeCandidates(withValueBindings(ctx, row), nodePattern, candidateWhere, candidateHint)
 			if err != nil {
 				return nil, true, err
@@ -1097,38 +1155,9 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		if candidates.whereApplied {
 			materializedWhere = ""
 		}
-		// The predicate is tested on one row reused for every candidate; a
-		// row is built only for a candidate that passes.
-		var probe pipelineRow
 		for _, node := range candidates.nodes {
-			// An index seek or scan only discovers candidates: the pattern
-			// decides which of them a row may carry, so nodes hidden by query
-			// memory never become MATCH rows.
-			if !e.pipelineNodeMatchesPattern(ctx, node, nodePattern) {
+			if !candidates.tested && !passes(node) {
 				continue
-			}
-			var path interface{}
-			if pathVariable != "" {
-				path = e.pathToMapContext(ctx, PathResult{Nodes: []*storage.Node{node}})
-			}
-			if materializedWhere != "" {
-				if probe == nil {
-					probe = make(pipelineRow, len(row)+2)
-					for name, value := range row {
-						probe[name] = value
-					}
-				}
-				probe[nodePattern.variable] = node
-				if pathVariable != "" {
-					probe[pathVariable] = path
-				}
-				if predicatePlan != nil {
-					if !e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
-						continue
-					}
-				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
-					continue
-				}
 			}
 			joined := make(pipelineRow, len(row)+2)
 			for name, value := range row {
@@ -1249,7 +1278,7 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 		return nodes, whereApplied, err
 	}
 	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectWindowNodes(ctx, hint.window, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, keysOnly)
+	nodes, err = e.collectWindowNodes(ctx, hint.window, hint.keep, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.needed, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}

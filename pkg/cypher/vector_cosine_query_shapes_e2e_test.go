@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestE2E_VectorCosine_QueryShapes_StayOnIndexedPaths(t *testing.T) {
+func TestE2E_VectorCosine_QueryShapes_ReadTheRowsWithoutASearchService(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	counting := &countingStreamingEngine{Engine: ns}
@@ -36,29 +36,24 @@ func TestE2E_VectorCosine_QueryShapes_StayOnIndexedPaths(t *testing.T) {
 	params := map[string]interface{}{"q": q, "g": "g", "groups": []string{"g"}, "lim": 5, "min": 0.1}
 
 	shapes := []struct {
-		name            string
-		query           string
-		requireFastPath bool
+		name  string
+		query string
 	}{
 		{
-			name:            "V1 direct return cosine",
-			query:           "MATCH (c:Chunk) RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT 5",
-			requireFastPath: true,
+			name:  "V1 direct return cosine",
+			query: "MATCH (c:Chunk) RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT 5",
 		},
 		{
-			name:            "V2 direct return cosine with where",
-			query:           "MATCH (c:Chunk) WHERE c.group_id=$g RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT 5",
-			requireFastPath: false,
+			name:  "V2 direct return cosine with where",
+			query: "MATCH (c:Chunk) WHERE c.group_id=$g RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT 5",
 		},
 		{
-			name:            "V3 with projection cosine",
-			query:           "MATCH (c:Chunk) WITH c, vector.similarity.cosine(c.emb,$q) AS s RETURN c.uuid, s ORDER BY s DESC LIMIT 5",
-			requireFastPath: true,
+			name:  "V3 with projection cosine",
+			query: "MATCH (c:Chunk) WITH c, vector.similarity.cosine(c.emb,$q) AS s RETURN c.uuid, s ORDER BY s DESC LIMIT 5",
 		},
 		{
-			name:            "V4 direct return cosine with parameterized limit",
-			query:           "MATCH (c:Chunk) RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT $lim",
-			requireFastPath: true,
+			name:  "V4 direct return cosine with parameterized limit",
+			query: "MATCH (c:Chunk) RETURN vector.similarity.cosine(c.emb,$q) AS s ORDER BY s DESC LIMIT $lim",
 		},
 		{
 			name: "V5 graphiti projection with pre and post where",
@@ -68,7 +63,6 @@ WHERE score > $min
 RETURN c.uuid, score
 ORDER BY score DESC
 LIMIT $lim`,
-			requireFastPath: true,
 		},
 	}
 
@@ -87,14 +81,12 @@ LIMIT $lim`,
 			require.NotEmpty(t, res.Rows)
 
 			trace := exec.LastHotPathTrace()
-			if tc.requireFastPath {
-				require.True(t, trace.CosineVectorIndexFastPath, "shape should route through cosine vector-index fast path")
-			}
+			require.False(t, trace.CosineVectorIndexFastPath, "there is no search service to ask")
 		})
 	}
 }
 
-func TestE2E_VectorCosine_QueryShape_ExplicitTransactionUsesIndexedPath(t *testing.T) {
+func TestE2E_VectorCosine_QueryShape_ExplicitTransactionReadsTheRowsWithoutASearchService(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
 	exec := NewStorageExecutor(ns)
@@ -120,7 +112,7 @@ func TestE2E_VectorCosine_QueryShape_ExplicitTransactionUsesIndexedPath(t *testi
 	res, err := exec.Execute(ctx, query, map[string]interface{}{"q": q})
 	require.NoError(t, err)
 	require.Len(t, res.Rows, 5)
-	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "explicit transaction should route through cosine vector-index fast path")
+	require.False(t, exec.LastHotPathTrace().CosineVectorIndexFastPath, "there is no search service to ask")
 
 	_, err = exec.Execute(ctx, "COMMIT", nil)
 	require.NoError(t, err)

@@ -691,7 +691,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 			continue
 		}
 		paramName, trailing, ok := parseIdentifierToken(trimmed[pos+1:])
-		if !ok || !strings.EqualFold(paramName, unwindParamName) {
+		if !ok || paramName != unwindParamName {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -718,7 +718,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 		}
 		pos = skipSpace(pos + len("UNWIND"))
 		aliasTwo, _, ok := parseIdentifierToken(trimmed[pos:])
-		if !ok || !strings.EqualFold(aliasOne, aliasTwo) {
+		if !ok || aliasOne != aliasTwo {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -731,7 +731,7 @@ func splitUnwindCompoundMutationStages(ctx context.Context, restQuery, unwindPar
 		}
 		pos = skipSpace(pos + len("AS"))
 		stageVar, _, ok := parseIdentifierToken(trimmed[pos:])
-		if !ok || !strings.EqualFold(stageVar, unwindVar) {
+		if !ok || stageVar != unwindVar {
 			searchFrom = withIdx + len("WITH")
 			continue
 		}
@@ -1239,7 +1239,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		if !isSimpleIdentifier(relType) || !isSimpleIdentifier(toVar) {
 			return "", "", "", false
 		}
-		return lowerASCII(fromVar), relType, lowerASCII(toVar), true
+		return fromVar, relType, toVar, true
 	}
 	splitMutationClauses := func(input string) ([]string, bool) {
 		trimmed := strings.TrimSpace(input)
@@ -1295,11 +1295,11 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		}
 		rest := strings.TrimSpace(body[closeIdx+1:])
 		var out rootSpec
-		out.varName = lowerASCII(varName)
+		out.varName = varName
 		out.label = label
 		if propName != "" {
 			rowVar, rowField, ok := parseRowFieldRef(propExpr)
-			if !ok || !strings.EqualFold(rowVar, unwindVar) {
+			if !ok || rowVar != unwindVar {
 				return rootSpec{}, false
 			}
 			out.propName = propName
@@ -1322,7 +1322,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 		}
 		whereVar := strings.TrimSpace(left[len("elementId(") : len(left)-1])
 		rowVar, rowField, ok := parseRowFieldRef(right)
-		if !ok || !strings.EqualFold(whereVar, varName) || !strings.EqualFold(rowVar, unwindVar) {
+		if !ok || whereVar != varName || rowVar != unwindVar {
 			return rootSpec{}, false
 		}
 		out.byID = true
@@ -1351,7 +1351,7 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 				return hopSpec{}, false
 			}
 			rowVar, rowField, depth, ok := parseRowFieldDepthExpr(propExpr)
-			if !ok || !strings.EqualFold(rowVar, unwindVar) {
+			if !ok || rowVar != unwindVar {
 				return hopSpec{}, false
 			}
 			if out.label == "" {
@@ -1362,11 +1362,10 @@ func (e *StorageExecutor) executeUnwindFixedChainLinkBatch(ctx context.Context, 
 			if out.label != label || out.propName != propName || out.rowField != rowField {
 				return hopSpec{}, false
 			}
-			lowerVar := lowerASCII(varName)
-			if prev, exists := out.depthByVar[lowerVar]; exists && prev != depth {
+			if prev, exists := out.depthByVar[varName]; exists && prev != depth {
 				return hopSpec{}, false
 			}
-			out.depthByVar[lowerVar] = depth
+			out.depthByVar[varName] = depth
 			seenDepth[depth] = true
 		}
 		if len(out.depthByVar) == 0 {
