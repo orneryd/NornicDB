@@ -790,8 +790,9 @@ func (r *HAStandbyReplicator) promote(ctx context.Context) error {
 	// emits the "Promoted to primary" log line.
 	r.metrics.get().observeRoleTransition("leader", 0, 0, 0)
 
-	// Restart as primary
-	return r.startPrimary(ctx)
+	// The promotion request owns the transition. The runtime owns the
+	// primary loops once the durable role is published.
+	return r.startPrimary(r.work.Context())
 }
 
 // Apply applies a command to storage.

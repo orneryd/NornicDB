@@ -74,22 +74,38 @@ func TestReplicationCheckpointInstallsGraphAndSchemaAtVerifiedCut(t *testing.T) 
 	require.Equal(t, "Doc", violation.Label)
 	require.Equal(t, []string{"name"}, violation.Properties)
 
-	// Both post-cut changes already have native journal records. Exercise
-	// canonical replay into the still-private store, including the schema.
-	tail, err := source.wal.NativeRestoreBoundary()
+	// Transfer a bounded prefix and resume on the exact source cursor.
+	batch, err := source.ReadReplicationJournal(ctx, checkpoint.Sequence, 1, 1<<20)
 	require.NoError(t, err)
-	require.Greater(t, tail, checkpoint.Sequence)
-	var applied uint64
-	require.NoError(t, source.wal.VisitEntriesAfter(ctx, checkpoint.Sequence, func(entry WALEntry) error {
-		applied = entry.Sequence
-		return ReplayWALEntry(ctx, reopened, entry)
-	}))
-	require.Equal(t, tail, applied)
-	require.NoError(t, reopened.FlushWriteBehind(ctx))
+	require.Len(t, batch.Entries, 1)
+	require.Greater(t, batch.Through, checkpoint.Sequence)
+
+	invalid := batch
+	invalid.Through++
+	cursor, err := ApplyReplicationJournal(ctx, reopened, checkpoint.Sequence, invalid)
+	require.ErrorIs(t, err, ErrWALCorrupted)
+	require.Equal(t, checkpoint.Sequence, cursor)
+	_, err = reopened.GetNode(ctx, "test:after")
+	require.ErrorIs(t, err, ErrNotFound)
+
+	cursor, err = ApplyReplicationJournal(ctx, reopened, checkpoint.Sequence, batch)
+	require.NoError(t, err)
+	require.Equal(t, batch.Through, cursor)
+	next, err := source.ReadReplicationJournal(ctx, cursor, 10, 1<<20)
+	require.NoError(t, err)
+	require.NotEmpty(t, next.Entries)
+	cursor, err = ApplyReplicationJournal(ctx, reopened, cursor, next)
+	require.NoError(t, err)
+	require.Equal(t, next.Through, cursor)
+	noMore, err := source.ReadReplicationJournal(ctx, cursor, 10, 1<<20)
+	require.NoError(t, err)
+	require.Empty(t, noMore.Entries)
+	require.Equal(t, cursor, noMore.Through)
+	_, err = source.ReadReplicationJournal(ctx, cursor+1, 10, 1<<20)
+	require.ErrorIs(t, err, ErrReplicationCheckpointRequired)
 	_, err = reopened.GetNode(ctx, "test:after")
 	require.NoError(t, err)
 	_, found, err = schema.GetPropertyIndex(ctx, "Doc", "late")
 	require.NoError(t, err)
 	require.True(t, found)
-
 }

@@ -184,6 +184,8 @@ type Config struct {
 	// Auto-generated if not set.
 	// Environment: NORNICDB_CLUSTER_NODE_ID
 	NodeID string
+	// generatedNodeID distinguishes the environment default from a configured identity.
+	generatedNodeID string
 
 	// BindAddr is the address to bind the replication server.
 	// Environment: NORNICDB_CLUSTER_BIND_ADDR
@@ -534,7 +536,11 @@ func LoadFromEnv() *Config {
 
 	// Core settings
 	config.Mode = ReplicationMode(envutil.Get("NORNICDB_CLUSTER_MODE", string(ModeStandalone)))
-	config.NodeID = envutil.Get("NORNICDB_CLUSTER_NODE_ID", generateNodeID())
+	config.NodeID = envutil.Get("NORNICDB_CLUSTER_NODE_ID", "")
+	if config.NodeID == "" {
+		config.NodeID = generateNodeID()
+		config.generatedNodeID = config.NodeID
+	}
 	config.BindAddr = envutil.Get("NORNICDB_CLUSTER_BIND_ADDR", "0.0.0.0:7000")
 	config.AdvertiseAddr = envutil.Get("NORNICDB_CLUSTER_ADVERTISE_ADDR", config.BindAddr)
 	config.DataDir = envutil.Get("NORNICDB_CLUSTER_DATA_DIR", "./data/replication")

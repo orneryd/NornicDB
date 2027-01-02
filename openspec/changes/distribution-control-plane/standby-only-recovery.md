@@ -15,6 +15,22 @@ away from its configured path. The primary had accepted a uniqueness constraint.
 Neither standby reported the constraint. Both refused promotion. A matching
 graph projection position therefore cannot attest to the schema.
 
+## Storage-side checkpoint and journal staging
+
+The source pins a checkpoint after accepted mutations settle. The standby
+stages that snapshot alongside native WAL batches. Each batch starts at the
+previous received cursor. Journal sequence numbers may have gaps when an
+append reserves a number and fails, so the reader verifies record checksums
+and counts instead of treating every numeric gap as data loss. A cursor
+older than retained history requires a new checkpoint.
+
+Staging binds the source node, standby node, and source epoch to the
+checkpoint. A receipt can survive process loss once the checkpoint, batch
+and cursor have been synced. Recovery verifies the chain and rebuilds an
+unpublished store from local input. Only the rebuilt, synced store can
+report a verified materialization cursor. The live peer transport and
+promotion path still need to consume those cursors.
+
 ## Required boundaries
 
 1. Install a complete native graph-and-schema baseline with an identified

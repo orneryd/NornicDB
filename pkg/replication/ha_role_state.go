@@ -24,6 +24,8 @@ type localHARole struct {
 // recorded role transition. Call this before opening even a standalone store
 // so a changed cluster mode cannot bypass a fence. Embedders of the lower-level
 // HA runtime specify the same directory with HAStandbyConfig.RoleStateDir.
+// On a matching HA deployment, the recorded node ID replaces a fresh auto-
+// generated default so the transport uses the same identity after restart.
 func ResolveLocalHARole(dir string, config *Config) (string, error) {
 	if dir == "" {
 		return "", nil
@@ -46,8 +48,14 @@ func ResolveLocalHARole(dir string, config *Config) (string, error) {
 		return "", fmt.Errorf("HA role state: node %q is durably fenced and requires verified rejoin", state.Node)
 	}
 	if state.Role != "primary" || config == nil || config.Mode != ModeHAStandby ||
-		config.NodeID != state.Node || config.HAStandby.PeerAddr != state.Peer {
+		config.HAStandby.PeerAddr != state.Peer {
 		return "", fmt.Errorf("HA role state: startup does not match the recorded primary and peer")
+	}
+	if config.NodeID != state.Node {
+		if config.generatedNodeID == "" || config.NodeID != config.generatedNodeID {
+			return "", fmt.Errorf("HA role state: startup does not match the recorded primary and peer")
+		}
+		config.NodeID = state.Node
 	}
 	return state.Role, nil
 }

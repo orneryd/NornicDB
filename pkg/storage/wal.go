@@ -2053,7 +2053,7 @@ func visitWALEntriesWithLogger(ctx context.Context, walPath string, logger *slog
 	return fmt.Errorf("%w: unrecognized WAL header in %s", ErrWALUnsupportedVersion, walPath)
 }
 
-func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logger, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
+func visitAtomicWALEntries(ctx context.Context, file io.Reader, logger *slog.Logger, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	visit = withWALPropertyEpochs(visit)
 	if logger == nil {
 		logger = discardWALSlog()
@@ -2076,6 +2076,11 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 	headerBuf := make([]byte, 9) // magic(4) + version(1) + length(4)
 
 	for {
+		if frameReader.strict {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		// Read header
 		n, err := io.ReadFull(reader, headerBuf)
 		if err == io.EOF {
@@ -2109,6 +2114,9 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		// Read payload length
 		payloadLen := binary.LittleEndian.Uint32(headerBuf[5:9])
 		if walFrameOversized(payloadLen, frameVersion) {
+			if frameReader.strict {
+				return fmt.Errorf("%w: oversized frame after seq %d cannot be replicated", ErrWALCorrupted, lastGoodSeq)
+			}
 			entry, length, err := readOversizedEmbeddingAudit(reader, payloadLen, frameVersion)
 			if err != nil {
 				return fmt.Errorf("%w: entry size %d exceeds maximum %d: %w", ErrWALCorrupted, payloadLen, walMaxEntrySize, err)
@@ -2158,6 +2166,9 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		payloadVersion := frameVersion
 		skipEmbedding := false
 		if storedCRC != computedCRC {
+			if frameReader.strict {
+				return fmt.Errorf("%w: frame checksum mismatch after seq %d", ErrWALChecksumFailed, lastGoodSeq)
+			}
 			// The stored payload is not the bytes the writer framed, so it is
 			// not decoded as a record: only an authenticated regenerable
 			// embedding audit is skipped, and a frame this key cannot open is
@@ -2237,7 +2248,7 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		// Also verify the inner data checksum
 		expectedDataCRC := crc32Checksum(entry.Data)
 		if entry.Checksum != expectedDataCRC {
-			if entry.Operation == OpUpdateEmbedding {
+			if entry.Operation == OpUpdateEmbedding && !frameReader.strict {
 				skippedEmbeddings++
 				skippedEnd = max(skippedEnd, entry.Sequence)
 				continue
@@ -2270,6 +2281,9 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		*frameReader.gaps = walReadGaps{stopped: partialWriteDetected, skipped: uint64(skippedEmbeddings), end: skippedEnd}
 	}
 	if partialWriteDetected {
+		if frameReader.strict {
+			return fmt.Errorf("%w: incomplete frame or spanned record after seq %d", ErrWALCorrupted, lastGoodSeq)
+		}
 		logStorageEvent(ctx, logger, slog.LevelWarn, localization.StorageWALIncompleteWriteEvent())
 	}
 	if skippedEmbeddings > 0 {

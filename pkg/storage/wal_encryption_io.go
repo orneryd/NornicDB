@@ -53,6 +53,8 @@ type walFrameReader struct {
 	scratch *[]byte
 	// gaps takes what a scan could not deliver, for a caller that must know.
 	gaps *walReadGaps
+	// Replication may certify a cut only if no record was skipped.
+	strict bool
 }
 
 // walReadGaps says what a scan of one file has left out without an error.
