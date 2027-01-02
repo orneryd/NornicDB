@@ -608,6 +608,12 @@ func (w *transactionStorageWrapper) StreamNodesWithOptions(ctx context.Context, 
 		if w.namespace != "" {
 			w.initNamespacePrefix()
 			physical.Prefix = w.namespacePrefix
+			if opts.CandidateIDs != nil {
+				physical.CandidateIDs = make([]storage.NodeID, len(opts.CandidateIDs))
+				for i, id := range opts.CandidateIDs {
+					physical.CandidateIDs[i] = w.prefixNodeID(id)
+				}
+			}
 			if opts.Prefix != "" {
 				physical.Prefix += opts.Prefix
 			}

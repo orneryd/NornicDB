@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
@@ -66,7 +67,7 @@ func (opts StreamNodesOptions) readVisibility() readVisibility {
 // so a whole-node metadata fast path must yield to the scan decoder that
 // applies it before the node is materialized.
 func (opts StreamNodesOptions) scanDecodesFilter() bool {
-	return opts.PropertyFilter != nil || len(opts.PropertyStringEquals) > 0
+	return opts.PropertyFilter != nil || opts.LabelPropertyFilter != nil || len(opts.PropertyStringEquals) > 0
 }
 
 // keepsResidentNode applies the same property selection as the scan decoder.
@@ -76,20 +77,79 @@ func (opts StreamNodesOptions) keepsResidentNode(node *Node) bool {
 	for name, required := range opts.PropertyStringEquals {
 		if value, stored := node.Properties[name]; stored {
 			if text, isString := value.(string); !isString || text != required {
+				opts.observeResidentRejection(node)
 				return false
 			}
 		}
 	}
-	if opts.PropertyFilter == nil {
+	if opts.PropertyFilter == nil && opts.LabelPropertyFilter == nil {
 		return true
 	}
 	selection := opts.Projection
-	if selection == nil && len(opts.PropertyFilterProjection) > 0 {
+	if len(opts.PropertyFilterProjection) > 0 {
 		selection = opts.PropertyFilterProjection
 	}
-	return opts.PropertyFilter((QueryResultProjection{}).NodeProperties(node, selection))
+	properties := (QueryResultProjection{}).NodeProperties(node, selection)
+	if opts.LabelPropertyFilter != nil && !opts.LabelPropertyFilter(node, properties) {
+		return false
+	}
+	if opts.PropertyFilter != nil && !opts.PropertyFilter(properties) {
+		opts.observeResidentRejection(node)
+		return false
+	}
+	return true
+}
+
+func (opts StreamNodesOptions) observeResidentRejection(node *Node) {
+	if observe := opts.ObservePredicateRejection; observe != nil {
+		observe(node.Labels)
+	}
 }
 
 func (opts StreamNodesOptions) copyResidentNode(node *Node) *Node {
 	return projectCachedNodeForRead(node, opts.Projection, opts.StripEmbeddings)
+}
+
+// copyNodeForStrippedRead keeps the number of inline chunks when a
+// whole query row or a projection naming has_embedding drops the vectors
+// (EmbedMetaWithoutVectors). Only the detached result may gain metadata, never
+// the stored body or its cached image.
+func copyNodeForStrippedRead(node *Node, properties []string) *Node {
+	result := copyNodeWithoutEmbeddings(node)
+	if node != nil && len(node.ChunkEmbeddings) > 0 && (properties == nil || slices.Contains(properties, hasEmbeddingProperty)) {
+		result.ChunkEmbeddings = node.ChunkEmbeddings
+		result.EmbedMeta = EmbedMetaWithoutVectors(result)
+		result.ChunkEmbeddings = nil
+	}
+	return result
+}
+
+func projectCachedNodeForRead(node *Node, properties []string, stripEmbeddings bool) *Node {
+	if node == nil {
+		return nil
+	}
+	if properties == nil {
+		if stripEmbeddings {
+			return copyNodeForStrippedRead(node, nil)
+		}
+		return copyNode(node)
+	}
+	// Copy only returned fields, once. Labels and embedding metadata remain
+	// part of a stripped result; vector payloads and omitted properties do not.
+	source := *node
+	source.Properties = nil
+	var projected *Node
+	if stripEmbeddings {
+		projected = copyNodeForStrippedRead(&source, properties)
+	} else {
+		projected = copyNode(&source)
+	}
+
+	projected.Properties = make(map[string]any, len(properties))
+	for _, property := range properties {
+		if value, ok := node.Properties[property]; ok {
+			projected.Properties[property], _ = ownRetainedValue(value)
+		}
+	}
+	return projected
 }

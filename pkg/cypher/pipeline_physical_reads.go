@@ -325,6 +325,18 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		reduction.invocationRows(1)
 		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
+	if len(nodePattern.labels) == 1 && !hasViewport &&
+		e.canPushNodePredicate(ctx, store) && len(labelScanPredicateKeys(ctx, nodePattern.variable, whereClause)) > 0 {
+		err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, nodePattern.properties, nodePattern.variable,
+			whereClause, rowBound{}, projectedProperties, func(node *storage.Node) error {
+				return countNode(node, true)
+			}, false)
+		if err != nil {
+			return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
+		}
+		reduction.invocationRows(1)
+		return newCountReductionOutcome(count, column, countReductionObservedScan)
+	}
 	label := nodeScanLabels(ctx, store, nodePattern.labels)[0]
 	visit := queryprofile.EntityVisitor(ctx, profileKindNodeByLabelScan, label, func(node *storage.Node) error {
 		return countNode(node, false)

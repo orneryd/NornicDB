@@ -881,12 +881,26 @@ type StreamNodesOptions struct {
 	// (#824). It is a hint: an engine may ignore it, and pending writes are
 	// not filtered, so the caller still tests every node it receives.
 	PropertyFilter func(properties map[string]interface{}) bool
+	// ParallelPropertyFilter permits concurrent speculative calls to a pure
+	// property predicate. Delivery and failures remain in candidate order.
+	ParallelPropertyFilter bool
+	// ObservePredicateRejection reports a candidate read and rejected by
+	// PropertyFilter or PropertyStringEquals. The labels are borrowed and
+	// read-only. The callback must support concurrency when
+	// ParallelPropertyFilter is enabled.
+	ObservePredicateRejection func(labels []string)
+	// LabelPropertyFilter is a policy-aware predicate over labels and
+	// selected properties. Both inputs are borrowed until the call returns.
+	LabelPropertyFilter func(*Node, map[string]any) bool
+	// CandidateIDs limits a native filtered read to this ordered selection.
+	// A nil list uses the ordinary label or prefix scan.
+	CandidateIDs []NodeID
+	filterDB     *managedBadgerDB
 	// PropertyFilterProjection names the properties PropertyFilter reads, so an
-	// engine can settle the filter before it decodes the rest of a body. It
-	// applies to a scan without a Projection, whose row is the whole node: a
-	// Projection already names what the filter reads. Like PropertyFilter it
-	// is a hint an engine may ignore, and pending writes are not filtered,
-	// so the caller still tests every node it receives.
+	// engine can settle the filter before it decodes the requested output.
+	// Projection independently defines the output of the scan, including
+	// whole nodes when nil. Like PropertyFilter, the engine may ignore the
+	// hint and the caller still tests every node it receives.
 	PropertyFilterProjection []string
 	// PropertyStringEquals, for projected properties, lets the engine skip a
 	// node whose stored value of a property is not that string by comparing
@@ -923,6 +937,21 @@ func (b *BadgerEngine) StreamNodesWithOptions(ctx context.Context, opts StreamNo
 		return ErrInvalidData
 	}
 	if err := b.ensureOpen(false); err != nil {
+		return err
+	}
+	if opts.CandidateIDs != nil {
+		if !opts.scanDecodesFilter() {
+			return ErrNotImplemented
+		}
+		read := newNodeSelectionRead(b, NodeSelection{IDs: opts.CandidateIDs}, nil)
+		read.visibility = opts.readVisibility()
+		read.filtered = func(txn *badger.Txn) error {
+			return b.streamFilteredCandidates(ctx, read.db, txn, opts, idCandidates(read.ids), read.buffered, fn)
+		}
+		err := b.readNodeSelectionView(ctx, read)
+		if err == ErrIterationStopped {
+			return nil
+		}
 		return err
 	}
 	// A property filter does not disqualify the label route: the scoped label
@@ -1096,6 +1125,13 @@ func (b *BadgerEngine) streamNodesWithOptionsInTxn(ctx context.Context, txn *bad
 				return err
 			}
 			defer labelled.Close()
+			if opts.ParallelPropertyFilter && opts.filterDB != nil {
+				err := b.streamFilteredLabel(ctx, txn, opts, labelled, fn)
+				if err == ErrIterationStopped {
+					return nil
+				}
+				return err
+			}
 			for labelled.Next() {
 				item, err := txn.Get(nodeKey(labelled.NodeID()))
 				if errors.Is(err, badger.ErrKeyNotFound) {
@@ -1115,6 +1151,24 @@ func (b *BadgerEngine) streamNodesWithOptionsInTxn(ctx context.Context, txn *bad
 		}
 	}
 
+	if opts.ParallelPropertyFilter && opts.filterDB != nil && opts.scanDecodesFilter() {
+		prefix := nodeKey(NodeID(opts.Prefix))
+		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+		defer it.Close()
+		it.Seek(prefix)
+		err := b.streamFilteredCandidates(ctx, opts.filterDB, txn, opts, func() (NodeID, bool) {
+			if !it.ValidForPrefix(prefix) {
+				return "", false
+			}
+			id := NodeID(it.Item().Key()[1:])
+			it.Next()
+			return id, true
+		}, nil, fn)
+		if err == ErrIterationStopped {
+			return nil
+		}
+		return err
+	}
 	if opts.Prefix == "" {
 		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixNode}))
 		defer it.Close()

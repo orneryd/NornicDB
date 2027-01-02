@@ -395,6 +395,18 @@ func TestStreamNodesWithOptionsFilteredLabelScanSeesWriteBehindOverlay(t *testin
 	require.Equal(t, int64(4), pending["test:created"]["v"], "the pending create is visited")
 	require.NotContains(t, pending, NodeID("test:removed"), "the pending removal hides the committed row")
 
+	// Candidate order differs from both the primary and the buffer's order.
+	selection := opts
+	selection.CandidateIDs = []NodeID{"test:created", "test:removed", "test:renamed", "test:keep"}
+	selection.ParallelPropertyFilter = true
+	var ordered []NodeID
+	require.NoError(t, engine.StreamNodesWithOptions(t.Context(), selection, func(node *Node) error {
+		ordered = append(ordered, node.ID)
+		require.Equal(t, pending[node.ID], node.Properties)
+		return nil
+	}))
+	require.Equal(t, []NodeID{"test:created", "test:renamed", "test:keep"}, ordered)
+
 	require.NoError(t, engine.FlushWriteBehind(context.Background()))
 	require.Zero(t, engine.writeBehind.PendingOps())
 	require.Equal(t, pending, rows(), "the flushed scan returns the rows the overlay reported")
