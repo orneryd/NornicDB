@@ -57,6 +57,8 @@ func TestReplicationStagingRecoversGraphAndSchemaWithSourceGone(t *testing.T) {
 	require.NoError(t, os.WriteFile(stage.batchPath(batch.Through), []byte("incomplete"), 0600))
 	_, err = OpenReplicationStaging(dir, wrong, key)
 	require.ErrorContains(t, err, "source history")
+	_, err = OpenReplicationStaging(dir, identity, bytes.Repeat([]byte{23}, SnapshotEncryptionKeySize))
+	require.ErrorIs(t, err, ErrSnapshotEncryptionAuthentication)
 	reopened, err := OpenReplicationStaging(dir, identity, key)
 	require.NoError(t, err)
 	require.Equal(t, batch.Through, reopened.ReceivedCursor())

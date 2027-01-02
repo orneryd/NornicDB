@@ -103,6 +103,24 @@ func OpenReplicationStaging(dir string, source ReplicationSource, key []byte) (*
 	if !source.valid() || state.Source != source || state.Version != 1 || state.Received < state.Checkpoint.Sequence {
 		return nil, fmt.Errorf("replication staging state does not match source history")
 	}
+	// Check the checkpoint key before accepting any new batches. Otherwise
+	// an incorrect key could make the new tail unreadable with the original.
+	checkpoint, err := os.Open(filepath.Join(dir, stagingCheckpointFile))
+	if err != nil {
+		return nil, err
+	}
+	defer checkpoint.Close()
+	buffered, err := openReplicationCheckpoint(checkpoint, key)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := readSnapshotHeader(buffered)
+	if err != nil {
+		return nil, err
+	}
+	if metadata.Sequence != state.Checkpoint.Sequence {
+		return nil, fmt.Errorf("replication staging checkpoint sequence does not match durable state")
+	}
 	// On an in-process reopen after an uncertain directory sync, a visible
 	// rename is not necessarily durable yet.
 	if err := syncDir(dir); err != nil {

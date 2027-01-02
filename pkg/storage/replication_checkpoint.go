@@ -95,19 +95,27 @@ func (checkpointValidationVisitor) VisitSchema(ctx context.Context, _ SnapshotSc
 	return ctx.Err()
 }
 
-func readReplicationCheckpoint(ctx context.Context, src io.Reader, key []byte, expected ReplicationCheckpoint, visitor SnapshotVisitor) (SnapshotMetadata, error) {
-	digest := sha256.New()
-	decoded, err := openSnapshotStream(io.TeeReader(src, digest), key)
+func openReplicationCheckpoint(src io.Reader, key []byte) (*bufio.Reader, error) {
+	decoded, err := openSnapshotStream(src, key)
 	if err != nil {
-		return SnapshotMetadata{}, err
+		return nil, err
 	}
 	buffered := bufio.NewReader(decoded)
 	header, err := buffered.Peek(len(streamSnapshotMagic) + 1)
 	if err != nil {
-		return SnapshotMetadata{}, err
+		return nil, err
 	}
 	if string(header[:len(streamSnapshotMagic)]) != streamSnapshotMagic || header[len(streamSnapshotMagic)] != streamSnapshotVersion {
-		return SnapshotMetadata{}, fmt.Errorf("replication checkpoint requires the graph-and-schema snapshot format")
+		return nil, fmt.Errorf("replication checkpoint requires the graph-and-schema snapshot format")
+	}
+	return buffered, nil
+}
+
+func readReplicationCheckpoint(ctx context.Context, src io.Reader, key []byte, expected ReplicationCheckpoint, visitor SnapshotVisitor) (SnapshotMetadata, error) {
+	digest := sha256.New()
+	buffered, err := openReplicationCheckpoint(io.TeeReader(src, digest), key)
+	if err != nil {
+		return SnapshotMetadata{}, err
 	}
 	metadata, err := readSnapshot(ctx, buffered, visitor, nil, materializedSnapshotRecordSize)
 	if err != nil {
